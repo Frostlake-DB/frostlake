@@ -115,6 +115,10 @@ public class DatabaseDriver implements Driver {
 
             return new DatabaseConnection(baseUrl, database, schema, withUrlKeepAlive(url, info));
 
+        } catch (final SQLException e) {
+            // The refusal keeps its SQLSTATE and its code: a login the server refused reads as one.
+            throw new SQLException("Failed to create connection: " + e.getMessage(), e.getSQLState(),
+                e.getErrorCode(), e);
         } catch (final Exception e) {
             throw new SQLException("Failed to create connection: " + e.getMessage(), e);
         }

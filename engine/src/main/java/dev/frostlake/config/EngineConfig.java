@@ -73,6 +73,12 @@ public class EngineConfig {
     public static final String PROP_HTTP_TLS_KEYSTORE_PASSWORD = "http.tls.keystorePassword";
     /** The keystore's type: PKCS12 by default, JKS for an older one. */
     public static final String PROP_HTTP_TLS_KEYSTORE_TYPE = "http.tls.keystoreType";
+    /**
+     * Whether the HTTP server asks who a session is for: {@code none}, the default, starts every session as the
+     * engine's own user and checks nothing; {@code password} starts a session only for a user of the catalog who
+     * gives their password, and runs it as that user.
+     */
+    public static final String PROP_HTTP_AUTHENTICATION = "http.authentication";
     public static final String PROP_DATABASE_DEFAULT = "database.default";
     public static final String PROP_SCHEMA_DEFAULT = "schema.default";
     public static final String PROP_ACCOUNT_ID = "account.id";
@@ -113,6 +119,17 @@ public class EngineConfig {
      * a URL rather than a stage, which a real account refuses.
      */
     public static final String PROP_STAGE_FILE_URL_ENABLED = "stage.file.urlEnabled";
+    /**
+     * Whether the engine refuses what gives a statement the server's own reach of its host: Java, Scala and Python
+     * handlers, PUT and GET, and the local stage URLs and imports of {@link #PROP_STAGE_FILE_URL_ENABLED}. Off by
+     * default.
+     */
+    public static final String PROP_HOST_LOCKDOWN = "host.lockdown";
+    /**
+     * The file holding the key that secrets are written to disk under: a secret's value in a snapshot and a
+     * statement that sets a secret in the write-ahead log. None by default, and they are written as they are.
+     */
+    public static final String PROP_SECRETS_KEY_FILE = "secrets.keyFile";
     public static final String PROP_STAGE_S3_LOCAL_MAPPINGS = "stage.s3.localMappings";
     /** Opt-in: download an {@code s3://} file missing below the local root through an {@link S3ObjectSource}. */
     public static final String PROP_STAGE_S3_FETCH = "stage.s3.fetch";
@@ -135,7 +152,6 @@ public class EngineConfig {
      * (the JSON reader's longest string), so the bound refuses only what could not have run.
      */
     private static final int DEFAULT_MAX_REQUEST_BYTES = 256 * 1024 * 1024;
-    private static final String DEFAULT_DATABASE = "SNOWFLAKE";
     private static final String DEFAULT_SCHEMA = "PUBLIC";
     private static final String DEFAULT_ACCOUNT_ID = "ABC12345";
     // An account's NAME and its LOCATOR are different identifiers and a real account carries both —
@@ -220,7 +236,6 @@ public class EngineConfig {
         properties.setProperty(PROP_HTTP_REST_SYNC_WAIT_MS, String.valueOf(DEFAULT_REST_SYNC_WAIT_MS));
         properties.setProperty(PROP_HTTP_REST_RESULT_RETENTION_MS, String.valueOf(DEFAULT_REST_RESULT_RETENTION_MS));
         properties.setProperty(PROP_HTTP_SESSION_IDLE_TIMEOUT_MINUTES, String.valueOf(DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES));
-        properties.setProperty(PROP_DATABASE_DEFAULT, DEFAULT_DATABASE);
         properties.setProperty(PROP_SCHEMA_DEFAULT, DEFAULT_SCHEMA);
         properties.setProperty(PROP_ACCOUNT_ID, DEFAULT_ACCOUNT_ID);
         properties.setProperty(PROP_ACCOUNT_NAME, DEFAULT_ACCOUNT_NAME);
@@ -303,6 +318,23 @@ public class EngineConfig {
         return getIntProperty(PROP_HTTP_TLS_PORT, -1);
     }
 
+    /**
+     * Whether a session over HTTP starts only for a user who gives their password ({@code http.authentication}).
+     *
+     * @return true for {@code password}, false for {@code none} or nothing
+     * @throws IllegalArgumentException for any other value: a server whose setting is misspelt must not start open
+     */
+    public boolean isHttpPasswordAuthentication() {
+        final String value = getProperty(PROP_HTTP_AUTHENTICATION, "none").trim();
+        if ("password".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if (value.isEmpty() || "none".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalArgumentException(PROP_HTTP_AUTHENTICATION + " is 'none' or 'password', not '" + value + "'");
+    }
+
     public String getHttpTlsKeystore() {
         return getProperty(PROP_HTTP_TLS_KEYSTORE, "");
     }
@@ -366,8 +398,15 @@ public class EngineConfig {
         return minutes < 0 ? DEFAULT_SESSION_IDLE_TIMEOUT_MINUTES : minutes;
     }
 
+    /**
+     * The database a new session stands in, or null where none is configured: the session then has no current
+     * database until it names one, as a session of an account whose user has no default namespace.
+     */
     public String getDefaultDatabase() {
-        return getProperty(PROP_DATABASE_DEFAULT, DEFAULT_DATABASE);
+        final String configured = getProperty(PROP_DATABASE_DEFAULT, null);
+        // The SNOWFLAKE database is a share no session works in: named here, it is no landing database.
+        return configured == null || configured.trim().isEmpty() || "SNOWFLAKE".equalsIgnoreCase(configured.trim())
+            ? null : configured.trim();
     }
 
     public String getDefaultSchema() {
@@ -449,7 +488,21 @@ public class EngineConfig {
      * imports, and the default surface matches it.
      */
     public boolean isStageFileUrlEnabled() {
-        return getBooleanProperty(PROP_STAGE_FILE_URL_ENABLED, false);
+        return getBooleanProperty(PROP_STAGE_FILE_URL_ENABLED, false) && !isHostLockdown();
+    }
+
+    /**
+     * When true, the engine refuses every statement that would act with the server's own reach of its host: a
+     * Java, Scala or Python handler is neither created nor run, PUT and GET are refused, and
+     * {@code stage.file.urlEnabled} counts as off. SQL and JavaScript routines and stages under the configured
+     * roots work as before. Off by default: an engine on its user's own machine is meant to reach it.
+     */
+    public String getSecretsKeyFile() {
+        return getProperty(PROP_SECRETS_KEY_FILE, "").trim();
+    }
+
+    public boolean isHostLockdown() {
+        return getBooleanProperty(PROP_HOST_LOCKDOWN, false);
     }
 
     /**

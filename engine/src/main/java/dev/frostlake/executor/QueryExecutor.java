@@ -110,6 +110,7 @@ import dev.frostlake.executor.streaming.RowPredicate;
 import dev.frostlake.executor.streaming.RowStream;
 import dev.frostlake.executor.udf.ConstantTableArguments;
 import dev.frostlake.executor.udf.HandlerStateScope;
+import dev.frostlake.executor.udf.HostLockdown;
 import dev.frostlake.executor.udf.ImportLocalizer;
 import dev.frostlake.executor.udf.JarHandlerLoader;
 import dev.frostlake.executor.udf.JavaTableFunctions;
@@ -181,6 +182,7 @@ import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.QueryHistoryTracker;
 import dev.frostlake.metastore.RetentionChain;
+import dev.frostlake.metastore.SecretLiteralMask;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.StatementAnswers;
 import dev.frostlake.metastore.StatementKind;
@@ -883,8 +885,7 @@ public class QueryExecutor implements ImportLocalizer {
     void checkNotReadOnly() {
         final String dbName = catalog.getCurrentDatabase();
         if (dbName != null && !"SNOWFLAKE".equalsIgnoreCase(dbName)) {
-            // Not in the SNOWFLAKE database: read-only as a database, its PUBLIC schema is the engine's default working
-            // schema, where a session that names no database writes its rows (SystemDatabase).
+            // The SNOWFLAKE database answers for itself, by the object the statement names (SharedDatabaseCreates).
             try {
                 final Database db = catalog.getDatabase(dbName);
                 if (db != null && db.isReadOnly()) {
@@ -3811,7 +3812,7 @@ public class QueryExecutor implements ImportLocalizer {
                     lastTransactionId(), transactionManager, catalog);
                 queryHistoryTracker.addQuery(queryHistory);
             }
-            logger.error("Error executing SQL: {}", sql, e);
+            logger.error("Error executing SQL: {}", SecretLiteralMask.of(sql), e);
             if (e instanceof ProceduralException) throw (ProceduralException) e;
             throw StatementErrors.propagate(e);
         } catch (final StackOverflowError overflow) {
@@ -4162,7 +4163,7 @@ public class QueryExecutor implements ImportLocalizer {
                         // Re-throw security exceptions as-is
                         throw e;
                     } catch (final Exception e) {
-                        logger.error("Error executing SQL: {}", getOriginalText(ctx), e);
+                        logger.error("Error executing SQL: {}", SecretLiteralMask.of(getOriginalText(ctx)), e);
                         if (e instanceof ProceduralException) throw (ProceduralException) e;
                         throw StatementErrors.propagate(e);
                     } finally {
@@ -4178,7 +4179,7 @@ public class QueryExecutor implements ImportLocalizer {
         } catch (final Exception e) {
             // getOriginalText, not getText: ANTLR getText concatenates tokens without whitespace,
             // which rendered every logged statement as an unreadable single word.
-            logger.error("Error executing SQL: {}", getOriginalText(ctx), e);
+            logger.error("Error executing SQL: {}", SecretLiteralMask.of(getOriginalText(ctx)), e);
             if (e instanceof ProceduralException) throw (ProceduralException) e;
             throw StatementErrors.propagate(e);
         }
@@ -9267,6 +9268,7 @@ public class QueryExecutor implements ImportLocalizer {
             // left them; the local source may be long gone.
             return null;
         }
+        HostLockdown.requireMayTransfer(getEngineConfig(), "PUT");
         final String putLocation = stageLocationText(StageLocation.of(ctx.stageLocation()));
         final Path stageDir = resolveCopyBaseDir(putLocation);
         if (stageDir == null) {
@@ -9418,6 +9420,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the path, its wildcards as written
      */
     public String putSource(final FrostlakeParser.PutStatementContext ctx) {
+        HostLockdown.requireMayTransfer(getEngineConfig(), "PUT");
         return stripFileScheme(ctx.STRING_LITERAL() != null
             ? extractStringLiteral(ctx.STRING_LITERAL()) : ctx.FILE_URL().getText());
     }
@@ -9453,6 +9456,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the directory
      */
     public String getTarget(final FrostlakeParser.GetStatementContext ctx) {
+        HostLockdown.requireMayTransfer(getEngineConfig(), "GET");
         return stripFileScheme(stripTargetUrl(ctx));
     }
 
@@ -9489,6 +9493,7 @@ public class QueryExecutor implements ImportLocalizer {
             // A download changes nothing the log restores, and its files may be gone from the stage since.
             return null;
         }
+        HostLockdown.requireMayTransfer(getEngineConfig(), "GET");
         final String location = stageLocationText(StageLocation.of(ctx.stageLocation()));
         final StagePrefix staged = resolveStagePrefix(location);
         final Path stageDir = staged.getRoot();

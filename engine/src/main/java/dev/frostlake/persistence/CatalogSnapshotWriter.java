@@ -65,6 +65,7 @@ import dev.frostlake.metastore.model.UniqueConstraint;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.metastore.model.View;
 import dev.frostlake.metastore.model.Warehouse;
+import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
@@ -105,11 +106,14 @@ final class CatalogSnapshotWriter {
      * {@code persistence.enabled} flag. Shared by {@link #saveCatalog} and by WAL checkpointing
      * ({@link #checkpointTo}).
      */
-    static void writeCatalogTo(final Path catalogPath, final Path tablesDir,
-                                final Catalog catalog, final StorageEngine storageEngine) throws IOException {
+    static void writeCatalogTo(final Path catalogPath, final Path tablesDir, final Catalog catalog,
+                               final StorageEngine storageEngine, final StoredSecretCipher cipher)
+            throws IOException {
         logger.debug("Saving catalog to: {}", catalogPath);
         final DiskTableDataStore tableData = new DiskTableDataStore(tablesDir);
         final CatalogSnapshot snapshot = buildSnapshot(catalog, storageEngine, tableData);
+        // A secret's value lies on disk under the engine's key, where it has one.
+        SecretSnapshotProtection.protect(snapshot, cipher);
         // The table files are forced to disk as each is written; their names are, once all are.
         tableData.syncDirectories();
         // Write to a temp file then atomically rename in, so a crash can't leave a half-written snapshot. Both the file

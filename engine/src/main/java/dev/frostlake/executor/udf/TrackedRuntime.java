@@ -56,6 +56,7 @@ final class TrackedRuntime implements UdfLanguageRuntime {
     @Override
     public Object executeFunction(final Function function, final List<Object> arguments, final Catalog catalog,
                                   final S3PathResolver s3PathResolver) {
+        HostLockdown.requireMayRun(language());
         HandlerLanguages.enter(language());
         final Object answer;
         try {
@@ -73,6 +74,7 @@ final class TrackedRuntime implements UdfLanguageRuntime {
     @Override
     public Object executeProcedure(final Procedure procedure, final List<Object> arguments,
                                    final DatabaseEngine engine) {
+        HostLockdown.requireMayRun(language());
         HandlerLanguages.enter(language());
         final Object answer;
         try {
@@ -89,6 +91,7 @@ final class TrackedRuntime implements UdfLanguageRuntime {
 
     @Override
     public ResultSet executeTableFunction(final Function function, final List<Object> arguments) {
+        HostLockdown.requireMayRun(language());
         HandlerLanguages.enter(language());
         final ResultSet answer;
         try {
@@ -105,6 +108,7 @@ final class TrackedRuntime implements UdfLanguageRuntime {
 
     @Override
     public TablePartitionRows executeTablePartition(final Function function, final List<List<Object>> rows) {
+        HostLockdown.requireMayRun(language());
         HandlerLanguages.enter(language());
         final TablePartitionRows answer;
         try {
@@ -121,6 +125,7 @@ final class TrackedRuntime implements UdfLanguageRuntime {
 
     @Override
     public Object executeAggregate(final Function function, final List<List<Object>> rows) {
+        HostLockdown.requireMayRun(language());
         HandlerLanguages.enter(language());
         final Object answer;
         try {
@@ -137,11 +142,13 @@ final class TrackedRuntime implements UdfLanguageRuntime {
 
     @Override
     public void compileFunction(final Function function) {
+        HostLockdown.requireMayRun(language());
         runtime.compileFunction(function);
     }
 
     @Override
     public void compileProcedure(final Procedure procedure) {
+        HostLockdown.requireMayRun(language());
         runtime.compileProcedure(procedure);
     }
 

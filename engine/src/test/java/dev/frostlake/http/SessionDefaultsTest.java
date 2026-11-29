@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * {@code database.default} / {@code schema.default} point every fresh session — the engine's own
  * bootstrap session and each HTTP session — at a configured (and writable) landing database,
- * created on first boot. Unset, the built-in read-only SNOWFLAKE.PUBLIC stays the default.
+ * created on first boot. Unset, a session has no current database.
  */
 public class SessionDefaultsTest {
 
@@ -47,8 +47,7 @@ public class SessionDefaultsTest {
                 "SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()");
             assertEquals("BOOT_DB", rs.getRows().get(0).getValue(0));
             assertEquals("APP", rs.getRows().get(0).getValue(1));
-            // The landing database is writable — the whole point of not defaulting into the
-            // read-only SNOWFLAKE database.
+            // The landing database is writable.
             engine.execute("CREATE TABLE landing_t (id INTEGER)");
             engine.execute("INSERT INTO landing_t VALUES (1)");
             assertEquals(1, engine.executeQuery("SELECT * FROM landing_t").getRowCount());
@@ -58,13 +57,13 @@ public class SessionDefaultsTest {
     }
 
     @Test
-    public void unsetDefaultsKeepSnowflakePublic() {
+    public void unsetDefaultsLeaveNoCurrentDatabase() {
         final DatabaseEngine engine = new DatabaseEngine();
         try {
             final ResultSet rs = engine.executeQuery(
                 "SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()");
-            assertEquals("SNOWFLAKE", rs.getRows().get(0).getValue(0));
-            assertEquals("PUBLIC", rs.getRows().get(0).getValue(1));
+            assertEquals(null, rs.getRows().get(0).getValue(0));
+            assertEquals(null, rs.getRows().get(0).getValue(1));
         } finally {
             engine.shutdown();
         }
@@ -95,12 +94,12 @@ public class SessionDefaultsTest {
     }
 
     @Test
-    public void httpSessionsDefaultToSnowflakePublicWhenUnset() {
+    public void httpSessionsHaveNoCurrentDatabaseWhenUnset() {
         final ConcurrentDatabaseEngine concurrent = new ConcurrentDatabaseEngine();
         try {
             final SessionContext session = concurrent.getSessionManager().createSession();
-            assertEquals("SNOWFLAKE", session.getCurrentDatabase());
-            assertEquals("PUBLIC", session.getCurrentSchema());
+            assertEquals(null, session.getCurrentDatabase());
+            assertEquals(null, session.getCurrentSchema());
         } finally {
             concurrent.shutdown();
         }

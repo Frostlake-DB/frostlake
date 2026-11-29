@@ -18,6 +18,7 @@ package dev.frostlake.metastore.model;
 
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.Taggable;
+import dev.frostlake.security.PasswordHash;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -90,7 +91,7 @@ public class User implements Taggable {
 
     public User(final String name, final String password, final String defaultRole) {
         this(name);
-        this.password = password;
+        this.password = PasswordHash.ofKept(password);
         this.passwordSetAt = hasPassword() ? StatementClock.instant() : null;
         // Normalise to upper-case to match how roles are stored (CREATE and ALTER both land here).
         this.defaultRole = defaultRole == null ? null : defaultRole.toUpperCase(Locale.ROOT);
@@ -111,13 +112,32 @@ public class User implements Taggable {
         this.owner = owner;
     }
 
+    /** What is kept of the password: a hash of it (see {@link PasswordHash}), or null where the user has none. */
     public String getPassword() {
         return password;
     }
 
+    /** Whether this is the user's password. */
+    public boolean passwordIs(final String offered) {
+        return PasswordHash.matches(password, offered);
+    }
+
+    /** Whether this is the user's password, or one of the {@code history} passwords held before it. */
+    public boolean usedBefore(final String offered, final long history) {
+        if (hasPassword() && passwordIs(offered)) {
+            return true;
+        }
+        for (int i = previousPasswords.size() - 1; i >= 0 && previousPasswords.size() - i <= history; i--) {
+            if (PasswordHash.matches(previousPasswords.get(i), offered)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
-     * Sets the password, or takes it off with null or an empty one. The password it replaces is remembered among the
-     * previous ones, and the moment a password is set is kept.
+     * Sets the password, or takes it off with null or an empty one. A hash of it is kept, not the password. The
+     * password it replaces is remembered among the previous ones, and the moment a password is set is kept.
      *
      * @param password the new password, or null
      */
@@ -125,7 +145,7 @@ public class User implements Taggable {
         if (hasPassword()) {
             previousPasswords.add(this.password);
         }
-        this.password = password;
+        this.password = password == null || password.isEmpty() ? password : PasswordHash.of(password);
         passwordSetAt = hasPassword() ? StatementClock.instant() : null;
     }
 
@@ -134,7 +154,7 @@ public class User implements Taggable {
         return password != null && !password.isEmpty();
     }
 
-    /** The passwords the user held before the current one, oldest first. */
+    /** What is kept of the passwords the user held before the current one, oldest first: their hashes. */
     public List<String> getPreviousPasswords() {
         return new ArrayList<>(previousPasswords);
     }
@@ -153,7 +173,9 @@ public class User implements Taggable {
     public void restorePasswordHistory(final List<String> previous, final Instant setAt) {
         previousPasswords.clear();
         if (previous != null) {
-            previousPasswords.addAll(previous);
+            for (final String kept : previous) {
+                previousPasswords.add(PasswordHash.ofKept(kept));
+            }
         }
         passwordSetAt = setAt;
     }

@@ -35,8 +35,10 @@ and the grant listings' names are answered as SHOW lists them.
   no body and no request id, and nothing runs; a request with no `Content-Type` is read as JSON. A property the
   schema does not define is ignored.
 - **Authentication.** `Authorization` and `X-Snowflake-Authorization-Token-Type` are accepted and **not
-  checked** — the server is unauthenticated by design ([scope.md](scope.md)), so no request is answered `401` for
-  its credentials; a fetch of a schema of the SNOWFLAKE database is, as the account answers its access refusal.
+  checked** — the server is unauthenticated by default ([scope.md](scope.md)), so no request is answered `401` for
+  its credentials. With `http.authentication=password` a call that opens a session carries
+  `Authorization: Basic <user:password>` and runs as that user; any other is answered `401` with code `390100`
+  ([http-api.md](http-api.md), "Authentication"); a fetch of a schema of the SNOWFLAKE database is, as the account answers its access refusal.
 - **Sessions.** The account keeps one session per token, so a call carrying an `Authorization` header runs in the
   session kept for that header's value: what one call changes in it — the warehouse `:use` selects, the one a
   create makes current — carries over to the caller's next call. `X-Sfc-Session: <session id>` runs a call in a
@@ -167,7 +169,7 @@ The three tag endpoints of every taggable resource are served by one helper:
 `getTags` answers the assignments made on the object itself; `withLineage=true` adds the ones it inherits from its
 table, schema and database (`TAG_REFERENCES` rows with `APPLY_METHOD` `INHERITED`), each with the `level` the tag is
 set on. A tag named without a database and schema resolves in the call's session, whose current database and schema are
-the server's defaults (`database.default` / `schema.default`, SNOWFLAKE.PUBLIC unless configured): name them.
+the server's defaults (`database.default` / `schema.default`; none unless configured): name them.
 A function, a procedure and a service function are named to `TAG_REFERENCES` by their signature (`"DB"."S"."F"(NUMBER)`),
 and a service and an image repository under the domains `SERVICE` and `IMAGE REPOSITORY`.
 

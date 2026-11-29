@@ -83,7 +83,12 @@ final class ExecuteSqlHandler implements HttpHandler {
                     SqlResponse.error(null, HttpResponses.unknownSession(requestedId))));
                 return;
             }
-            final SessionContext session = existing != null ? existing : engine.getOrCreateSession(requestedId);
+            final SessionContext session = existing != null ? existing : SessionAdmission.open(engine,
+                exchange.getRequestHeaders().getFirst("Authorization"), requestedId);
+            if (session == null) {
+                HttpResponses.unauthorized(exchange);
+                return;
+            }
 
             final String countRefusal = multiStatementRefusal(request, session);
             if (countRefusal != null) {
@@ -156,7 +161,7 @@ final class ExecuteSqlHandler implements HttpHandler {
             // The zone the driver reads the session's dates and wall clocks in.
             response.reportTimezone(engine.sessionTimezone(session));
             // Where the session stands now — a USE, a CREATE SCHEMA or a procedure may have moved it.
-            response.reportNamespace(session, engine.currentUser());
+            response.reportNamespace(session, engine.sessionUser(session));
             if (response.isSuccess()) {
                 // An ALTER SESSION SET/UNSET MULTI_STATEMENT_COUNT that ran moves this session's gate, so
                 // the next request declaring no count of its own is judged by what the client asked for.

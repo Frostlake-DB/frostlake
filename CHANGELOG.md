@@ -12,6 +12,23 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **BREAKING: a session that names no database has none, and the SNOWFLAKE database takes no writes**
+  (live-verified). A new engine, connection or HTTP session used to start in a writable `SNOWFLAKE.PUBLIC`, so a
+  test that forgot `CREATE DATABASE` wrote into the shared system database and passed. Now `CURRENT_DATABASE()`
+  and `CURRENT_SCHEMA()` are NULL until the session names a database, and an unqualified `CREATE TABLE t` is
+  `Cannot perform CREATE TABLE. This session does not have a current database. Call 'USE DATABASE', or use a
+  qualified name.` (90105 / 22000). `CREATE DATABASE d` makes `d` current, and `database.default` /
+  `schema.default` in `frostlake.properties` still give a server a landing database; `database.default=SNOWFLAKE`
+  now means none. The SNOWFLAKE database holds no PUBLIC schema, and every CREATE inside it is `SQL execution
+  error: Creating table on shared database 'SNOWFLAKE' is not allowed.` (3540 / 42501), the kind named as the
+  account names it: `table`, `view`, `sequence`, `stage`, `function`, `procedure`, `file_format`, `task`, `tag`,
+  `masking_policy`, `alert`, `database_role`, `schema`. A write, a DROP, an ALTER or a COMMENT of one of its
+  views is `Insufficient privileges to operate on view 'QUERY_HISTORY'. Provider share does not have sufficient
+  privileges.` (3001 / 42501), and renaming an object into it is refused. The remaining read-only refusals now
+  carry SQLSTATE 42501 and code 3540 where they had none. Upgrading: add `CREATE DATABASE` (or set
+  `database.default`) where a script relied on the old default; a snapshot that holds objects in
+  `SNOWFLAKE.PUBLIC` restores them there, readable, and a write-ahead log that creates objects there no longer
+  replays those statements.
 - **A subquery whose FROM joins a `LATERAL (query)` is refused where the account cannot plan it as a join.** Over
   `FROM u y, LATERAL (SELECT y.k v) l` (a comma or a JOIN, with no ON) the subquery is answered where it runs once
   or stands as a join of the query around it, and refused with `Unsupported subquery type cannot be evaluated`
@@ -383,6 +400,35 @@ for exactly that reason.
 
 ### Added
 
+- **A user's password is kept as a salted hash, and the query history lists no secret.** The catalog and its
+  snapshots held every password, and a password policy's history, as written; they now hold a PBKDF2 hash of each
+  under a salt of its own, which a sign-in and the policy's `PASSWORD_HISTORY` check against. A snapshot written
+  before is read and its passwords hashed as they are loaded. `QUERY_HISTORY` lists a statement that sets a secret
+  as the account does (live-verified): `PASSWORD = '☺☺☺☺☺'`, `SECRET_STRING = '☺☺☺☺☺'`, the OAuth refresh token and
+  client of a secret or an integration, and every literal inside `CREDENTIALS = (…)` and `ENCRYPTION = (…)` of a
+  stage or a COPY, five faces whatever the literal's length; a query that compares a column named PASSWORD and a
+  routine's body are listed as written, and the server's log masks a failed statement the same way.
+- **Secrets can be written to disk encrypted** (opt-in, `secrets.keyFile=<file>`; without it they are written as
+  before). A `SECRET`'s values in a snapshot, and every statement the history would mask — one that sets a
+  secret, a password or a stage's credentials — in the write-ahead log, are written under AES-256-GCM with a key
+  derived from the file's text, and are read back with the same file. An engine that finds state written under a
+  key it does not have, or under another key, refuses to start and says so.
+- **An engine can be locked out of its host** (opt-in, `host.lockdown=true`; off stays the default). A Java, Scala
+  or Python handler runs with the server's own reach of its host and `PUT`/`GET` read and write its file system,
+  so whoever could issue SQL could act as the server's operating-system user. Locked down, the engine neither
+  creates nor runs a handler in those languages (`LANGUAGE JAVA handlers are refused on this server: host.lockdown
+  is on, …`), one a restored catalog holds included; refuses `PUT` and `GET` over every endpoint; and counts
+  `stage.file.urlEnabled` as off. SQL, Snowflake Scripting and JavaScript routines work as before. See
+  `docs/http-api.md`, "Host lockdown".
+- **The HTTP server can ask who a session is for** (opt-in, `http.authentication=password`; `none` stays the
+  default and changes nothing). A session then opens only for a user of the catalog who gives their password — an
+  `Authorization: Basic` header on `/api/execute`, `/api/sessions` and the REST API, the login's user and password
+  for a Snowflake driver — and runs as that user, in their `DEFAULT_ROLE` where they hold it and `PUBLIC`
+  otherwise, so the user's roles decide what the session reaches. A name and a password that stand for nobody are
+  refused with the account's `Incorrect username or password was specified.` (`401`; code `390100` for a
+  Snowflake driver and the REST API), a session takes only the id the server gives it, and one nobody signed in to
+  cannot be resumed. The JDBC driver sends its `user` and `password`, and a refused connection carries SQLSTATE
+  `08001` and code `390100`. Key-pair and OAuth logins are not read yet; see `docs/http-api.md`, "Authentication";
 - **`s3://` files can come from the bucket itself** (opt-in, `stage.s3.fetch=true`): a file missing below
   `stage.s3.localRoot` is downloaded before the engine reads it, through an `S3ObjectSource` found with ServiceLoader,
   so a routine's IMPORTS jar, a file on an S3 stage, `LIST`, `COPY` and `GET` read the real bucket with the local tree
@@ -491,6 +537,24 @@ for exactly that reason.
 
 ### Fixed
 
+- **A Snowflake driver's kept results are answered only to the user who ran the query.** `GET
+  /queries/<id>/result` and `/monitoring/queries/<id>` answered any signed-in session from what was kept under
+  the query ID — each result of a text of several statements, an asynchronous statement's result, its refusal and
+  its status — and a query ID is no secret: the history lists it and a lock's refusal names it. Another user's ID
+  is now answered as one the server does not know, `Query '<id>' does not exist or not authorized.` (002003), and
+  its status lists no query; the same user still reads it from another session.
+- **A coverage agent can instrument the parser again.** The rule that reads `SHOW` compiled to a method of
+  57.7 KB, 7.8 KB under the JVM's limit, because each of its listings repeated the scope and the modifiers: JaCoCo
+  refused the class with `Method too large: FrostlakeParser.showStatement` each time it loaded, and a few more
+  listings would have stopped the parser compiling. The listings that read the same scope share one alternative,
+  and the method is 18.3 KB; what parses and where a statement is refused are unchanged;
+- **`frostlake-db` no longer forces an SLF4J provider on its embedders.** `slf4j-simple` was a compile dependency,
+  so an application with logback or log4j got a second provider and SLF4J bound whichever came first. It is now
+  optional: the engine depends on `slf4j-api` alone, and its own launchers and tests keep `slf4j-simple`. An
+  application that embedded the engine and relied on that provider for its log output adds `slf4j-simple`, or any
+  other provider, itself; without one SLF4J logs nothing and says so once.
+- **A sequence named with its database and schema is read from a session with no current database**:
+  `SELECT d.PUBLIC.s.NEXTVAL` failed with `invalid identifier 'D.PUBLIC.S.NEXTVAL'` there.
 - **A `LATERAL (query)`'s columns are in scope inside a subquery.** `SELECT id, (SELECT MAX(l.v) FROM u y,
   LATERAL (SELECT y.k v) l) FROM t`, the same FROM under EXISTS or IN in a WHERE, and a statement with no FROM
   holding it failed with `invalid identifier 'L.V'`: the lateral query was read with the names of the query

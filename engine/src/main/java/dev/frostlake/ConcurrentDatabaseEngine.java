@@ -28,6 +28,8 @@ import dev.frostlake.http.ExpiredSessionListener;
 import dev.frostlake.http.SessionContext;
 import dev.frostlake.http.SessionManager;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.model.User;
+import dev.frostlake.security.PasswordSignIn;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.transaction.EngineLockRelease;
@@ -60,6 +62,8 @@ public class ConcurrentDatabaseEngine {
     private final DatabaseEngine engine;
     private final SessionManager sessionManager;
     private final ReentrantReadWriteLock engineLock;
+    /** Whether a session over HTTP starts only for a user who gives their password. */
+    private final boolean signInRequired;
     /** Whether the engine is shared with in-process connections, which run their statements on its monitor. */
     private final boolean sharesMonitor;
 
@@ -91,12 +95,15 @@ public class ConcurrentDatabaseEngine {
         // own bootstrap session, and idle out after http.session.idleTimeoutMinutes (Snowflake's four hours
         // unless set; 0 keeps them until they are released).
         this.sessionManager = new SessionManager(
-            engine.getConfig().getDefaultDatabase().toUpperCase(Locale.ROOT),
-            engine.getConfig().getDefaultSchema().toUpperCase(Locale.ROOT),
+            engine.getConfig().getDefaultDatabase() == null ? null
+                : engine.getConfig().getDefaultDatabase().toUpperCase(Locale.ROOT),
+            engine.getConfig().getDefaultDatabase() == null ? null
+                : engine.getConfig().getDefaultSchema().toUpperCase(Locale.ROOT),
             engine.getConfig().getSessionIdleTimeoutMinutes() * 60L * 1000L);
         // Non-fair: higher read throughput for this read-heavy engine. The JDK's non-fair RRWL still
         // blocks barging readers when a writer is queued, so writers are not badly starved.
         this.engineLock = new ReentrantReadWriteLock();
+        this.signInRequired = engine.getConfig().isHttpPasswordAuthentication();
         this.sessionStates = new ConcurrentHashMap<>();
         if (!sharesMonitor) {
             // What the engine runs on a thread of its own - a scheduled task run, an alert's evaluation, a dynamic
@@ -642,12 +649,71 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
-     * The user a session's statements run as, as CURRENT_USER() names it: the engine's own, which no session changes.
+     * The user the engine's own statements run as, as CURRENT_USER() names it: the user of every session nobody
+     * signed in to.
      *
      * @return the user's name
      */
     public String currentUser() {
         return engine.getSecurityManager().getSessionContext().getDisplayUser();
+    }
+
+    /**
+     * The user a session's statements run as, as CURRENT_USER() names it there: the one who signed in to it, else
+     * the engine's own.
+     *
+     * @param session the session
+     * @return the user's name
+     */
+    public String sessionUser(final SessionContext session) {
+        final String signedIn = session.getSettings().getUser();
+        return signedIn != null ? signedIn : currentUser();
+    }
+
+    /**
+     * Whether a session over HTTP starts only for a user who gives their password ({@code http.authentication}).
+     *
+     * @return whether a session has to be signed in to
+     */
+    public boolean requiresSignIn() {
+        return signInRequired;
+    }
+
+    /** A session as a request may resume it: none that nobody signed in to, where the server asks for a sign-in. */
+    private SessionContext resumable(final SessionContext session) {
+        return session != null && signInRequired && session.getSettings().getUser() == null ? null : session;
+    }
+
+    /**
+     * Signs a user in to a session by login name and password: the session's statements run as that user from here
+     * on, in the user's default role - PUBLIC where the user has none they may use - with the secondary roles the
+     * user's DEFAULT_SECONDARY_ROLES names.
+     *
+     * @param session   the session, which has run nothing yet
+     * @param loginName the login name given
+     * @param password  the password given
+     * @return false where the name and the password stand for no user who may sign in, and the session is as it was
+     */
+    public boolean signIn(final SessionContext session, final String loginName, final String password) {
+        engineLock.readLock().lock();
+        try {
+            final Catalog catalog = engine.getCatalog();
+            final User user = PasswordSignIn.userFor(catalog, loginName, password);
+            if (user == null) {
+                return false;
+            }
+            final dev.frostlake.security.SessionContext context = engine.getSecurityManager().getSessionContext();
+            session.getSettings().setUser(user.getName());
+            context.bindSettings(session.getSettings());
+            try {
+                PasswordSignIn.startRoles(catalog, context, user);
+            } finally {
+                context.unbindSettings();
+            }
+            return true;
+        } finally {
+            engineLock.readLock().unlock();
+        }
     }
 
     /**
@@ -682,7 +748,7 @@ public class ConcurrentDatabaseEngine {
     /** A live session, or null: a session SYSTEM$ABORT_SESSION ended is none. */
     public SessionContext getSession(final String sessionId) {
         engine.getSessionDirectory().endAborted();
-        return sessionManager.getSession(sessionId);
+        return resumable(sessionManager.getSession(sessionId));
     }
 
     /**
@@ -693,7 +759,7 @@ public class ConcurrentDatabaseEngine {
      * @return the session, or null
      */
     public SessionContext findSession(final String sessionId) {
-        return sessionManager.getSession(sessionId);
+        return resumable(sessionManager.getSession(sessionId));
     }
 
     public void removeSession(final String sessionId) {

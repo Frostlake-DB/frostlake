@@ -59,11 +59,11 @@ public class SessionContext {
     private final SessionSettings settings = new SessionSettings();
 
     public SessionContext() {
-        this(UUID.randomUUID().toString(), "SNOWFLAKE", "PUBLIC");
+        this(UUID.randomUUID().toString(), null, null);
     }
 
     public SessionContext(final String sessionId) {
-        this(sessionId, "SNOWFLAKE", "PUBLIC");
+        this(sessionId, null, null);
     }
 
     /** A session starting where the server's configured defaults point. */

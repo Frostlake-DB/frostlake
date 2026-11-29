@@ -59,6 +59,11 @@ final class SessionInfoHandler implements HttpHandler {
         }
         try {
             if ("GET".equals(method) && rest.isEmpty()) {
+                // How many sessions the server holds is told to a user of it only, where it asks who that is.
+                if (engine.requiresSignIn() && !signedIn(exchange)) {
+                    HttpResponses.unauthorized(exchange);
+                    return;
+                }
                 HttpResponses.send(exchange, 200, String.format(
                     "{\"activeSessions\":%d}", engine.getActiveSessionCount()));
             } else if ("POST".equals(method) && rest.isEmpty()) {
@@ -81,6 +86,17 @@ final class SessionInfoHandler implements HttpHandler {
         }
     }
 
+    /** Whether the request carries the name and the password of a user who may sign in. */
+    private boolean signedIn(final HttpExchange exchange) {
+        final SessionContext probe = SessionAdmission.open(engine,
+            exchange.getRequestHeaders().getFirst("Authorization"), null);
+        if (probe == null) {
+            return false;
+        }
+        engine.removeSession(probe.getSessionId());
+        return true;
+    }
+
     /**
      * Start a session, applying the body's database and schema with USE — so a name that selects nothing
      * fails here, up front, and leaves no session behind.
@@ -89,7 +105,12 @@ final class SessionInfoHandler implements HttpHandler {
         final String body = HttpResponses.readBody(exchange);
         final SessionRequest request = body.isBlank() ? new SessionRequest()
             : MAPPER.readValue(body, SessionRequest.class);
-        final SessionContext session = engine.createSession();
+        final SessionContext session = SessionAdmission.open(engine,
+            exchange.getRequestHeaders().getFirst("Authorization"), null);
+        if (session == null) {
+            HttpResponses.unauthorized(exchange);
+            return;
+        }
         try {
             if (request.getDatabase() != null) {
                 engine.execute("USE DATABASE " + identifierCall(request.getDatabase()), session);
@@ -107,7 +128,7 @@ final class SessionInfoHandler implements HttpHandler {
         session.setReadOnly(Boolean.TRUE.equals(request.getReadOnly()));
         final SqlResponse created = new SqlResponse(true, session.getSessionId());
         created.setNewSession(true);
-        created.reportNamespace(session, engine.currentUser());
+        created.reportNamespace(session, engine.sessionUser(session));
         HttpResponses.send(exchange, 200, MAPPER.writeValueAsString(created));
     }
 

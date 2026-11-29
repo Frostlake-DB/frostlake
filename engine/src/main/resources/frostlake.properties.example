@@ -22,6 +22,16 @@ http.session.idleTimeoutMinutes=240
 # The most bytes a request body may hold, as sent and, for a gzip-compressed one, once unzipped: a larger request is
 # answered 413 before it is read whole. 256 MiB by default; 0 sets no bound.
 http.maxRequestBytes=268435456
+# Who a session is for. none (the default): any request opens a session, which runs as the engine's own user with
+# every right. password: a session opens only for a user of the catalog who gives their password - an
+# Authorization: Basic header on /api/execute, /api/sessions and the REST API, the login's user and password for a
+# Snowflake driver - and runs as that user in their default role. Create the first user in the init script.
+# http.authentication=password
+# What a statement may do to the machine the server runs on. false (the default): Java, Scala and Python handlers
+# run inside the server with its own reach of the host, and PUT and GET read and write its file system. true: such
+# handlers are neither created nor run, PUT and GET are refused, and stage.file.urlEnabled counts as off; SQL and
+# JavaScript routines work as before. Set it wherever someone else can reach the port.
+# host.lockdown=true
 # An HTTPS listener beside the plain one, serving the same endpoints - what the Snowflake JDBC driver connects to with
 # its default ssl=on. It needs a keystore holding the server's key and certificate (PKCS12 by default); the driver must
 # trust the certificate (javax.net.ssl.trustStore) and, for a certificate no OCSP responder knows, connect with
@@ -32,10 +42,12 @@ http.maxRequestBytes=268435456
 # http.tls.keystoreType=PKCS12
 
 # Database Defaults — where every fresh session starts (the engine's bootstrap session and each
-# HTTP session alike). A non-default database is created on first boot, so this is the way to give
-# a server a writable landing database (the built-in SNOWFLAKE database is read-only).
-database.default=SNOWFLAKE
-schema.default=PUBLIC
+# HTTP session alike). Unset, a session has no current database until it names one (USE DATABASE, or
+# CREATE DATABASE, which makes the new database current), as on Snowflake. Set, the database is
+# created on first boot: the way to give a server a landing database. The built-in SNOWFLAKE
+# database is read-only and is no landing database.
+# database.default=APP
+# schema.default=PUBLIC
 
 # Account Configuration
 # The account identifier returned by CURRENT_ACCOUNT() function
@@ -66,6 +78,14 @@ persistence.enabled=false
 # persistence.directory=./data
 persistence.autoSave=true
 persistence.saveIntervalSeconds=60
+
+# Secrets on disk. A user's password is always kept as a salted hash. A secret's value in a snapshot, and a
+# statement that sets a secret, a password or a stage's credentials in the write-ahead log, are written as they
+# are unless this names a key file: then they are written encrypted (AES-256-GCM) under a key derived from the
+# file's text, and read back only with the same file. Keep the file outside the data directory and readable by
+# the server alone; any text nobody can guess will do (openssl rand -base64 32 > frostlake.key). An engine that
+# finds state written under a key it does not have refuses to start.
+# secrets.keyFile=/etc/frostlake/frostlake.key
 
 # Durability (write-ahead log) — off by default; durability matters least for the in-memory local/CI use.
 # When enabled, each committed transaction (autocommit statement or explicit BEGIN...COMMIT block) is

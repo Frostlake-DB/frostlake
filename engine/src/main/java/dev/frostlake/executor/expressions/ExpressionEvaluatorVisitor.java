@@ -2531,11 +2531,16 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      */
     private Sequence resolveSequence(final String name) {
         final Catalog cat = catalog != null ? catalog : (queryExecutor != null ? queryExecutor.getCatalog() : null);
-        if (cat == null || cat.getCurrentDatabase() == null) {
+        if (cat == null) {
             return null;
         }
         try {
-            return sequenceNamedBy(cat, QualifiedName.parse(name).parts());
+            // A sequence named with its database and schema needs no current database.
+            final String[] parts = QualifiedName.parse(name).parts();
+            if (cat.getCurrentDatabase() == null && parts.length < 3) {
+                return null;
+            }
+            return sequenceNamedBy(cat, parts);
         } catch (final RuntimeException e) {
             return null;
         }

@@ -17,6 +17,8 @@
 package dev.frostlake.jdbc;
 
 import dev.frostlake.executor.SessionZone;
+import dev.frostlake.http.BasicCredentials;
+import dev.frostlake.http.SessionAdmission;
 import dev.frostlake.http.SessionNamespace;
 import dev.frostlake.http.SqlRequest;
 import dev.frostlake.http.SqlResponse;
@@ -158,12 +160,31 @@ class HttpClient {
     private final Object heartbeatLock = new Object();
     private ScheduledFuture<?> heartbeat;
     private int heartbeatSeconds;
+    // The Authorization value carrying the connection's user and password; null when it was given none.
+    private volatile String authorization;
 
     public HttpClient(final String baseUrl, final String sessionId) {
         this.baseUrl = baseUrl;
         this.sessionId = sessionId != null && !sessionId.isEmpty() ? sessionId : null;
         this.callerNamedSession = this.sessionId != null;
         this.client = java.net.http.HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
+    }
+
+    /**
+     * Gives the connection the user and the password it opens its sessions with: every request that may open one
+     * carries them, which a server that asks who a session is for reads and any other ignores.
+     *
+     * @param user     the user's login name
+     * @param password the user's password
+     */
+    void credentials(final String user, final String password) {
+        authorization = BasicCredentials.header(user, password);
+    }
+
+    /** The request with the connection's user and password on it, where it was given them. */
+    private HttpRequest.Builder signed(final HttpRequest.Builder request) {
+        final String value = authorization;
+        return value == null ? request : request.header("Authorization", value);
     }
 
     /**
@@ -446,10 +467,10 @@ class HttpClient {
             throw new SQLException("Failed to serialize request: " + e.getMessage(), e);
         }
 
-        final HttpRequest httpRequest = HttpRequest.newBuilder()
+        final HttpRequest httpRequest = signed(HttpRequest.newBuilder()
             .uri(URI.create(baseUrl + "/api/execute"))
             .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(requestJson))
+            .POST(HttpRequest.BodyPublishers.ofString(requestJson)))
             .build();
 
         try {
@@ -461,6 +482,11 @@ class HttpClient {
             // A server refuses a request naming a session it no longer holds; nothing ran.
             if (httpResponse.statusCode() == 404 && sentId != null) {
                 return null;
+            }
+            if (httpResponse.statusCode() == 401) {
+                // The server asks who the session is for, and the connection's user and password stand for nobody.
+                throw new SQLException(SessionAdmission.REFUSAL, "08001",
+                    Integer.parseInt(SessionAdmission.REFUSAL_CODE));
             }
             if (httpResponse.statusCode() != 200) {
                 throw new SQLException("HTTP error: " + httpResponse.statusCode() + " - " + httpResponse.body());
@@ -571,17 +597,19 @@ class HttpClient {
     /**
      * Starts this connection's session with {@code POST /api/sessions}, adopting it as a first statement's answer
      * would be adopted. A server that answers no such request leaves the connection as it was.
+     *
+     * @return whether the server refused the connection's user and password
      */
-    private void openSession() {
-        final HttpRequest request = HttpRequest.newBuilder()
+    private boolean openSession() {
+        final HttpRequest request = signed(HttpRequest.newBuilder()
             .uri(URI.create(baseUrl + "/api/sessions"))
             .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+            .POST(HttpRequest.BodyPublishers.ofString("{}")))
             .build();
         try {
             final HttpResponse<String> answer = client.send(request, HttpResponse.BodyHandlers.ofString());
             if (answer.statusCode() != 200) {
-                return;
+                return answer.statusCode() == 401;
             }
             final SqlResponse response = MAPPER.readValue(answer.body(), SqlResponse.class);
             if (response.isSuccess() && response.getSessionId() != null) {
@@ -595,6 +623,19 @@ class HttpClient {
             logger.debug("Could not start a session for the namespace: {}", unreadable.getMessage());
         } catch (final InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+        }
+        return false;
+    }
+
+    /**
+     * Signs the connection in as it opens, where it was given a user and a password and names no session of its
+     * own: a server that asks who a session is for refuses the two here, not at the connection's first statement.
+     *
+     * @throws SQLException where the server refuses the user and the password, in the account's words
+     */
+    synchronized void signIn() throws SQLException {
+        if (authorization != null && sessionId == null && openSession()) {
+            throw new SQLException(SessionAdmission.REFUSAL, "08001", Integer.parseInt(SessionAdmission.REFUSAL_CODE));
         }
     }
 

@@ -76,9 +76,21 @@ day rather than the month — a whole-day unit (year, month, day) leaves a DATE 
 minute, second) promotes it to TIMESTAMP_NTZ, exactly as the account does; a unit-suffixed interval splits by family
 instead — a year-month one keeps a DATE, a day-time one (`INTERVAL '1' DAY` included) makes it a TIMESTAMP_NTZ(9).
 
-## HTTP AUTHENTICATION — none, by design; the server binds loopback and is exposed deliberately
+## HTTP AUTHENTICATION — none by default; the server binds loopback and is exposed deliberately
 
-The HTTP server authenticates nothing. `POST /api/execute`, `GET /api/health` and the `/api/sessions` endpoints ([http-api.md](http-api.md))
+`http.authentication=password` turns a sign-in on ([http-api.md](http-api.md), "Authentication"): a session then
+opens only for a user of the catalog who gives their password, and runs as that user. What follows describes the
+default, `none`.
+
+`host.lockdown=true` ([http-api.md](http-api.md), "Host lockdown") refuses what gives a statement the server's own
+reach of its host - Java, Scala and Python handlers, `PUT` and `GET`, local stage URLs. Without it, whoever can
+issue SQL can act as the server's operating-system user.
+
+SECRETS ON DISK: a user's password is kept as a salted hash, never as written. A `SECRET`'s value in a snapshot
+and the statements that set a secret, a password or a stage's credentials in the write-ahead log are written as
+they are unless `secrets.keyFile` names a key file, which encrypts them (see `frostlake.properties.example`).
+
+By default the HTTP server authenticates nothing. `POST /api/execute`, `GET /api/health` and the `/api/sessions` endpoints ([http-api.md](http-api.md))
 check no credential, token or origin, so anything that can reach the port can run arbitrary SQL —
 including DDL and the file-reading COPY paths.
 

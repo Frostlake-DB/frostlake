@@ -19,6 +19,7 @@ package dev.frostlake.executor.udf;
 import com.snowflake.snowpark_java.Session;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.metastore.model.Procedure;
+import dev.frostlake.metastore.model.UdfLanguage;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -40,6 +41,7 @@ public final class JavaProcedureExecutor {
 
     public static Object executeJavaProcedure(final Procedure procedure, final List<Object> arguments,
                                               final DatabaseEngine engine) {
+        HostLockdown.requireMayRun(UdfLanguage.JAVA);
         final String handler = procedure.getHandler();
         if (handler == null || !handler.contains(".")) {
             throw new RuntimeException(

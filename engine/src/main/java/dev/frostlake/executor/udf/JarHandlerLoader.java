@@ -20,6 +20,7 @@ import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Stage;
+import dev.frostlake.metastore.model.UdfLanguage;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -217,6 +218,7 @@ public final class JarHandlerLoader {
     private static Class<?> load(final List<String> written, final String className,
                                  final Catalog catalog, final S3PathResolver s3Resolver, final boolean cached,
                                  final int withheldLevel) {
+        HostLockdown.requireMayRun(UdfLanguage.JAVA);
         if (written == null || written.isEmpty()) {
             throw new RuntimeException("No IMPORTS jar specified for handler class " + className);
         }

@@ -286,6 +286,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (catalog != null && catalog.getCurrentDatabase() == null) {
                 rejectWithoutCurrentDatabase(ctx);
             }
+            if (catalog != null) {
+                SharedDatabaseCreates.refuse(ctx, catalog);
+                SharedDatabaseCreates.refuseChange(ctx, catalog);
+            }
             CreateNamespaceHandler.refuseOrAlterSchemaTags(ctx);
             TagValues.requireAll(ctx, queryExecutor);
             rejectUnknownTagReferences(ctx);

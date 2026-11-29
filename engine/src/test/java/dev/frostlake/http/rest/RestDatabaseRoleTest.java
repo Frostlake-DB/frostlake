@@ -16,6 +16,12 @@
 
 package dev.frostlake.http.rest;
 
+import dev.frostlake.http.SessionContext;
+
+import java.net.URI;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
@@ -26,6 +32,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class RestDatabaseRoleTest extends BaseRestTest {
 
     private static final String ROLES = "/api/v2/databases/dr_db/database-roles";
+
+    /**
+     * A listing of a role's grants, asked by a session standing in the roles' database: the listing reads the
+     * session's current database, and a session that names none has none.
+     */
+    private HttpResponse<String> grants(final String path) throws Exception {
+        final SessionContext session = server.getEngine().createSession();
+        try {
+            server.getEngine().execute("USE DATABASE dr_db", session);
+            return client.send(HttpRequest.newBuilder().uri(URI.create(baseUrl + path)).GET()
+                .header("Accept", "application/json").header("X-Sfc-Session", session.getSessionId()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        } finally {
+            server.getEngine().removeSession(session.getSessionId());
+        }
+    }
 
     @Test
     public void aDatabaseRoleIsCreatedListedAndDropped() throws Exception {
@@ -65,7 +87,7 @@ public class RestDatabaseRoleTest extends BaseRestTest {
         ok(post(ROLES + "/dr_grants/grants", """
             {"securable_type":"table","securable":{"database":"dr_db","schema":"s","name":"t"},
              "privileges":["SELECT"],"grant_option":true}"""));
-        final JsonNode grants = ok(get(ROLES + "/dr_grants/grants"));
+        final JsonNode grants = ok(grants(ROLES + "/dr_grants/grants"));
         assertEquals(2, grants.size(), grants.toString());
         // A database role holds USAGE on its database, granted by no one.
         assertEquals("DATABASE", grants.get(0).path("securable_type").asString());
@@ -79,11 +101,11 @@ public class RestDatabaseRoleTest extends BaseRestTest {
         assertTrue(grants.get(1).path("grant_option").asBoolean());
         ok(post(ROLES + "/dr_grants/grants:revoke", """
             {"securable_type":"table","securable":{"database":"dr_db","schema":"s","name":"t"},"privileges":["SELECT"]}"""));
-        assertEquals(1, ok(get(ROLES + "/dr_grants/grants")).size());
+        assertEquals(1, ok(grants(ROLES + "/dr_grants/grants")).size());
 
         ok(post(ROLES + "/dr_grants/future-grants", """
             {"securable_type":"view","containing_scope":{"database":"dr_db"},"privileges":["SELECT"]}"""));
-        final JsonNode future = ok(get(ROLES + "/dr_grants/future-grants"));
+        final JsonNode future = ok(grants(ROLES + "/dr_grants/future-grants"));
         assertEquals(1, future.size(), future.toString());
         assertEquals("VIEW", future.get(0).path("securable_type").asString());
         // A future grant answers its scope in the securable, whose name is the quoted placeholder.
@@ -93,8 +115,8 @@ public class RestDatabaseRoleTest extends BaseRestTest {
         assertTrue(future.get(0).get("granted_by").isNull(), future.toString());
         ok(post(ROLES + "/dr_grants/future-grants:revoke?mode=cascade", """
             {"securable_type":"view","containing_scope":{"database":"dr_db"},"privileges":["SELECT"]}"""));
-        assertEquals(0, ok(get(ROLES + "/dr_grants/future-grants")).size());
-        error(404, get(ROLES + "/no_such_role/grants"));
+        assertEquals(0, ok(grants(ROLES + "/dr_grants/future-grants")).size());
+        error(404, grants(ROLES + "/no_such_role/grants"));
     }
 
     @Test
@@ -112,8 +134,8 @@ public class RestDatabaseRoleTest extends BaseRestTest {
             ok(post(ROLES + "/dr_source:clone", "{\"name\":\"dr_copy\"}")).path("status").asString());
         // fromName is a cursor: the page starts after it.
         assertEquals("src", ok(get(ROLES + "?fromName=DR_COP&showLimit=1")).get(0).path("comment").asString());
-        assertEquals(3, ok(get(ROLES + "/dr_copy/grants")).size());
-        assertEquals(1, ok(get(ROLES + "/dr_copy/future-grants")).size());
+        assertEquals(3, ok(grants(ROLES + "/dr_copy/grants")).size());
+        assertEquals(1, ok(grants(ROLES + "/dr_copy/future-grants")).size());
         error(409, post(ROLES + "/dr_source:clone", "{\"name\":\"dr_copy\"}"));
         ok(post(ROLES + "/dr_source:clone?createMode=orReplace", "{\"name\":\"dr_copy\"}"));
 

@@ -22,6 +22,7 @@ import dev.frostlake.executor.SqlAccessControlError;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.StatementCountMismatch;
 import dev.frostlake.metastore.HybridKeys;
+import dev.frostlake.metastore.SystemDatabase;
 import dev.frostlake.transaction.TransactionManager;
 
 /**
@@ -935,6 +936,10 @@ final class HandlerErrorCode {
         if (message.contains("This session does not have a current database.")) {
             // Every statement refused for want of a current database (live-verified).
             return new HandlerErrorCode(90105, "22000");
+        }
+        if (message.contains(" on shared database '") || message.equals(SystemDatabase.readOnly())) {
+            // A CREATE inside the SNOWFLAKE database (live-verified), and the other changes to it, classed alike.
+            return new HandlerErrorCode(3540, "42501");
         }
         if (message.contains("This session does not have a current schema.")) {
             // Every statement refused for want of a current schema (live-verified).

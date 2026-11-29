@@ -19,6 +19,7 @@ package dev.frostlake.persistence;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.StorageEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,6 +47,8 @@ public class PersistenceManager {
     public static final String AUTOSAVE_THREAD = "frostlake-autosave";
 
     private final EngineConfig config;
+    /** What secrets are written to disk under; null where the configuration names no key. */
+    private final StoredSecretCipher cipher;
     private final Path dataDirectory;
     private final Path catalogFile;
     private final Path tablesDirectory;
@@ -64,6 +67,7 @@ public class PersistenceManager {
 
     public PersistenceManager(final EngineConfig config) {
         this.config = config;
+        this.cipher = StoredSecretCipher.of(config);
         this.dataDirectory = Paths.get(config.getPersistenceDirectory());
         this.catalogFile = dataDirectory.resolve("catalog.dat");
         this.tablesDirectory = dataDirectory.resolve("tables");
@@ -161,7 +165,7 @@ public class PersistenceManager {
             throws IOException {
         final Path tablesDir = dir.resolve("tables");
         Files.createDirectories(tablesDir);
-        CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine);
+        CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine, cipher);
         // The snapshot's own directory is a new name in its parent, durable once the parent is.
         DurableFiles.syncDirectory(dir.toAbsolutePath().getParent());
     }
@@ -188,7 +192,8 @@ public class PersistenceManager {
      */
     public void restoreFrom(final Path dir, final Catalog catalog, final StorageEngine storageEngine)
             throws IOException, ClassNotFoundException {
-        CatalogSnapshotReader.readCatalogFrom(dir.resolve("catalog.dat"), dir.resolve("tables"), new S3PathResolver(config), catalog, storageEngine);
+        CatalogSnapshotReader.readCatalogFrom(dir.resolve("catalog.dat"), dir.resolve("tables"),
+            new S3PathResolver(config), catalog, storageEngine, cipher);
     }
 
     /**
@@ -198,7 +203,7 @@ public class PersistenceManager {
         if (!config.isPersistenceEnabled()) {
             return;
         }
-        CatalogSnapshotWriter.writeCatalogTo(catalogFile, tablesDirectory, catalog, storageEngine);
+        CatalogSnapshotWriter.writeCatalogTo(catalogFile, tablesDirectory, catalog, storageEngine, cipher);
     }
 
     /**
@@ -208,7 +213,8 @@ public class PersistenceManager {
         if (!config.isPersistenceEnabled()) {
             return;
         }
-        CatalogSnapshotReader.readCatalogFrom(catalogFile, tablesDirectory, new S3PathResolver(config), catalog, storageEngine);
+        CatalogSnapshotReader.readCatalogFrom(catalogFile, tablesDirectory, new S3PathResolver(config), catalog,
+            storageEngine, cipher);
     }
 
     /**

@@ -56,7 +56,7 @@ public class SessionManager {
     }
 
     public SessionManager(final long sessionTimeoutMs) {
-        this("SNOWFLAKE", "PUBLIC", sessionTimeoutMs);
+        this(null, null, sessionTimeoutMs);
     }
 
     /** A manager whose new sessions start in the server's configured default database/schema. */
