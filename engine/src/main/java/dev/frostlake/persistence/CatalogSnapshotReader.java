@@ -23,6 +23,7 @@ import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.PolicyReferences;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StreamSources;
+import dev.frostlake.metastore.SystemDatabase;
 import dev.frostlake.metastore.SystemSchema;
 import dev.frostlake.metastore.model.AggregationPolicy;
 import dev.frostlake.metastore.model.ChangeType;
@@ -80,6 +81,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.metastore.model.WarehouseState;
+import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
@@ -126,7 +128,8 @@ final class CatalogSnapshotReader {
      * recovery ({@link #restoreFrom}). A missing snapshot file is treated as "nothing to load".
      */
     static void readCatalogFrom(final Path catalogPath, final Path tablesDir, final S3PathResolver s3Resolver,
-                                 final Catalog catalog, final StorageEngine storageEngine)
+                                final Catalog catalog, final StorageEngine storageEngine,
+                                final StoredSecretCipher cipher)
             throws IOException, ClassNotFoundException {
         if (!Files.exists(catalogPath)) {
             logger.info("No existing catalog file found, starting fresh");
@@ -140,6 +143,7 @@ final class CatalogSnapshotReader {
                 new BufferedInputStream(Files.newInputStream(catalogPath)))) {
             snapshot = (CatalogSnapshot) ois.readObject();
         }
+        SecretSnapshotProtection.reveal(snapshot, cipher);
         applySnapshot(snapshot, new DiskTableDataStore(tablesDir), s3Resolver, catalog, storageEngine);
     }
 
@@ -450,6 +454,15 @@ final class CatalogSnapshotReader {
         }
     }
 
+    /** Whether a schema's snapshot holds none of the objects a session makes in a schema. */
+    private static boolean holdsNothing(final SchemaSnapshot schema) {
+        return schema.tables.isEmpty() && schema.views.isEmpty() && schema.sequences.isEmpty()
+            && schema.stages.isEmpty() && schema.streams.isEmpty() && schema.tasks.isEmpty()
+            && schema.functions.isEmpty() && schema.procedures.isEmpty() && schema.fileFormats.isEmpty()
+            && schema.pipes.isEmpty() && schema.dynamicTables.isEmpty() && schema.materializedViews.isEmpty()
+            && schema.tags.isEmpty() && schema.alerts.isEmpty();
+    }
+
     /**
      * Lists each restored view stream on the tables its snapshot saved it as reading (see
      * StreamSources#restoreShownOn).
@@ -523,6 +536,12 @@ final class CatalogSnapshotReader {
         for (final SchemaSnapshot schemaSnapshot : dbSnapshot.schemas) {
             final Schema schema;
 
+            // The SNOWFLAKE database holds no PUBLIC schema. A snapshot written when it had one brings the schema
+            // back only for what was made in it, which stays readable there.
+            if (SystemDatabase.is(db.getName()) && "PUBLIC".equals(schemaSnapshot.name)
+                    && !db.hasSchemaExact("PUBLIC") && holdsNothing(schemaSnapshot)) {
+                continue;
+            }
             // INFORMATION_SCHEMA is the database's own and is seeded, never restored. PUBLIC is restored like any
             // other schema, into the PUBLIC every database starts with: its comment and tags come back too. So is a
             // schema the SNOWFLAKE database starts with.

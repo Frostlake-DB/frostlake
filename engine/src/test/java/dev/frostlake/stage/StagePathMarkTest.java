@@ -97,6 +97,8 @@ public class StagePathMarkTest extends MeasuredCellsTestSupport {
         Assumptions.assumeFalse(isLiveSnowflake(), "reads the code the engine's own driver reports");
         try (Connection direct = DriverManager.getConnection("jdbc:frostlake:direct:stage_path_mark");
              Statement statement = direct.createStatement()) {
+            statement.execute("CREATE DATABASE IF NOT EXISTS stage_path_mark_db");
+            statement.execute("USE DATABASE stage_path_mark_db");
             final String[] refused = {"LIST 'st/x/'", "LIST ' @st/plain/'", "GET 'st/x' file:///tmp/",
                 "SELECT $1 FROM 'st/x'", "CREATE OR REPLACE STAGE s9 URL = 'file:///dir'"};
             for (final String sql : refused) {

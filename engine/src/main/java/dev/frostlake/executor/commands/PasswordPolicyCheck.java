@@ -25,7 +25,6 @@ import dev.frostlake.metastore.model.SecurityPropertySpecs;
 import dev.frostlake.metastore.model.User;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
 
 /**
  * The password policy a new password is held to (live-verified). It is the user's own policy, else the account's,
@@ -125,24 +124,10 @@ final class PasswordPolicyCheck {
         if (user != null && tooSoon(user, rule(policy, "PASSWORD_MIN_AGE_DAYS"))) {
             return "MIN_AGE";
         }
-        if (user != null && usedBefore(user, password, rule(policy, "PASSWORD_HISTORY"))) {
+        if (user != null && user.usedBefore(password, rule(policy, "PASSWORD_HISTORY"))) {
             return "PRIOR_USE";
         }
         return null;
-    }
-
-    /** Whether the password is the user's current one, or one of the {@code history} held before it. */
-    private static boolean usedBefore(final User user, final String password, final long history) {
-        if (password.equals(user.getPassword())) {
-            return true;
-        }
-        final List<String> previous = user.getPreviousPasswords();
-        for (int i = previous.size() - 1; i >= 0 && previous.size() - i <= history; i--) {
-            if (password.equals(previous.get(i))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** Whether the user's current password was set less than {@code days} days ago. */

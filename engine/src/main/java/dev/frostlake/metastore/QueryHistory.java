@@ -81,7 +81,7 @@ public class QueryHistory {
         this.startSequence = SnapshotSequence.current();
         // Query ID will be set later from QueryResultCache
         this.queryId = null;
-        this.queryText = queryText;
+        this.queryText = SecretLiteralMask.of(queryText);
         this.database = database;
         this.schema = schema;
         this.warehouse = warehouse;
@@ -348,7 +348,7 @@ public class QueryHistory {
      * @param text the text it is listed under
      */
     public void listAs(final String text) {
-        this.queryText = text;
+        this.queryText = SecretLiteralMask.of(text);
     }
 
     public String getDatabase() {

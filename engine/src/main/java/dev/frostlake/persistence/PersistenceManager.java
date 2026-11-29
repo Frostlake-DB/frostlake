@@ -19,17 +19,15 @@ package dev.frostlake.persistence;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.StorageEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -46,9 +44,11 @@ public class PersistenceManager {
     public static final String AUTOSAVE_THREAD = "frostlake-autosave";
 
     private final EngineConfig config;
+    /** What secrets are written to disk under; null where the configuration names no key. */
+    private final StoredSecretCipher cipher;
     private final Path dataDirectory;
-    private final Path catalogFile;
-    private final Path tablesDirectory;
+    /** The saves of the data directory, each whole in a directory of its own. */
+    private final SnapshotGenerations generations;
     private final ScheduledExecutorService scheduler;
     private volatile boolean running;
     /** True when a statement has run since the last autosave; starts true so the first interval writes. */
@@ -64,9 +64,9 @@ public class PersistenceManager {
 
     public PersistenceManager(final EngineConfig config) {
         this.config = config;
+        this.cipher = StoredSecretCipher.of(config);
         this.dataDirectory = Paths.get(config.getPersistenceDirectory());
-        this.catalogFile = dataDirectory.resolve("catalog.dat");
-        this.tablesDirectory = dataDirectory.resolve("tables");
+        this.generations = new SnapshotGenerations(dataDirectory);
         // A daemon: an engine that is never shut down must not keep the JVM alive.
         this.scheduler = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
             @Override
@@ -88,9 +88,7 @@ public class PersistenceManager {
             return;
         }
 
-        // Create directories if they don't exist
         Files.createDirectories(dataDirectory);
-        Files.createDirectories(tablesDirectory);
         logger.info("Persistence initialized at: {}", dataDirectory.toAbsolutePath());
     }
 
@@ -161,7 +159,7 @@ public class PersistenceManager {
             throws IOException {
         final Path tablesDir = dir.resolve("tables");
         Files.createDirectories(tablesDir);
-        CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine);
+        CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine, cipher);
         // The snapshot's own directory is a new name in its parent, durable once the parent is.
         DurableFiles.syncDirectory(dir.toAbsolutePath().getParent());
     }
@@ -188,17 +186,23 @@ public class PersistenceManager {
      */
     public void restoreFrom(final Path dir, final Catalog catalog, final StorageEngine storageEngine)
             throws IOException, ClassNotFoundException {
-        CatalogSnapshotReader.readCatalogFrom(dir.resolve("catalog.dat"), dir.resolve("tables"), new S3PathResolver(config), catalog, storageEngine);
+        CatalogSnapshotReader.readCatalogFrom(dir.resolve("catalog.dat"), dir.resolve("tables"),
+            new S3PathResolver(config), catalog, storageEngine, cipher);
     }
 
     /**
-     * Save catalog metadata to disk
+     * Saves the catalog and every table's rows into a new generation of the data directory, which becomes the
+     * current save only once all of it is on the disk: a save that fails or is interrupted leaves the save before
+     * it whole (see {@link SnapshotGenerations}).
      */
     public void saveCatalog(final Catalog catalog, final StorageEngine storageEngine) throws IOException {
         if (!config.isPersistenceEnabled()) {
             return;
         }
-        CatalogSnapshotWriter.writeCatalogTo(catalogFile, tablesDirectory, catalog, storageEngine);
+        final Path generation = generations.begin();
+        CatalogSnapshotWriter.writeCatalogTo(SnapshotGenerations.catalogOf(generation),
+            SnapshotGenerations.tablesOf(generation), catalog, storageEngine, cipher);
+        generations.commit(generation);
     }
 
     /**
@@ -208,7 +212,9 @@ public class PersistenceManager {
         if (!config.isPersistenceEnabled()) {
             return;
         }
-        CatalogSnapshotReader.readCatalogFrom(catalogFile, tablesDirectory, new S3PathResolver(config), catalog, storageEngine);
+        final Path save = generations.current();
+        CatalogSnapshotReader.readCatalogFrom(SnapshotGenerations.catalogOf(save), SnapshotGenerations.tablesOf(save),
+            new S3PathResolver(config), catalog, storageEngine, cipher);
     }
 
     /**
@@ -219,24 +225,7 @@ public class PersistenceManager {
             return;
         }
 
-        // Delete catalog file
-        Files.deleteIfExists(catalogFile);
-
-        // Delete all table data files
-        if (Files.exists(tablesDirectory)) {
-            Files.walkFileTree(tablesDirectory, new SimpleFileVisitor<Path>() {
-                @Override
-                public FileVisitResult visitFile(final Path path, final BasicFileAttributes attrs) {
-                    try {
-                        Files.delete(path);
-                    } catch (final IOException e) {
-                        logger.warn("Could not delete file: {}", path, e);
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        }
-
+        generations.clear();
         logger.info("All persisted data cleared");
     }
 }

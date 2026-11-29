@@ -53,8 +53,7 @@ public class SystemDatabaseSightTest extends MeasuredCellsTestSupport {
 
     /**
      * The two listings below ACCOUNTADMIN, read by name: the account's role for the live session has no warehouse to
-     * read a listing's result with, so the names are those of its rows as measured. PUBLIC is the engine's own default
-     * working schema, which a real SNOWFLAKE database does not have.
+     * read a listing's result with, so the names are those of its rows as measured.
      */
     @Test
     public void theListingsBelowAccountAdministrator() {
@@ -62,7 +61,7 @@ public class SystemDatabaseSightTest extends MeasuredCellsTestSupport {
         for (final String role : new String[] {"PUBLIC", "SYSADMIN"}) {
             engine.execute("USE ROLE " + role);
             engine.execute("SHOW SCHEMAS IN DATABASE SNOWFLAKE");
-            assertAnswer("ALERT,CORE,CORTEX,DATA_PRIVACY,IMAGES,INFORMATION_SCHEMA,LOCAL,ML,MODELS,NOTIFICATION,PUBLIC,"
+            assertAnswer("ALERT,CORE,CORTEX,DATA_PRIVACY,IMAGES,INFORMATION_SCHEMA,LOCAL,ML,MODELS,NOTIFICATION,"
                 + "SNOWPARK,SNOWPARK_CONNECT,SPCS,TAGS",
                 NAMES);
             engine.execute("SHOW DATABASE ROLES IN DATABASE SNOWFLAKE");

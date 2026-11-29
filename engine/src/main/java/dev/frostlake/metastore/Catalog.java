@@ -217,9 +217,11 @@ public class Catalog {
             role.setOwner(null);
             system.putDatabaseRole(role);
         }
+        // The share holds no PUBLIC schema, and a session stands in no database until it names one.
+        system.dropSchema("PUBLIC", true);
         system.setReadOnly(true);
-        this.currentDatabase = "SNOWFLAKE";
-        this.currentSchema = "PUBLIC";
+        this.currentDatabase = null;
+        this.currentSchema = null;
     }
 
     public void createDatabase(final String name) {

@@ -20,6 +20,7 @@ import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.metastore.SecretLiteralMask;
 import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.AlertExecution;
 import dev.frostlake.metastore.model.AlertState;
@@ -934,7 +935,7 @@ public class TaskScheduler {
     private TaskExecution ranAs(final Task task, final TaskExecution run) {
         final QueryHistory ran = taskExecutor.lastRecordedQuery();
         final boolean ours = ran != null && task.getSqlStatement() != null
-            && task.getSqlStatement().equals(ran.getQueryText());
+            && SecretLiteralMask.of(task.getSqlStatement()).equals(ran.getQueryText());
         return run.ranAs(ours ? ran.getQueryId() : null, ours && ran.getErrorCode() != null
             ? String.format(Locale.ROOT, "%06d", ran.getErrorCode()) : null, SCHEDULED_BY.get());
     }

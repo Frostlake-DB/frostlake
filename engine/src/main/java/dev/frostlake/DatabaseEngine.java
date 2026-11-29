@@ -38,6 +38,7 @@ import dev.frostlake.metastore.BuiltInObjects;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CounterDraw;
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.metastore.SecretLiteralMask;
 import dev.frostlake.metastore.StatementAnswers;
 import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.metastore.TemporaryObjects;
@@ -66,6 +67,8 @@ import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.security.SessionSettings;
+import dev.frostlake.security.StoredSecretCipher;
+import dev.frostlake.security.StoredSecretKeyException;
 import dev.frostlake.storage.RecordedResult;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.StatementResults;
@@ -387,7 +390,7 @@ public class DatabaseEngine {
             return null;
         }
         try {
-            return new WriteAheadLog(Path.of(config.getWalFile()), started);
+            return new WriteAheadLog(Path.of(config.getWalFile()), started, StoredSecretCipher.of(config));
         } catch (final Exception e) {
             throw new IllegalStateException("Cannot open the write-ahead log at " + config.getWalFile() + ": "
                 + e.getMessage(), e);
@@ -549,6 +552,8 @@ public class DatabaseEngine {
             } else {
                 logger.info("Recovered {} transaction(s) from the write-ahead log", replayed[0]);
             }
+        } catch (final StoredSecretKeyException withoutKey) {
+            throw withoutKey;
         } catch (final Exception e) {
             logger.error("Write-ahead log replay failed", e);
             walReplayFailures.add(new WalReplayFailure(-1, null, String.valueOf(e.getMessage())));
@@ -838,6 +843,8 @@ public class DatabaseEngine {
             }
             persistenceManager.restoreFrom(dir, catalog, storageEngine);
             logger.info("Restored WAL checkpoint snapshot {}", checkpointRef);
+        } catch (final StoredSecretKeyException withoutKey) {
+            throw withoutKey;
         } catch (final Exception e) {
             logger.error("Failed to restore WAL checkpoint {}", checkpointRef, e);
             unreadableCheckpoints.add(checkpointRef);
@@ -1521,12 +1528,6 @@ public class DatabaseEngine {
     }
 
     private void initializeSystemObjects() {
-        // SNOWFLAKE database is already created by Catalog constructor
-        // with PUBLIC and INFORMATION_SCHEMA schemas
-        // Just ensure we're using it
-        catalog.useDatabase("SNOWFLAKE");
-        catalog.useSchema("PUBLIC");
-
         // Create the default user from config and set it as the current session user
         // Create the default user and set it as the current session user.
         // Security enforcement continues to use the SYSTEM bypass for existing behaviour;
@@ -1544,11 +1545,13 @@ public class DatabaseEngine {
 
     /**
      * Point the fresh session at the configured default database/schema ({@code database.default}
-     * / {@code schema.default}), creating them on first boot. The built-in read-only SNOWFLAKE
-     * database stays the default when the properties are unset — which is exactly why the
-     * properties exist: a writable landing database for servers and containers.
+     * / {@code schema.default}), creating them on first boot. Unset, the session has no current
+     * database, as a session of an account whose user has no default namespace.
      */
     private void applyConfiguredDefaults() {
+        if (config.getDefaultDatabase() == null) {
+            return;
+        }
         final String defaultDatabase = config.getDefaultDatabase().toUpperCase(Locale.ROOT);
         final String defaultSchema = config.getDefaultSchema().toUpperCase(Locale.ROOT);
         // Created at the engine's first start, as the built-in objects are: a restart that makes them again from no
@@ -1650,7 +1653,9 @@ public class DatabaseEngine {
         CallDepth.requireMayIssue(transactionManager.scopeDepth());
         refuseWritesWhileLogBehind(sql);
         sessionContext.setCurrentStatement(sql);
-        logger.debug("Executing SQL: {}", sql);
+        if (logger.isDebugEnabled()) {
+            logger.debug("Executing SQL: {}", SecretLiteralMask.of(sql));
+        }
 
         // Bind this session's JSON_INDENT for the statement's duration. Reading it per statement,
         // rather than pushing it from ALTER SESSION, keeps a width one session set from surviving
@@ -1776,7 +1781,8 @@ public class DatabaseEngine {
 
         } catch (final SqlSyntaxException e) {
             // Log syntax errors with the failed query
-            logger.error("SQL syntax error in query:\n{}\nError details:\n{}", sql, e.getMessage());
+            logger.error("SQL syntax error in query:\n{}\nError details:\n{}", SecretLiteralMask.of(sql),
+                e.getMessage());
             if (!statementByStatement[0]) {
                 rollbackFailedStatement(stmtSavepoint, e);
             } else {
@@ -1788,7 +1794,7 @@ public class DatabaseEngine {
             }
             throw e;
         } catch (final Exception e) {
-            logger.error("Error executing SQL:\n{}\nError: {}", sql, e.getMessage(), e);
+            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), e.getMessage(), e);
             if (!statementByStatement[0]) {
                 rollbackFailedStatement(stmtSavepoint, e);
             } else {
@@ -1805,7 +1811,7 @@ public class DatabaseEngine {
             // Nesting the stack could not hold is the statement's failure like any other, undone and reported as
             // one, where it escaped as an Error past both.
             final RuntimeException failure = new RuntimeException(StatementNesting.REFUSAL);
-            logger.error("Error executing SQL:\n{}\nError: {}", sql, failure.getMessage());
+            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), failure.getMessage());
             if (!statementByStatement[0]) {
                 rollbackFailedStatement(stmtSavepoint, failure);
             } else {

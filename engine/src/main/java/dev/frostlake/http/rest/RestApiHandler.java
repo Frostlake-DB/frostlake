@@ -21,6 +21,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.executor.SessionRole;
+import dev.frostlake.http.SessionAdmission;
 import dev.frostlake.http.SessionContext;
 import dev.frostlake.security.SecurityManager;
 
@@ -131,7 +132,11 @@ public final class RestApiHandler implements HttpHandler {
 
         final ConcurrentDatabaseEngine engine = context.engine();
         final SessionContext existing = keptSession(headers);
-        final SessionContext session = existing != null ? existing : engine.createSession();
+        final SessionContext session = existing != null ? existing
+            : SessionAdmission.open(engine, headers.get("authorization"), null);
+        if (session == null) {
+            throw new RestException(401, SessionAdmission.REFUSAL, SessionAdmission.REFUSAL_CODE);
+        }
         final boolean owned = existing == null;
         final RestCall call = new RestCall(route.operationId(), method, match.parameters(), query, headers, body,
             requestId, new RestSql(engine, session), context);
@@ -189,8 +194,10 @@ public final class RestApiHandler implements HttpHandler {
             final String id = tokenSessions.get(token);
             SessionContext session = id == null ? null : engine.getSession(id);
             if (session == null) {
-                session = engine.createSession();
-                tokenSessions.put(token, session.getSessionId());
+                session = SessionAdmission.open(engine, token, null);
+                if (session != null) {
+                    tokenSessions.put(token, session.getSessionId());
+                }
             }
             return session;
         }

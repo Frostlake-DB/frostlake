@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor.udf;
 
+import dev.frostlake.metastore.model.UdfLanguage;
+
 import java.io.File;
 import java.io.StringWriter;
 import java.lang.reflect.InvocationTargetException;
@@ -273,6 +275,7 @@ public class JavaFunctionCompiler {
      */
     public Map<String, byte[]> compileClasses(final String sourceCode, final String className, final int release,
                                               final String where, final boolean snowpark, final List<File> jars) {
+        HostLockdown.requireMayRun(UdfLanguage.JAVA);
         final StringBuilder jarPath = new StringBuilder();
         for (final File jar : jars) {
             jarPath.append(File.pathSeparator).append(jar.getAbsolutePath());
@@ -369,6 +372,7 @@ public class JavaFunctionCompiler {
      */
     public Object invokeHandler(final Class<?> handled, final Method method, final Object receiver,
                                 final Object[] args, final String where) {
+        HostLockdown.requireMayRun(UdfLanguage.JAVA);
         try {
             method.setAccessible(true);
             UdfConsoleCapture.enter();

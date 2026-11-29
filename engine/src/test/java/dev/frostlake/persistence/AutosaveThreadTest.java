@@ -107,9 +107,9 @@ public class AutosaveThreadTest {
         }
         assertTrue(waited, "the save waits while the engine is held");
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
-        while (!Files.exists(dir.resolve("catalog.dat")) && System.nanoTime() < deadline) {
+        while (!Files.exists(dir.resolve("CURRENT")) && System.nanoTime() < deadline) {
             Thread.yield();
         }
-        assertTrue(Files.exists(dir.resolve("catalog.dat")), "the save goes on once the engine is free");
+        assertTrue(Files.exists(dir.resolve("CURRENT")), "the save goes on once the engine is free");
     }
 }

@@ -18,6 +18,7 @@ package dev.frostlake.parser;
 
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.SqlCompilationError;
+import dev.frostlake.metastore.SecretLiteralMask;
 import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.BufferedTokenStream;
 import org.antlr.v4.runtime.CharStream;
@@ -4852,9 +4853,9 @@ public class SyntaxErrorListener extends BaseErrorListener {
             }
 
             if (quiet) {
-                logger.debug("=> Failed speculative parse:\n{}", sql);
+                logger.debug("=> Failed speculative parse:\n{}", SecretLiteralMask.of(sql));
             } else {
-                logger.error("=> Failed to parse SQL query:\n{}", sql);
+                logger.error("=> Failed to parse SQL query:\n{}", SecretLiteralMask.of(sql));
             }
             // An Iceberg table's unknown type is refused under the prefix its other type refusals carry.
             final SqlSyntaxException refusal = new SqlSyntaxException(icebergTypeRefusal

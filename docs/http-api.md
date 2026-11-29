@@ -346,6 +346,55 @@ can ignore the field.
 
 `{"activeSessions": 3}`.
 
+## Authentication
+
+Off by default: any request opens a session, which runs as the engine's own user with every right
+([scope.md](scope.md)). With `http.authentication=password` in `frostlake.properties` the server asks who a
+session is for:
+
+- A request that opens a session — `POST /api/execute` naming no session, `POST /api/sessions`, a REST API call —
+  carries `Authorization: Basic <base64 of user:password>`. The name is a user's login name, in any case, and the
+  password that user's. The session runs as that user, in the user's `DEFAULT_ROLE` where the user was granted
+  it and in `PUBLIC` otherwise, with the secondary roles `DEFAULT_SECONDARY_ROLES` names: the user's roles decide
+  what the session reaches.
+- A request whose name and password stand for nobody — an unknown name, a wrong password, a user with no password
+  or a disabled one — is answered `401` with `WWW-Authenticate: Basic` and the account's sentence for a failed
+  login, `Incorrect username or password was specified.` Nothing runs and no session is opened.
+- A request naming a session resumes it by its id alone, which the server chose and only the user who opened it
+  was told. A request cannot name the id of a session to open, and a session nobody signed in to is no session to
+  a request.
+- A Snowflake driver's login gives its `user` and `password` as it gives them to an account, and is refused with
+  the account's code `390100`. Key-pair and OAuth logins are not read.
+- `GET /api/sessions` asks for a name and a password too; `GET /api/health` asks for nothing.
+- The JDBC driver sends its `user` and `password` properties
+  (`DriverManager.getConnection(url, "ALICE", "…")`), and a refused pair fails the connection with SQLSTATE
+  `08001` and code `390100`.
+
+The first user is created before the server takes requests: by the init script (`-f init.sql`), which runs as the
+engine's own user, or in a persisted catalog. A password crosses the plain listener as it is written, so serve
+HTTPS (`http.tls.port`) wherever the network is not yours.
+
+## Host lockdown
+
+Off by default: a Java, Scala or Python handler runs inside the server with the server's own reach of its host,
+and `PUT` and `GET` read and write the server's file system, so whoever may issue a statement acts as the server's
+operating-system user. With `host.lockdown=true` in `frostlake.properties` the engine refuses all of that:
+
+- `CREATE FUNCTION` and `CREATE PROCEDURE` in `LANGUAGE JAVA`, `SCALA` or `PYTHON`, the anonymous
+  `WITH … AS PROCEDURE … CALL` included, are refused: `LANGUAGE JAVA handlers are refused on this server:
+  host.lockdown is on, and such a handler runs with the server's own access to its host.`
+- A handler in one of those languages that the catalog already holds - from a persisted catalog, say - is refused
+  the same way where a statement would compile, load or run it.
+- `PUT` and `GET` are refused, over every endpoint: `PUT is refused on this server: host.lockdown is on, and PUT
+  reads and writes the server's own file system.` Files reach a stage by being placed under its directory
+  (`stage.internal.localRoot`, `stage.s3.localRoot`) or in the bucket the stage reads through.
+- `stage.file.urlEnabled` counts as off: no stage is created or altered onto a local URL, and no routine imports
+  from a local path.
+
+SQL and Snowflake Scripting routines work as before, and so do JavaScript handlers, which have no way to the host.
+The setting covers the whole engine - the init script, tasks and every session - and is meant to go with
+`http.authentication=password` wherever the port is reachable by anyone but you.
+
 ## `GET /api/health`
 
 200 with `"status": "healthy"` while the server is up.

@@ -49,6 +49,13 @@ public class DatabaseConnection extends AbstractFrostlakeConnection implements R
     public DatabaseConnection(final String baseUrl, final String database, final String schema, final Properties info) throws SQLException {
         final String sessionId = info.getProperty("sessionId");
         this.httpClient = new HttpClient(baseUrl, sessionId);
+        // The user and the password, as every JDBC driver takes them: sent where a session opens, for a server that
+        // asks who it is for.
+        final String user = info.getProperty("user");
+        final String password = info.getProperty("password");
+        if (user != null && !user.isEmpty() && password != null && !password.isEmpty()) {
+            httpClient.credentials(user, password);
+        }
         // CLIENT_SESSION_KEEP_ALIVE as the account's driver takes it: on, the connection sends a heartbeat every
         // CLIENT_SESSION_KEEP_ALIVE_HEARTBEAT_FREQUENCY seconds, so its session outlives the server's idle timeout.
         final String keepAlive = property(info, "CLIENT_SESSION_KEEP_ALIVE");
@@ -71,6 +78,8 @@ public class DatabaseConnection extends AbstractFrostlakeConnection implements R
         if (!httpClient.isHealthy()) {
             throw new SQLException("Cannot connect to server at " + baseUrl);
         }
+
+        httpClient.signIn();
 
         // Set initial database and schema
         if (database != null) {
