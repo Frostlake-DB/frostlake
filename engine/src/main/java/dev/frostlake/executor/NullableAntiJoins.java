@@ -713,8 +713,8 @@ final class NullableAntiJoins {
                 || reference.matchRecognizeClause() != null) {
             return false;
         }
-        if (source.valueTupleList() != null) {
-            return source.valueTupleList().valueTuple().size() == 1;
+        if (ValueTuples.of(source) != null) {
+            return ValueTuples.of(source).size() == 1;
         }
         return source.selectStatement() != null && readsOneValuesRow(source.selectStatement());
     }

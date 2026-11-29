@@ -22,6 +22,7 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SelectItemAccessors;
 import dev.frostlake.executor.SessionNullOrdering;
 import dev.frostlake.executor.ValueComparisons;
+import dev.frostlake.executor.ValueTuples;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
@@ -1003,7 +1004,7 @@ final class SubqueryPlanPrint {
         printer.watchColumns(bareColumns, writtenQualifiers);
         final List<List<DataType>> cellTypes = new ArrayList<>();
         final List<String> rows = new ArrayList<>();
-        for (final FrostlakeParser.ValueTupleContext tuple : source.valueTupleList().valueTuple()) {
+        for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
             final List<FrostlakeParser.BooleanExprContext> cells = tuple.valueList().booleanExpr();
             if (!rows.isEmpty() && cells.size() != cellTypes.size()) {
                 return null;

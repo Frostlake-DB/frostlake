@@ -400,6 +400,15 @@ for exactly that reason.
 
 ### Added
 
+- **A statement can be held to a memory budget** (opt-in, `query.memory.limitMb=<megabytes>`; 0, the default, is
+  no limit). Every row a query builds lies in the one heap all sessions share, so one product or one wide
+  projection could fill it and fail everyone. Under a budget the rows a statement's joins, projections,
+  groupings, set operations and generators build are counted by an estimate of their size - a join's as it
+  grows, each stage's output as the stage ends, the stage before it released - and the statement that exceeds it
+  is refused with `Query exceeded its memory budget: …`, changing nothing, while the other sessions go on. A
+  stage that only filters or orders the rows it was given is counted for its list alone, so a count or an
+  aggregate over a table larger than the budget is answered. An `OutOfMemoryError` a statement still runs into is
+  now that statement's failure, undone like any other, where it left the engine in an unknown state.
 - **A user's password is kept as a salted hash, and the query history lists no secret.** The catalog and its
   snapshots held every password, and a password policy's history, as written; they now hold a PBKDF2 hash of each
   under a salt of its own, which a sign-in and the policy's `PASSWORD_HISTORY` check against. A snapshot written
@@ -537,6 +546,36 @@ for exactly that reason.
 
 ### Fixed
 
+- **A long `IN (…)` list of literals is looked up, not compared member by member.** Every row compared its
+  subject with each member in turn and settled the list's collation from every member again: `WHERE id IN (<5,000
+  ids>)` over 200,000 rows took about four seconds. A list of sixteen or more literals, all whole numbers under an
+  exact-number subject or all texts under a text subject with no collation, is hashed once; a list with a NULL,
+  a computed member or members of another kind, and a subject of another kind, are compared as before. The same
+  query takes a fraction of a second.
+- **A multi-row `INSERT … VALUES` is parsed in linear time.** Each tuple of the list read ahead to the end of
+  the list before the parser knew another followed, so the time grew with the square of the rows - 16,000 rows
+  took about three seconds to parse. The bare `FROM VALUES …` list, the one a comma and another FROM item may
+  follow, has a grammar rule of its own now, and every other list decides at the next token: 40,000 rows are
+  parsed and inserted in under three seconds. `MERGE … USING (VALUES …)` and `(VALUES …)` gain the same.
+- **A filter comparing a column with a constant no longer walks the table once for every row.** Whether such a
+  comparison folds was judged again for each row, and the judgement reads the column's whole value range:
+  `SELECT MAX(id) FROM t WHERE id > 10` over 60,000 rows took 28 seconds. It is judged once for the query, and
+  the same statement takes about 0.1 seconds.
+- **A write no longer copies the whole table for time travel.** Every statement that wrote a table copied its
+  row list and its row-identity list twice over for the time-travel window, which keeps up to 200 of them: a
+  one-row INSERT into a 400,000-row table took about 2.5 ms and each one held another 1.6 MB. The window's lists
+  now share every 1,024-row chunk below the lowest row a statement changed and copy only the rest, so the same
+  INSERT takes about 0.26 ms and 200 of them hold 1 MB together instead of 314 MB. A statement that rewrites
+  every row still keeps the rows it replaced, as time travel has to.
+- **`CHANGES … BEFORE(STATEMENT => …)` over a table created in the statement's own millisecond is answered.** The
+  point was taken as the millisecond before the statement's and refused as lying before the table's creation
+  (`Time travel data is not available for table …`) whenever the CREATE and the statement shared a millisecond.
+- **A statement's timeout and a cancel end it inside its row loops.** `STATEMENT_TIMEOUT_IN_SECONDS`, a driver's
+  query timeout, `Statement.cancel()`, `SYSTEM$CANCEL_QUERY` and `SYSTEM$ABORT_SESSION` took effect only between a
+  query's stages, in joins and in a block's loops: an aggregation, a sort's keys, a window, a set operation and
+  the row loops of `UPDATE`, `DELETE`, `MERGE`, `INSERT … SELECT` and `CREATE TABLE AS` ran to their end and
+  answered, so a runaway write could not be stopped and held every other session. They are now ended as each
+  row's expressions are evaluated and after a query's last stage, and a DML so ended changes nothing.
 - **A crash in the middle of a snapshot save no longer costs the save before it.** With `persistence.enabled`
   and no write-ahead log, every save rewrote the table files in place and only then replaced the catalog, so a
   crash between two tables left a truncated file - the engine then refused to start - or new rows under the

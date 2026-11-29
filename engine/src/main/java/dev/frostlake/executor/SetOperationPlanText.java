@@ -19,6 +19,7 @@ package dev.frostlake.executor;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.types.NumericType;
+import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.ArrayList;
@@ -122,7 +123,7 @@ final class SetOperationPlanText {
             inner = "VALUES (null)";
             name = written != null ? written : "DUAL";
         } else if (source.VALUES() != null && source.identifier() == null) {
-            inner = valuesList(source.valueTupleList());
+            inner = valuesList(ValueTuples.listOf(source));
             name = written != null ? written : "\"VALUES\"";
         } else {
             return null;
@@ -538,14 +539,15 @@ final class SetOperationPlanText {
     }
 
     /** A VALUES list of numbers written out as the plan prints it, {@code VALUES (1), (2)}; null for any other. */
-    private static String valuesList(final FrostlakeParser.ValueTupleListContext list) {
+    private static String valuesList(final ParserRuleContext list) {
         if (list == null) {
             return null;
         }
+        final List<FrostlakeParser.ValueTupleContext> tuples = ValueTuples.of(list);
         final StringBuilder text = new StringBuilder("VALUES ");
-        for (int i = 0; i < list.valueTuple().size(); i++) {
+        for (int i = 0; i < tuples.size(); i++) {
             final StringBuilder tuple = new StringBuilder();
-            for (final FrostlakeParser.BooleanExprContext cell : list.valueTuple(i).valueList().booleanExpr()) {
+            for (final FrostlakeParser.BooleanExprContext cell : tuples.get(i).valueList().booleanExpr()) {
                 final ParseTree value = valueOf(cell);
                 if (!(value instanceof FrostlakeParser.LiteralExprContext) || !wholeNumber(value.getText())) {
                     return null;

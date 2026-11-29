@@ -1139,6 +1139,8 @@ public class QueryExecutor implements ImportLocalizer {
         // The outermost statement's timeout and cancel are pinned with its clock (see StatementCancellation).
         final StatementCancellation displacedCancellation = outermost
             ? StatementCancellation.begin(statementTimeoutSeconds(), boundSessionSettings()) : null;
+        // So is its memory budget (see QueryMemory).
+        final QueryMemory displacedMemory = outermost ? QueryMemory.begin(getEngineConfig()) : null;
         // Read the clock ONCE for this statement, and only for the outermost one: Snowflake's
         // CURRENT_TIMESTAMP is statement-stable, so every row and every nested call inside a procedural
         // block sees the same instant. See StatementClock.
@@ -1215,6 +1217,7 @@ public class QueryExecutor implements ImportLocalizer {
                 TimeTravelReads.end(displacedReads);
                 SessionRole.restore(displacedRole);
                 StatementCancellation.end(displacedCancellation);
+                QueryMemory.end(displacedMemory);
             }
         }
     }
@@ -21874,7 +21877,7 @@ public class QueryExecutor implements ImportLocalizer {
                 StagePositionalReads.readBy(source))
                 .describedAs("STAGE[" + location + "]").readWhilePlanning();
         }
-        if (source.VALUES() != null && source.valueTupleList() != null) {
+        if (source.VALUES() != null && ValueTuples.of(source) != null) {
             // (VALUES ... [AS] v (c1, c2)) — Snowflake allows the alias inside the parens; an outer
             // alias (after the closing paren) wins when both are present.
             if (alias == null && source.identifier() != null) {
@@ -21912,8 +21915,8 @@ public class QueryExecutor implements ImportLocalizer {
             final ExpressionEvaluator valuesTyper = new ExpressionEvaluator(
                 new Table("DUMMY", new ArrayList<>(), false), functionRegistry, catalog, this);
             // Every row holds as many values as the first: VALUES (1), (1, 2) is refused (live-verified).
-            final int width = source.valueTupleList().valueTuple(0).valueList().booleanExpr().size();
-            for (final FrostlakeParser.ValueTupleContext tuple : source.valueTupleList().valueTuple()) {
+            final int width = ValueTuples.of(source).get(0).valueList().booleanExpr().size();
+            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
                 final int written = tuple.valueList().booleanExpr().size();
                 if (written != width) {
                     throw new RuntimeException(SqlCompilationError.of(
@@ -21921,7 +21924,7 @@ public class QueryExecutor implements ImportLocalizer {
                 }
             }
             boolean laterRow = false;
-            for (final FrostlakeParser.ValueTupleContext tuple : source.valueTupleList().valueTuple()) {
+            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
                 for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
                     final String exprText = getOriginalText(expr);
                     Expression parsed = null;
@@ -21933,7 +21936,7 @@ public class QueryExecutor implements ImportLocalizer {
                     if (parsed instanceof RowExpression) {
                         // A ROW is no value of a column: one row of VALUES holds it as a select item of several
                         // columns, placed nowhere, and several rows cannot fold it into a type (live-verified).
-                        throw new RuntimeException(source.valueTupleList().valueTuple().size() > 1
+                        throw new RuntimeException(ValueTuples.of(source).size() > 1
                             ? SqlCompilationError.of("Invalid data type [" + valuesTyper.argumentTypeText(parsed)
                                 + "] in VALUES clause")
                             : SqlCompilationError.at(0, -1, "Unsupported: SELECT list element with multiple columns."));
@@ -21969,7 +21972,7 @@ public class QueryExecutor implements ImportLocalizer {
             }
 
             // Parse all value tuples
-            for (final FrostlakeParser.ValueTupleContext tuple : source.valueTupleList().valueTuple()) {
+            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
                 final List<Object> values = new ArrayList<>();
                 int colIndex = 0;
 
@@ -27601,7 +27604,11 @@ public class QueryExecutor implements ImportLocalizer {
         }
         // The same lower bound a plain AT/BEFORE enforces: a point before the table came into
         // being answers the retention wording (live-verified for CHANGES too).
-        if (startMillis > 0 && (startMillis < storage.getCreatedMillis() || storage.historyEvictedAt(startMillis, false)
+        // BEFORE a statement is the millisecond before the statement's, and a statement of the table is never before
+        // the table: created in that statement's own millisecond, the table is judged by the statement's.
+        final long boundMillis = ctx.BEFORE() != null && ctx.AT_KEYWORD() == null
+            && ctx.timeTravelPoint(0).STATEMENT() != null ? startMillis + 1 : startMillis;
+        if (startMillis > 0 && (boundMillis < storage.getCreatedMillis() || storage.historyEvictedAt(startMillis, false)
                 || beyondRetention(table, startMillis, false))) {
             throw new RuntimeException("Time travel data is not available for table "
                 + table.getName() + ". The requested time is either beyond the allowed time"

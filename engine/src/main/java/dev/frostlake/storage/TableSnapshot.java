@@ -56,8 +56,10 @@ public class TableSnapshot {
                          final TableStructure layout, final List<Row> asTakenRows) {
         this.epochMillis = epochMillis;
         this.sequence = sequence;
-        this.rows = Collections.unmodifiableList(new ArrayList<>(rows));
-        this.rowIds = Collections.unmodifiableList(new ArrayList<>(rowIds));
+        // A list that never changes is kept as it is, shared chunks and all; any other is copied.
+        this.rows = rows instanceof ChunkedList ? rows : Collections.unmodifiableList(new ArrayList<>(rows));
+        this.rowIds = rowIds instanceof ChunkedList ? rowIds
+            : Collections.unmodifiableList(new ArrayList<>(rowIds));
         this.layout = layout;
         this.asTakenRows = asTakenRows != null ? asTakenRows : this.rows;
     }

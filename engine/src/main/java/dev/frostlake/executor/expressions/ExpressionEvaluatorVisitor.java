@@ -53,6 +53,7 @@ import dev.frostlake.executor.SignedStorageWidth;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StarArgument;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StreamSight;
 import dev.frostlake.executor.SubqueryCompilation;
 import dev.frostlake.executor.SystemTypeOfDescription;
@@ -277,6 +278,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private final Map<ColumnReferenceExpression, Object[]> mergedDrawItems = new IdentityHashMap<>();
     /** Per quantified comparison over a query folded to its item, that comparison with the item. */
     private final Map<QuantifiedComparisonExpression, Expression> foldedQuantified = new IdentityHashMap<>();
+    /** Each long IN list read so far to its hashed members, or to {@link #NOT_PREPARED} (see PreparedLiteralIn). */
+    private final Map<InExpression, Object> preparedInLists = new IdentityHashMap<InExpression, Object>();
+    private static final Object NOT_PREPARED = new Object();
+    /** The collation each IN list read so far compares under, or {@link #NOT_PREPARED} for none. */
+    private final Map<InExpression, Object> inListCollations = new IdentityHashMap<InExpression, Object>();
     /** The intervals scalar subqueries' items were planned to lie in, keyed by the subquery node. */
     private final Map<SubqueryExpression, ValueRange> subqueryRanges = new HashMap<>();
     private final ValueRangeInferencer valueRangeInferencer = new ValueRangeInferencer(this);
@@ -423,6 +429,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     /** Point this visitor at a new row — lets one visitor be reused across rows (see ExpressionEvaluator). */
     public void setRow(final Row row) {
+        // A row loop of any stage - an aggregation's, a sort's keys, a DML's - is where a timeout or a cancel ends it.
+        StatementCancellation.tick();
         this.row = row;
     }
 
@@ -4011,6 +4019,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     @Override
     public Object visitFunctionCall(final FunctionCallExpression written) {
+        StatementCancellation.tick();
         if (written.getQualifierDatabase() != null && catalog != null
                 && !catalog.hasDatabaseExact(written.getQualifierDatabase())) {
             // A built-in named under a database's INFORMATION_SCHEMA looks the database up (live-verified).
@@ -20287,6 +20296,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (value == null) {
             return null; // NULL IN (...) is UNKNOWN
         }
+        // A long list of literals of the subject's own kind is hashed once and looked the subject up in.
+        final PreparedLiteralIn prepared = expr.getValues().size() >= PreparedLiteralIn.WORTH_FROM
+            ? preparedLiteralIn(expr, rules, subjectInferred, uuidSubject) : null;
+        final Boolean held = prepared == null ? null : prepared.holds(value);
+        if (held != null) {
+            return held.booleanValue() != expr.isNot();
+        }
         final DataType subjectType = subjectInferred != null ? subjectInferred : scriptVariableType(expr.getValue());
         boolean anyNull = false;
         // An interval reads each text member in its fields as the member is reached, and a member that does
@@ -20348,6 +20364,43 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return null; // no match but a NULL member → UNKNOWN (for both IN and NOT IN)
         }
         return expr.isNot(); // no match and no NULLs: FALSE for IN, TRUE for NOT IN
+    }
+
+    /**
+     * The hashed members of an IN list, prepared once for the list: one whose members are all literals, none NULL,
+     * all whole numbers under an exact-number subject or all texts under a text subject compared by no collation.
+     * Null for any other list, which is compared member by member.
+     */
+    private PreparedLiteralIn preparedLiteralIn(final InExpression expr, final CollationSpec rules,
+                                                final DataType subjectInferred, final boolean uuidSubject) {
+        final Object known = preparedInLists.get(expr);
+        if (known != null) {
+            return known == NOT_PREPARED ? null : (PreparedLiteralIn) known;
+        }
+        PreparedLiteralIn prepared = null;
+        final boolean exactSubject = subjectInferred instanceof NumericType
+            && NumericType.isExactNumber(subjectInferred);
+        final boolean textSubject = subjectInferred instanceof StringType && rules == null && !uuidSubject;
+        if (exactSubject || textSubject) {
+            final List<Object> members = new ArrayList<>(expr.getValues().size());
+            for (final Expression member : expr.getValues()) {
+                final DataType memberType = member instanceof LiteralExpression ? typeInferencer.infer(member) : null;
+                final boolean ofSubjectsKind = exactSubject
+                    ? memberType instanceof NumericType && NumericType.isExactNumber(memberType)
+                    : memberType instanceof StringType;
+                if (!ofSubjectsKind) {
+                    members.clear();
+                    break;
+                }
+                members.add(member.accept(this));
+            }
+            prepared = members.isEmpty() ? null : PreparedLiteralIn.of(members);
+            if (prepared != null && prepared.isOfWholeNumbers() != exactSubject) {
+                prepared = null;
+            }
+        }
+        preparedInLists.put(expr, prepared == null ? NOT_PREPARED : prepared);
+        return prepared;
     }
 
     @Override
@@ -20932,12 +20985,19 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * collated member collates every comparison in the list.
      */
     CollationSpec inListCollation(final InExpression expr) {
+        // Settled from the expressions alone, so once for the list and not again for each row.
+        final Object known = inListCollations.get(expr);
+        if (known != null) {
+            return known == NOT_PREPARED ? null : (CollationSpec) known;
+        }
         final List<Expression> members = expr.getValues();
         ExpressionCollation settled = ExpressionCollation.NONE;
         for (int i = members.size() - 1; i >= 0; i--) {
             settled = ExpressionCollation.combine(settled, collationOf(members.get(i)));
         }
-        return ExpressionCollation.combine(settled, collationOf(expr.getValue())).toRules();
+        final CollationSpec rules = ExpressionCollation.combine(settled, collationOf(expr.getValue())).toRules();
+        inListCollations.put(expr, rules == null ? NOT_PREPARED : rules);
+        return rules;
     }
 
     /**

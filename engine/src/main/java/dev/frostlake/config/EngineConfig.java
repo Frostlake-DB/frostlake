@@ -108,6 +108,11 @@ public class EngineConfig {
     public static final String PROP_LOGGING_LEVEL = "logging.level";
     public static final String PROP_TASKS_AUTOSTART = "tasks.autostart";
     public static final String PROP_QUERY_HISTORY_SIZE = "query.history.size";
+    /**
+     * What the intermediate results of one statement may hold together, in megabytes; 0, the default, for no
+     * limit. A statement that builds more is refused, and the sessions beside it go on.
+     */
+    public static final String PROP_QUERY_MEMORY_LIMIT_MB = "query.memory.limitMb";
     public static final String PROP_QUERY_RESULT_CACHE_SIZE = "query.result.cache.size";
     /** How many cells (values, over every row) the results kept for RESULT_SCAN may hold together. */
     public static final String PROP_QUERY_RESULT_CACHE_CELLS = "query.result.cache.cells";
@@ -497,6 +502,11 @@ public class EngineConfig {
      * {@code stage.file.urlEnabled} counts as off. SQL and JavaScript routines and stages under the configured
      * roots work as before. Off by default: an engine on its user's own machine is meant to reach it.
      */
+    /** The megabytes a statement's intermediate results may hold together; 0 for no limit. */
+    public long getQueryMemoryLimitMb() {
+        return Math.max(0, getIntProperty(PROP_QUERY_MEMORY_LIMIT_MB, 0));
+    }
+
     public String getSecretsKeyFile() {
         return getProperty(PROP_SECRETS_KEY_FILE, "").trim();
     }

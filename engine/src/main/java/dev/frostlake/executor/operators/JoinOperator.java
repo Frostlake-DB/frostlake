@@ -17,6 +17,7 @@
 package dev.frostlake.executor.operators;
 
 import dev.frostlake.executor.DeferredFault;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.SessionZone;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.ValueComparisons;
@@ -228,7 +229,7 @@ public class JoinOperator implements Operator {
             StatementCancellation.check();
             for (final Row rightRow : rightRows) {
                 final Row combinedRow = combineRows(leftRow, rightRow);
-                resultRows.add(combinedRow);
+                resultRows.add(QueryMemory.charged(combinedRow));
             }
         }
 
@@ -259,7 +260,7 @@ public class JoinOperator implements Operator {
                 final boolean matches = evaluateCondition(leftRow, rightRow);
 
                 if (matches) {
-                    resultRows.add(combineRows(leftRow, rightRow));
+                    resultRows.add(QueryMemory.charged(combineRows(leftRow, rightRow)));
                     leftMatchFound = true;
                     matchedRightRows.add(rightIdx);
                 }
@@ -267,7 +268,7 @@ public class JoinOperator implements Operator {
 
             // Handle LEFT JOIN or FULL JOIN - include left row even if no match
             if (!leftMatchFound && (joinType == JoinType.LEFT || joinType == JoinType.FULL)) {
-                resultRows.add(combineRowsWithNullRight(leftRow));
+                resultRows.add(QueryMemory.charged(combineRowsWithNullRight(leftRow)));
             }
         }
 
@@ -275,7 +276,7 @@ public class JoinOperator implements Operator {
         if (joinType == JoinType.RIGHT || joinType == JoinType.FULL) {
             for (int rightIdx = 0; rightIdx < rightRows.size(); rightIdx++) {
                 if (!matchedRightRows.contains(rightIdx)) {
-                    resultRows.add(combineRowsWithNullLeft(rightRows.get(rightIdx)));
+                    resultRows.add(QueryMemory.charged(combineRowsWithNullLeft(rightRows.get(rightIdx))));
                 }
             }
         }
@@ -333,21 +334,21 @@ public class JoinOperator implements Operator {
                     final Row rightRow = rightRows.get(idx);
                     if ((leftVariantKeys == null || variantKeysAgree(leftVariantKeys.get(l), rightVariantKeys.get(idx)))
                             && matchesBeyondKeys(leftRow, rightRow)) {
-                        resultRows.add(combineRows(leftRow, rightRow));
+                        resultRows.add(QueryMemory.charged(combineRows(leftRow, rightRow)));
                         leftMatchFound = true;
                         matchedRight[idx] = true;
                     }
                 }
             }
             if (!leftMatchFound && (joinType == JoinType.LEFT || joinType == JoinType.FULL)) {
-                resultRows.add(combineRowsWithNullRight(leftRow));
+                resultRows.add(QueryMemory.charged(combineRowsWithNullRight(leftRow)));
             }
         }
 
         if (joinType == JoinType.RIGHT || joinType == JoinType.FULL) {
             for (int rightIdx = 0; rightIdx < rightRows.size(); rightIdx++) {
                 if (!matchedRight[rightIdx]) {
-                    resultRows.add(combineRowsWithNullLeft(rightRows.get(rightIdx)));
+                    resultRows.add(QueryMemory.charged(combineRowsWithNullLeft(rightRows.get(rightIdx))));
                 }
             }
         }

@@ -2751,8 +2751,8 @@ final class PlanBuilder {
         if (source.selectStatement() != null) {
             return queryPlan(source.selectStatement(), named).named(Collections.<String>emptySet());
         }
-        if (source.valueTupleList() != null) {
-            return values(source.valueTupleList());
+        if (ValueTuples.of(source) != null) {
+            return values(ValueTuples.listOf(source));
         }
         if (source.tableReference() != null) {
             return listPlan(null, source, new ArrayList<FrostlakeParser.BooleanExprContext>(), named, scope);
@@ -2888,9 +2888,9 @@ final class PlanBuilder {
         return new PlanNode("TableScan", Arrays.asList(object), alias, NONE).scanning(rows);
     }
 
-    private static PlanNode values(final FrostlakeParser.ValueTupleListContext tuples) {
+    private static PlanNode values(final ParserRuleContext tuples) {
         return new PlanNode("ValuesClause", NONE, null, Arrays.asList(ParseTreeText.getOriginalText(tuples)))
-            .holding(Long.valueOf(tuples.valueTuple().size()));
+            .holding(Long.valueOf(ValueTuples.of(tuples).size()));
     }
 
     private static PlanNode operator(final String operation) {

@@ -39,6 +39,12 @@ public final class StatementCancellation {
 
     private static final long NANOS_PER_SECOND = 1_000_000_000L;
 
+    /** One less than the calls of {@link #tick()} between two checks, a power of two. */
+    private static final int TICK_MASK = 1023;
+
+    /** The calls of {@link #tick()} so far, counted without a lock. */
+    private static int ticks;
+
     private static final ThreadLocal<StatementCancellation> PINNED = new ThreadLocal<StatementCancellation>();
 
     /** The token a driver hands the statement it is about to run, taken when the statement is pinned. */
@@ -288,6 +294,17 @@ public final class StatementCancellation {
         final long elapsed = System.nanoTime() - started;
         return driverSeconds > 0 && elapsed >= driverSeconds * NANOS_PER_SECOND
             || elapsed >= sessionSeconds * NANOS_PER_SECOND;
+    }
+
+    /**
+     * {@link #check()} once in every few thousand calls: what a loop over rows calls for each, at the cost of a
+     * count. The count is shared by every thread and kept without a lock, so a thread may check a little sooner or
+     * later than the interval; it never checks another thread's statement.
+     */
+    public static void tick() {
+        if ((++ticks & TICK_MASK) == 0) {
+            check();
+        }
     }
 
     /**

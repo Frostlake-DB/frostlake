@@ -62,6 +62,8 @@ final class ConstantArithmeticFold {
     private final Map<Expression, FoldedArithmetic> trees = new IdentityHashMap<Expression, FoldedArithmetic>();
     /** The roots read so far whose parent consumes the exact value instead of converting it. */
     private final Map<Expression, Boolean> unconverted = new IdentityHashMap<Expression, Boolean>();
+    /** The comparisons judged so far, by their left operand: what a comparison folds to is the same for every row. */
+    private final Map<Expression, Boolean> judgedComparisons = new IdentityHashMap<Expression, Boolean>();
 
     ConstantArithmeticFold(final ExpressionEvaluatorVisitor visitor) {
         this.visitor = visitor;
@@ -114,7 +116,11 @@ final class ConstantArithmeticFold {
      * @param right the other operand
      */
     void markConstantComparison(final Expression left, final Expression right) {
-        if (!unconverted.containsKey(left) && isConstant(left) && isConstant(right)) {
+        // Judged once: whether an operand is a constant reads the column's whole range, which a row does not change.
+        if (unconverted.containsKey(left) || judgedComparisons.put(left, Boolean.TRUE) != null) {
+            return;
+        }
+        if (isConstant(left) && isConstant(right)) {
             markUnconverted(left);
             markUnconverted(right);
         }

@@ -5774,7 +5774,7 @@ public final class CorrelatedSubqueryRule {
             }
             return;
         }
-        if (source != null && source.VALUES() != null && source.valueTupleList() != null) {
+        if (source != null && source.VALUES() != null && ValueTuples.of(source) != null) {
             addValuesColumns(scope, relation, source, alias);
             return;
         }
@@ -5892,7 +5892,7 @@ public final class CorrelatedSubqueryRule {
             }
             return;
         }
-        final int width = source.valueTupleList().valueTuple(0).valueList().booleanExpr().size();
+        final int width = ValueTuples.of(source).get(0).valueList().booleanExpr().size();
         for (int i = 1; i <= width; i++) {
             scope.addColumn("COLUMN" + i);
         }

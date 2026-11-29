@@ -58,6 +58,10 @@ public final class DeferredFault implements Serializable {
     }
 
     private DeferredFault(final RuntimeException fault, final Object answered, final boolean holdsAnswer) {
+        if (fault instanceof StatementCanceledException || fault instanceof QueryMemoryExceededException) {
+            // The statement's end is no fault of a cell's to wait until the cell is read: it ends the statement.
+            throw fault;
+        }
         this.fault = fault;
         this.answered = answered;
         this.holdsAnswer = holdsAnswer;

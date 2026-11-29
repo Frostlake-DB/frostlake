@@ -228,11 +228,11 @@ final class DerivedColumnDefinitions {
      */
     static Boolean listedNonNull(final FrostlakeParser.TableSourceContext list, final int index,
                                  final QueryExecutor executor) {
-        if (list.valueTupleList() == null) {
+        if (ValueTuples.of(list) == null) {
             return null;
         }
         boolean known = true;
-        for (final FrostlakeParser.ValueTupleContext tuple : list.valueTupleList().valueTuple()) {
+        for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(list)) {
             final List<FrostlakeParser.BooleanExprContext> cells = tuple.valueList().booleanExpr();
             if (index >= cells.size()) {
                 return null;

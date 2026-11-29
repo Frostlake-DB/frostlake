@@ -1819,6 +1819,20 @@ public class DatabaseEngine {
             }
             oweCheckpointForFailedStatements(sql);
             throw failure;
+        } catch (final OutOfMemoryError exhausted) {
+            // What the statement built is let go as its frames are left, so the heap is the other sessions' again:
+            // the statement that ran it out is the one that fails, undone like any other.
+            final RuntimeException failure = new RuntimeException("SQL execution error: the statement ran out of"
+                + " memory. Set " + EngineConfig.PROP_QUERY_MEMORY_LIMIT_MB + " to refuse such a statement before"
+                + " the heap is full.");
+            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), failure.getMessage());
+            if (!statementByStatement[0]) {
+                rollbackFailedStatement(stmtSavepoint, failure);
+            } else {
+                releaseRequestSavepoint(stmtSavepoint);
+            }
+            oweCheckpointForFailedStatements(sql);
+            throw failure;
         } finally {
             RunningEngine.leave(displacedEngine);
             queryExecutor.restoreStatementBoundaries(displacedBoundaries);

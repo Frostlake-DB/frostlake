@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.operators;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.storage.Row;
 import org.slf4j.Logger;
@@ -49,6 +50,7 @@ public class OperatorPipeline {
 
         logger.debug("Starting pipeline execution with {} rows", current.size());
 
+        long settled = 0;
         for (int i = 0; i < stages.size(); i++) {
             // Between two stages the statement's timeout or cancel ends it.
             StatementCancellation.check();
@@ -57,13 +59,20 @@ public class OperatorPipeline {
             logger.debug("Executing operator {}/{}: {}", i + 1, stages.size(), operator.getDescription());
 
             final long startTime = System.currentTimeMillis();
+            final long mark = QueryMemory.mark();
+            final List<Row> given = current;
             current = operator.execute(current, stage.getContext() != null ? stage.getContext() : context);
+            // What the stage charged as it grew gives way to what it left, and the stage before it is let go.
+            settled = QueryMemory.settle(mark, settled, given, current, operator instanceof SourceOperator);
             final long elapsed = System.currentTimeMillis() - startTime;
 
             logger.debug("Operator {} completed in {}ms, output: {} rows",
                 operator.getDescription(), elapsed, current.size());
         }
 
+        // A last stage that ran past the statement's time, or through a cancel, is not answered.
+        StatementCancellation.check();
+        QueryMemory.release(settled);
         logger.debug("Pipeline execution completed, final output: {} rows", current.size());
         return current;
     }

@@ -132,6 +132,12 @@ stage.file.urlEnabled=false
 # results together hold at most query.result.cache.cells values (a row's values, counted over every row) before
 # the oldest are let go - each session's latest result always stays.
 query.result.cache.size=500
+# What the intermediate results of one statement may hold together, in megabytes: the rows its joins, projections,
+# groupings, set operations and generators build, by an estimate of their size. A statement that builds more is
+# refused - a product that would never fit while it still grows - and the other sessions go on. 0, the default,
+# is no limit: every statement's rows then lie in the one heap all sessions share, and one statement can fill it.
+# Size it well under the heap (-Xmx) divided by the statements that run at once.
+# query.memory.limitMb=1024
 query.result.cache.cells=2000000
 
 # Logging Configuration

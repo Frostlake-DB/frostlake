@@ -1042,7 +1042,7 @@ import java.util.List;
         }
         final TableReferenceContext reference = (TableReferenceContext) last;
         final TableSourceContext source = reference.tableSource();
-        return source != null && source.getStart().getType() == VALUES && source.valueTupleList() != null
+        return source != null && source.getStart().getType() == VALUES && source.bareValueTupleList() != null
             && reference.getStop() == source.getStop();
     }
 
@@ -5748,6 +5748,13 @@ valueTupleList
     : valueTuple (COMMA valueTuple)*
     ;
 
+// The tuples of a bare FROM VALUES list, a rule of their own: what may follow them - a comma and the next FROM
+// item - is not what may follow every other tuple list, whose loop then decides at the next token. As one rule,
+// each tuple of an INSERT's list read ahead to the end of the list before it knew another followed.
+bareValueTupleList
+    : valueTuple (COMMA valueTuple)*
+    ;
+
 valueTuple
     : LPAREN valueList RPAREN
     ;
@@ -6001,7 +6008,7 @@ tableSource
     // one source and the joins that follow it, none at all included — FROM (t a) and FROM ((a JOIN b ON c)) are
     // groups too — and never a comma: FROM (t a, t b) is a syntax error on the account.
     | LPAREN tableReference joinClause* RPAREN
-    | VALUES valueTupleList                // Inline values
+    | VALUES bareValueTupleList            // Inline values
     | tableFunctionExpr overClause? {refuseBareTableFunction($ctx);}   // LATERAL SPLIT_TO_TABLE(x, ',') — no TABLE() wrapper
     ;
 
