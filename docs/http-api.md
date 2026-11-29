@@ -366,6 +366,17 @@ session is for:
 - A Snowflake driver's login gives its `user` and `password` as it gives them to an account, and is refused with
   the account's code `390100`. Key-pair and OAuth logins are not read.
 - `GET /api/sessions` asks for a name and a password too; `GET /api/health` asks for nothing.
+- The session starts in the user's `DEFAULT_WAREHOUSE` and `DEFAULT_NAMESPACE` - a database, which enters no
+  schema, or a database and a schema - as far as what they name is there and the session's roles, the secondary
+  ones in use included, may use it: a warehouse or a database that is
+  missing or not the role's leaves the session in none, and a schema that is leaves it in the database with no
+  schema (live-verified). A login that names its own database, schema or warehouse starts there instead.
+- A Snowflake driver's login naming a disabled user is refused `User access disabled. Contact your local system
+  administrator.` (`390101`), whatever its password.
+- A REST result handle (`GET /api/v2/results/{handle}`) is answered to the user whose session ran its operation;
+  another user's is `404`, as a handle nobody issued is.
+- A stage file's URL (`/api/files/…`) is served to a user who gives a name and a password; one that names its
+  stage (`BUILD_STAGE_FILE_URL`) only to a user whose role may see that stage, `403 AccessDenied` otherwise.
 - The JDBC driver sends its `user` and `password` properties
   (`DriverManager.getConnection(url, "ALICE", "…")`), and a refused pair fails the connection with SQLSTATE
   `08001` and code `390100`.

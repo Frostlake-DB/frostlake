@@ -92,6 +92,16 @@ public class QueryMemoryLimitTest {
     }
 
     @Test
+    public void aStageThatWouldNeverFitIsRefusedWhileItGrows() {
+        start(4);
+        // Sixty gigabytes of projected text and four hundred million flattened rows: refused by the budget as
+        // they grow, where a stage counted only at its end would have run the heap out first.
+        assertRefused("SELECT REPEAT('x', 1000000) FROM WIDE");
+        assertRefused("SELECT COUNT(*) FROM SMALL, LATERAL FLATTEN(INPUT => ARRAY_GENERATE_RANGE(0, 100000))");
+        assertEquals(4000, number("SELECT COUNT(*) FROM SMALL"));
+    }
+
+    @Test
     public void aRefusedWriteChangesNothing() {
         start(4);
         assertRefused("INSERT INTO INTO_T SELECT ID, PAYLOAD || 'x' FROM WIDE");

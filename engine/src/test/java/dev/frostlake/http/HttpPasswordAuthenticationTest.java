@@ -275,4 +275,87 @@ public class HttpPasswordAuthenticationTest {
             }
         });
     }
+
+    @Test
+    public void aSessionStartsWhereItsUsersDefaultsSay() throws Exception {
+        final ConcurrentDatabaseEngine engine = server.getEngine();
+        for (final String sql : new String[] {
+            "CREATE WAREHOUSE AUTH_WH",
+            "GRANT USAGE ON WAREHOUSE AUTH_WH TO ROLE ANALYST",
+            "ALTER USER ALICE SET DEFAULT_WAREHOUSE = AUTH_WH DEFAULT_NAMESPACE = AUTH_DB",
+            "ALTER USER CAROL SET DEFAULT_WAREHOUSE = NO_SUCH_WH DEFAULT_NAMESPACE = 'NO_SUCH_DB.S'",
+            "ALTER USER BOB SET DEFAULT_WAREHOUSE = AUTH_WH DEFAULT_NAMESPACE = 'AUTH_DB.PUBLIC'",
+            "CREATE USER FRANK PASSWORD = '" + PASSWORD + "' DEFAULT_WAREHOUSE = AUTH_WH"
+                + " DEFAULT_NAMESPACE = 'AUTH_DB.PUBLIC'",
+            "GRANT ROLE ANALYST TO USER FRANK",
+            "CREATE USER GRACE PASSWORD = '" + PASSWORD + "' DEFAULT_WAREHOUSE = AUTH_WH"
+                + " DEFAULT_NAMESPACE = 'AUTH_DB.PUBLIC' DEFAULT_SECONDARY_ROLES = ()",
+            "GRANT ROLE ANALYST TO USER GRACE",
+        }) {
+            assertTrue(engine.execute(sql, engine.getOrCreateSession("setup")).isSuccess(), sql);
+        }
+        final JsonNode opened = MAPPER.readTree(send("POST", "/session/v1/login-request?requestId=1",
+            "{\"data\":{\"LOGIN_NAME\":\"ALICE\",\"PASSWORD\":\"" + PASSWORD + "\"}}", null).body());
+        assertTrue(opened.get("success").asBoolean(), opened.toString());
+        final JsonNode info = opened.get("data").get("sessionInfo");
+        assertEquals("AUTH_WH", info.get("warehouseName").asString());
+        assertEquals("AUTH_DB", info.get("databaseName").asString());
+        // A namespace naming a database alone enters no schema, though the role may use PUBLIC (live-verified).
+        assertTrue(info.path("schemaName").isNull() || info.path("schemaName").isMissingNode(), info.toString());
+
+        final HttpResponse<String> ran = send("POST", "/api/execute",
+            "{\"sql\":\"SELECT CURRENT_WAREHOUSE() || '/' || CURRENT_DATABASE() || '/' || NVL(CURRENT_SCHEMA(), '-')\"}",
+            basic("ALICE", PASSWORD));
+        assertEquals(200, ran.statusCode(), ran.body());
+        assertTrue(ran.body().contains("AUTH_WH/AUTH_DB/-"), ran.body());
+
+        // Defaults the session's role may not use leave it in no warehouse and no database (live-verified).
+        final JsonNode unprivileged = MAPPER.readTree(send("POST", "/session/v1/login-request?requestId=3",
+            "{\"data\":{\"LOGIN_NAME\":\"BOB\",\"PASSWORD\":\"" + PASSWORD + "\"}}", null).body());
+        assertTrue(unprivileged.get("success").asBoolean(), unprivileged.toString());
+        assertEquals("PUBLIC", unprivileged.get("data").get("sessionInfo").get("roleName").asString());
+        assertTrue(unprivileged.get("data").get("sessionInfo").path("warehouseName").isNull()
+            || unprivileged.get("data").get("sessionInfo").path("warehouseName").isMissingNode(),
+            unprivileged.toString());
+        assertTrue(unprivileged.get("data").get("sessionInfo").path("databaseName").isNull()
+            || unprivileged.get("data").get("sessionInfo").path("databaseName").isMissingNode(),
+            unprivileged.toString());
+
+        // A role the user holds but did not make their default is in use as a secondary role, and reaches the
+        // defaults as the primary role would; with no secondary roles it reaches nothing (live-verified).
+        final JsonNode secondary = MAPPER.readTree(send("POST", "/session/v1/login-request?requestId=4",
+            "{\"data\":{\"LOGIN_NAME\":\"FRANK\",\"PASSWORD\":\"" + PASSWORD + "\"}}", null).body())
+            .get("data").get("sessionInfo");
+        assertEquals("PUBLIC", secondary.get("roleName").asString());
+        assertEquals("AUTH_WH", secondary.get("warehouseName").asString());
+        assertEquals("AUTH_DB", secondary.get("databaseName").asString());
+        assertEquals("PUBLIC", secondary.get("schemaName").asString());
+        final JsonNode alone = MAPPER.readTree(send("POST", "/session/v1/login-request?requestId=5",
+            "{\"data\":{\"LOGIN_NAME\":\"GRACE\",\"PASSWORD\":\"" + PASSWORD + "\"}}", null).body())
+            .get("data").get("sessionInfo");
+        assertEquals("PUBLIC", alone.get("roleName").asString());
+        assertTrue(alone.path("warehouseName").isNull() || alone.path("warehouseName").isMissingNode(),
+            alone.toString());
+        assertTrue(alone.path("databaseName").isNull() || alone.path("databaseName").isMissingNode(),
+            alone.toString());
+
+        // Defaults that name nothing leave the session where a session starts.
+        final JsonNode nowhere = MAPPER.readTree(send("POST", "/session/v1/login-request?requestId=2",
+            "{\"data\":{\"LOGIN_NAME\":\"CAROL\",\"PASSWORD\":\"" + PASSWORD + "\"}}", null).body());
+        assertTrue(nowhere.get("success").asBoolean(), nowhere.toString());
+        assertTrue(nowhere.get("data").get("sessionInfo").path("databaseName").isNull()
+            || nowhere.get("data").get("sessionInfo").path("databaseName").isMissingNode(), nowhere.toString());
+    }
+
+    @Test
+    public void aDisabledUsersLoginIsRefusedAsDisabledWhateverItsPassword() throws Exception {
+        for (final String password : new String[] {PASSWORD, "wrong-password"}) {
+            final JsonNode refused = MAPPER.readTree(send("POST", "/session/v1/login-request?requestId=1",
+                "{\"data\":{\"LOGIN_NAME\":\"erin\",\"PASSWORD\":\"" + password + "\"}}", null).body());
+            assertFalse(refused.get("success").asBoolean(), refused.toString());
+            assertEquals("390101", refused.get("code").asString());
+            assertEquals("User access disabled. Contact your local system administrator.",
+                refused.get("message").asString());
+        }
+    }
 }

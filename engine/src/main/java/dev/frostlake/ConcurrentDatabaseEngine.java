@@ -705,12 +705,39 @@ public class ConcurrentDatabaseEngine {
             final dev.frostlake.security.SessionContext context = engine.getSecurityManager().getSessionContext();
             session.getSettings().setUser(user.getName());
             context.bindSettings(session.getSettings());
+            final String warehouse;
+            final String[] place;
             try {
                 PasswordSignIn.startRoles(catalog, context, user);
+                // The session starts where the user's defaults say, as far as its roles may use what they name.
+                warehouse = PasswordSignIn.startWarehouse(catalog, engine.getSecurityManager(), user);
+                place = PasswordSignIn.startNamespace(catalog, engine.getSecurityManager(), user);
             } finally {
                 context.unbindSettings();
             }
+            if (warehouse != null) {
+                session.setCurrentWarehouse(warehouse);
+            }
+            if (place != null) {
+                session.setCurrentDatabase(place[0]);
+                session.setCurrentSchema(place[1]);
+            }
             return true;
+        } finally {
+            engineLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Whether a login's name is a disabled user's: the login is then refused as disabled, whatever its password.
+     *
+     * @param loginName the name the login gives
+     * @return whether a disabled user answers to it
+     */
+    public boolean isDisabledLogin(final String loginName) {
+        engineLock.readLock().lock();
+        try {
+            return PasswordSignIn.isDisabled(engine.getCatalog(), loginName);
         } finally {
             engineLock.readLock().unlock();
         }

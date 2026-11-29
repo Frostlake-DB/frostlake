@@ -30613,7 +30613,7 @@ public class QueryExecutor implements ImportLocalizer {
                     for (final Row rightRow : rightData.rows) {
                         final List<Object> combinedValues = new ArrayList<>(leftRow.getValues());
                         combinedValues.addAll(rightRow.getValues());
-                        resultRows.add(new Row(combinedValues));
+                        resultRows.add(QueryMemory.charged(new Row(combinedValues)));
                     }
                 }
                 if (callRanges != null) {

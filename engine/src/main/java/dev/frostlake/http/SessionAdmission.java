@@ -30,6 +30,10 @@ public final class SessionAdmission {
 
     /** The code the account gives a failed login. */
     public static final String REFUSAL_CODE = "390100";
+    /** What a login naming a disabled user is refused with, whatever its password (live-verified). */
+    public static final String DISABLED = "User access disabled. Contact your local system administrator.";
+    /** The account's code for that refusal. */
+    public static final String DISABLED_CODE = "390101";
 
     /** What a refused request is asked for, in the {@code WWW-Authenticate} header. */
     public static final String CHALLENGE = "Basic realm=\"frostlake\", charset=\"UTF-8\"";

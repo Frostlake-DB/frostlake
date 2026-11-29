@@ -18,15 +18,25 @@ package dev.frostlake.http.rest;
 
 import java.util.concurrent.Future;
 
-/** An operation answered with {@code 202}: its future, and when it was accepted, for expiry. */
+/**
+ * An operation answered with {@code 202}: its future, when it was accepted, for expiry, and the user whose session
+ * ran it where sessions are signed in to.
+ */
 final class RestPendingResult {
 
     private final Future<RestResponse> future;
     private final long acceptedAtMillis;
+    private final String owner;
 
-    RestPendingResult(final Future<RestResponse> future, final long acceptedAtMillis) {
+    RestPendingResult(final Future<RestResponse> future, final long acceptedAtMillis, final String owner) {
         this.future = future;
         this.acceptedAtMillis = acceptedAtMillis;
+        this.owner = owner;
+    }
+
+    /** The user the result is answered to, or null where it is answered to whoever has its handle. */
+    String owner() {
+        return owner;
     }
 
     Future<RestResponse> future() {

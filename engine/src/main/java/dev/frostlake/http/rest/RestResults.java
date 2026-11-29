@@ -91,8 +91,10 @@ public final class RestResults {
      *
      * @param work the operation
      * @param async whether the request asked for asynchronous execution, which answers {@code 202} at once
+     * @param owner the user whose session runs it where sessions are signed in to, else null: a result kept
+     *              under a handle is then answered to that user alone
      */
-    public RestResponse submit(final Callable<RestResponse> work, final boolean async) {
+    public RestResponse submit(final Callable<RestResponse> work, final boolean async, final String owner) {
         purgeExpired();
         final Future<RestResponse> future = executor.submit(work);
         if (!async) {
@@ -108,22 +110,25 @@ public final class RestResults {
             }
         }
         final String handle = UUID.randomUUID().toString() + RESULT_TYPE;
-        pending.put(handle, new RestPendingResult(future, System.currentTimeMillis()));
+        pending.put(handle, new RestPendingResult(future, System.currentTimeMillis(), owner));
         return accepted(handle);
     }
 
     /**
      * The state of an operation answered {@code 202}: {@code 202} while it runs, its own answer once it has
      * completed. A handle that is not a query id is {@code 400}; one that names no operation — unknown, or
-     * expired — {@code 404} with the account's does-not-exist code {@code 390404}.
+     * expired, or another user's — {@code 404} with the account's does-not-exist code {@code 390404}.
+     *
+     * @param handle    the handle
+     * @param requester the user asking where sessions are signed in to, else null
      */
-    public RestResponse fetch(final String handle) {
+    public RestResponse fetch(final String handle, final String requester) {
         purgeExpired();
         if (handle == null || !HANDLE.matcher(handle).matches()) {
             return RestResponse.error(400, "Invalid resultHandler: " + handle, null);
         }
         final RestPendingResult result = pending.get(handle);
-        if (result == null) {
+        if (result == null || result.owner() != null && !result.owner().equalsIgnoreCase(requester)) {
             return RestResponse.error(404, "Specified object does not exist or not authorized.", CODE_NO_RESULT);
         }
         if (!result.future().isDone()) {

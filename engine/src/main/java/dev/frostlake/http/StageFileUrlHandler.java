@@ -71,7 +71,25 @@ public class StageFileUrlHandler implements HttpHandler {
             final String tail = rawPath.length() > BuildStageFileUrl.CONTEXT.length()
                 ? rawPath.substring(BuildStageFileUrl.CONTEXT.length()) : "";
             final String[] segments = tail.split("/", -1);
+            // Where sessions are signed in to, a file is served to a user who says who they are, and one named by
+            // its stage to a user who may see the stage.
+            SessionContext reader = null;
+            if (engine.requiresSignIn()) {
+                reader = SessionAdmission.open(engine, exchange.getRequestHeaders().getFirst("Authorization"), null);
+                if (reader == null) {
+                    HttpResponses.unauthorized(exchange);
+                    return;
+                }
+            }
             final Path file;
+            if (reader != null && segments.length == 4 && !maySee(reader, segments)) {
+                engine.removeSession(reader.getSessionId());
+                error(exchange, 403, "AccessDenied", "Access Denied");
+                return;
+            }
+            if (reader != null) {
+                engine.removeSession(reader.getSessionId());
+            }
             if (segments.length == 3) {
                 final String token = BuildScopedFileUrl.tokenOf(segments[2]);
                 final long[] expiry = new long[1];
@@ -111,6 +129,21 @@ public class StageFileUrlHandler implements HttpHandler {
         } finally {
             exchange.close();
         }
+    }
+
+    /** Whether the user of a session may see the stage a file URL names: DESCRIBE STAGE answers them. */
+    private boolean maySee(final SessionContext reader, final String[] segments) {
+        final String stage = quoted(name(segments[0])) + "." + quoted(name(segments[1])) + "."
+            + quoted(name(segments[2]));
+        try {
+            return engine.execute("DESCRIBE STAGE " + stage, reader).isSuccess();
+        } catch (final RuntimeException refused) {
+            return false;
+        }
+    }
+
+    private static String quoted(final String name) {
+        return "\"" + name.replace("\"", "\"\"") + "\"";
     }
 
     /**

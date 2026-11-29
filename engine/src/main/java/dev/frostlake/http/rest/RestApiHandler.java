@@ -126,8 +126,18 @@ public final class RestApiHandler implements HttpHandler {
         final Map<String, String> headers = headers(exchange.getRequestHeaders());
 
         if (route.resource() instanceof RestResultResource) {
-            return route.resource().handle(new RestCall(route.operationId(), method, match.parameters(), query,
-                headers, body, requestId, null, context));
+            // A handle is answered to whoever holds it, or, where sessions are signed in to, to the user whose
+            // session ran its operation: the request then says who it is, as every other does.
+            String requester = null;
+            if (context.engine().requiresSignIn()) {
+                final SessionContext signedIn = keptSession(headers);
+                if (signedIn == null) {
+                    throw new RestException(401, SessionAdmission.REFUSAL, SessionAdmission.REFUSAL_CODE);
+                }
+                requester = context.engine().sessionUser(signedIn);
+            }
+            return ((RestResultResource) route.resource()).handle(new RestCall(route.operationId(), method,
+                match.parameters(), query, headers, body, requestId, null, context), requester);
         }
 
         final ConcurrentDatabaseEngine engine = context.engine();
@@ -149,6 +159,7 @@ public final class RestApiHandler implements HttpHandler {
             }
             throw refusal;
         }
+        final String owner = engine.requiresSignIn() ? engine.sessionUser(session) : null;
         return context.results().submit(new Callable<RestResponse>() {
             @Override
             public RestResponse call() {
@@ -169,7 +180,7 @@ public final class RestApiHandler implements HttpHandler {
                     }
                 }
             }
-        }, async);
+        }, async, owner);
     }
 
     /**

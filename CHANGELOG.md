@@ -403,8 +403,9 @@ for exactly that reason.
 - **A statement can be held to a memory budget** (opt-in, `query.memory.limitMb=<megabytes>`; 0, the default, is
   no limit). Every row a query builds lies in the one heap all sessions share, so one product or one wide
   projection could fill it and fail everyone. Under a budget the rows a statement's joins, projections,
-  groupings, set operations and generators build are counted by an estimate of their size - a join's as it
-  grows, each stage's output as the stage ends, the stage before it released - and the statement that exceeds it
+  groupings, set operations and generators build are counted by an estimate of their size - a join's, a
+  projection's, a grouping's and a lateral table function's as they grow, each stage's output as the stage ends,
+  the stage before it released - and the statement that exceeds it
   is refused with `Query exceeded its memory budget: …`, changing nothing, while the other sessions go on. A
   stage that only filters or orders the rows it was given is counted for its list alone, so a count or an
   aggregate over a table larger than the budget is answered. An `OutOfMemoryError` a statement still runs into is
@@ -584,6 +585,16 @@ for exactly that reason.
   of it is on the disk; the generation before it is deleted after the switch, and what an interrupted save left
   is cleared by the next. A directory written by an earlier version (`catalog.dat` and `tables/` at its top) is
   read as it is and moved to a generation by its first save.
+- **With sign-in on, REST result handles and stage-file URLs ask who is asking.** `GET /api/v2/results/{handle}`
+  and `/api/files/…` answered any request under `http.authentication=password`. A result handle is now answered
+  to the user whose session ran its operation (`404` to another, `401` to nobody), and a stage file to a user who
+  signs in - one named by its stage only where the user's role may see the stage (`403 AccessDenied` otherwise).
+- **A signed-in session starts where its user's defaults say** (live-verified). Under
+  `http.authentication=password` a session ran as its user in the user's default role but in no warehouse and no
+  database; it now starts in the user's `DEFAULT_WAREHOUSE` and `DEFAULT_NAMESPACE` where what they name is there
+  and the session's role may use it, and in none otherwise. A Snowflake driver's login naming a disabled user is
+  refused as the account refuses it, `User access disabled. Contact your local system administrator.` (390101),
+  whatever its password, where it was `Incorrect username or password was specified.`
 - **A Snowflake driver's kept results are answered only to the user who ran the query.** `GET
   /queries/<id>/result` and `/monitoring/queries/<id>` answered any signed-in session from what was kept under
   the query ID — each result of a text of several statements, an asynchronous statement's result, its refusal and

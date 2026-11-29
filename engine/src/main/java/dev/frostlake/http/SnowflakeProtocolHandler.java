@@ -221,6 +221,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (engine.requiresSignIn() && !engine.signIn(session, data.path("LOGIN_NAME").asString(""),
                 data.path("PASSWORD").asString(""))) {
             engine.removeSession(session.getSessionId());
+            if (engine.isDisabledLogin(data.path("LOGIN_NAME").asString(""))) {
+                return failure(SessionAdmission.DISABLED_CODE, SessionAdmission.DISABLED, "08001");
+            }
             return failure(SessionAdmission.REFUSAL_CODE, SessionAdmission.REFUSAL, "08001");
         }
         // The driver reads a semi-structured value laid out at the account's default JSON_INDENT while the session

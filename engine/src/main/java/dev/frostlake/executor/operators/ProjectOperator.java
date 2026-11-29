@@ -19,6 +19,7 @@ package dev.frostlake.executor.operators;
 import dev.frostlake.executor.DeferredFault;
 import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.ProjectionSlot;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.RelationBody;
 import dev.frostlake.executor.ViewBodyRows;
 import dev.frostlake.executor.expressions.Expression;
@@ -234,7 +235,7 @@ public class ProjectOperator implements Operator {
                 }
             }
 
-            projectedRows.add(Row.of(projectedValues));
+            projectedRows.add(QueryMemory.charged(Row.of(projectedValues)));
             } finally {
                 RowOrdinal.end(displacedOrdinal);
                 if (displacedFilters != null) {
