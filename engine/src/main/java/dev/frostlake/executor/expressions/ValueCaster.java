@@ -25,13 +25,12 @@ import dev.frostlake.functions.scalar.conversion.TimestampFlavourConversion;
 import dev.frostlake.functions.scalar.conversion.ToUuid;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.BinaryValue;
 import dev.frostlake.values.DayTimeInterval;
 import dev.frostlake.values.DecfloatRangeException;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.Decfloats;
-import dev.frostlake.values.HexDoubleText;
-import dev.frostlake.values.NonFiniteDoubles;
 import dev.frostlake.values.VariantBooleans;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
@@ -130,19 +129,16 @@ public final class ValueCaster {
                 if (variantBooleanNumber(value) != null) {
                     return Double.valueOf(variantBooleanNumber(value).doubleValue());
                 }
-                try {
-                    final Double nonFinite = NonFiniteDoubles.parseForCast(castSourceText(value));
-                    if (nonFinite != null) {
-                        return nonFinite;
+                if (value instanceof VariantValue) {
+                    // A text past the double's range fails the variant's cast while the statement runs (see
+                    // ApproximateText): "Failed to cast variant value "2e308" to REAL".
+                    final Double read = ApproximateText.folded(castSourceText(value));
+                    if (read == null || ApproximateText.overflows(castSourceText(value))) {
+                        throw numericCastFailure(value, "REAL");
                     }
-                    return Double.parseDouble(castSourceText(value));
-                } catch (final NumberFormatException notApproximate) {
-                    final Double hex = HexDoubleText.withoutExponent(castSourceText(value), true);
-                    if (hex != null) {
-                        return hex;
-                    }
-                    throw numericCastFailure(value, "REAL");
+                    return read;
                 }
+                return ApproximateText.read(castSourceText(value));
 
             case DECFLOAT:
                 // A decimal of 38 significant digits, a FLOAT taken at its exact binary value (see Decfloats).
@@ -230,6 +226,9 @@ public final class ValueCaster {
                 }
                 if (value instanceof byte[]) {
                     return BinaryValue.of((byte[]) value);
+                }
+                if (value instanceof VariantValue) {
+                    return variantBinary((VariantValue) value);
                 }
                 return SessionInputFormats.binary(value.toString());
 
@@ -490,6 +489,26 @@ public final class ValueCaster {
         return value.toString().trim();
     }
 
+
+    /**
+     * A VARIANT cast to BINARY: a string it holds read as the session's BINARY_INPUT_FORMAT says, and any other
+     * value, or a string that format refuses, refused as the variant it is - {@code Failed to cast variant value
+     * "abc" to BINARY}, {@code … [1,2] to BINARY} (live-verified).
+     */
+    private static Object variantBinary(final VariantValue variant) {
+        if (variant.isJsonNull()) {
+            return null;
+        }
+        final String text = SemiStructuredCasts.quotedJsonStringText(variant);
+        if (text != null) {
+            try {
+                return SessionInputFormats.binary(text);
+            } catch (final RuntimeException notBinary) {
+                // Refused as the variant it is, below.
+            }
+        }
+        throw new RuntimeException("Failed to cast variant value " + variant.text() + " to BINARY");
+    }
 
     /**
      * A VARIANT source prepared for the cast it is about to feed.

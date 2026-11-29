@@ -21,6 +21,7 @@ import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.executor.udf.HostLockdown;
 import dev.frostlake.executor.udf.JavaPackages;
 import dev.frostlake.executor.udf.JavaScriptIdentifiers;
 import dev.frostlake.executor.udf.RoutineImports;
@@ -239,6 +240,7 @@ public class CreateRoutineHandler implements CommandHandler {
         // (live-verified).
         RoutineStatementRules.judge(ctx);
         rejectSourcelessCopyGrants(ctx);
+        HostLockdown.requireMayRun(functionLanguage(ctx));
         rejectVectorSignature(ctx, functionLanguage(ctx), false, hasMemoizableOption(ctx));
         if (hasMemoizableOption(ctx) && !UntypedArguments.any(ctx.parameterList())) {
             final boolean table = ctx.returnType() != null && ctx.returnType().TABLE() != null;
@@ -603,6 +605,7 @@ public class CreateRoutineHandler implements CommandHandler {
         RoutineStatementRules.judge(ctx);
         rejectSourcelessCopyGrants(ctx);
         final UdfLanguage procedureLanguage = functionLanguage(ctx);
+        HostLockdown.requireMayRun(procedureLanguage);
         rejectVectorSignature(ctx, procedureLanguage, true, hasMemoizableOption(ctx));
         // A procedure is never memoizable. Its language is judged first, as a function's is (live-verified).
         if (hasMemoizableOption(ctx)) {
@@ -701,6 +704,7 @@ public class CreateRoutineHandler implements CommandHandler {
     public Procedure anonymousProcedure(final FrostlakeParser.CreateStatementContext ctx) {
         RoutineStatementRules.judge(ctx);
         final UdfLanguage procedureLanguage = functionLanguage(ctx);
+        HostLockdown.requireMayRun(procedureLanguage);
         rejectVectorSignature(ctx, procedureLanguage, true, hasMemoizableOption(ctx));
         if (hasMemoizableOption(ctx)) {
             requireMemoizableLanguage(procedureLanguage.name());

@@ -25,11 +25,9 @@ import java.util.List;
  * commented on, dropped or replaced, and its schemas are its own — the ones an account's holds
  * ({@link SystemSchema}); none is created in it, dropped from it, altered, or moved into or out of it.
  *
- * <p>Its PUBLIC schema is another matter. A real SNOWFLAKE database has none (live-verified, see
- * {@code SnowflakeSchemas}); here it is the engine's default working schema ({@code database.default} and
- * {@code schema.default}), where a session that names no database creates its tables and writes its rows. What is
- * created in SNOWFLAKE.PUBLIC therefore stays writable, which is also why the DML read-only check passes this
- * database by. Snowflake's own sentences for these refusals are not known; the engine's read-only sentence stands in.
+ * <p>It holds no PUBLIC schema, and no session starts in it: a session that names no database has none. A CREATE
+ * inside it and a write of one of its views are refused in the account's own sentences (see
+ * {@code SharedDatabaseCreates}); for the other changes the engine's read-only sentence stands in.
  */
 public final class SystemDatabase {
 
@@ -75,6 +73,18 @@ public final class SystemDatabase {
      */
     public static boolean is(final String databaseName) {
         return NAME.equals(databaseName);
+    }
+
+    /**
+     * Whether an object is the SNOWFLAKE database, which no role owns: SHOW DATABASES names no
+     * owner for it, and no listing of grants names an OWNERSHIP of it (live-verified). Its schemas record no owner.
+     *
+     * @param kind the kind a grant names the object by
+     * @param name the object's stored full name
+     * @return whether no role owns it
+     */
+    public static boolean ownedByNoRole(final String kind, final String name) {
+        return "DATABASE".equals(kind) && is(name);
     }
 
     /**

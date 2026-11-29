@@ -216,11 +216,21 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private ObjectNode login(final JsonNode body, final Map<String, String> query) {
         final JsonNode data = body.path("data");
         final SessionContext session = engine.createSession();
+        // A server that asks who a session is for signs the login's user in by name and password, and refuses a
+        // login whose two stand for nobody as the account does (live-verified).
+        if (engine.requiresSignIn() && !engine.signIn(session, data.path("LOGIN_NAME").asString(""),
+                data.path("PASSWORD").asString(""))) {
+            engine.removeSession(session.getSessionId());
+            if (engine.isDisabledLogin(data.path("LOGIN_NAME").asString(""))) {
+                return failure(SessionAdmission.DISABLED_CODE, SessionAdmission.DISABLED, "08001");
+            }
+            return failure(SessionAdmission.REFUSAL_CODE, SessionAdmission.REFUSAL, "08001");
+        }
         // The driver reads a semi-structured value laid out at the account's default JSON_INDENT while the session
         // sets none.
         session.getSettings().setDefaultJsonIndent(Integer.valueOf(ACCOUNT_JSON_INDENT));
-        final String user = data.path("LOGIN_NAME").isMissingNode() ? engine.currentUser()
-            : data.path("LOGIN_NAME").asString();
+        final String user = engine.requiresSignIn() ? engine.sessionUser(session)
+            : data.path("LOGIN_NAME").isMissingNode() ? engine.currentUser() : data.path("LOGIN_NAME").asString();
         // The namespace the connection names, set as a USE sets it; a database, schema or warehouse that reaches
         // nothing leaves the session where it is, as the account's login does. A role the session cannot take
         // refuses the login (live-verified).
@@ -320,6 +330,26 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     }
 
     /**
+     * The user each kept result, asynchronous statement and refusal belongs to, by query ID: a query ID is no
+     * secret - the history lists it and a lock's refusal names it - so what is kept under one is answered only to
+     * the user whose session ran it, as the account answers a result only to the user who ran the query.
+     */
+    private final Map<String, String> owners = Collections.synchronizedMap(
+        new LinkedHashMap<String, String>() {
+            @Override
+            protected boolean removeEldestEntry(final Map.Entry<String, String> eldest) {
+                return size() > 3 * KEPT_RESULTS;
+            }
+        });
+
+    /** Whether what is kept under a query ID may be answered to a session: its user ran it, or nobody is known to. */
+    private boolean mayRead(final SessionContext session, final String queryId, final QueryHistory history) {
+        final String owner = owners.get(queryId);
+        final String ran = owner != null ? owner : history != null ? history.getUser() : null;
+        return ran == null || ran.equalsIgnoreCase(engine.sessionUser(session));
+    }
+
+    /**
      * Runs a statement, or a text of several, in the session the request's token names; an asynchronous one is
      * started on a worker and answered at once (see {@link #runAsync}).
      */
@@ -339,6 +369,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      */
     private ObjectNode runAsync(final SessionContext session, final JsonNode body) {
         final String queryId = QueryResultCache.newQueryId();
+        owners.put(queryId, engine.sessionUser(session));
         asyncRunning.add(queryId);
         asyncWorkers.execute(new Runnable() {
             @Override
@@ -541,6 +572,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                 SnowflakeRowset.writeStats(results.get(i), data);
             }
             describe(data, session, id, type, written);
+            owners.put(id, engine.sessionUser(session));
             keptResults.put(id, success(data));
             ids.add(id);
             kinds.add(String.valueOf(type));
@@ -560,7 +592,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         describe(data, session, queryId, SnowflakeStatementTypes.SELECT, written);
         data.put("resultIds", String.join(",", ids));
         data.put("resultTypes", String.join(",", kinds));
-        return success(data);
+        // Kept under the request's own ID too, which the driver reads its statements' ids from (getChildQueryIds).
+        final ObjectNode request = success(data);
+        owners.put(queryId, engine.sessionUser(session));
+        keptResults.put(queryId, request);
+        return request;
     }
 
     /**
@@ -593,10 +629,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
 
     /** A kept result of one statement of a text of several. */
     private ObjectNode keptResult(final SnowflakeRequest request, final String queryId) {
-        if (sessionOf(request) == null) {
+        final SessionContext session = sessionOf(request);
+        if (session == null) {
             return expired();
         }
-        final ObjectNode kept = keptResults.get(queryId);
+        final ObjectNode kept = mayRead(session, queryId, null) ? keptResults.get(queryId) : null;
         return kept != null ? kept : failure("002003", "SQL compilation error:\nQuery '" + queryId
             + "' does not exist or not authorized.", "02000");
     }
@@ -607,7 +644,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      * FAILED_WITH_ERROR with its error, read from the query history; no query for an ID the server does not know.
      */
     private ObjectNode status(final SnowflakeRequest request, final String queryId) {
-        if (sessionOf(request) == null) {
+        final SessionContext session = sessionOf(request);
+        if (session == null) {
             return expired();
         }
         final ObjectNode data = JsonNodeFactory.instance.objectNode();
@@ -615,6 +653,10 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         final long now = System.currentTimeMillis();
         final QueryHistory history = engine.getEngine().getExecutor().getQueryHistoryTracker().getQueryById(queryId);
         final ObjectNode refused = asyncRefusals.get(queryId);
+        if (!mayRead(session, queryId, history)) {
+            // Another user's query is no query to this one: the answer an ID the server does not know gets.
+            return success(data);
+        }
         if (history != null && !"RUNNING".equals(history.getStatus())) {
             final boolean succeeded = "SUCCESS".equals(history.getStatus());
             statusRow(queries, queryId, succeeded ? "SUCCESS" : "FAILED_WITH_ERROR",

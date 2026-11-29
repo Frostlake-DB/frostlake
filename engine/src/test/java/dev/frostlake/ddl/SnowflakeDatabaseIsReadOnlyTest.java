@@ -28,13 +28,16 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The SNOWFLAKE database cannot be cloned, renamed, altered, commented on, dropped or replaced, and its schemas are
- * its own. The read-only flag it was given never stopped any of that: the one check reading it passes the database by
- * on purpose, because its PUBLIC schema is the engine's default working schema, which stays writable.
+ * The SNOWFLAKE database is the share an account ships with: it cannot be cloned, renamed, altered, commented on,
+ * dropped or replaced, its schemas are its own, no object is created in it and none of its tables or views is
+ * changed. It holds no PUBLIC schema, and a session that names no database stands in none. The CREATE refusals,
+ * the write of a view's rows and the empty namespace are live-verified.
  */
 public class SnowflakeDatabaseIsReadOnlyTest {
 
     private static final String READ_ONLY = "Database 'SNOWFLAKE' is read-only";
+    private static final String CREATE_SCHEMA =
+        "SQL execution error: Creating schema on shared database 'SNOWFLAKE' is not allowed.";
 
     private DatabaseEngine engine;
 
@@ -42,6 +45,8 @@ public class SnowflakeDatabaseIsReadOnlyTest {
     public void setUp() {
         engine = new DatabaseEngine();
         engine.execute("CREATE DATABASE p");
+        // A role below ACCOUNTADMIN sees only part of the SNOWFLAKE database; every schema of it is named here.
+        engine.execute("USE ROLE ACCOUNTADMIN");
     }
 
     @AfterEach
@@ -83,37 +88,98 @@ public class SnowflakeDatabaseIsReadOnlyTest {
 
     @Test
     public void itsSchemasAreItsOwn() {
-        assertEquals(READ_ONLY, refusal("CREATE SCHEMA SNOWFLAKE.mine"));
-        assertEquals(READ_ONLY, refusal("CREATE OR REPLACE SCHEMA SNOWFLAKE.PUBLIC"));
-        assertEquals(READ_ONLY, refusal("CREATE SCHEMA SNOWFLAKE.c2 CLONE p.PUBLIC"));
-        assertEquals(READ_ONLY, refusal("ALTER SCHEMA SNOWFLAKE.PUBLIC RENAME TO SNOWFLAKE.pub2"));
-        assertEquals(READ_ONLY, refusal("ALTER SCHEMA SNOWFLAKE.PUBLIC SET COMMENT = 'c'"));
-        assertEquals(READ_ONLY, refusal("COMMENT ON SCHEMA SNOWFLAKE.PUBLIC IS 'c'"));
-        assertEquals(READ_ONLY, refusal("DROP SCHEMA SNOWFLAKE.PUBLIC"));
+        assertEquals(CREATE_SCHEMA, refusal("CREATE SCHEMA SNOWFLAKE.mine"));
+        assertEquals(CREATE_SCHEMA, refusal("CREATE OR REPLACE SCHEMA SNOWFLAKE.CORE"));
+        assertEquals(CREATE_SCHEMA, refusal("CREATE SCHEMA SNOWFLAKE.c2 CLONE p.PUBLIC"));
+        // Over a schema it holds, IF NOT EXISTS is refused as well.
+        assertEquals(CREATE_SCHEMA, refusal("CREATE SCHEMA IF NOT EXISTS SNOWFLAKE.CORE"));
+        assertEquals(READ_ONLY, refusal("ALTER SCHEMA SNOWFLAKE.CORE RENAME TO SNOWFLAKE.core2"));
+        assertEquals(READ_ONLY, refusal("ALTER SCHEMA SNOWFLAKE.CORE SET COMMENT = 'c'"));
+        assertEquals(READ_ONLY, refusal("COMMENT ON SCHEMA SNOWFLAKE.CORE IS 'c'"));
+        assertEquals(READ_ONLY, refusal("DROP SCHEMA SNOWFLAKE.CORE"));
         engine.execute("CREATE SCHEMA p.s");
         assertEquals(READ_ONLY, refusal("ALTER SCHEMA p.s RENAME TO SNOWFLAKE.s"));
-        // None was added: the schemas are the database's own and its working schema.
+        // None was added, and it holds no PUBLIC schema: the schemas are the share's own.
         assertEquals("ACCOUNT_USAGE,ALERT,BCR_ROLLOUT,BILLING,CORE,CORTEX,DATA_PRIVACY,DATA_SHARING_USAGE,IMAGES,"
-            + "MARKETPLACE_NOTIFICATION,ML,MONITORING,NOTIFICATION,ORGANIZATION_USAGE,PUBLIC,READER_ACCOUNT_USAGE,"
+            + "MARKETPLACE_NOTIFICATION,ML,MONITORING,NOTIFICATION,ORGANIZATION_USAGE,READER_ACCOUNT_USAGE,"
             + "SNOWPARK,SNOWPARK_CONNECT,WORKLOAD_INSIGHTS,WORKLOAD_OPTIMIZATION",
             scalar("SELECT LISTAGG(SCHEMA_NAME, ',') WITHIN GROUP (ORDER BY SCHEMA_NAME)"
                 + " FROM SNOWFLAKE.INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME <> 'INFORMATION_SCHEMA'"));
-        // Neither IF form changes anything, and neither refuses.
-        engine.execute("CREATE SCHEMA IF NOT EXISTS SNOWFLAKE.PUBLIC");
         engine.execute("DROP SCHEMA IF EXISTS SNOWFLAKE.nope");
     }
 
     @Test
-    public void itsPublicSchemaStaysTheDefaultWorkingSchema() {
-        engine.execute("USE SCHEMA SNOWFLAKE.PUBLIC");
-        engine.execute("CREATE TABLE t (a INT)");
-        engine.execute("INSERT INTO t VALUES (1)");
-        engine.execute("ALTER TABLE t ADD COLUMN b INT");
-        engine.execute("UPDATE t SET b = 2");
-        engine.execute("CREATE VIEW v AS SELECT a + b s FROM t");
-        assertEquals("3", scalar("SELECT s FROM SNOWFLAKE.PUBLIC.v"));
-        // And what is there can be cloned out of it.
-        engine.execute("CREATE SCHEMA p.from_snowflake CLONE SNOWFLAKE.PUBLIC");
-        assertEquals("1", scalar("SELECT COUNT(*) FROM p.from_snowflake.t"));
+    public void noObjectIsCreatedInIt() {
+        final String[][] kinds = {
+            {"table", "CREATE TABLE SNOWFLAKE.CORE.mine (a INT)"},
+            {"table", "CREATE OR REPLACE TABLE SNOWFLAKE.CORE.mine (a INT)"},
+            {"table", "CREATE TABLE IF NOT EXISTS SNOWFLAKE.CORE.mine (a INT)"},
+            {"table", "CREATE TEMPORARY TABLE SNOWFLAKE.CORE.mine (a INT)"},
+            {"table", "CREATE TABLE SNOWFLAKE.CORE.mine AS SELECT 1 a"},
+            {"view", "CREATE VIEW SNOWFLAKE.CORE.mine AS SELECT 1 a"},
+            {"sequence", "CREATE SEQUENCE SNOWFLAKE.CORE.mine"},
+            {"stage", "CREATE STAGE SNOWFLAKE.CORE.mine"},
+            {"function", "CREATE FUNCTION SNOWFLAKE.CORE.mine() RETURNS INT AS '1'"},
+            {"procedure", "CREATE PROCEDURE SNOWFLAKE.CORE.mine() RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END'"},
+            {"file_format", "CREATE FILE FORMAT SNOWFLAKE.CORE.mine TYPE = CSV"},
+            {"task", "CREATE TASK SNOWFLAKE.CORE.mine SCHEDULE = '60 MINUTE' AS SELECT 1"},
+            {"tag", "CREATE TAG SNOWFLAKE.CORE.mine"},
+            {"masking_policy", "CREATE MASKING POLICY SNOWFLAKE.CORE.mine AS (v STRING) RETURNS STRING -> v"},
+            {"alert", "CREATE ALERT SNOWFLAKE.CORE.mine SCHEDULE = '60 MINUTE' IF (EXISTS (SELECT 1)) THEN SELECT 1"},
+            {"database_role", "CREATE DATABASE ROLE SNOWFLAKE.mine"},
+        };
+        for (final String[] kind : kinds) {
+            assertEquals("SQL execution error: Creating " + kind[0] + " on shared database 'SNOWFLAKE' is not allowed.",
+                refusal(kind[1]), kind[1]);
+        }
+        // Standing in one of its schemas, an unqualified name is refused alike; with no current schema the
+        // statement is refused for that, and in a schema it does not hold, for the schema.
+        engine.execute("USE DATABASE SNOWFLAKE");
+        assertEquals("Cannot perform CREATE TABLE. This session does not have a current schema. Call 'USE SCHEMA',"
+            + " or use a qualified name.", refusal("CREATE TABLE mine (a INT)"));
+        engine.execute("USE SCHEMA SNOWFLAKE.CORE");
+        assertEquals("SQL execution error: Creating table on shared database 'SNOWFLAKE' is not allowed.",
+            refusal("CREATE TABLE mine (a INT)"));
+        assertEquals(true, refusal("CREATE TABLE SNOWFLAKE.PUBLIC.mine (a INT)")
+            .contains("Schema 'SNOWFLAKE.PUBLIC' does not exist or not authorized."));
+        assertEquals("0", scalar("SHOW TABLES IN SCHEMA SNOWFLAKE.CORE ->> SELECT COUNT(*) FROM $1"));
+    }
+
+    @Test
+    public void itsTablesAndViewsAreNotChanged() {
+        final String refused = "SQL access control error:\nInsufficient privileges to operate on view 'QUERY_HISTORY'."
+            + " Provider share does not have sufficient privileges.";
+        assertEquals(refused, refusal("DELETE FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY WHERE FALSE"));
+        assertEquals(refused, refusal("INSERT INTO SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY"
+            + " SELECT * FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY WHERE FALSE"));
+        assertEquals(refused, refusal("UPDATE SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY SET QUERY_TEXT = 'x' WHERE FALSE"));
+        assertEquals(refused, refusal("DROP VIEW SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY"));
+        assertEquals(refused, refusal("COMMENT ON VIEW SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY IS 'x'"));
+        engine.execute("CREATE TABLE p.PUBLIC.t (a INT)");
+        assertEquals(READ_ONLY, refusal("ALTER TABLE p.PUBLIC.t RENAME TO SNOWFLAKE.CORE.t"));
+        assertEquals("true", scalar("SELECT COUNT(*) >= 0 FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY"));
+    }
+
+    @Test
+    public void aNewSessionStandsInNoDatabase() {
+        final DatabaseEngine fresh = new DatabaseEngine();
+        try {
+            final Row namespace = fresh.executeQuery("SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()").getRows().get(0);
+            assertEquals(null, namespace.getValue(0));
+            assertEquals(null, namespace.getValue(1));
+            try {
+                fresh.execute("CREATE TABLE t (x INT)");
+                assertEquals("refused", "not refused");
+            } catch (final RuntimeException refused) {
+                assertEquals("Cannot perform CREATE TABLE. This session does not have a current database. Call"
+                    + " 'USE DATABASE', or use a qualified name.", refused.getMessage());
+            }
+            // Creating a database makes it the current one, with its PUBLIC schema.
+            fresh.execute("CREATE DATABASE mine");
+            fresh.execute("CREATE TABLE t (x INT)");
+            assertEquals("MINE", fresh.executeQuery("SELECT CURRENT_DATABASE()").getRows().get(0).getValue(0));
+        } finally {
+            fresh.shutdown();
+        }
     }
 }

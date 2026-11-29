@@ -19,6 +19,7 @@ package dev.frostlake.executor.expressions;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.SelectItemAccessors;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.executor.ValueTuples;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.KeyContexts;
 
@@ -482,9 +483,9 @@ final class ParsedQueryEcho {
             // A query in FROM that nobody named reads under the word the tree gives it.
             return "(" + statement(ctx.selectStatement()) + ") " + (alias != null ? alias : "values");
         }
-        if (ctx.valueTupleList() != null) {
+        if (ValueTuples.of(ctx) != null) {
             final String inner = ctx.identifier() != null ? ParseTreeText.getIdentifier(ctx.identifier()) : alias;
-            return "(VALUES " + tuples(ctx.valueTupleList(), printer) + ") " + (inner != null ? inner : "\"VALUES\"");
+            return "(VALUES " + tuples(ValueTuples.listOf(ctx), printer) + ") " + (inner != null ? inner : "\"VALUES\"");
         }
         if (ctx.TABLE() != null && ctx.expression() != null) {
             final Expression call = new ExpressionAstBuilder().visit(ctx.expression());
@@ -524,9 +525,9 @@ final class ParsedQueryEcho {
         return spelled(parts) + " AS " + (alias != null ? alias : parts[parts.length - 1]);
     }
 
-    private String tuples(final FrostlakeParser.ValueTupleListContext ctx, final ParsedEchoPrinter printer) {
+    private String tuples(final ParserRuleContext ctx, final ParsedEchoPrinter printer) {
         final StringBuilder text = new StringBuilder();
-        for (final FrostlakeParser.ValueTupleContext tuple : ctx.valueTuple()) {
+        for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(ctx)) {
             text.append(text.length() > 0 ? ", (" : "(");
             final List<FrostlakeParser.BooleanExprContext> values = tuple.valueList().booleanExpr();
             for (int i = 0; i < values.size(); i++) {

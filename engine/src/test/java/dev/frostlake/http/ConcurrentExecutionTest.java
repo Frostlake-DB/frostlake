@@ -231,8 +231,8 @@ public class ConcurrentExecutionTest {
         engine.execute("CREATE DATABASE db1", session1);
         engine.execute("USE DATABASE db1", session1);
 
-        // Session 2: Should still be on default database
-        assertEquals("SNOWFLAKE", session2.getCurrentDatabase());
+        // Session 2: still has no current database
+        assertEquals(null, session2.getCurrentDatabase());
 
         // Session 2: Create different database
         engine.execute("CREATE DATABASE db2", session2);

@@ -42,6 +42,7 @@ public class QueryHistoryTimesTest {
     @BeforeEach
     public void setUp() {
         engine = new DatabaseEngine();
+        engine.execute("CREATE DATABASE history_db");
         engine.execute("ALTER SESSION SET TIMEZONE = 'America/Los_Angeles'");
         engine.executeQuery("SELECT 'first'");
         engine.execute("SET t1 = CURRENT_TIMESTAMP()");
@@ -89,6 +90,6 @@ public class QueryHistoryTimesTest {
             texts.add(String.valueOf(row.getValue(0)));
         }
         assertEquals("[SELECT 'third', SET t1 = CURRENT_TIMESTAMP(), SELECT 'first',"
-            + " ALTER SESSION SET TIMEZONE = 'America/Los_Angeles']", texts.toString());
+            + " ALTER SESSION SET TIMEZONE = 'America/Los_Angeles', CREATE DATABASE history_db]", texts.toString());
     }
 }

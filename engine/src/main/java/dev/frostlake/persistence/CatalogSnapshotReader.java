@@ -23,6 +23,7 @@ import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.PolicyReferences;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StreamSources;
+import dev.frostlake.metastore.SystemDatabase;
 import dev.frostlake.metastore.SystemSchema;
 import dev.frostlake.metastore.model.AggregationPolicy;
 import dev.frostlake.metastore.model.ChangeType;
@@ -53,6 +54,7 @@ import dev.frostlake.metastore.model.ScalingPolicy;
 import dev.frostlake.metastore.model.ScheduleType;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.SearchOptimizationExpression;
+import dev.frostlake.metastore.model.SemanticView;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.SequenceDefault;
 import dev.frostlake.metastore.model.Stage;
@@ -79,6 +81,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.metastore.model.WarehouseState;
+import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
@@ -125,7 +128,8 @@ final class CatalogSnapshotReader {
      * recovery ({@link #restoreFrom}). A missing snapshot file is treated as "nothing to load".
      */
     static void readCatalogFrom(final Path catalogPath, final Path tablesDir, final S3PathResolver s3Resolver,
-                                 final Catalog catalog, final StorageEngine storageEngine)
+                                final Catalog catalog, final StorageEngine storageEngine,
+                                final StoredSecretCipher cipher)
             throws IOException, ClassNotFoundException {
         if (!Files.exists(catalogPath)) {
             logger.info("No existing catalog file found, starting fresh");
@@ -139,6 +143,7 @@ final class CatalogSnapshotReader {
                 new BufferedInputStream(Files.newInputStream(catalogPath)))) {
             snapshot = (CatalogSnapshot) ois.readObject();
         }
+        SecretSnapshotProtection.reveal(snapshot, cipher);
         applySnapshot(snapshot, new DiskTableDataStore(tablesDir), s3Resolver, catalog, storageEngine);
     }
 
@@ -346,6 +351,7 @@ final class CatalogSnapshotReader {
                 }
             }
             RestCatalogSnapshots.restoreRoleGrants(roleSnapshot, role);
+            RestCatalogSnapshots.restoreRevokedFromStart(roleSnapshot, role);
         }
 
         // Grant roles to users
@@ -370,6 +376,8 @@ final class CatalogSnapshotReader {
 
         // The dropped versions UNDROP can still restore, which a snapshot written before they were kept has none of.
         DroppedObjectSnapshots.restore(snapshot.droppedObjects, catalog, s3Resolver, storageEngine);
+        // Each stream is bound to the tables it was bound to, a dropped one among the versions just restored too.
+        restoreStreamBindings(snapshot, catalog);
         // Restore current context
         if (snapshot.currentDatabase != null) {
             catalog.useDatabase(snapshot.currentDatabase);
@@ -415,6 +423,46 @@ final class CatalogSnapshotReader {
      * snapshotted as — to the sequence it names, once every database is back (see {@link SequenceDefault}). A
      * default naming no sequence stays the expression it was.
      */
+    /**
+     * Binds each restored stream to the tables its snapshot saved it as bound to (see StreamSources#restoreBinding).
+     */
+    private static void restoreStreamBindings(final CatalogSnapshot snapshot, final Catalog catalog) {
+        for (final DatabaseSnapshot dbSnapshot : snapshot.databases) {
+            final Database db = catalog.findDatabase(dbSnapshot.name);
+            if (db == null || dbSnapshot.schemas == null) {
+                continue;
+            }
+            for (final SchemaSnapshot schemaSnapshot : dbSnapshot.schemas) {
+                if (schemaSnapshot.streams == null) {
+                    continue;
+                }
+                for (final StreamSnapshot streamSnapshot : schemaSnapshot.streams) {
+                    if (streamSnapshot.boundTableIds == null) {
+                        continue;
+                    }
+                    final Stream stream;
+                    try {
+                        stream = db.schemaExact(schemaSnapshot.name).getStream(streamSnapshot.name);
+                    } catch (final RuntimeException gone) {
+                        continue;
+                    }
+                    if (stream != null) {
+                        StreamSources.restoreBinding(catalog, stream, streamSnapshot.boundTableIds);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Whether a schema's snapshot holds none of the objects a session makes in a schema. */
+    private static boolean holdsNothing(final SchemaSnapshot schema) {
+        return schema.tables.isEmpty() && schema.views.isEmpty() && schema.sequences.isEmpty()
+            && schema.stages.isEmpty() && schema.streams.isEmpty() && schema.tasks.isEmpty()
+            && schema.functions.isEmpty() && schema.procedures.isEmpty() && schema.fileFormats.isEmpty()
+            && schema.pipes.isEmpty() && schema.dynamicTables.isEmpty() && schema.materializedViews.isEmpty()
+            && schema.tags.isEmpty() && schema.alerts.isEmpty();
+    }
+
     /**
      * Lists each restored view stream on the tables its snapshot saved it as reading (see
      * StreamSources#restoreShownOn).
@@ -488,6 +536,12 @@ final class CatalogSnapshotReader {
         for (final SchemaSnapshot schemaSnapshot : dbSnapshot.schemas) {
             final Schema schema;
 
+            // The SNOWFLAKE database holds no PUBLIC schema. A snapshot written when it had one brings the schema
+            // back only for what was made in it, which stays readable there.
+            if (SystemDatabase.is(db.getName()) && "PUBLIC".equals(schemaSnapshot.name)
+                    && !db.hasSchemaExact("PUBLIC") && holdsNothing(schemaSnapshot)) {
+                continue;
+            }
             // INFORMATION_SCHEMA is the database's own and is seeded, never restored. PUBLIC is restored like any
             // other schema, into the PUBLIC every database starts with: its comment and tags come back too. So is a
             // schema the SNOWFLAKE database starts with.
@@ -748,6 +802,18 @@ final class CatalogSnapshotReader {
                         }
                     }
                     schema.addCortexSearchService(service);
+                }
+            }
+
+            // Load semantic views. Null on older snapshots.
+            if (schemaSnapshot.semanticViews != null) {
+                for (final SemanticViewSnapshot viewSnapshot : schemaSnapshot.semanticViews) {
+                    final SemanticView view = new SemanticView(viewSnapshot.name, viewSnapshot.tables,
+                        viewSnapshot.relationships, viewSnapshot.expressions, viewSnapshot.comment);
+                    view.setOwner(viewSnapshot.owner);
+                    view.restoreCreatedTime(viewSnapshot.createdAt);
+                    view.restoreLastDdlTime(viewSnapshot.lastDdlAt);
+                    schema.addSemanticView(view);
                 }
             }
 
@@ -1209,7 +1275,12 @@ final class CatalogSnapshotReader {
                         dt.keepDefinitionHome(dtSnapshot.definitionDatabase, dtSnapshot.definitionSchema);
                     }
                     if (dtSnapshot.createText != null) {
-                        dt.setCreateText(dtSnapshot.createText);
+                        if (dtSnapshot.createNameFrom != null && dtSnapshot.createNameTo != null) {
+                            dt.setCreateText(dtSnapshot.createText, dtSnapshot.createNameFrom.intValue(),
+                                dtSnapshot.createNameTo.intValue());
+                        } else {
+                            dt.setCreateText(dtSnapshot.createText);
+                        }
                         dt.setBodyText(dtSnapshot.bodyText);
                     }
                     if (dtSnapshot.schedulingState != null) {
@@ -1344,6 +1415,7 @@ final class CatalogSnapshotReader {
         col.setFormatType(colSnapshot.formatType);
         if (colSnapshot.virtualExpression != null) {
             col.setVirtualExpression(colSnapshot.virtualExpression, colSnapshot.virtualText);
+            col.restoreVirtualRead(colSnapshot.virtualRead, colSnapshot.virtualDefinedType);
         }
         col.setOrdinalPosition(colSnapshot.ordinalPosition);
         SnapshotTags.restore(col, colSnapshot.tags);

@@ -42,6 +42,8 @@ public final class EqualityCorrelation {
     private final String memberItem;
     private final List<String> residual = new ArrayList<>();
     private final List<String> residualItems = new ArrayList<>();
+    private String aggregateOverArguments;
+    private final List<String> aggregateArguments = new ArrayList<>();
 
     /**
      * @param innerKeys      each equality's side over the subquery's relations, as written
@@ -80,6 +82,47 @@ public final class EqualityCorrelation {
     }
 
     /**
+     * @param overArguments the aggregate item with each aggregate's argument written as the column {@code "$A<n>"}
+     * @param arguments     each argument's expression over the subquery's relations, as written, in column order
+     * @return this correlation with its aggregate item over those columns as well
+     */
+    public EqualityCorrelation withAggregateArguments(final String overArguments, final List<String> arguments) {
+        final EqualityCorrelation copy = withResidual(residual, residualItems);
+        copy.aggregateOverArguments = overArguments;
+        copy.aggregateArguments.addAll(arguments);
+        return copy;
+    }
+
+    /**
+     * @return the aggregate item with each aggregate's argument written as the column {@code "$A<n>"} of
+     *         {@link #residualAggregateRowsQuery}'s rows, or null where the item is not read that way
+     */
+    public String getAggregateOverArguments() {
+        return aggregateOverArguments;
+    }
+
+    /**
+     * @param heldKeys a conjunct read ahead of the other conjuncts, or null for none
+     * @return the query of the inner keys, the residual's columns and the aggregates' arguments of each row the other
+     *         conjuncts keep, the keys first
+     */
+    public String residualAggregateRowsQuery(final String heldKeys) {
+        final StringBuilder items = new StringBuilder();
+        for (int i = 0; i < residualItems.size(); i++) {
+            items.append(", ").append(residualItems.get(i)).append(" AS \"$R").append(i).append('"');
+        }
+        for (int i = 0; i < aggregateArguments.size(); i++) {
+            items.append(", ").append(aggregateArguments.get(i)).append(" AS \"$A").append(i).append('"');
+        }
+        return "SELECT " + String.join(", ", innerKeys) + items + " FROM " + from + filter(heldKeys);
+    }
+
+    /** @return how many columns the aggregates' arguments take */
+    public int aggregateArgumentCount() {
+        return aggregateArguments.size();
+    }
+
+    /**
      * @return the conjuncts reading the outer row other than the equalities, joined by AND, each part reading the
      *         subquery's relations alone written as the column {@code "$R<n>"} of {@link #residualRowsQuery}'s rows
      *         after the keys; null where the equalities are the subquery's only reading of the outer row
@@ -93,6 +136,29 @@ public final class EqualityCorrelation {
             text.append(i > 0 ? " AND (" : "(").append(residual.get(i)).append(')');
         }
         return text.toString();
+    }
+
+    /** @return the conjuncts {@link #getResidual} joins, each as it writes them */
+    public List<String> residualConjuncts() {
+        return new ArrayList<>(residual);
+    }
+
+    /**
+     * @param conjunct      one of the {@link #residualConjuncts}
+     * @param items         the residual's columns the conjunct reads, by their position
+     * @param outerRelation the stored relation the outer row is read from, spelled for a FROM clause with the name the
+     *                      conjunct reads it by
+     * @return the query answering a row where some row of the subquery's relations and some row of the outer relation
+     *         satisfy the conjunct together, whatever their keys and the subquery's other conjuncts
+     */
+    public String residualPairQuery(final String conjunct, final List<Integer> items, final String outerRelation) {
+        final StringBuilder columns = new StringBuilder();
+        for (final Integer item : items) {
+            columns.append(columns.length() == 0 ? "" : ", ").append(residualItems.get(item)).append(" AS \"$R")
+                .append(item).append('"');
+        }
+        return "SELECT 1 FROM (SELECT " + (columns.length() == 0 ? "1 AS \"$ONE\"" : columns) + " FROM " + from
+            + ") AS \"$INNER\" JOIN " + outerRelation + " ON " + conjunct + " LIMIT 1";
     }
 
     /** @return how many columns the residual reads */
@@ -111,6 +177,20 @@ public final class EqualityCorrelation {
             items.append(", ").append(residualItems.get(i)).append(" AS \"$R").append(i).append('"');
         }
         return "SELECT " + String.join(", ", innerKeys) + items + " FROM " + from + filter(heldKeys);
+    }
+
+    /**
+     * @param heldKeys a conjunct read ahead of the other conjuncts, or null for none
+     * @return {@link #residualRowsQuery} over the rows the other conjuncts keep, the select list's one member
+     *         ({@link #getMemberItem}) after the residual's columns as the column {@code "$MEMBER"}
+     */
+    public String residualMembersQuery(final String heldKeys) {
+        final StringBuilder items = new StringBuilder();
+        for (int i = 0; i < residualItems.size(); i++) {
+            items.append(", ").append(residualItems.get(i)).append(" AS \"$R").append(i).append('"');
+        }
+        return "SELECT " + String.join(", ", innerKeys) + items + ", " + memberItem + " AS \"$MEMBER\" FROM " + from
+            + filter(heldKeys);
     }
 
     /** @return the select list's one item an IN compares with, or null when the select list is anything else */
@@ -170,6 +250,7 @@ public final class EqualityCorrelation {
         final List<String> texts = new ArrayList<>(otherConjuncts);
         texts.addAll(innerKeys);
         texts.addAll(residualItems);
+        texts.addAll(aggregateArguments);
         return texts;
     }
 
@@ -193,8 +274,21 @@ public final class EqualityCorrelation {
      *         the keys first
      */
     public String groupedQuery() {
+        return groupedQuery(null);
+    }
+
+    /**
+     * @param heldKeys a conjunct read ahead of the other conjuncts, or null for none
+     * @return {@link #groupedQuery()} over the rows the conjunct keeps as well
+     */
+    public String groupedQuery(final String heldKeys) {
         final String keys = String.join(", ", innerKeys);
-        return "SELECT " + keys + ", " + aggregateItem + " FROM " + from + filter(null) + " GROUP BY " + keys;
+        return "SELECT " + keys + ", " + aggregateItem + " FROM " + from + filter(heldKeys) + " GROUP BY " + keys;
+    }
+
+    /** @return the query counting the rows the subquery's other conjuncts keep */
+    public String countQuery() {
+        return "SELECT COUNT(*) FROM " + from + filter(null);
     }
 
     /** The WHERE of the other conjuncts, a conjunct read ahead of them first where one is given. */

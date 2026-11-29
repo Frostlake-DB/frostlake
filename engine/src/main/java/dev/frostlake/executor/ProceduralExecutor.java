@@ -195,6 +195,8 @@ public class ProceduralExecutor {
      * still holds that very answer.
      */
     private final Map<String, Object> callAnswers = new HashMap<>();
+    /** The type each CALL answer of {@link #callAnswers} was handed back with, where the CALL reported one. */
+    private final Map<String, DataType> callAnswerTypes = new HashMap<>();
     /**
      * The FOR-loop counters in flight, by name. A counter binds as NUMBER(9,0) — the type a
      * {@code :i} carries into a statement and a column derived from it declares — but it is no
@@ -717,6 +719,7 @@ public class ProceduralExecutor {
         }
         setVariable(stmt.getVariableName(), value);
         callAnswers.remove(VariableKey.of(stmt.getVariableName()));
+        callAnswerTypes.remove(VariableKey.of(stmt.getVariableName()));
     }
 
     /**
@@ -1179,7 +1182,7 @@ public class ProceduralExecutor {
                 // A bare RETURN of a CALL's answer held unconverted hands it back as the CALL did: DECLARE x DATE …
                 // x := (CALL pv('abc')); RETURN x answers abc (live-verified).
                 returnValue = answer;
-                returnedStaticType = literalValueType(answer);
+                returnedStaticType = heldAnswerType(expression, answer);
                 returnFlag = true;
                 return;
             }
@@ -1637,6 +1640,7 @@ public class ProceduralExecutor {
             if (source instanceof String && "VARIANT".equals(targetName)) {
                 return ValueCaster.castValue(source, "VARIANT");
             }
+            source = castForReturn(source, target);
             // A value that is not an array becomes the one element of an ARRAY result: a DATE, a
             // timestamp, a text and an OBJECT alike (live: a DATE 2020-01-15 under RETURNS ARRAY is
             // ["2020-01-15"], an OBJECT {"a":1} is [{"a":1}], a VARCHAR 'ab' is ["ab"]).
@@ -1646,7 +1650,10 @@ public class ProceduralExecutor {
             // A whole number under a TIMESTAMP is a seconds epoch, as TO_TIMESTAMP reads one
             // (live: RETURN 1631711999 under TIMESTAMP_NTZ is 2021-09-15 13:19:59).
             if (source instanceof Number && !(source instanceof Double) && targetName.startsWith("TIMESTAMP")) {
-                source = SharedFunctionHelpers.epochToLocalDateTime(((Number) source).longValue());
+                // A fraction is kept: a NUMBER(10,2) holding 1.50 under TIMESTAMP_NTZ is 1970-01-01 00:00:01.500.
+                source = source instanceof BigDecimal && ((BigDecimal) source).scale() > 0
+                    ? ValueCaster.castValue(source, targetName)
+                    : SharedFunctionHelpers.epochToLocalDateTime(((Number) source).longValue());
             }
             // A semi-structured result is the JSON of the value, as a variable of that type holds it.
             return heldUnder(source, target);
@@ -1656,6 +1663,43 @@ public class ProceduralExecutor {
             }
             throw failed;
         }
+    }
+
+    /**
+     * A RETURNed value converted as the cast to the declared type converts it (live-verified): a date, a time or a
+     * timestamp under a text type is its text in the session's output format ({@code 10:00:00} of a TIME,
+     * {@code 2020-01-15 10:11:12.000} of a TIMESTAMP_NTZ), its width then checked against the declared one, and a
+     * VARIANT under a BOOLEAN, a number, a BINARY, a DATE, a TIME or a timestamp is the variant's cast, refused as
+     * {@code Failed to cast variant value [1,2] to BOOLEAN} where it holds no such value, a JSON null is NULL, and a
+     * VARIANT under an OBJECT holds an object or is refused, {@code Failed to cast variant value [1,2] to OBJECT}.
+     * Any other value is handed back as it is, for the assignment conversion to read.
+     */
+    private static Object castForReturn(final Object source, final DataType target) {
+        if (target instanceof StringType) {
+            return SharedFunctionHelpers.isNativeTemporal(source) ? ValueCaster.castValue(source, "VARCHAR") : source;
+        }
+        if (!(source instanceof VariantValue)) {
+            return source;
+        }
+        if (target instanceof ObjectType) {
+            return variantIntoContainer(source, target);
+        }
+        if (VariantJsonText.isSemiStructured(target)) {
+            return source;
+        }
+        if (((VariantValue) source).isJsonNull()) {
+            // A JSON null is no value of a scalar type.
+            return null;
+        }
+        final String targetName = target.getName() == null ? "" : target.getName().toUpperCase(Locale.ROOT);
+        if (targetName.startsWith("TIMESTAMP") || "DATE".equals(targetName) || "TIME".equals(targetName)
+                || "DATETIME".equals(targetName)) {
+            return variantTemporal((VariantValue) source, targetName);
+        }
+        if (target instanceof BooleanType || target instanceof NumericType || target instanceof BinaryType) {
+            return ValueCaster.castValue(source, SqlTypeNames.canonical(target));
+        }
+        return source;
     }
 
     /**
@@ -2363,6 +2407,18 @@ public class ProceduralExecutor {
             exitDynamicFrame(enclosingFrame);
             StatementNesting.exit();
         }
+    }
+
+    /**
+     * Runs the CALL a variable's value is written as, {@code (WITH p AS PROCEDURE … CALL p())}, its binds read from
+     * the block as a CALL statement's are.
+     *
+     * @param call the CALL statement's text
+     * @return what the CALL answered
+     */
+    public List<ResultSet> issueCallValue(final String call) {
+        substituteStatementBinds(call);
+        return issue(call);
     }
 
     /**
@@ -3388,17 +3444,28 @@ public class ProceduralExecutor {
      * {@code RETURN TO_VARCHAR(x)} is refused, {@code Date 'abc' is not recognized} (live-verified). A text given to an
      * OBJECT, an ARRAY or a VARIANT is held so too, and read as JSON where an expression reads it (see
      * {@link #readHeld}). A variable of a structured type, one holding a result set or a cursor, and one declared
-     * without a type take the answer as any assignment converts it.
+     * without a type take the answer as any assignment converts it. A VARCHAR variable holds the answer's text as the
+     * assignment writes it, whatever the session's output formats (see {@link BlockReturnText#answerText}): a
+     * TIMESTAMP_NTZ is {@code 2024-01-02 03:04:05.000000000}, a FLOAT {@code 1e+20}, a BOOLEAN {@code true} and a
+     * VARIANT its JSON laid out at the JSON_INDENT in force then (live-verified).
      *
-     * @param name   the variable
-     * @param answer the CALL's answer
+     * @param name       the variable
+     * @param answer     the CALL's answer
+     * @param answerType the type the CALL answered with, or null where it reports none
      */
-    public void assignCallAnswer(final String name, final Object answer) {
+    public void assignCallAnswer(final String name, final Object answer, final DataType answerType) {
         final String key = VariableKey.of(name);
         final DataType declared = variableTypes.get(key);
+        if (declared instanceof StringType && answer != null && !(answer instanceof String)) {
+            assignCallAnswer(name, BlockReturnText.answerText(answer, answerType), null);
+            return;
+        }
         final Object current = getVariable(name);
         final boolean heldText = answer instanceof String && !StructuredTypes.isStructured(declared);
-        if (answer == null || declared == null || VariantJsonText.isSemiStructured(declared) && !heldText
+        // A VARIANT holds any answer as it came too: a RETURN of it answers a DATE's 2024-01-02, not its JSON, and an
+        // ARRAY answer as the ARRAY it is.
+        if (answer == null || declared == null
+                || VariantJsonText.isSemiStructured(declared) && !heldText && !(declared instanceof VariantType)
                 || current instanceof ResultSetVariable || current instanceof ResultSet || current instanceof Cursor) {
             final SetStatement held = new SetStatement(name, new LiteralExpression(answer));
             held.markHeldAnswer();
@@ -3409,6 +3476,11 @@ public class ProceduralExecutor {
         conversionTypes.remove(key);
         setVariable(name, answer);
         callAnswers.put(key, answer);
+        if (answerType == null) {
+            callAnswerTypes.remove(key);
+        } else {
+            callAnswerTypes.put(key, answerType);
+        }
     }
 
     /**
@@ -3481,6 +3553,16 @@ public class ProceduralExecutor {
             throw new RuntimeException(SqlCompilationError.of("Invalid bind value (" + value + ") for type ("
                 + SqlTypeNames.canonical(declared) + ")."), unconverted);
         }
+    }
+
+    /**
+     * The type a bare {@code RETURN x} reports for the CALL's answer x holds unconverted: the type the CALL answered
+     * with, so a TIMESTAMP held by a NUMBER name answers as the TIMESTAMP it is (live-verified); a literal's own type
+     * where the CALL reported none.
+     */
+    private DataType heldAnswerType(final BaseExpression expression, final Object answer) {
+        final DataType answered = callAnswerTypes.get(VariableKey.of(((VariableExpression) expression).getName()));
+        return answered != null ? answered : literalValueType(answer);
     }
 
     /** The CALL's answer a bare {@code RETURN x} hands back unconverted, or null where it reads no such answer. */

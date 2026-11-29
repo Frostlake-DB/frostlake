@@ -220,6 +220,10 @@ public final class ParsedEchoPrinter extends AstPrinterVisitor {
 
     @Override
     public String visitColumnReference(final ColumnReferenceExpression expr) {
+        final String own = spelled == null ? null : spelled.spellColumn(expr, this);
+        if (own != null) {
+            return own;
+        }
         final StarArgument star = expr.getStarArgument();
         if (star != null && star.getExcludes().isEmpty() && star.getIlike() == null) {
             // A star among a call's arguments prints as written: NOSUCH(*, …), NOSUCH(RC_T.*, …) (live-verified).
@@ -512,6 +516,10 @@ public final class ParsedEchoPrinter extends AstPrinterVisitor {
 
     @Override
     public String visitCaseExpression(final CaseExpression expr) {
+        final String folded = spelled == null ? null : spelled.spellConstant(expr, this);
+        if (folded != null) {
+            return folded;
+        }
         final Expression subject = subjectOf(expr);
         final StringBuilder text = new StringBuilder(named("CASE")).append('(');
         if (subject != null) {

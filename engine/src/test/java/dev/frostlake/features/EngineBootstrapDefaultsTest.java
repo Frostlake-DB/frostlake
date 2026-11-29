@@ -24,8 +24,8 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The state a brand-new engine boots into: the session starts in SNOWFLAKE.PUBLIC, and the
- * SNOWFLAKE database carries both default schemas.
+ * The state a brand-new engine boots into: the session has no current database, and the
+ * SNOWFLAKE database carries its INFORMATION_SCHEMA and no PUBLIC schema.
  *
  * <p>Deliberately NOT on the live surface: these assertions are about a FRESH embedded engine's
  * bootstrap session state, which a shared live session (already placed in a test database by the
@@ -54,18 +54,18 @@ public class EngineBootstrapDefaultsTest {
     }
 
     @Test
-    public void testCurrentDatabaseIsSnowflake() {
-        assertEquals("SNOWFLAKE", scalar("SELECT CURRENT_DATABASE()"));
+    public void testNoCurrentDatabase() {
+        assertEquals(null, scalar("SELECT CURRENT_DATABASE()"));
     }
 
     @Test
-    public void testCurrentSchemaIsPublic() {
-        assertEquals("PUBLIC", scalar("SELECT CURRENT_SCHEMA()"));
+    public void testNoCurrentSchema() {
+        assertEquals(null, scalar("SELECT CURRENT_SCHEMA()"));
     }
 
     @Test
-    public void testDefaultPublicSchemaExists() {
-        assertEquals(1,
+    public void testSnowflakeHoldsNoPublicSchema() {
+        assertEquals(0,
             engine.executeQuery("SHOW SCHEMAS LIKE 'PUBLIC' IN DATABASE SNOWFLAKE").getRowCount());
     }
 

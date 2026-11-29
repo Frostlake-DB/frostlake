@@ -21,12 +21,15 @@ import dev.frostlake.executor.AccountParameters;
 import dev.frostlake.executor.ReadOnlyBodies;
 import dev.frostlake.executor.ReadOnlyRequest;
 import dev.frostlake.executor.RelationShapeOnly;
+import dev.frostlake.executor.RequestQueryCancels;
 import dev.frostlake.executor.RequestSessionAborts;
 import dev.frostlake.functions.scalar.file.NamedStage;
 import dev.frostlake.http.ExpiredSessionListener;
 import dev.frostlake.http.SessionContext;
 import dev.frostlake.http.SessionManager;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.model.User;
+import dev.frostlake.security.PasswordSignIn;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.transaction.EngineLockRelease;
@@ -41,6 +44,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -58,6 +62,8 @@ public class ConcurrentDatabaseEngine {
     private final DatabaseEngine engine;
     private final SessionManager sessionManager;
     private final ReentrantReadWriteLock engineLock;
+    /** Whether a session over HTTP starts only for a user who gives their password. */
+    private final boolean signInRequired;
     /** Whether the engine is shared with in-process connections, which run their statements on its monitor. */
     private final boolean sharesMonitor;
 
@@ -89,12 +95,15 @@ public class ConcurrentDatabaseEngine {
         // own bootstrap session, and idle out after http.session.idleTimeoutMinutes (Snowflake's four hours
         // unless set; 0 keeps them until they are released).
         this.sessionManager = new SessionManager(
-            engine.getConfig().getDefaultDatabase().toUpperCase(Locale.ROOT),
-            engine.getConfig().getDefaultSchema().toUpperCase(Locale.ROOT),
+            engine.getConfig().getDefaultDatabase() == null ? null
+                : engine.getConfig().getDefaultDatabase().toUpperCase(Locale.ROOT),
+            engine.getConfig().getDefaultDatabase() == null ? null
+                : engine.getConfig().getDefaultSchema().toUpperCase(Locale.ROOT),
             engine.getConfig().getSessionIdleTimeoutMinutes() * 60L * 1000L);
         // Non-fair: higher read throughput for this read-heavy engine. The JDK's non-fair RRWL still
         // blocks barging readers when a writer is queued, so writers are not badly starved.
         this.engineLock = new ReentrantReadWriteLock();
+        this.signInRequired = engine.getConfig().isHttpPasswordAuthentication();
         this.sessionStates = new ConcurrentHashMap<>();
         if (!sharesMonitor) {
             // What the engine runs on a thread of its own - a scheduled task run, an alert's evaluation, a dynamic
@@ -232,46 +241,57 @@ public class ConcurrentDatabaseEngine {
                 // from the parse tree, and from the bodies its names reach before it runs (the unlock below must
                 // mirror the decision).
                 boolean readOnly = isReadOnlyQuery(sql);
-                if (!readOnly) {
+                final boolean carriesOut = !readOnly;
+                Set<String> canceledBefore = null;
+                if (carriesOut) {
                     // An abort of another session is carried out as the request is read, before it waits for the
                     // engine: that session ends what it runs now rather than running on to its end and committing.
                     RequestSessionAborts.carryOut(sql, session.getSettings().getSessionNumber(),
                         engine.getSessionDirectory());
-                }
-                if (sharesMonitor) {
-                    // On an engine shared with in-process connections every request runs alone on its monitor.
-                    synchronized (engine) {
-                        try {
-                            return runLocked(sql, session, false, ending);
-                        } finally {
-                            // A direct statement waiting for a lock this request may have let go looks again at once.
-                            engine.notifyAll();
-                        }
-                    }
-                }
-                if (readOnly) {
-                    engineLock.readLock().lock();
-                    // Judged under the shared lock, which holds the catalog still: a body one of the request's names
-                    // stands for may write, and then the request runs alone, before anything of it has run.
-                    // So does a read of a stream inside an open transaction, which may wait for another session's
-                    // transaction that holds the stream (see TableLockGate#requireStreamFree).
-                    if (ReadOnlyBodies.reachWrite(engine.getCatalog(), sql, session.getSettings())
-                            || session.isInTransaction()
-                                && ReadOnlyBodies.namesStream(engine.getCatalog(), sql, session.getSettings())) {
-                        engineLock.readLock().unlock();
-                        engineLock.writeLock().lock();
-                        readOnly = false;
-                    }
-                } else {
-                    engineLock.writeLock().lock();
+                    // So is a cancel of a running statement, which holds the engine until it ends.
+                    canceledBefore = RequestQueryCancels.carryOut(sql);
                 }
                 try {
-                    return runLocked(sql, session, readOnly, ending);
-                } finally {
+                    if (sharesMonitor) {
+                        // On an engine shared with in-process connections every request runs alone on its monitor.
+                        synchronized (engine) {
+                            try {
+                                return runLocked(sql, session, false, ending);
+                            } finally {
+                                // A direct statement waiting for a lock this request may have let go looks again
+                                // at once.
+                                engine.notifyAll();
+                            }
+                        }
+                    }
                     if (readOnly) {
-                        engineLock.readLock().unlock();
+                        engineLock.readLock().lock();
+                        // Judged under the shared lock, which holds the catalog still: a body one of the request's
+                        // names stands for may write, and then the request runs alone, before anything of it has
+                        // run. So does a read of a stream inside an open transaction, which may wait for another
+                        // session's transaction that holds the stream (see TableLockGate#requireStreamFree).
+                        if (ReadOnlyBodies.reachWrite(engine.getCatalog(), sql, session.getSettings())
+                                || session.isInTransaction()
+                                    && ReadOnlyBodies.namesStream(engine.getCatalog(), sql, session.getSettings())) {
+                            engineLock.readLock().unlock();
+                            engineLock.writeLock().lock();
+                            readOnly = false;
+                        }
                     } else {
-                        engineLock.writeLock().unlock();
+                        engineLock.writeLock().lock();
+                    }
+                    try {
+                        return runLocked(sql, session, readOnly, ending);
+                    } finally {
+                        if (readOnly) {
+                            engineLock.readLock().unlock();
+                        } else {
+                            engineLock.writeLock().unlock();
+                        }
+                    }
+                } finally {
+                    if (carriesOut) {
+                        RequestQueryCancels.end(canceledBefore);
                     }
                 }
             } catch (final Exception e) {
@@ -629,7 +649,8 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
-     * The user a session's statements run as, as CURRENT_USER() names it: the engine's own, which no session changes.
+     * The user the engine's own statements run as, as CURRENT_USER() names it: the user of every session nobody
+     * signed in to.
      *
      * @return the user's name
      */
@@ -638,11 +659,96 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
+     * The user a session's statements run as, as CURRENT_USER() names it there: the one who signed in to it, else
+     * the engine's own.
+     *
+     * @param session the session
+     * @return the user's name
+     */
+    public String sessionUser(final SessionContext session) {
+        final String signedIn = session.getSettings().getUser();
+        return signedIn != null ? signedIn : currentUser();
+    }
+
+    /**
+     * Whether a session over HTTP starts only for a user who gives their password ({@code http.authentication}).
+     *
+     * @return whether a session has to be signed in to
+     */
+    public boolean requiresSignIn() {
+        return signInRequired;
+    }
+
+    /** A session as a request may resume it: none that nobody signed in to, where the server asks for a sign-in. */
+    private SessionContext resumable(final SessionContext session) {
+        return session != null && signInRequired && session.getSettings().getUser() == null ? null : session;
+    }
+
+    /**
+     * Signs a user in to a session by login name and password: the session's statements run as that user from here
+     * on, in the user's default role - PUBLIC where the user has none they may use - with the secondary roles the
+     * user's DEFAULT_SECONDARY_ROLES names.
+     *
+     * @param session   the session, which has run nothing yet
+     * @param loginName the login name given
+     * @param password  the password given
+     * @return false where the name and the password stand for no user who may sign in, and the session is as it was
+     */
+    public boolean signIn(final SessionContext session, final String loginName, final String password) {
+        engineLock.readLock().lock();
+        try {
+            final Catalog catalog = engine.getCatalog();
+            final User user = PasswordSignIn.userFor(catalog, loginName, password);
+            if (user == null) {
+                return false;
+            }
+            final dev.frostlake.security.SessionContext context = engine.getSecurityManager().getSessionContext();
+            session.getSettings().setUser(user.getName());
+            context.bindSettings(session.getSettings());
+            final String warehouse;
+            final String[] place;
+            try {
+                PasswordSignIn.startRoles(catalog, context, user);
+                // The session starts where the user's defaults say, as far as its roles may use what they name.
+                warehouse = PasswordSignIn.startWarehouse(catalog, engine.getSecurityManager(), user);
+                place = PasswordSignIn.startNamespace(catalog, engine.getSecurityManager(), user);
+            } finally {
+                context.unbindSettings();
+            }
+            if (warehouse != null) {
+                session.setCurrentWarehouse(warehouse);
+            }
+            if (place != null) {
+                session.setCurrentDatabase(place[0]);
+                session.setCurrentSchema(place[1]);
+            }
+            return true;
+        } finally {
+            engineLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Whether a login's name is a disabled user's: the login is then refused as disabled, whatever its password.
+     *
+     * @param loginName the name the login gives
+     * @return whether a disabled user answers to it
+     */
+    public boolean isDisabledLogin(final String loginName) {
+        engineLock.readLock().lock();
+        try {
+            return PasswordSignIn.isDisabled(engine.getCatalog(), loginName);
+        } finally {
+            engineLock.readLock().unlock();
+        }
+    }
+
+    /**
      * Capture current engine state back to session
      */
     private void captureSessionContext(final SessionContext session) {
         try {
-            session.setCurrentDatabase(engine.getCurrentDatabase());
+            session.setCurrentDatabase(engine.getCatalog().heldDatabaseName());
             session.setCurrentSchema(engine.getCatalog().heldSchemaName());
             session.setCurrentWarehouse(engine.getCatalog().getCurrentWarehouse());
             session.setAutoCommit(engine.isAutoCommit());
@@ -669,7 +775,7 @@ public class ConcurrentDatabaseEngine {
     /** A live session, or null: a session SYSTEM$ABORT_SESSION ended is none. */
     public SessionContext getSession(final String sessionId) {
         engine.getSessionDirectory().endAborted();
-        return sessionManager.getSession(sessionId);
+        return resumable(sessionManager.getSession(sessionId));
     }
 
     /**
@@ -680,7 +786,7 @@ public class ConcurrentDatabaseEngine {
      * @return the session, or null
      */
     public SessionContext findSession(final String sessionId) {
-        return sessionManager.getSession(sessionId);
+        return resumable(sessionManager.getSession(sessionId));
     }
 
     public void removeSession(final String sessionId) {

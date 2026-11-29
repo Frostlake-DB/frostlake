@@ -57,6 +57,8 @@ public class SystemWaitCancelTest extends BaseDatabaseTest {
         engineName = "system_wait_cancel_" + engineSequence;
         waiter = DriverManager.getConnection("jdbc:frostlake:direct:" + engineName);
         watcher = DriverManager.getConnection("jdbc:frostlake:direct:" + engineName);
+        say(waiter, "CREATE DATABASE wait_db");
+        say(watcher, "USE DATABASE wait_db");
         say(waiter, "ALTER SESSION SET QUERY_TAG = 'waiting_statement'");
     }
 

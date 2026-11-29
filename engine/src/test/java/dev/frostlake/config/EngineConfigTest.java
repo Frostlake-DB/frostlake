@@ -42,7 +42,7 @@ public class EngineConfigTest {
         assertEquals(8080, config.getHttpPort());
         assertEquals("localhost", config.getHttpHost());
         assertEquals(100, config.getMaxConnections());
-        assertEquals("SNOWFLAKE", config.getDefaultDatabase());
+        assertEquals(null, config.getDefaultDatabase());
         assertEquals("PUBLIC", config.getDefaultSchema());
         assertEquals("ABC12345", config.getAccountId());
         assertTrue(config.isInMemoryStorage());

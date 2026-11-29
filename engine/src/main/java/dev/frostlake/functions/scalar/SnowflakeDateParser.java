@@ -42,9 +42,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>The account's reader is a backtracking scan, not a pattern match (live-verified throughout):
  * <ul>
- *   <li>a numeric element takes its natural width first and gives digits back when the rest cannot
- *       match — '1152020' under MMDDYYYY is November 5th 2020, and so is '2020115' under YYYYMMDD —
- *       while a four-digit year also reads three or five digits when a separator follows
+ *   <li>a two-digit element reads two digits when its field holds them and one otherwise, and gives no
+ *       digit back when the rest cannot match — '1152020' under MMDDYYYY is November 5th 2020, and so is
+ *       '2020115' under YYYYMMDD, where '1234' under HH24MISS and '2020-01-15' under YYYY-MM-DD HH24 are
+ *       refused — while a four-digit year also reads three or five digits when a separator follows
  *       ('202-01-15' is 0202-01-15, '20201-01-15' is 20201-01-15); a two-digit year is 1970–2069;</li>
  *   <li>the elements match case-insensitively ('yyyy-mm-dd' is 'YYYY-MM-DD'), and so do the texts:
  *       'jAN' and 'January' under MON, 'Jan' under MMMM, 'pm';</li>
@@ -55,10 +56,12 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>PM adds twelve to an hour below twelve under HH24 and HH12 alike, AM turns a twelve under
  *       HH12 into zero and leaves HH24 alone, and HH12 without AM/PM is the hour as written;</li>
  *   <li>FF reads any number of fraction digits and keeps the first nine — FF3 is a display width,
- *       not a parse width;</li>
+ *       not a parse width; a point before it may be left out with the fraction ('10:00:00' under
+ *       HH24:MI:SS.FF), where a colon may not;</li>
  *   <li>a day name under DY is read and ignored ('Mon 2020-01-15' is a Wednesday);</li>
  *   <li>TZH / TZHTZM / TZH:TZM read a signed offset or Z; TZD reads a standard-time abbreviation;</li>
- *   <li>a space in the model is optional in the input except at the very end, where it is required;
+ *   <li>a space in the model is optional in the input except at the very end, where it is required,
+ *       and where leaving it out would split a run of digits ('1000' is no HH24 MI);
  *       the input's own leading and trailing spaces are forgiven, inner ones are not;</li>
  *   <li>a repeated element keeps the last value.</li>
  * </ul>
@@ -99,7 +102,8 @@ public final class SnowflakeDateParser {
 
     /**
      * The input read against the model: a {@link LocalDateTime}, or an {@link java.time.OffsetDateTime}
-     * when the model read an offset or a zone abbreviation.
+     * when the model read an offset or a zone abbreviation - a {@link java.time.ZonedDateTime} at a
+     * {@link WideOffsetZone} for an offset wider than a zone offset holds.
      *
      * @param input the text as given, echoed verbatim in the refusal
      * @param format the Snowflake format model, echoed verbatim in the refusal
@@ -149,12 +153,19 @@ public final class SnowflakeDateParser {
         }
         final FormatPiece piece = pieces.get(index);
         if (!piece.isElement()) {
-            return parseLiteral(piece.literal(), index, pos);
+            if (parseLiteral(piece.literal(), index, pos)) {
+                return true;
+            }
+            // A fraction's point and its digits are left out together: '10:00:00' reads under HH24:MI:SS.FF as
+            // 10:00:00, where the point alone after another separator is still required (live-verified).
+            return ".".equals(piece.literal()) && index + 1 < pieces.size() && pieces.get(index + 1).isElement()
+                && pieces.get(index + 1).element().startsWith("FF") && parseFrom(index + 2, pos);
         }
         final String element = piece.element();
         switch (element) {
-            case "YYYY":
             case "UUUU":
+                return parseSignedYear(index, pos);
+            case "YYYY":
                 return parseNumber(YEAR, elementFollows(index) ? ADJACENT_YEAR_WIDTHS : YEAR_WIDTHS,
                     0, 999_999_999, index, pos);
             case "YY":
@@ -213,6 +224,9 @@ public final class SnowflakeDateParser {
             if (expected == ' ' && !trailing) {
                 if (at < input.length() && input.charAt(at) == ' ') {
                     at++;
+                } else if (splitsDigits(at)) {
+                    // A space left out never splits a run of digits: '1000' is no HH24 MI.
+                    return false;
                 }
                 continue;
             }
@@ -232,11 +246,41 @@ public final class SnowflakeDateParser {
                 continue;
             }
             final int value = Integer.parseInt(input.substring(pos, pos + width));
-            if (value >= min && value <= max && tryField(key, value, index, pos + width)) {
-                return true;
+            if (value >= min && value <= max) {
+                if (tryField(key, value, index, pos + width)) {
+                    return true;
+                }
+                if (widths == TWO_DIGIT_WIDTHS) {
+                    // A two-digit element keeps the first reading its field holds and gives no digit back to
+                    // what follows: '1234' is no HH24MISS, '2020-01-15' no YYYY-MM-DD HH24.
+                    return false;
+                }
             }
         }
         return false;
+    }
+
+    /** Whether the input's characters either side of a position are both digits. */
+    private boolean splitsDigits(final int pos) {
+        return pos > 0 && pos < input.length() && Character.isDigit(input.charAt(pos - 1))
+            && Character.isDigit(input.charAt(pos));
+    }
+
+    /**
+     * The UUUU element: the proleptic year, its sign optional ({@code -0044}, {@code +0044}, {@code -44}) and
+     * every digit that follows read as the year, so a UUUU with another number directly after it never
+     * matches ('UUUUMMDD' reads nothing) (live-verified).
+     */
+    private boolean parseSignedYear(final int index, final int pos) {
+        final boolean signed = pos < input.length() && (input.charAt(pos) == '-' || input.charAt(pos) == '+');
+        final int start = signed ? pos + 1 : pos;
+        final int digits = digitRun(start);
+        if (digits == 0 || digits > 9) {
+            return false;
+        }
+        final int magnitude = Integer.parseInt(input.substring(start, start + digits));
+        final int year = signed && input.charAt(pos) == '-' ? -magnitude : magnitude;
+        return tryField(YEAR, year, index, start + digits);
     }
 
     private boolean parseTwoDigitYear(final int index, final int pos) {
@@ -330,7 +374,7 @@ public final class SnowflakeDateParser {
             minutes = Integer.parseInt(input.substring(afterColon, afterColon + 2));
             at = afterColon + 2;
         }
-        if (hours > 18 || minutes > 59) {
+        if (minutes > 59) {
             return false;
         }
         return tryField(OFFSET, sign * (hours * 3600 + minutes * 60), index, at);
@@ -398,7 +442,10 @@ public final class SnowflakeDateParser {
                 LocalTime.of(hour, fields.getOrDefault(MINUTE, 0), fields.getOrDefault(SECOND, 0),
                     fields.getOrDefault(NANO, 0)));
             final Integer offset = fields.get(OFFSET);
-            if (offset != null) {
+            if (offset != null && Math.abs(offset) > ZoneOffset.MAX.getTotalSeconds()) {
+                // Any two-digit hours are an offset (live-verified: TZH:TZM reads +99:59), kept as written.
+                result = WideOffsetZone.at(wall, offset / 60);
+            } else if (offset != null) {
                 result = wall.atOffset(ZoneOffset.ofTotalSeconds(offset));
             } else if (zone != null) {
                 result = wall.atOffset(

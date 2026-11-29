@@ -30,10 +30,22 @@ public final class RestResultResource implements RestResource {
 
     @Override
     public RestResponse handle(final RestCall call) {
+        return handle(call, null);
+    }
+
+    /**
+     * {@link #handle(RestCall)} for a user: where sessions are signed in to, a result is answered to the user
+     * whose session ran its operation.
+     *
+     * @param call      the call
+     * @param requester the user asking, or null where nobody signs in
+     * @return the answer
+     */
+    RestResponse handle(final RestCall call, final String requester) {
         final Long page = call.integer("page");
         if (page != null && page.longValue() != 0L) {
             throw RestException.badRequest("Invalid page " + page + ": the result has 1 page.");
         }
-        return call.context().results().fetch(call.pathParameter("result_handler"));
+        return call.context().results().fetch(call.pathParameter("result_handler"), requester);
     }
 }

@@ -17,6 +17,7 @@
 package dev.frostlake.executor.operators;
 
 import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.executor.expressions.AggregateOuterRow;
 import dev.frostlake.executor.expressions.CollatedKey;
@@ -485,7 +486,7 @@ public class GroupByOperator implements Operator {
                 publishGroupAlias(i, value);
             }
 
-            result.add(new Row(resultValues));
+            result.add(QueryMemory.charged(new Row(resultValues)));
             if (groupRowsSink != null) {
                 groupRowsSink.add(groupRows);
             }
@@ -501,7 +502,7 @@ public class GroupByOperator implements Operator {
                 remainderValues.add(value);
                 publishGroupAlias(i, value);
             }
-            result.add(new Row(remainderValues));
+            result.add(QueryMemory.charged(new Row(remainderValues)));
             if (groupRowsSink != null) {
                 groupRowsSink.add(remainderRows);
             }

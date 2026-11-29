@@ -17,6 +17,8 @@
 package dev.frostlake.persistence;
 
 import dev.frostlake.metastore.CounterDraw;
+import dev.frostlake.metastore.SecretLiteralMask;
+import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.RecordedResult;
 import dev.frostlake.transaction.WalStatementContext;
 
@@ -130,6 +132,8 @@ public class WriteAheadLog {
      * objects were created at, which a restart with no checkpoint to read stamps them with again.
      */
     private Instant firstStart;
+    /** What a statement that sets a secret is written under; null where the engine has no key. */
+    private final StoredSecretCipher cipher;
 
     public WriteAheadLog(final Path path) throws IOException {
         this(path, Instant.now());
@@ -143,7 +147,22 @@ public class WriteAheadLog {
      * @throws IOException when the log cannot be read or written
      */
     public WriteAheadLog(final Path path, final Instant engineStart) throws IOException {
+        this(path, engineStart, null);
+    }
+
+    /**
+     * Opens the log at a path, beginning it when there is none, writing the statements that set a secret under a
+     * key.
+     *
+     * @param path        the log's file
+     * @param engineStart the opening engine's start, which a log begun now keeps as its first start
+     * @param cipher      what such statements are written under, or null to write them as they are
+     * @throws IOException when the log cannot be read or written
+     */
+    public WriteAheadLog(final Path path, final Instant engineStart, final StoredSecretCipher cipher)
+            throws IOException {
         this.path = path;
+        this.cipher = cipher;
         if (path.getParent() != null) {
             Files.createDirectories(path.getParent());
         }
@@ -319,14 +338,16 @@ public class WriteAheadLog {
     }
 
     /** One transaction record in the current version's layout: per statement its instant, context and text. */
-    private static void writeTransaction(final DataOutputStream o, final WalRecord rec) throws IOException {
+    private void writeTransaction(final DataOutputStream o, final WalRecord rec) throws IOException {
         o.writeByte(REC_TRANSACTION);
         o.writeInt(rec.getStatements().size());
         for (int i = 0; i < rec.getStatements().size(); i++) {
             final Instant instant = rec.getStatementInstant(i);
             o.writeLong(instant == null ? NO_INSTANT : toNanos(instant));
             writeContext(o, rec.getStatementContext(i));
-            writeString(o, rec.getStatements().get(i));
+            final String statement = rec.getStatements().get(i);
+            writeString(o, SecretLiteralMask.holdsSecret(statement) ? StoredSecretCipher.protect(cipher, statement)
+                : statement);
         }
     }
 
@@ -760,7 +781,7 @@ public class WriteAheadLog {
                     contexts.add(readsContexts
                         ? readContext(in, readsStatementState, readsAnswers, readsDecfloatVariables,
                             readsVariablePrecisions) : null);
-                    statements.add(readString(in));
+                    statements.add(StoredSecretCipher.reveal(cipher, readString(in)));
                 }
                 return WalRecord.transaction(statements, instants, contexts);
             } else if (type == REC_CHECKPOINT) {

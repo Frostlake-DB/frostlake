@@ -112,20 +112,21 @@ public class SnowflakeDirectEndpointTest {
         final String name = directName();
         try (Connection connection = DriverManager.getConnection("jdbc:frostlake:direct:" + name);
              Statement statement = connection.createStatement()) {
-            statement.execute("CREATE TABLE shared_rows (n INT)");
-            statement.execute("INSERT INTO shared_rows VALUES (1), (2), (3)");
+            statement.execute("CREATE DATABASE shared_db");
+            statement.execute("CREATE TABLE shared_db.PUBLIC.shared_rows (n INT)");
+            statement.execute("INSERT INTO shared_db.PUBLIC.shared_rows VALUES (1), (2), (3)");
         }
         final SnowflakeDirectEndpoint endpoint = keep(SnowflakeDirectEndpoint.direct(name));
 
-        final JsonNode data = run(endpoint, login(endpoint), "SELECT SUM(n) FROM shared_rows");
-        run(endpoint, login(endpoint), "INSERT INTO shared_rows VALUES (4)");
+        final JsonNode data = run(endpoint, login(endpoint), "SELECT SUM(n) FROM shared_db.PUBLIC.shared_rows");
+        run(endpoint, login(endpoint), "INSERT INTO shared_db.PUBLIC.shared_rows VALUES (4)");
 
         assertEquals("6", data.path("rowset").path(0).path(0).asString());
         assertSame(endpoint, SnowflakeDirectEndpoint.direct(" " + name + " "));
         assertSame(DatabaseDriver.directEngine(name), endpoint.getEngine());
         try (Connection connection = DriverManager.getConnection("jdbc:frostlake:direct:" + name);
              Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM shared_rows")) {
+             ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM shared_db.PUBLIC.shared_rows")) {
             assertTrue(rows.next());
             assertEquals(4, rows.getInt(1));
         }
@@ -153,7 +154,8 @@ public class SnowflakeDirectEndpointTest {
         final String name = directName();
         final SnowflakeDirectEndpoint endpoint = SnowflakeDirectEndpoint.direct(name);
         final String token = login(endpoint);
-        run(endpoint, token, "CREATE TABLE kept (n INT)");
+        run(endpoint, token, "CREATE DATABASE kept_db");
+        run(endpoint, token, "CREATE TABLE kept_db.PUBLIC.kept (n INT)");
 
         endpoint.close();
 
@@ -161,7 +163,7 @@ public class SnowflakeDirectEndpointTest {
             .path("code").asString());
         final SnowflakeDirectEndpoint next = keep(SnowflakeDirectEndpoint.direct(name));
         assertNotSame(endpoint, next);
-        assertEquals("0", run(next, login(next), "SELECT COUNT(*) FROM kept").path("rowset").path(0).path(0)
+        assertEquals("0", run(next, login(next), "SELECT COUNT(*) FROM kept_db.PUBLIC.kept").path("rowset").path(0).path(0)
             .asString());
     }
 

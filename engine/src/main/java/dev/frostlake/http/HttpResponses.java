@@ -58,6 +58,15 @@ final class HttpResponses {
     }
 
     /** The sentence for a session id the server holds no session under. */
+    /**
+     * Answers a request that may open no session: 401, asking for a name and a password, with the account's sentence
+     * for a failed login in the usual shape.
+     */
+    static void unauthorized(final HttpExchange exchange) throws IOException {
+        exchange.getResponseHeaders().set("WWW-Authenticate", SessionAdmission.CHALLENGE);
+        send(exchange, 401, "{\"success\":false,\"errorMessage\":\"" + SessionAdmission.REFUSAL + "\"}");
+    }
+
     static String unknownSession(final String sessionId) {
         return "Session '" + sessionId + "' does not exist or has expired.";
     }

@@ -64,6 +64,8 @@ public final class SessionSettings {
     private volatile String lastTransactionId;
     /** The session's own roles once it has set any; null while it still takes the engine's. */
     private volatile SessionRoles roles;
+    /** The user who signed in to the session; null for a session nobody signed in to, which runs as the engine's. */
+    private volatile String user;
     /** Whether SYSTEM$ABORT_SESSION ended the session: what it runs now ends, and it runs nothing more. */
     private volatile boolean aborted;
     /** The JSON_INDENT the session's values are laid out at while it sets none; null for the engine's own width. */
@@ -83,6 +85,25 @@ public final class SessionSettings {
     /** The session's own roles, or null while it takes the engine's (see {@link SessionContext#getCurrentRole}). */
     public SessionRoles getRoles() {
         return roles;
+    }
+
+    /**
+     * The user who signed in to the session, whom its statements run as.
+     *
+     * @return the user's own name, or null for a session nobody signed in to
+     */
+    public String getUser() {
+        return user;
+    }
+
+    /**
+     * Makes a user the one the session's statements run as, for the session's life: a reset of its settings keeps
+     * the user.
+     *
+     * @param user the user's own name, as the catalog keeps it
+     */
+    public void setUser(final String user) {
+        this.user = user;
     }
 
     /** Give the session roles of its own. */

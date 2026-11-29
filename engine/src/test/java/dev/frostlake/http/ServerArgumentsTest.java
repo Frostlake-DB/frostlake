@@ -100,6 +100,6 @@ public class ServerArgumentsTest {
         } finally {
             server.stop();
         }
-        assertTrue(Files.exists(data.resolve("catalog.dat")), "the snapshot is written where the file says");
+        assertTrue(Files.exists(data.resolve("CURRENT")), "the snapshot is written where the file says");
     }
 }

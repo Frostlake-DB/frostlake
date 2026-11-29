@@ -133,8 +133,20 @@ public class SessionContext {
         return settings().getSessionNumber();
     }
 
+    /**
+     * The user this thread's statements run as: the one who signed in to the bound session, else the engine's own.
+     *
+     * @return the user's name
+     */
     public String getCurrentUser() {
-        return currentUser;
+        final String signedIn = signedInUser();
+        return signedIn != null ? signedIn : currentUser;
+    }
+
+    /** The user who signed in to the session bound to this thread; null when none did, or no session is bound. */
+    private String signedInUser() {
+        final SessionSettings bound = boundSettings.get();
+        return bound == null ? null : bound.getUser();
     }
 
     public void setCurrentUser(final String currentUser) {
@@ -149,11 +161,16 @@ public class SessionContext {
      * @return the user's name, upper-cased
      */
     public String getExecutingUser() {
-        return "SYSTEM".equals(currentUser) ? getDisplayUser() : currentUser;
+        final String user = getCurrentUser();
+        return "SYSTEM".equals(user) ? getDisplayUser() : user;
     }
 
     /** Display name returned by CURRENT_USER() — may differ from the internal security user. */
     public String getDisplayUser() {
+        final String signedIn = signedInUser();
+        if (signedIn != null) {
+            return signedIn;
+        }
         return displayUser != null ? displayUser : currentUser;
     }
 

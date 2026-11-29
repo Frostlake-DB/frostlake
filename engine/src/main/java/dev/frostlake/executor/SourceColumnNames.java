@@ -117,7 +117,7 @@ final class SourceColumnNames {
             }
             return names;
         }
-        final int width = source.valueTupleList().valueTuple(0).valueList().booleanExpr().size();
+        final int width = ValueTuples.of(source).get(0).valueList().booleanExpr().size();
         for (int i = 1; i <= width; i++) {
             names.add("COLUMN" + i);
         }

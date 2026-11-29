@@ -29,6 +29,17 @@ import org.junit.jupiter.api.Test;
  */
 public class StreamBacklogStatementVersionsTest extends MeasuredCellsTestSupport {
 
+    /**
+     * Lets the clock move on before a transaction begins: the backlog's rows are read in the order of their offset
+     * times, which two transactions committed within one millisecond share.
+     */
+    private static void later() {
+        final long now = System.currentTimeMillis();
+        while (System.currentTimeMillis() == now) {
+            Thread.onSpinWait();
+        }
+    }
+
     @Test
     public void eachStatementListsItsVersion() {
         engine.execute("CREATE OR REPLACE TABLE k1 (a INT)");
@@ -84,6 +95,7 @@ public class StreamBacklogStatementVersionsTest extends MeasuredCellsTestSupport
         assertAnswer("UPDATE|0|1|0",
             "SELECT DML_MODE, ROWS_ADDED, ROWS_REMOVED, ESTIMATED_ROWS_TO_PROCESS FROM "
                 + "TABLE(SYSTEM$STREAM_BACKLOG('ks6')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
+        later();
         assertAnswer("Statement executed successfully.", "BEGIN");
         assertAnswer("1", "INSERT INTO k6 VALUES (5)");
         assertAnswer("1|0", "UPDATE k6 SET a = 6 WHERE a = 5");
@@ -92,12 +104,14 @@ public class StreamBacklogStatementVersionsTest extends MeasuredCellsTestSupport
         assertAnswer("UPDATE|0|1|0 ;; INSERT|1|0|1 ;; UPDATE|1|1|1",
             "SELECT DML_MODE, ROWS_ADDED, ROWS_REMOVED, ESTIMATED_ROWS_TO_PROCESS FROM "
                 + "TABLE(SYSTEM$STREAM_BACKLOG('ks6')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
+        later();
         assertAnswer("Statement executed successfully.", "BEGIN");
         assertAnswer("1", "INSERT INTO k6 VALUES (7)");
         assertAnswer("Statement executed successfully.", "ROLLBACK");
         assertAnswer("UPDATE|0|1|0 ;; INSERT|1|0|1 ;; UPDATE|1|1|1",
             "SELECT DML_MODE, ROWS_ADDED, ROWS_REMOVED, ESTIMATED_ROWS_TO_PROCESS FROM "
                 + "TABLE(SYSTEM$STREAM_BACKLOG('ks6')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
+        later();
         assertAnswer("Statement executed successfully.", "BEGIN");
         assertAnswer("1", "INSERT INTO k7 VALUES (1)");
         assertAnswer("1", "INSERT INTO k6 VALUES (8)");
@@ -169,6 +183,7 @@ public class StreamBacklogStatementVersionsTest extends MeasuredCellsTestSupport
         assertAnswer("INSERT|0|0|0 ;; UPDATE|1|1|0",
             "SELECT DML_MODE, ROWS_ADDED, ROWS_REMOVED, ESTIMATED_ROWS_TO_PROCESS FROM "
                 + "TABLE(SYSTEM$STREAM_BACKLOG('ks9a')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
+        later();
         assertAnswer("Statement executed successfully.", "BEGIN");
         assertAnswer("Statement executed successfully.", "TRUNCATE TABLE k9");
         assertAnswer("1", "INSERT INTO k9 VALUES (2)");
@@ -179,6 +194,7 @@ public class StreamBacklogStatementVersionsTest extends MeasuredCellsTestSupport
         assertAnswer("INSERT|0|0|0 ;; UPDATE|1|1|0 ;; TRUNCATE|0|1|0 ;; INSERT|1|0|1",
             "SELECT DML_MODE, ROWS_ADDED, ROWS_REMOVED, ESTIMATED_ROWS_TO_PROCESS FROM "
                 + "TABLE(SYSTEM$STREAM_BACKLOG('ks9a')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
+        later();
         assertAnswer("Statement executed successfully.", "BEGIN");
         assertAnswer("1|0", "UPDATE k9 SET a = 3 WHERE a = 2");
         assertAnswer("1|0", "UPDATE k9 SET a = 4 WHERE a = 3");
@@ -189,6 +205,7 @@ public class StreamBacklogStatementVersionsTest extends MeasuredCellsTestSupport
         assertAnswer("INSERT|0|0|0 ;; UPDATE|1|1|0 ;; TRUNCATE|0|1|0 ;; INSERT|1|0|1 ;; UPDATE|1|1|0 ;; UPDATE|1|1|0",
             "SELECT DML_MODE, ROWS_ADDED, ROWS_REMOVED, ESTIMATED_ROWS_TO_PROCESS FROM "
                 + "TABLE(SYSTEM$STREAM_BACKLOG('ks9a')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
+        later();
         assertAnswer("Statement executed successfully.", "BEGIN");
         assertAnswer("1", "DELETE FROM k9 WHERE a = 4");
         assertAnswer("Statement executed successfully.", "COMMIT");
@@ -200,6 +217,7 @@ public class StreamBacklogStatementVersionsTest extends MeasuredCellsTestSupport
                 + ";; UPDATE|0|1|0",
             "SELECT DML_MODE, ROWS_ADDED, ROWS_REMOVED, ESTIMATED_ROWS_TO_PROCESS FROM "
                 + "TABLE(SYSTEM$STREAM_BACKLOG('ks9a')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
+        later();
         assertAnswer("Statement executed successfully.", "BEGIN");
         assertAnswer("Statement executed successfully.", "TRUNCATE TABLE k9");
         assertAnswer("Statement executed successfully.", "COMMIT");
