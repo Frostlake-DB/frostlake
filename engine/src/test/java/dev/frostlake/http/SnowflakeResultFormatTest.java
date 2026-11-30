@@ -29,6 +29,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.Locale;
 import java.util.UUID;
 
 import tools.jackson.databind.JsonNode;
@@ -95,8 +96,16 @@ public class SnowflakeResultFormatTest {
     }
 
     private static String login() throws IOException, InterruptedException {
+        return login("JDBC");
+    }
+
+    /** Logs in as a client, or as one that names no client where the name is null. */
+    private static String login(final String client) throws IOException, InterruptedException {
         final ObjectNode body = MAPPER.createObjectNode();
-        body.putObject("data").put("LOGIN_NAME", "any_user").put("PASSWORD", "any_password");
+        final ObjectNode data = body.putObject("data").put("LOGIN_NAME", "any_user").put("PASSWORD", "any_password");
+        if (client != null) {
+            data.put("CLIENT_APP_ID", client);
+        }
         final JsonNode answer = post("/session/v1/login-request", null, body);
         assertTrue(answer.path("success").asBoolean(), answer.toString());
         return answer.path("data").path("token").asString();
@@ -280,5 +289,73 @@ public class SnowflakeResultFormatTest {
         assertEquals("json", format(second));
         assertEquals(2, second.path("stats").path("numRowsInserted").asInt());
         run(token, "DROP DATABASE fmt_db2", 1);
+    }
+
+    @Test
+    public void eachClientReadsItsOwnFormatParameter() throws IOException, InterruptedException {
+        final String[][] clients = {
+            {"JDBC", "JDBC_QUERY_RESULT_FORMAT", "arrow"},
+            {"PythonConnector", "PYTHON_CONNECTOR_QUERY_RESULT_FORMAT", "arrow"},
+            {"Go", "GO_QUERY_RESULT_FORMAT", "arrow"},
+            {"ODBC", "ODBC_QUERY_RESULT_FORMAT", "arrow"},
+            {".NET", "DOTNET_QUERY_RESULT_FORMAT", "json"},
+        };
+        final String[] parameters = {"JDBC_QUERY_RESULT_FORMAT", "PYTHON_CONNECTOR_QUERY_RESULT_FORMAT",
+            "GO_QUERY_RESULT_FORMAT", "ODBC_QUERY_RESULT_FORMAT", "DOTNET_QUERY_RESULT_FORMAT"};
+        for (final String[] client : clients) {
+            final String token = login(client[0]);
+            final String other = "arrow".equals(client[2]) ? "json" : "arrow";
+            assertEquals(client[2], format(run(token, "SELECT 1 AS a", 1)), client[0]);
+            for (final String parameter : parameters) {
+                run(token, "ALTER SESSION SET " + parameter + " = '" + other.toUpperCase(Locale.ROOT) + "'", 1);
+                assertEquals(parameter.equals(client[1]) ? other : client[2], format(run(token, "SELECT 1 AS a", 1)),
+                    client[0] + " with " + parameter);
+                run(token, "ALTER SESSION UNSET " + parameter, 1);
+            }
+            assertEquals(client[2], format(run(token, "SELECT 1 AS a", 1)), client[0]);
+        }
+    }
+
+    @Test
+    public void aClientWithNoArrowReaderReadsJsonWhateverAParameterSays() throws IOException, InterruptedException {
+        final String[] clients = {"JavaScript", "SomeOtherClient", null};
+        final String[] parameters = {"JDBC_QUERY_RESULT_FORMAT", "PYTHON_CONNECTOR_QUERY_RESULT_FORMAT",
+            "GO_QUERY_RESULT_FORMAT", "ODBC_QUERY_RESULT_FORMAT", "DOTNET_QUERY_RESULT_FORMAT"};
+        for (final String client : clients) {
+            final String token = login(client);
+            assertEquals("json", format(run(token, "SELECT 1 AS a", 1)), String.valueOf(client));
+            for (final String parameter : parameters) {
+                run(token, "ALTER SESSION SET " + parameter + " = 'ARROW'", 1);
+                assertEquals("json", format(run(token, "SELECT 1 AS a", 1)), client + " with " + parameter);
+            }
+        }
+    }
+
+    @Test
+    public void aDoubledSlashBeforeAQuerysIdReadsAsOne() throws IOException, InterruptedException {
+        final String token = login();
+        final JsonNode parent = run(token, "SELECT 1 AS one; SELECT 2 AS two", 2);
+        final String id = parent.path("resultIds").asString().split(",")[0];
+        final JsonNode status = get("/monitoring/queries//" + id, token).path("data").path("queries");
+        assertEquals(1, status.size(), status.toString());
+        assertEquals("SUCCESS", status.get(0).path("status").asString());
+        assertTrue(status.get(0).path("sqlText").isString(), status.toString());
+        assertEquals(status, get("/monitoring/queries/" + id, token).path("data").path("queries"));
+        assertEquals("[[\"1\"]]", get("/queries//" + id + "/result", token).path("data").path("rowset").toString());
+    }
+
+    @Test
+    public void aDownloadsEncryptionMaterialIsAList() throws IOException, InterruptedException {
+        final String token = login();
+        run(token, "CREATE OR REPLACE DATABASE fmt_db6", 1);
+        run(token, "CREATE STAGE fmt_db6.public.s", 1);
+        final JsonNode download = run(token, "GET @fmt_db6.public.s file:///tmp/fmt_db6_none", 1);
+        assertEquals("DOWNLOAD", download.path("command").asString());
+        assertTrue(download.path("encryptionMaterial").isArray(), download.toString());
+        assertEquals(0, download.path("encryptionMaterial").size());
+        final JsonNode upload = run(token, "PUT file:///tmp/fmt_db6_none.csv @fmt_db6.public.s", 1);
+        assertEquals("UPLOAD", upload.path("command").asString());
+        assertTrue(upload.path("encryptionMaterial").isNull(), upload.toString());
+        run(token, "DROP DATABASE fmt_db6", 1);
     }
 }

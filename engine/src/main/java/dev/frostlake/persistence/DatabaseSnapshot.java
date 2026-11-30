@@ -49,4 +49,6 @@ public class DatabaseSnapshot implements Serializable {
     public Map<String, String> tags;
     // The owning role. Null on snapshots written before it was saved, which restore the default owner.
     public String owner;
+    /** The primary database a secondary replicates, as written; null for any other database and in an older snapshot. */
+    public String replicaOf;
 }

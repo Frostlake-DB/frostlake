@@ -332,6 +332,12 @@ public class SyntaxErrorListener extends BaseErrorListener {
                     declareSectionEnd = errors.size() == 1;
                 }
             }
+            // ★ A TASK'S COMMENT WITHOUT ITS = that follows another property is refused at the COMMENT — see
+            // TaskCommentPlace.
+            final Token taskComment = TaskCommentPlace.refusedAt(recognizer, reported);
+            if (taskComment != null) {
+                reported = taskComment;
+            }
             // ★ AN EMPTY BODY is refused at the END that closes it, and an END where a label stands at that END — see
             // ConstructEndSyntax.
             final List<Token> labelEnd = ConstructEndSyntax.endAsLabel(recognizer, reported, e);

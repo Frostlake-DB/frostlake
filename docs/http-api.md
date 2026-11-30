@@ -441,8 +441,12 @@ The endpoints marked `POST` above take no other method: a `GET` of the login, wh
 request to, is answered `405` and opens no session. The login and each statement's answer tell the driver the role
 the session runs as (`getRole()`), the one a `USE ROLE` moved it to included.
 
-A query's rows come as Arrow (`rowsetBase64`), the account's default, unless the session sets
-`JDBC_QUERY_RESULT_FORMAT = 'JSON'`; then as JSON. Every other answer comes as a JSON `rowset`, as the account sends
+A query's rows come in the format the account answers the login's client (`CLIENT_APP_ID`) in, each client
+reading a format parameter of its own and no other's: `JDBC` (`JDBC_QUERY_RESULT_FORMAT`), `PythonConnector`
+(`PYTHON_CONNECTOR_QUERY_RESULT_FORMAT`), `Go` (`GO_QUERY_RESULT_FORMAT`) and `ODBC` (`ODBC_QUERY_RESULT_FORMAT`)
+take Arrow (`rowsetBase64`) unless their parameter says `JSON`; `.NET` takes JSON unless
+`DOTNET_QUERY_RESULT_FORMAT` says `ARROW`; any other client - Snowflake's Node.js driver, which reads no Arrow,
+among them - takes JSON whatever a parameter says. Every other answer comes as a JSON `rowset`, as the account sends
 it: a status, a DML statement's counts, a SHOW, a DESCRIBE, an EXPLAIN, a CALL's or a block's answer, and each
 result of a text of several. A DML answer that changed rows carries them in `stats` (`numRowsInserted`,
 `numRowsDeleted`, `numRowsUpdated`, `numDmlDuplicates`); Snowflake's Python connector reads a DML statement's

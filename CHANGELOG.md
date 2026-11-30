@@ -8,7 +8,64 @@ fix, not a regression**: SQL that Snowflake rejects and Frostlake accepted was a
 closing it can break code that relied on the leniency. Those changes are listed first in every release
 for exactly that reason.
 
-## 0.6.1 — unreleased
+## 0.7.1 — unreleased
+
+### Now refused (SQL that earlier versions accepted)
+
+- **`FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE` refuse the RANGE frames the account refuses** (live-verified).
+  `LAST_VALUE(x) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` and `FIRST_VALUE` over
+  `RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING` are `Cumulative window frame unsupported for function
+  LAST_VALUE` - FIRST_VALUE in LAST_VALUE's name, at the OVER keyword - and `NTH_VALUE` refuses both and every
+  other RANGE frame but the whole partition, an offset frame as `RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING window
+  frame unsupported for function NTH_VALUE`. All carry code 2303, which the echoed-frame refusal of NTILE and the
+  ranking functions lacked. ROWS frames, the whole partition and the frame an ORDER BY brings are answered as
+  before, and so are `NTH_VALUE … FROM LAST` and `FROM FIRST`.
+- **A task's `COMMENT` needs its `=`** (live-verified). `CREATE TASK … COMMENT 'c' AS …` and `ALTER TASK t SET
+  COMMENT 'c'` were taken; they are syntax errors, as on the account: at the token after the COMMENT where it
+  opens the properties or follows a comma, and at the COMMENT itself where it follows another property with no
+  comma (`ALTER TASK t SET SCHEDULE = '5 MINUTE' COMMENT 'c'`).
+
+### Fixed
+
+- **A query's rows go back in the format the account answers each Snowflake driver in** (live-verified). The
+  server answered every client in Arrow unless `JDBC_QUERY_RESULT_FORMAT` said JSON, so Snowflake's Node.js driver,
+  which reads no Arrow, read no query result at all (`Query '<id>' does not exist or not authorized.`). The format
+  now follows the login's client and that client's own parameter: JDBC, the Python connector, Go and ODBC take
+  Arrow unless `JDBC_`, `PYTHON_CONNECTOR_`, `GO_` or `ODBC_QUERY_RESULT_FORMAT` says JSON, .NET takes JSON
+  unless `DOTNET_QUERY_RESULT_FORMAT` says ARROW, and every other client takes JSON. A raw client that logs in
+  without a `CLIENT_APP_ID` now reads JSON.
+- **Snowflake's .NET driver can GET.** A download's `encryptionMaterial` is a list, as the account sends it, where
+  it was null and the driver failed counting it (`NullReferenceException`).
+- **Snowflake's Python connector 5 sees an asynchronous statement end.** It asks for a status at
+  `/monitoring/queries//<id>`; the doubled slash was read into the query's ID, so the status stayed `NO_DATA`
+  for ever. A run of slashes in a request's path reads as one, and a status's `sqlText` is always a text, which
+  the connector's reader requires.
+- **An asynchronous statement's status says SUCCESS only once its result can be read.** The status a Snowflake
+  driver polls was read from the statement's history row, which says it ended a moment before the server keeps
+  its result: a driver that asked for the result at once - .NET's `GetResultsFromQueryId` - was now and then
+  answered `Query '<id>' does not exist or not authorized.` The statement is reported RUNNING until its result
+  is kept, and a result asked for while its statement still runs - as Snowflake's Go driver asks - is answered
+  "Asynchronous execution in progress" (333334), which the driver waits out, where it was that same refusal.
+- **Resource monitors, shares, failover and replication groups, connections and a secondary database's primary
+  come back from a snapshot.** They were kept by the write-ahead log alone: an engine restored from a snapshot -
+  an autosave, a checkpoint, a shutdown's save - came back without them, and a secondary database as a plain one.
+- **A VARIANT holding a date, a time, a timestamp or a binary value is refused where a number is read**
+  (live-verified). `TO_VARIANT('2020-01-01'::DATE) + 1` answered `2020-01-02`, `SUM` and `AVG` of such a member
+  answered `0.0`, `ABS` and `ROUND` failed with a Java parse message and `SQRT` with `Invalid argument types`. They
+  are all `Failed to cast variant value "2020-01-01" to REAL` now - `to FIXED` where the function takes whole
+  numbers - as are `-`, `*`, `/`, the unary minus and every other numeric function. `MAX`, `MIN` and `COUNT` of
+  such a member answer as before.
+- **`NVL`, `IFNULL` and `COALESCE` take a VARIANT's JSON null for missing where they answer no VARIANT**
+  (live-verified). `NVL(v:member, 'x')` over a member that is `null` answered NULL: the functions convert their
+  arguments to the type they answer in first, and a JSON null converted to a text is NULL, so the answer is `x`.
+  Beside a number or another VARIANT, where they answer a VARIANT, the JSON null is still the answer.
+- **A VARIANT key sorts in the VARIANT order, not by the text of its members** (live-verified). A VARIANT column
+  holding typed scalars beside JSON values, and the values FLATTEN yields, sorted by their text: `true` after
+  `"a"`, a date among the strings. They sort BOOLEAN, NUMBER, the timestamps, TIME, DATE, STRING, BINARY, OBJECT,
+  ARRAY, JSON null - in a statement's `ORDER BY`, an aggregate's `WITHIN GROUP (ORDER BY …)` and a window's
+  `ORDER BY`, ascending and descending.
+
+## 0.7.0 — 2026-11-29
 
 ### Now refused (SQL that earlier versions accepted)
 

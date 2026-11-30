@@ -79,10 +79,13 @@ final class SnowflakeFileTransfer {
         // The driver lists the encryption column only when told to, as the account tells it; over a local stage it
         // leaves the column empty, since it writes and reads the files unencrypted.
         data.put("clientShowEncryptionParameter", true);
-        data.putNull("encryptionMaterial");
         if (statement.getChild(0) instanceof FrostlakeParser.PutStatementContext) {
+            data.putNull("encryptionMaterial");
             put(engine, session, (FrostlakeParser.PutStatementContext) statement.getChild(0), data);
         } else {
+            // A download's material is a list, one entry a file where the stage encrypts: none over a local stage
+            // (live-verified shape). A driver counts the list, so it is never null.
+            data.putArray("encryptionMaterial");
             get(engine, session, (FrostlakeParser.GetStatementContext) statement.getChild(0), data);
         }
         return data;

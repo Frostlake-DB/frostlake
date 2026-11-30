@@ -33,7 +33,6 @@ import dev.frostlake.executor.InvalidQualifierException;
 import dev.frostlake.executor.LateralShapeArguments;
 import dev.frostlake.executor.LeftRowNames;
 import dev.frostlake.executor.NamedArguments;
-import dev.frostlake.executor.NumericConversionException;
 import dev.frostlake.executor.NumericRangeRefusal;
 import dev.frostlake.executor.ParameterReferences;
 import dev.frostlake.executor.ParseTreeText;
@@ -60,6 +59,7 @@ import dev.frostlake.executor.SystemTypeOfDescription;
 import dev.frostlake.executor.TransactionAbort;
 import dev.frostlake.executor.UndeclaredScriptVariableException;
 import dev.frostlake.executor.UsingBindText;
+import dev.frostlake.executor.VariantHeldNumbers;
 import dev.frostlake.executor.udf.StatementHandlerStates;
 import dev.frostlake.executor.udf.UserAggregateFunction;
 import dev.frostlake.functions.AggregateDistinctRefusals;
@@ -3811,7 +3811,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                     return NOT_CONDITIONAL;
                 }
                 for (int i = 0; i < args.size(); i++) {
-                    final Object value = args.get(i).accept(this);
+                    final Object value = jsonNullOfATypedResult(call, args.get(i).accept(this));
                     if (value != null) {
                         convertUnreturnedBranches(args, i, call);
                         return value;
@@ -3823,7 +3823,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 if (args.size() != 2) {
                     return NOT_CONDITIONAL;
                 }
-                final Object nvlValue = args.get(0).accept(this);
+                final Object nvlValue = jsonNullOfATypedResult(call, args.get(0).accept(this));
                 if (nvlValue == null) {
                     return args.get(1).accept(this);
                 }
@@ -21833,6 +21833,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     private Object arithmeticOperand(final Expression expr, final Object value) {
+        if (VariantHeldNumbers.isNoNumber(value) && typeInferencer.infer(expr) instanceof VariantType) {
+            // A VARIANT's date, time or binary member is no operand of arithmetic: the account refuses its cast.
+            VariantHeldNumbers.requireNumber(value, "REAL");
+        }
         if (!(value instanceof Number) || value instanceof Double) {
             return value;
         }
@@ -22138,6 +22142,21 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /**
+     * An argument of COALESCE, NVL or IFNULL as the call reads it. They convert their arguments to the type they
+     * answer in before they look for a NULL, and a VARIANT's JSON null converted to any other type is NULL:
+     * beside a text, {@code NVL(v:member, 'x')} answers {@code x} for a member that is null. Where the call
+     * answers a VARIANT the JSON null is a value like any other and is the answer (live-verified).
+     *
+     * @param call  the call
+     * @param value the argument's value
+     * @return NULL for a JSON null under a call that answers no VARIANT, the value otherwise
+     */
+    private Object jsonNullOfATypedResult(final Expression call, final Object value) {
+        return value instanceof VariantValue && ((VariantValue) value).isJsonNull()
+            && !(typeInferencer.infer(call) instanceof VariantType) ? null : value;
+    }
+
+    /**
      * Refuses a BINARY a VARIANT argument holds where a numeric function reads a number: the VARIANT is cast to the
      * function's numeric family and a binary member converts to none (live-verified: {@code BITNOT(TO_VARIANT(X'FF'))}
      * is "Failed to cast variant value "FF" to FIXED"). A VARIANT carries its binary member as the binary itself, so
@@ -22154,10 +22173,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         final List<Expression> arguments = ((FunctionCallExpression) call).getArguments();
         for (int i = 0; i < argValues.size() && i < arguments.size(); i++) {
-            if (argValues.get(i) instanceof BinaryValue && function.readsNumberAt(i)
+            if (VariantHeldNumbers.isNoNumber(argValues.get(i)) && function.readsNumberAt(i)
                     && typeInferencer.infer(arguments.get(i)) instanceof VariantType) {
-                throw new NumericConversionException("Failed to cast variant value \""
-                    + ((BinaryValue) argValues.get(i)).toHex() + "\" to " + function.variantCastTarget());
+                // A date, a time or a timestamp a VARIANT holds converts to no number either (live-verified).
+                VariantHeldNumbers.requireNumber(argValues.get(i), function.variantCastTarget());
             }
         }
     }

@@ -153,6 +153,7 @@ final class CatalogSnapshotWriter {
         snapshot.securityObjects = SecurityObjectSnapshots.save(catalog.getSecurityObjects());
         snapshot.securityAttachments = new HashMap<>(catalog.getSecurityObjects().attachments());
         RestCatalogSnapshots.saveCatalog(catalog, snapshot);
+        snapshot.accountObjects = AccountObjectSnapshots.save(catalog);
 
         // Save warehouses
         for (final Warehouse wh : catalog.getAllWarehouses()) {
@@ -265,6 +266,7 @@ final class CatalogSnapshotWriter {
         dbSnapshot.lastDdlAt = db.getLastDdlTime();
         dbSnapshot.owner = db.getOwner();
         dbSnapshot.readOnly = db.isReadOnly();
+        dbSnapshot.replicaOf = db.getReplicaOf();
         RestCatalogSnapshots.saveDatabase(db, dbSnapshot);
 
         // Save schemas

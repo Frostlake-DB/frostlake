@@ -39,6 +39,8 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.KeyContexts;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.types.VariantType;
+
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -192,6 +194,7 @@ final class OrderByExecutor {
                 final ExpressionEvaluator[] keyEvaluator = new ExpressionEvaluator[keyCount];
                 // A key that carries a collation sorts under it, not by code point.
                 final CollationSpec[] keyRules = keyCollations(orderColumns, table, aliasToTable, allTables);
+                final boolean[] keyVariants = keyVariants(orderColumns, table, aliasToTable, allTables);
                 for (int r = 0; r < rows.size(); r++) {
                     final Row row = rows.get(r);
                     for (int i = 0; i < keyCount; i++) {
@@ -211,7 +214,8 @@ final class OrderByExecutor {
                                 }
                             }
                             // Sorting reads each key, so a cell a relation deferred raises its fault here.
-                            sortKeys[r][i] = CollatedKey.of(DeferredFault.read(value), keyRules[i]);
+                            sortKeys[r][i] = keyVariants[i] ? VariantSortKeys.of(DeferredFault.read(value))
+                                : CollatedKey.of(DeferredFault.read(value), keyRules[i]);
                         } finally {
                             if (keyOrigins.get(i) != null) {
                                 ExpressionSource.end(displaced);
@@ -269,6 +273,24 @@ final class OrderByExecutor {
             executor.getFunctionRegistry(), executor.getCatalog(), executor);
         evaluator.setMultiTableContext(aliasToTable, allTables);
         return KeyCollations.resolve(keys, evaluator);
+    }
+
+    /**
+     * Which keys are VARIANTs by their declared type: such a key sorts in the VARIANT order, whatever carries the
+     * member it holds on a row (see {@link VariantSortKeys}).
+     */
+    private boolean[] keyVariants(final List<String> keys, final Table table,
+                                  final Map<String, Table> aliasToTable, final List<Table> allTables) {
+        final boolean[] variants = new boolean[keys.size()];
+        final ExpressionEvaluator evaluator = new ExpressionEvaluator(table,
+            executor.getFunctionRegistry(), executor.getCatalog(), executor);
+        if (allTables != null) {
+            evaluator.setMultiTableContext(aliasToTable, allTables);
+        }
+        for (int i = 0; i < variants.length; i++) {
+            variants[i] = VariantSortKeys.isVariant(evaluator, keys.get(i));
+        }
+        return variants;
     }
 
     /**
@@ -786,6 +808,23 @@ final class OrderByExecutor {
     }
 
     /**
+     * Which keys of a grouped or projected sort are VARIANTs by their declared type: a key matched to a projected
+     * item takes the item's expression, any other the key as written (see {@link VariantSortKeys}).
+     */
+    private boolean[] projectedKeyVariants(final List<FrostlakeParser.OrderItemContext> items, final int[] colIndex,
+                                           final List<String> projected, final Table table) {
+        final ExpressionEvaluator evaluator = new ExpressionEvaluator(table,
+            executor.getFunctionRegistry(), executor.getCatalog(), executor);
+        final boolean[] variants = new boolean[items.size()];
+        for (int k = 0; k < variants.length; k++) {
+            final String text = colIndex[k] >= 0 && projected != null && colIndex[k] < projected.size()
+                ? projected.get(colIndex[k]) : ParseTreeText.getOriginalText(KeyContexts.of(items.get(k)));
+            variants[k] = VariantSortKeys.isVariant(evaluator, text);
+        }
+        return variants;
+    }
+
+    /**
      * ORDER BY ALL: the rows ordered by every column the query answers, left to right, each under the clause's one
      * direction and NULLS placement and under its own collation; ties keep their order (live-verified).
      *
@@ -961,14 +1000,16 @@ final class OrderByExecutor {
         // over that row's group.
         // A key that carries a collation sorts under it: a matched key takes the collation of the
         // projected expression it reads, an unmatched one that of the key as written.
-        final CollationSpec[] keyRules = projectedKeyCollations(items, colIndex,
-            projectedExpressions(selectItems, table, aliasToTable), table, aliasToTable);
+        final List<String> projected = projectedExpressions(selectItems, table, aliasToTable);
+        final CollationSpec[] keyRules = projectedKeyCollations(items, colIndex, projected, table, aliasToTable);
+        final boolean[] keyVariants = projectedKeyVariants(items, colIndex, projected, table);
         final List<Object[]> keys = new ArrayList<>(rows.size());
         for (int r = 0; r < rows.size(); r++) {
             final Object[] rowKeys = new Object[nKeys];
             for (int k = 0; k < nKeys; k++) {
-                rowKeys[k] = CollatedKey.of(DeferredFault.read(colIndex[k] >= 0 ? rows.get(r).getValue(colIndex[k])
-                    : resolver.resolve(r, items.get(k))), keyRules[k]);
+                final Object held = DeferredFault.read(colIndex[k] >= 0 ? rows.get(r).getValue(colIndex[k])
+                    : resolver.resolve(r, items.get(k)));
+                rowKeys[k] = keyVariants[k] ? VariantSortKeys.of(held) : CollatedKey.of(held, keyRules[k]);
             }
             keys.add(rowKeys);
         }
@@ -1675,18 +1716,27 @@ final class OrderByExecutor {
             final String spec = colIndex[k] >= 0 ? outputColumns.get(colIndex[k]).getCollation() : null;
             keyRules[k] = spec == null ? null : CollationSpec.parse(spec);
         }
+        // A VARIANT key sorts in the VARIANT order, whatever carries its member on a row (see VariantSortKeys).
+        final boolean[] keyVariants = new boolean[nKeys];
+        for (int k = 0; k < nKeys; k++) {
+            keyVariants[k] = colIndex[k] >= 0
+                ? outputColumns.get(colIndex[k]).getDataType() instanceof VariantType
+                : VariantSortKeys.isVariant(keyEvaluator, keyExprs.get(k));
+        }
         final List<Object[]> keys = new ArrayList<>(rows.size());
         for (final Row row : rows) {
             final Object[] rowKeys = new Object[nKeys];
             for (int k = 0; k < nKeys; k++) {
                 if (colIndex[k] >= 0) {
-                    rowKeys[k] = CollatedKey.of(DeferredFault.read(row.getValue(colIndex[k])), keyRules[k]);
+                    final Object held = DeferredFault.read(row.getValue(colIndex[k]));
+                    rowKeys[k] = keyVariants[k] ? VariantSortKeys.of(held) : CollatedKey.of(held, keyRules[k]);
                     continue;
                 }
                 final SourcePosition displaced = ExpressionSource.beginNested(keyOrigins[k]);
                 try {
-                    rowKeys[k] = CollatedKey.of(DeferredFault.read(keyEvaluator.evaluate(keyExprs.get(k), row)),
-                        keyRules[k]);
+                    final Object computed = DeferredFault.read(keyEvaluator.evaluate(keyExprs.get(k), row));
+                    rowKeys[k] = keyVariants[k] ? VariantSortKeys.of(computed)
+                        : CollatedKey.of(computed, keyRules[k]);
                 } finally {
                     ExpressionSource.end(displaced);
                 }

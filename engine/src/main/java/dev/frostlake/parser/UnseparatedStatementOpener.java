@@ -261,6 +261,7 @@ public final class UnseparatedStatementOpener {
         final FrostlakeParser.StatementContext last = runOnStatement(parser, reported);
         return last == null || endsInQuotedRoutineBody(last) || !readsWordAsProperty(last)
             || opener.getType() == FrostlakeLexer.TAG && altersTable(last)
+            || opener.getType() == FrostlakeLexer.COMMENT && alters(last, FrostlakeLexer.TASK)
             || !RESERVED_PROPERTY_WORDS.contains(opener.getType()) && takesWord(last, opener) ? null : opener;
     }
 
@@ -272,13 +273,22 @@ public final class UnseparatedStatementOpener {
      * @return whether it alters a table
      */
     static boolean altersTable(final FrostlakeParser.StatementContext statement) {
+        return alters(statement, FrostlakeLexer.TABLE);
+    }
+
+    /**
+     * Whether the statement is an ALTER of a kind. An ALTER TASK's SET reads a COMMENT after a property's value as
+     * the COMMENT it is, never as a property's name: without its {@code =} it is refused where it stands
+     * (live-verified).
+     */
+    private static boolean alters(final FrostlakeParser.StatementContext statement, final int kind) {
         ParseTree alter = statement;
         while (!(alter instanceof FrostlakeParser.AlterStatementContext) && alter.getChildCount() > 0) {
             alter = alter.getChild(0);
         }
         return alter instanceof FrostlakeParser.AlterStatementContext && alter.getChildCount() > 1
             && alter.getChild(1) instanceof TerminalNode
-            && ((TerminalNode) alter.getChild(1)).getSymbol().getType() == FrostlakeLexer.TABLE;
+            && ((TerminalNode) alter.getChild(1)).getSymbol().getType() == kind;
     }
 
     /**

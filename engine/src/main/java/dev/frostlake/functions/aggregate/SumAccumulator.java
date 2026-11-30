@@ -18,6 +18,7 @@ package dev.frostlake.functions.aggregate;
 
 import dev.frostlake.executor.AggregateRangeRefusal;
 import dev.frostlake.executor.NumericRangeRefusal;
+import dev.frostlake.executor.VariantHeldNumbers;
 import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.values.DayTimeInterval;
@@ -69,6 +70,8 @@ public class SumAccumulator implements AggregateFunction.Accumulator, Approximat
             return;
         }
         if (value != null) {
+            // A date, a time or a binary value reaches a sum only as a VARIANT's member, which is no number.
+            VariantHeldNumbers.requireNumber(value, "REAL");
             if (value instanceof VariantValue) {
                 anyVariant = true;
             }

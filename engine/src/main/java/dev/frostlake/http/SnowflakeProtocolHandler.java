@@ -71,8 +71,8 @@ import java.util.zip.GZIPInputStream;
  *       connection names, its token the session's id, and answers the session parameters the driver renders
  *       values by (see {@link SnowflakeSessionParameters});</li>
  *   <li>{@code POST /queries/v1/query-request} runs a statement in the session its token names, its bindings written
- *       in (see {@link SnowflakeBindings}), and answers its result - as Arrow unless the session asks for JSON
- *       (see {@link SnowflakeRowset}) - or the
+ *       in (see {@link SnowflakeBindings}), and answers its result - in the format the login's client reads
+ *       (see {@link SnowflakeClientFormat}, {@link SnowflakeRowset}) - or the
  *       statement's refusal with its code and SQLSTATE. A text of several statements, which the driver asks for with
  *       MULTI_STATEMENT_COUNT, answers the ids of each statement's result, read by
  *       {@code GET /queries/<id>/result}; a describe-only request answers the statement's columns without running it
@@ -103,6 +103,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     /** The code of a login whose role the session cannot take. */
     private static final String ROLE_REFUSED_CODE = "390189";
 
+    /** The most sessions whose client is remembered; a session past them reads JSON results. */
+    private static final int KEPT_CLIENTS = 100_000;
+
     /** The code of an answer that starts an asynchronous statement. */
     private static final String ASYNC_CODE = "333334";
     /** The JSON_INDENT the account lays semi-structured values out at while a session sets none. */
@@ -111,6 +114,14 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private final ConcurrentDatabaseEngine engine;
     /** The most bytes a request body may hold, as sent and once unzipped; 0 for no bound. */
     private final long maxRequestBytes;
+    /** The client each session logged in as, its CLIENT_APP_ID, by session ID. */
+    private final Map<String, String> clients = Collections.synchronizedMap(
+        new LinkedHashMap<String, String>() {
+            @Override
+            protected boolean removeEldestEntry(final Map.Entry<String, String> eldest) {
+                return size() > KEPT_CLIENTS;
+            }
+        });
     /** The asynchronous statements still running, by query ID. */
     private final Set<String> asyncRunning = ConcurrentHashMap.newKeySet();
     /** The refusals of asynchronous statements, by query ID, for a status asked after the statement ended. */
@@ -167,7 +178,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      * @return the status and the JSON document to answer with
      */
     SnowflakeReply answer(final SnowflakeRequest request) {
-        final String path = request.path();
+        final String path = singleSlashes(request.path());
         final Map<String, String> query = queryParameters(request.rawQuery());
         try {
             if (changesState(path) && request.method() != null && !"POST".equals(request.method())) {
@@ -205,6 +216,21 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         }
     }
 
+    /** A path with each run of slashes read as one, as a client that doubles one before a query's ID means it. */
+    private static String singleSlashes(final String path) {
+        if (path == null || !path.contains("//")) {
+            return path;
+        }
+        final StringBuilder single = new StringBuilder(path.length());
+        for (int i = 0; i < path.length(); i++) {
+            final char c = path.charAt(i);
+            if (c != '/' || i == 0 || path.charAt(i - 1) != '/') {
+                single.append(c);
+            }
+        }
+        return single.toString();
+    }
+
     /** Whether a path names an endpoint that opens or changes a session or runs a statement: POST only. */
     private static boolean changesState(final String path) {
         return "/session/v1/login-request".equals(path) || "/queries/v1/query-request".equals(path)
@@ -229,6 +255,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         // The driver reads a semi-structured value laid out at the account's default JSON_INDENT while the session
         // sets none.
         session.getSettings().setDefaultJsonIndent(Integer.valueOf(ACCOUNT_JSON_INDENT));
+        clients.put(session.getSessionId(), data.path("CLIENT_APP_ID").asString(""));
         final String user = engine.requiresSignIn() ? engine.sessionUser(session)
             : data.path("LOGIN_NAME").isMissingNode() ? engine.currentUser() : data.path("LOGIN_NAME").asString();
         // The namespace the connection names, set as a USE sets it; a database, schema or warehouse that reaches
@@ -393,6 +420,14 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                 }
             }
         });
+        return inProgress(queryId);
+    }
+
+    /**
+     * The answer of an asynchronous statement that still runs: the one its submit is answered with, and what a
+     * driver asking for its result too early is told, so that it asks again (code 333334).
+     */
+    private static ObjectNode inProgress(final String queryId) {
         final ObjectNode data = JsonNodeFactory.instance.objectNode();
         data.put("queryId", queryId);
         data.put("getResultUrl", "/queries/" + queryId + "/result");
@@ -621,10 +656,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         }
     }
 
-    /** Whether a session takes Arrow results: its JDBC_QUERY_RESULT_FORMAT, ARROW unless it set JSON. */
+    /** Whether a session takes Arrow results: by the client that logged in and that client's own format parameter. */
     private boolean arrow(final SessionContext session) {
-        final Object format = engine.sessionParameter(session, "JDBC_QUERY_RESULT_FORMAT");
-        return format == null || !"JSON".equalsIgnoreCase(format.toString().trim());
+        return SnowflakeClientFormat.arrow(engine, session, clients.get(session.getSessionId()));
     }
 
     /** A kept result of one statement of a text of several. */
@@ -633,7 +667,13 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (session == null) {
             return expired();
         }
-        final ObjectNode kept = mayRead(session, queryId, null) ? keptResults.get(queryId) : null;
+        final boolean own = mayRead(session, queryId, null);
+        if (own && asyncRunning.contains(queryId)) {
+            // Asked for before its statement has ended: in progress, which a driver waits out, where "does not
+            // exist" ended its read.
+            return inProgress(queryId);
+        }
+        final ObjectNode kept = own ? keptResults.get(queryId) : null;
         return kept != null ? kept : failure("002003", "SQL compilation error:\nQuery '" + queryId
             + "' does not exist or not authorized.", "02000");
     }
@@ -657,14 +697,20 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             // Another user's query is no query to this one: the answer an ID the server does not know gets.
             return success(data);
         }
-        if (history != null && !"RUNNING".equals(history.getStatus())) {
+        if (asyncRunning.contains(queryId)) {
+            // An asynchronous statement runs until its worker has kept its result: its history row says it ended a
+            // moment before that, and a driver told so then would ask for a result that is not kept yet.
+            statusRow(queries, queryId, "RUNNING", 0, null,
+                history == null ? now : millis(history.getStartInstant(), now), 0,
+                history == null ? null : history.getQueryText());
+        } else if (history != null && !"RUNNING".equals(history.getStatus())) {
             final boolean succeeded = "SUCCESS".equals(history.getStatus());
             statusRow(queries, queryId, succeeded ? "SUCCESS" : "FAILED_WITH_ERROR",
                 succeeded || history.getErrorCode() == null ? 0 : history.getErrorCode().intValue(),
                 succeeded ? null : history.getErrorMessage(), millis(history.getStartInstant(), now),
                 millis(history.getEndInstant(), now), history.getQueryText());
         } else if (keptResults.containsKey(queryId)) {
-            statusRow(queries, queryId, "SUCCESS", 0, null, now, now, null);
+            statusRow(queries, queryId, "SUCCESS", 0, null, now, now, history == null ? null : history.getQueryText());
         } else if (history != null || asyncRunning.contains(queryId)) {
             statusRow(queries, queryId, "RUNNING", 0, null,
                 history == null ? now : millis(history.getStartInstant(), now), 0, null);
@@ -687,7 +733,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         query.put("startTime", start);
         query.put("endTime", end);
         query.put("totalDuration", end > 0 ? Math.max(0, end - start) : 0);
-        putText(query, "sqlText", sqlText);
+        // The statement's text is always a text: a driver that reads the answer strictly takes no null for it.
+        query.put("sqlText", sqlText == null ? "" : sqlText);
     }
 
     private static long millis(final Instant moment, final long fallback) {
@@ -697,6 +744,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private ObjectNode logout(final SnowflakeRequest request) {
         final SessionContext session = sessionOf(request);
         if (session != null) {
+            clients.remove(session.getSessionId());
             engine.endSession(session);
         }
         return success(null);

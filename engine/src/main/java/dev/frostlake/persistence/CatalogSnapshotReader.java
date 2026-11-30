@@ -211,6 +211,7 @@ final class CatalogSnapshotReader {
         SecurityObjectSnapshots.restore(snapshot.securityObjects, catalog.getSecurityObjects());
         SecurityObjectSnapshots.restoreAttachments(snapshot.securityAttachments, catalog.getSecurityObjects());
         RestCatalogSnapshots.restoreCatalog(snapshot, catalog);
+        AccountObjectSnapshots.restore(snapshot.accountObjects, catalog);
 
         // Load warehouses
         for (final WarehouseSnapshot whSnapshot : snapshot.warehouses) {
@@ -401,6 +402,9 @@ final class CatalogSnapshotReader {
         db.restoreCreatedTime(dbSnapshot.createdAt);
         db.restoreLastDdlTime(dbSnapshot.lastDdlAt);
         db.setReadOnly(dbSnapshot.readOnly);
+        if (dbSnapshot.replicaOf != null) {
+            db.setReplicaOf(dbSnapshot.replicaOf);
+        }
         SnapshotTags.restore(db, dbSnapshot.tags);
     }
 

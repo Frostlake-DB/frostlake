@@ -34,6 +34,8 @@ public class CatalogSnapshot implements Serializable {
     public List<DatabaseSnapshot> databases = new ArrayList<>();
     public List<WarehouseSnapshot> warehouses = new ArrayList<>();
     public List<SecurityObjectSnapshot> securityObjects = new ArrayList<>();
+    /** The resource monitors, shares, failover groups and connections; null in a snapshot written before them. */
+    public ArrayList<AccountObjectSnapshot> accountObjects = new ArrayList<>();
     public HashMap<String, String> securityAttachments = new HashMap<>();
     public List<StageSnapshot> stages = new ArrayList<>();
     public List<UserSnapshot> users = new ArrayList<>();

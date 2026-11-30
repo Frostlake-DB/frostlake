@@ -1418,8 +1418,8 @@ final class HandlerErrorCode {
         if (message.contains(" is not valid for file format type ")) {
             return new HandlerErrorCode(2135, "42601");
         }
-        if (message.contains("Cumulative window frame unsupported for function ")
-                || message.contains("Sliding window frame unsupported for function ")) {
+        // Cumulative, Sliding and a RANGE frame echoed as it was written carry one code (live-verified).
+        if (message.contains(" window frame unsupported for function ")) {
             return new HandlerErrorCode(2303, "0A000");
         }
         if (message.contains("Window frame requires an ORDER BY clause.")) {

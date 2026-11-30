@@ -20,6 +20,7 @@ import dev.frostlake.executor.AggregateRangeRefusal;
 import dev.frostlake.executor.NumericConversionException;
 import dev.frostlake.executor.NumericRangeRefusal;
 import dev.frostlake.executor.ValueComparisons;
+import dev.frostlake.executor.VariantHeldNumbers;
 import dev.frostlake.executor.expressions.IntervalCasts;
 import dev.frostlake.executor.expressions.IntervalCells;
 import dev.frostlake.executor.expressions.RawOverflowKind;
@@ -83,6 +84,7 @@ public final class AggregateNumerics {
      * @return the sum on the tier the inputs select, or null for an empty set
      */
     public static Object sum(final Iterable<Object> values, final boolean variantArgument) {
+        requireNumbers(values, variantArgument);
         if (IntervalSums.holdsIntervals(values)) {
             return IntervalSums.sum(values);
         }
@@ -100,6 +102,7 @@ public final class AggregateNumerics {
      * @return the sum on the tier the inputs select, or null for an empty set
      */
     public static Object runningSum(final Iterable<Object> values, final boolean variantArgument) {
+        requireNumbers(values, variantArgument);
         if (IntervalSums.holdsIntervals(values)) {
             return IntervalSums.sum(values);
         }
@@ -363,6 +366,7 @@ public final class AggregateNumerics {
      * @return the average on the tier the inputs select, or null for an empty set
      */
     public static Object avg(final Iterable<Object> values, final boolean variantArgument) {
+        requireNumbers(values, variantArgument);
         if (IntervalSums.holdsIntervals(values)) {
             return IntervalSums.average(values);
         }
@@ -1117,5 +1121,18 @@ public final class AggregateNumerics {
         // exponents or numeric strings (VARIANCE over a VARIANT of 2 and 4 is the FLOAT 2, not 2.000000).
         return value instanceof Double || value instanceof Float || value instanceof CharSequence
             || value instanceof VariantValue;
+    }
+
+    /**
+     * Refuses a VARIANT argument's date, time, timestamp or binary member, which is no number to sum or average:
+     * the account refuses its cast to REAL (live-verified).
+     */
+    private static void requireNumbers(final Iterable<Object> values, final boolean variantArgument) {
+        if (!variantArgument) {
+            return;
+        }
+        for (final Object value : values) {
+            VariantHeldNumbers.requireNumber(value, "REAL");
+        }
     }
 }

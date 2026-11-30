@@ -2321,6 +2321,22 @@ final class WindowFunctionEvaluator {
         return KeyCollations.resolve(keyTexts, evaluator);
     }
 
+    /** Which keys are VARIANTs by their declared type, and so sort in the VARIANT order (see VariantSortKeys). */
+    private boolean[] keyVariants(final List<String> keyTexts, final Table table) {
+        final Map<String, Table> aliasToTable = executor.currentWindowAliasToTable();
+        final List<Table> allTables = executor.currentWindowAllTables();
+        final ExpressionEvaluator evaluator = new ExpressionEvaluator(table,
+            executor.getFunctionRegistry(), executor.getCatalog(), executor);
+        if (aliasToTable != null && allTables != null) {
+            evaluator.setMultiTableContext(aliasToTable, allTables);
+        }
+        final boolean[] variants = new boolean[keyTexts.size()];
+        for (int i = 0; i < variants.length; i++) {
+            variants[i] = VariantSortKeys.isVariant(evaluator, keyTexts.get(i));
+        }
+        return variants;
+    }
+
     // Per-batch, per-thread: the single-pass position/rank maps of each sorted partition, keyed
     // by the partition LIST's identity (partitions are built once per OVER clause and shared).
     // Thread-local because this evaluator is a per-engine singleton and concurrent read-locked
@@ -4808,6 +4824,7 @@ final class WindowFunctionEvaluator {
         // A key that carries a collation sorts under it — the same rule the statement's own ORDER BY
         // follows, applied to a window's ordering and to a WITHIN GROUP one.
         final CollationSpec[] keyRules = keyCollations(Arrays.asList(exprTexts), table);
+        final boolean[] keyVariants = keyVariants(Arrays.asList(exprTexts), table);
 
         // Evaluate each row's ORDER BY keys ONCE (so qualified names, casts, and expressions all resolve —
         // not just bare column names), then compare the cached tuples; the sort runs once per partition, so
@@ -4816,7 +4833,8 @@ final class WindowFunctionEvaluator {
         for (final Row r : sorted) {
             final Object[] keys = new Object[items.size()];
             for (int i = 0; i < items.size(); i++) {
-                keys[i] = CollatedKey.of(evaluateOrderKey(exprTexts[i], r, table), keyRules[i]);
+                final Object held = evaluateOrderKey(exprTexts[i], r, table);
+                keys[i] = keyVariants[i] ? VariantSortKeys.of(held) : CollatedKey.of(held, keyRules[i]);
             }
             keyCache.put(r, keys);
         }
@@ -5028,9 +5046,11 @@ final class WindowFunctionEvaluator {
         final CollationSpec[] remembered = rememberedKeyCollations(orderByClause, table);
         final CollationSpec[] keyRules = remembered != null ? remembered
             : rememberKeyCollations(orderByClause, table, keyCollations(keyTexts, table));
+        final boolean[] keyVariants = keyVariants(keyTexts, table);
         final List<Object> keys = new ArrayList<>();
         for (int i = 0; i < keyTexts.size(); i++) {
-            keys.add(CollatedKey.of(evaluateOrderKey(keyTexts.get(i), row, table), keyRules[i]));
+            final Object held = evaluateOrderKey(keyTexts.get(i), row, table);
+            keys.add(keyVariants[i] ? VariantSortKeys.of(held) : CollatedKey.of(held, keyRules[i]));
         }
         return keys;
     }
