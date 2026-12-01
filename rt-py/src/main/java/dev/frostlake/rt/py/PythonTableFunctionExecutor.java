@@ -16,6 +16,7 @@
 
 package dev.frostlake.rt.py;
 
+import dev.frostlake.executor.udf.ImportedFileMissingException;
 import dev.frostlake.executor.udf.TablePartitionRows;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.Parameter;
@@ -161,6 +162,7 @@ public final class PythonTableFunctionExecutor {
         Object frame = null;
         try {
             frame = key != null ? PythonInterpreter.resumeModule(key) : PythonInterpreter.enterModule();
+            PythonImports.prepare(function, function.getImports());
             if (!PythonInterpreter.resumed(frame)) {
                 PythonFailureReport.runSource(dedent(function.getBody()), handlerClassName);
             }
@@ -200,7 +202,7 @@ public final class PythonTableFunctionExecutor {
                 PythonInterpreter.keepModule(key);
             }
 
-        } catch (final PythonReturnRefusal refused) {
+        } catch (final PythonReturnRefusal | ImportedFileMissingException refused) {
             // What the handler wrote does not fit its column's type; the refusal is worded already.
             throw refused;
         } catch (final Exception e) {

@@ -403,8 +403,8 @@ final class HandlerErrorCode {
      * (live-verified, by a handler and a client's driver alike): a property written twice 1424 / 22023, a NOORDER
      * sequence altered to ORDER and a dynamic table cloned from a table 2008 / 55000, a block variable declared twice
      * 92210 / P0000, one whose initialiser gives it no type 92228 / P0000 and one declared with neither a type nor an
-     * initialiser 92229 / P0000, a RETURN of a type the declared RETURNS type does not take 92225 / P0000 (a table
-     * function's column of another type 90210 / 42601) and a Snowscript function's RETURNS type no block body answers
+     * initialiser 92229 / P0000, a RETURN of a type the declared RETURNS type does not take 92225 / P0000 (a SQL
+     * body of another type 90207 / 42601, a table function's column of another type 90210 / 42601) and a Snowscript function's RETURNS type no block body answers
      * 602001 / 0A000; named arguments that match no signature 944, one named twice 942, a positional argument after a named one 953 and named arguments
      * to a function that takes none 945, all 42601; a clustering function over a table without clustering keys
      * 5 / XX000; an unsupported feature 2 / 0A000, and 4 / 0A000 where the sentence names the form to use instead.
@@ -449,7 +449,11 @@ final class HandlerErrorCode {
             return new HandlerErrorCode(92229, "P0000");
         }
         if (message.contains("Declared return type '") && message.contains("' is incompatible with actual return type '")) {
-            return message.contains("' for column '") ? new HandlerErrorCode(90210, "42601")
+            if (message.contains("' for column '")) {
+                return new HandlerErrorCode(90210, "42601");
+            }
+            // A SQL body's mismatch is the sentence alone; a block's RETURN is placed in its body.
+            return message.startsWith("Declared return type '") ? new HandlerErrorCode(90207, "42601")
                 : new HandlerErrorCode(92225, "P0000");
         }
         if (message.startsWith("Unsupported return type for Snowscript UDF: ")) {

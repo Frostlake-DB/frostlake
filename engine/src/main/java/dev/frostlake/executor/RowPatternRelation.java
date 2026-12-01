@@ -30,6 +30,7 @@ import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.BooleanType;
+import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 
@@ -173,16 +174,17 @@ final class RowPatternRelation {
         }
         expressions.readColumns(read);
 
-        // Step 3, planned over no row, for the measures' types.
+        // Step 3, planned over no row, for the measures' types. What a match tells of itself is typed as it is
+        // declared, so a measure that only names it - MATCH_NUMBER() - carries its type on to what reads it.
         final List<FrostlakeParser.RowPatternMeasureContext> measures = clause.rowPatternMeasure();
         final List<ResultSetColumn> matchedColumns = new ArrayList<>(preparedColumns.subList(0, width));
-        matchedColumns.add(new ResultSetColumn(RowPatternExpressions.ROW, new NumericType("NUMBER", 18, 0)));
-        matchedColumns.add(new ResultSetColumn(RowPatternExpressions.MATCH, new NumericType("NUMBER", 18, 0)));
-        matchedColumns.add(new ResultSetColumn(RowPatternExpressions.PLACE, new NumericType("NUMBER", 18, 0)));
-        matchedColumns.add(new ResultSetColumn(RowPatternExpressions.NUMBER, new NumericType("NUMBER", 18, 0)));
-        matchedColumns.add(new ResultSetColumn(RowPatternExpressions.SEQUENCE, new NumericType("NUMBER", 18, 0)));
-        matchedColumns.add(new ResultSetColumn(RowPatternExpressions.CLASSIFIER, new StringType("VARCHAR", 134217728)));
-        matchedColumns.add(new ResultSetColumn(RowPatternExpressions.EMPTY, new BooleanType()));
+        matchedColumns.add(typed(RowPatternExpressions.ROW, new NumericType("NUMBER", 18, 0)));
+        matchedColumns.add(typed(RowPatternExpressions.MATCH, new NumericType("NUMBER", 18, 0)));
+        matchedColumns.add(typed(RowPatternExpressions.PLACE, new NumericType("NUMBER", 18, 0)));
+        matchedColumns.add(typed(RowPatternExpressions.NUMBER, new NumericType("NUMBER", 18, 0)));
+        matchedColumns.add(typed(RowPatternExpressions.SEQUENCE, new NumericType("NUMBER", 18, 0)));
+        matchedColumns.add(typed(RowPatternExpressions.CLASSIFIER, new StringType("VARCHAR", 134217728)));
+        matchedColumns.add(typed(RowPatternExpressions.EMPTY, new BooleanType()));
         final String measured;
         final List<ResultSetColumn> measureColumns = new ArrayList<>();
         if (measures.isEmpty()) {
@@ -572,5 +574,10 @@ final class RowPatternRelation {
             return ((Number) value).doubleValue() != 0;
         }
         return false;
+    }
+
+    /** A column a match tells of itself, its declared type the type every reading of it takes. */
+    private static ResultSetColumn typed(final String name, final DataType type) {
+        return new ResultSetColumn(name, type, null, type);
     }
 }

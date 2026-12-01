@@ -483,6 +483,11 @@ public final class JarHandlerLoader {
         return outer;
     }
 
+    /** The localizer the engine running a handler on this thread installed, or null. */
+    static ImportLocalizer currentLocalizer() {
+        return LOCALIZER.get();
+    }
+
     /**
      * @param outer what {@link #localizeWith} answered
      */

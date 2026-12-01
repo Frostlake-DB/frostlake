@@ -111,6 +111,7 @@ import dev.frostlake.executor.streaming.RowStream;
 import dev.frostlake.executor.udf.ConstantTableArguments;
 import dev.frostlake.executor.udf.HandlerStateScope;
 import dev.frostlake.executor.udf.HostLockdown;
+import dev.frostlake.executor.udf.ImportDirectory;
 import dev.frostlake.executor.udf.ImportLocalizer;
 import dev.frostlake.executor.udf.JarHandlerLoader;
 import dev.frostlake.executor.udf.JavaTableFunctions;
@@ -29159,8 +29160,14 @@ public class QueryExecutor implements ImportLocalizer {
                 if (udtf.getUdfLanguage() == UdfLanguage.PYTHON) {
                     DeferredHandlerCheck.require(udtf);
                     oweForHandler(udtf);
-                    return UdfRuntimes.require(UdfLanguage.PYTHON)
-                        .executeTableFunction(udtf, declaredHandlerArguments(udtf, callArgs));
+                    // The handler's imports are found on their stages (see ImportDirectory).
+                    final Object[] outerImports = ImportDirectory.enter(catalog, getS3PathResolver());
+                    try {
+                        return UdfRuntimes.require(UdfLanguage.PYTHON)
+                            .executeTableFunction(udtf, declaredHandlerArguments(udtf, callArgs));
+                    } finally {
+                        ImportDirectory.exit(outerImports);
+                    }
                 }
                 // A body that closes its own frame before a semicolon runs what the frame holds.
                 final String sql = substituteSqlParams(SqlUdfBodyFrame.executableBody(udtf.getBody()),
@@ -29265,9 +29272,11 @@ public class QueryExecutor implements ImportLocalizer {
             }
             // Each call as written keeps a module of its own (see StatementHandlerStates).
             final Object outerSite = StatementHandlerStates.enterReference(site);
+            final Object[] outerImports = ImportDirectory.enter(catalog, getS3PathResolver());
             try {
                 return UdfRuntimes.require(UdfLanguage.PYTHON).executeTablePartition(udtf, declared);
             } finally {
+                ImportDirectory.exit(outerImports);
                 StatementHandlerStates.exitSite(outerSite);
             }
         }

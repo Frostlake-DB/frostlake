@@ -19,6 +19,9 @@ package dev.frostlake.rt.py;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.config.S3PathResolver;
+import dev.frostlake.executor.udf.ImportDirectory;
+import dev.frostlake.executor.udf.ImportLocalizer;
+import dev.frostlake.executor.udf.JarHandlerLoader;
 import dev.frostlake.executor.udf.TablePartitionRows;
 import dev.frostlake.executor.udf.UdfLanguageRuntime;
 import dev.frostlake.metastore.Catalog;
@@ -53,12 +56,28 @@ public final class PythonLanguageRuntime implements UdfLanguageRuntime {
     @Override
     public Object executeFunction(final Function function, final List<Object> arguments,
                                   final Catalog catalog, final S3PathResolver s3PathResolver) {
-        return PythonExecutor.executePythonFunction(function, arguments);
+        // The function's imports are found on the stages of the engine that calls it (see ImportDirectory).
+        final Object[] outerImports = ImportDirectory.enter(catalog, s3PathResolver);
+        try {
+            return PythonExecutor.executePythonFunction(function, arguments);
+        } finally {
+            ImportDirectory.exit(outerImports);
+        }
     }
 
     @Override
     public Object executeProcedure(final Procedure procedure, final List<Object> arguments, final DatabaseEngine engine) {
-        return PythonProcedureExecutor.executePythonProcedure(procedure, arguments, engine);
+        // The procedure's imports and the staged files it reads are found on the stages of the engine that calls it
+        // (see ImportDirectory, StagedFileReader), for the whole call.
+        final Object[] outerImports = ImportDirectory.enter(engine.getExecutor().getCatalog(),
+            engine.getExecutor().getS3PathResolver());
+        final ImportLocalizer outerLocalizer = JarHandlerLoader.localizeWith(engine.getExecutor());
+        try {
+            return PythonProcedureExecutor.executePythonProcedure(procedure, arguments, engine);
+        } finally {
+            JarHandlerLoader.restore(outerLocalizer);
+            ImportDirectory.exit(outerImports);
+        }
     }
 
     @Override

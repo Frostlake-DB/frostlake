@@ -16,6 +16,7 @@
 
 package dev.frostlake.rt.py;
 
+import dev.frostlake.executor.udf.ImportedFileMissingException;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.Parameter;
@@ -66,6 +67,7 @@ public final class PythonExecutor {
         Object frame = null;
         try {
             frame = key != null ? PythonInterpreter.resumeModule(key) : PythonInterpreter.enterModule();
+            PythonImports.prepare(function, function.getImports());
             for (int i = 0; i < parameters.size(); i++) {
                 // Each argument as the Python value its parameter's type maps to (see PythonInterpreter.bindArgument),
                 // under a name of the runtime's own, which the handler's call passes on.
@@ -98,7 +100,7 @@ public final class PythonExecutor {
             }
             logger.debug("Python function {} executed successfully", function.getName());
             return answer;
-        } catch (final PythonReturnRefusal refused) {
+        } catch (final PythonReturnRefusal | ImportedFileMissingException refused) {
             throw refused;
         } catch (final Exception e) {
             // Worded before the context is settled (see PythonInterpreter.settleAfter): a discarded context answers
@@ -161,6 +163,7 @@ public final class PythonExecutor {
         Object frame = null;
         try {
             frame = key != null ? PythonInterpreter.resumeModule(key) : PythonInterpreter.enterModule();
+            PythonImports.prepare(function, function.getImports());
             PythonProcedureExecutor.installSnowparkShim();
             if (!PythonInterpreter.resumed(frame)) {
                 PythonFailureReport.runSource(dedent(function.getBody()), handlerName);
@@ -188,7 +191,7 @@ public final class PythonExecutor {
                 PythonInterpreter.keepModule(key);
             }
             return answer;
-        } catch (final PythonReturnRefusal refused) {
+        } catch (final PythonReturnRefusal | ImportedFileMissingException refused) {
             throw refused;
         } catch (final Exception e) {
             final String refusal = refusal("function", function, e);

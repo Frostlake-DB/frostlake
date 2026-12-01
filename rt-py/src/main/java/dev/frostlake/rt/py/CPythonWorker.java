@@ -17,6 +17,7 @@
 package dev.frostlake.rt.py;
 
 import dev.frostlake.executor.udf.GuestWatch;
+import dev.frostlake.executor.udf.StagedFileReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
@@ -472,6 +473,9 @@ final class CPythonWorker {
             if ("table".equals(method)) {
                 return session.table(argument);
             }
+        }
+        if (target instanceof StagedFileReader && "read".equals(method) && args.size() == 2) {
+            return ((StagedFileReader) target).read(String.valueOf(args.get(0)), Boolean.TRUE.equals(args.get(1)));
         }
         throw new IllegalArgumentException("No engine method '" + method + "' on "
             + (target == null ? "an unknown engine object" : target.getClass().getSimpleName()));

@@ -27,6 +27,27 @@ for exactly that reason.
 
 ### Fixed
 
+- **Python handlers read staged files through Snowpark's `SnowflakeFile` and `session.file`** (live-verified).
+  `SnowflakeFile.open` reads a scoped URL (BUILD_SCOPED_FILE_URL), and a stage path or a stage file URL with
+  `require_scoped_url=False`, in a function as in a procedure; without it a stage path is refused `Url should be a
+  scoped URL. …`. Mode `r` answers text (UTF-8, not decompressed), `rb` bytes; a missing file raises a SystemError
+  whose cause is `RuntimeError: File does not exist or not authorized for file '…'`. `session.file` offers
+  `get_stream`, and `put` and `get` through the session's PUT and GET.
+- **A Python routine finds its `IMPORTS` at run time** (live-verified). `sys._xoptions['snowflake_import_directory']`
+  names the routine's import directory, with a trailing slash, the same for every call of it: a file import lands
+  there under its name (`@st/dir/f.txt` as `f.txt`), a directory import (`@st/dir/`) as a sub-directory, and a
+  `.py` or `.zip` import is importable, ahead of the directory on `sys.path`. The imports are read again on each
+  call, so a file replaced on its stage is seen, and a file removed fails the call with the CREATE-time sentence.
+  An import on an S3-backed stage is fetched through `stage.s3.fetch`, as a jar import is, so a model kept in a
+  bucket can be loaded. Functions, table functions, aggregates and procedures, on GraalPy and CPython alike.
+- **`MATCH_NUMBER()` and `MATCH_SEQUENCE_NUMBER()` measures are numbers to what reads them** (live-verified).
+  An expression over such a measure - `MAX(m)`, `m + 1`, a subquery's or a CTE's column - was typed VARCHAR, so
+  `CREATE FUNCTION f() RETURNS INT AS 'SELECT MAX(m) FROM t MATCH_RECOGNIZE (… MEASURES MATCH_NUMBER() AS m …)'`
+  was refused for its return type and a CREATE TABLE … AS made text columns. They are NUMBER(18,0), and a
+  `CLASSIFIER()` measure a VARCHAR(134217728) in a refusal's words.
+- **A SQL function's or a policy's body of another type than declared is refused with the account's code**:
+  `Declared return type '…' is incompatible with actual return type '…'` is 90207 / 42601 (live-verified), where
+  it carried a Snowflake Scripting RETURN's 92225 / P0000.
 - **A query's rows go back in the format the account answers each Snowflake driver in** (live-verified). The
   server answered every client in Arrow unless `JDBC_QUERY_RESULT_FORMAT` said JSON, so Snowflake's Node.js driver,
   which reads no Arrow, read no query result at all (`Query '<id>' does not exist or not authorized.`). The format

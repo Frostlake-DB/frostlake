@@ -18,6 +18,7 @@ package dev.frostlake.rt.py;
 
 import com.snowflake.snowpark_java.DataFrame;
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.executor.udf.ImportedFileMissingException;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.UdfLanguage;
@@ -98,6 +99,7 @@ public final class PythonProcedureExecutor {
         Object frame = null;
         try {
             frame = PythonInterpreter.enterModule();
+            PythonImports.prepare(procedure, procedure.getImports());
             for (int i = 0; i < parameters.size(); i++) {
                 PythonInterpreter.bindProcedureArgument(parameters.get(i), parameters.get(i).getName(),
                     arguments.get(i));
@@ -187,7 +189,7 @@ public final class PythonProcedureExecutor {
 
             return javaResult;
 
-        } catch (final PythonReturnRefusal refused) {
+        } catch (final PythonReturnRefusal | ImportedFileMissingException refused) {
             // The handler ran; what it handed back does not fit the declared type. The refusal is worded already,
             // and the interpreter is as sound as it was.
             throw refused;
