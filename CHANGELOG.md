@@ -27,6 +27,11 @@ for exactly that reason.
 
 ### Fixed
 
+- **`DatabaseEngine.cloneInstance()` keeps the source engine's configuration.** The clone used to start with a
+  default configuration, losing what an embedder passed through `EngineConfig`: `stage.s3.*`, limits, `python.*`,
+  and `host.lockdown` — a locked-down engine's clone ran host-reaching handlers again. The clone now starts with a
+  copy of the source's settings, but keeps its state in memory: it neither restores from nor writes to the source's
+  persistence directory, write-ahead log or stages.
 - **Python handlers read staged files through Snowpark's `SnowflakeFile` and `session.file`** (live-verified).
   `SnowflakeFile.open` reads a scoped URL (BUILD_SCOPED_FILE_URL), and a stage path or a stage file URL with
   `require_scoped_url=False`, in a function as in a procedure; without it a stage path is refused `Url should be a

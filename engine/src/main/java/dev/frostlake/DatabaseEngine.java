@@ -101,6 +101,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -2071,11 +2072,15 @@ public class DatabaseEngine {
      * the clone's own stages start with copies of; use
      * {@link #checkpointStateTo(Path)} / {@link #restoreStateFrom(Path)} instead when the clone must
      * cross a process boundary — a serialized checkpoint is the only form of this engine that can.
+     *
+     * <p>The clone starts with a copy of this engine's configuration — its stage, security, limit and handler
+     * settings — but keeps its state in memory only: it neither restores from nor writes to this engine's
+     * persistence directory or write-ahead log.
      */
     public DatabaseEngine cloneInstance() throws IOException, ClassNotFoundException {
         final MemoryTableDataStore tableData = new MemoryTableDataStore();
         final CatalogSnapshot state;
-        final DatabaseEngine clone = new DatabaseEngine();
+        final DatabaseEngine clone = new DatabaseEngine(cloneConfig());
         synchronized (this) {
             state = persistenceManager.buildState(catalog, storageEngine, tableData);
             // The clone's internal stages start with copies of this engine's files, taken with its rows.
@@ -2085,6 +2090,18 @@ public class DatabaseEngine {
         // The clone has none of this engine's sessions, so nothing created TEMPORARY comes with it.
         TemporaryObjects.drop(clone.catalog, clone.storageEngine, null);
         return clone;
+    }
+
+    /** A copy of this engine's configuration for a clone: every setting, but no persistence and no WAL. */
+    private EngineConfig cloneConfig() {
+        final Properties settings = new Properties();
+        final Properties own = config.getProperties();
+        for (final String key : own.stringPropertyNames()) {
+            settings.setProperty(key, own.getProperty(key));
+        }
+        settings.setProperty(EngineConfig.PROP_PERSISTENCE_ENABLED, "false");
+        settings.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "false");
+        return new EngineConfig(settings);
     }
 
     /** This engine's effective configuration (read-only introspection, e.g. by embedders and tests). */
