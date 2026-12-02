@@ -64,6 +64,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -1185,12 +1186,44 @@ public class CreateInfrastructureHandler implements CommandHandler {
             }
         }
 
+        final List<String> primaryKey = new ArrayList<>();
+        if (ctx.cortexSearchPrimaryKey() != null) {
+            for (final FrostlakeParser.IdentifierContext column
+                    : ctx.cortexSearchPrimaryKey().identifierList().identifier()) {
+                primaryKey.add(SqlIdentifiers.canonical(column));
+            }
+        }
+
         String warehouse = null;
         String targetLag = null;
         String embeddingModel = null;
         String comment = null;
-        for (final FrostlakeParser.CortexSearchOptionContext option : ctx.cortexSearchOption()) {
-            if (option.WAREHOUSE() != null) {
+        String refreshMode = null;
+        boolean inheritPolicies = false;
+        // Each property once, and only the properties a service has (live-verified: "duplicate property
+        // 'WAREHOUSE';", "invalid property 'X' for 'CORTEX_SEARCH_SERVICE'").
+        final Set<String> named = new HashSet<>();
+        for (final FrostlakeParser.CortexSearchCreateOptionContext written : ctx.cortexSearchCreateOption()) {
+            final FrostlakeParser.CortexSearchOptionContext option = written.cortexSearchOption();
+            final String property = option != null ? option.getStart().getText().toUpperCase(Locale.ROOT)
+                : SqlIdentifiers.canonical(written.identifier());
+            if (!named.add(property)) {
+                throw new RuntimeException(SqlCompilationError.of("duplicate property '" + property + "';"));
+            }
+            if (option == null) {
+                if ("INHERIT_DATA_GOVERNANCE_POLICIES".equals(property)) {
+                    if (written.TRUE() == null && written.FALSE() == null && written.NULL() == null) {
+                        throw new RuntimeException(SqlCompilationError.of("invalid value ["
+                            + written.getChild(2).getText() + "] for parameter '" + property + "'"));
+                    }
+                    inheritPolicies = written.TRUE() != null;
+                } else if ("REFRESH_MODE".equals(property) && written.STRING_LITERAL() != null) {
+                    refreshMode = ddl.extractStringLiteral(written.STRING_LITERAL()).toUpperCase(Locale.ROOT);
+                } else if (!"INITIALIZE".equals(property) || written.STRING_LITERAL() == null) {
+                    throw new RuntimeException(SqlCompilationError.of("invalid property '" + property
+                        + "' for 'CORTEX_SEARCH_SERVICE'"));
+                }
+            } else if (option.WAREHOUSE() != null) {
                 warehouse = SqlIdentifiers.canonical(option.identifier());
             } else if (option.TARGET_LAG() != null) {
                 targetLag = ddl.extractStringLiteral(option.STRING_LITERAL());
@@ -1236,6 +1269,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
             ownName, searchColumn, attributeColumns, columns,
             warehouse, targetLag, embeddingModel, definition, comment);
         service.setOwner(catalog.currentRoleForOwner());
+        service.setPrimaryKeyColumns(primaryKey);
+        service.setInheritDataGovernancePolicies(inheritPolicies);
+        service.setRefreshMode(refreshMode);
         serviceSchema.addCortexSearchService(service);
         logger.trace("Created Cortex search service: {}", serviceName);
         return null;

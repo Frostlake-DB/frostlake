@@ -238,6 +238,10 @@ final class HandlerErrorCode {
         if (alertKind != null) {
             return alertKind;
         }
+        if (message.contains("SQL compilation error:\nInvalid type [") && message.contains("] for function '")
+                && message.endsWith(" at position 1")) {
+            return new HandlerErrorCode(1039, "22023");
+        }
         if (message.contains("Value overflow in a SUM aggregate")) {
             return new HandlerErrorCode(100058, "22000");
         }

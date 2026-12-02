@@ -6732,7 +6732,7 @@ public class QueryExecutor implements ImportLocalizer {
             // The values a WHERE computes for the select aliases it reads, kept for the projection to show
             // (see WhereAliasValues); null where the account computes the items again.
             final WhereAliasValues whereAliasValues = carriesWhereAliasValues(ctx, tableExpr, allTables)
-                ? new WhereAliasValues() : null;
+                && !sortsByComputedKey(stmtCtx, ctx, table, whereExpr) ? new WhereAliasValues() : null;
             // The values a QUALIFY, a window call or an ORDER BY key computes for the select items it reads over the
             // FROM rows, kept for the projection to show: a volatile item it reads - a sequence's NEXTVAL, RANDOM() -
             // is computed once and shown as it was read, over a join too (live-verified); over a join only a select
@@ -15334,6 +15334,55 @@ public class QueryExecutor implements ImportLocalizer {
                                                    final FrostlakeParser.TableExpressionContext tableExpr,
                                                    final List<Table> allTables) {
         return ctx.qualifyClause() == null && carriesWhereAliasValues(ctx.selectList(), tableExpr, allTables);
+    }
+
+    /**
+     * Whether a statement's ORDER BY sorts by a key it computes: anything but a relation's column and a select alias
+     * its WHERE reads, by name or by position. Then the account computes the select items again for the projection
+     * after the sort, so the values a WHERE kept are not the values shown (live-verified: over {@code WHERE r = 1},
+     * {@code ORDER BY i} and {@code ORDER BY r} show the r tested, {@code ORDER BY i + 1}, {@code ORDER BY
+     * RANDOM()} and {@code ORDER BY z}, the alias of another item, a fresh one).
+     */
+    private boolean sortsByComputedKey(final FrostlakeParser.SelectStatementContext statement,
+                                       final FrostlakeParser.SelectClauseContext ctx, final Table table,
+                                       final String whereExpr) {
+        if (statement == null || statement.orderByClause() == null || whereExpr == null || ctx.selectList() == null) {
+            return false;
+        }
+        final Map<String, String> aliases = selectAliasExpressions(ctx, table);
+        final Set<String> read = aliasesRead(aliases, whereExpr).keySet();
+        final List<FrostlakeParser.SelectItemContext> items = ctx.selectList().selectItem();
+        for (final FrostlakeParser.OrderItemContext item : statement.orderByClause().orderItem()) {
+            final Expression key;
+            try {
+                key = ExpressionEvaluator.parse(getOriginalText(item.booleanExpr()));
+            } catch (final RuntimeException unparsed) {
+                return true;
+            }
+            if (key instanceof ColumnReferenceExpression) {
+                final ColumnReferenceExpression name = (ColumnReferenceExpression) key;
+                final String upper = name.getColumnName().toUpperCase(Locale.ROOT);
+                if (name.getTableName() != null || !aliases.containsKey(upper) || read.contains(upper)) {
+                    continue;
+                }
+                return true;
+            }
+            if (key instanceof LiteralExpression && ((LiteralExpression) key).getValue() instanceof Number) {
+                final int place = ((Number) ((LiteralExpression) key).getValue()).intValue() - 1;
+                if (place >= 0 && place < items.size() && SelectItemAccessors.isExprItem(items.get(place))) {
+                    final String alias = SelectItemAccessors.getItemAlias(items.get(place));
+                    final Expression shown = ExpressionEvaluator.parse(
+                        getOriginalText(SelectItemAccessors.getItemExpression(items.get(place))));
+                    if (shown instanceof ColumnReferenceExpression
+                            || alias != null && read.contains(alias.toUpperCase(Locale.ROOT))) {
+                        continue;
+                    }
+                }
+                return true;
+            }
+            return true;
+        }
+        return false;
     }
 
     /**

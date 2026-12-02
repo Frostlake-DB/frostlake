@@ -852,9 +852,9 @@ final class ShowPipelineExecutor {
             nameArrayText(service.getPrimaryKeyColumns()),
             Long.valueOf(0L),
             service.getAutoSuspend() == null ? null : Long.valueOf(service.getAutoSuspend().longValue()),
-            "AUTO",
+            service.getRefreshMode() == null ? "AUTO" : service.getRefreshMode(),
             nameArrayText(new ArrayList<String>()),
-            "false"
+            String.valueOf(service.isInheritDataGovernancePolicies())
         );
     }
 
@@ -895,8 +895,7 @@ final class ShowPipelineExecutor {
             new ResultSetColumn("auto_suspend", ShowResultHelpers.COUNT),
             new ResultSetColumn("refresh_mode", StringType.VARCHAR),
             new ResultSetColumn("vector_indexes", StringType.VARCHAR),
-            // Whether the service applies its source tables' row access and masking policies to each caller; the
-            // engine's services never do.
+            // Whether the service applies its source tables' row access and masking policies to each caller.
             new ResultSetColumn("inherit_data_governance_policies", StringType.VARCHAR)
         );
     }

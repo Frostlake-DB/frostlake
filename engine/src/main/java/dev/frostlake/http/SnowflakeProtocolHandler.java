@@ -95,7 +95,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private static final Logger logger = LoggerFactory.getLogger(SnowflakeProtocolHandler.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String TOKEN_TAG = "Token=\"";
-    /** How many statements' results a text of several keeps for the driver to read, the oldest dropped first. */
+    /** How many asynchronous statements' refusals are kept for a status asked after the statement ended. */
     private static final int KEPT_RESULTS = 256;
     /** The code and SQLSTATE of a statement whose session token is unknown or expired. */
     private static final String EXPIRED_CODE = "390112";
@@ -141,14 +141,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             return thread;
         }
     });
-    /** The results of the statements of a text of several, by query id, until the driver reads them. */
-    private final Map<String, ObjectNode> keptResults = Collections.synchronizedMap(
-        new LinkedHashMap<String, ObjectNode>() {
-            @Override
-            protected boolean removeEldestEntry(final Map.Entry<String, ObjectNode> eldest) {
-                return size() > KEPT_RESULTS;
-            }
-        });
+    /**
+     * The results a driver reads by query id - a text of several's own and each of its statements', an asynchronous
+     * statement's - kept by request, so every statement of a text however long stays readable (see KeptResults).
+     */
+    private final KeptResults keptResults;
 
     /**
      * @param engine          the engine the endpoints answer for
@@ -158,6 +155,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     SnowflakeProtocolHandler(final ConcurrentDatabaseEngine engine, final long maxRequestBytes) {
         this.engine = engine;
         this.maxRequestBytes = maxRequestBytes;
+        // How many requests' results are kept is the server's to set (http.snowflake.keptRequests).
+        this.keptResults = new KeptResults(engine.getEngine().getConfig().getSnowflakeKeptRequests());
     }
 
     @Override
@@ -371,7 +370,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
 
     /** Whether what is kept under a query ID may be answered to a session: its user ran it, or nobody is known to. */
     private boolean mayRead(final SessionContext session, final String queryId, final QueryHistory history) {
-        final String owner = owners.get(queryId);
+        // A kept result names its user for as long as it is kept, a text's every statement among them.
+        final String kept = keptResults.ownerOf(queryId);
+        final String owner = kept != null ? kept : owners.get(queryId);
         final String ran = owner != null ? owner : history != null ? history.getUser() : null;
         return ran == null || ran.equalsIgnoreCase(engine.sessionUser(session));
     }
@@ -410,7 +411,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                         // Kept under the ID the driver was told, which it reads the ids of a text of several's
                         // statements from (getChildQueryIds).
                         ((ObjectNode) answer.path("data")).put("queryId", queryId);
-                        keptResults.put(queryId, answer);
+                        keptResults.keep(Collections.singletonList(queryId), Collections.singletonList(answer),
+                            engine.sessionUser(session));
                     }
                 } catch (final RuntimeException failed) {
                     asyncRefusals.put(queryId, refusal(failed.getMessage(), failed));
@@ -594,6 +596,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         // One result for each statement, or each answer of one EXECUTE IMMEDIATE, whose statements are not the text's.
         final boolean eachStatements = results.size() == types.size();
         final List<String> ids = new ArrayList<>();
+        final List<ObjectNode> answers = new ArrayList<>();
         final List<String> kinds = new ArrayList<>();
         for (int i = 0; i < results.size(); i++) {
             // Each statement's result under the query ID it took, which RESULT_SCAN reads it back by.
@@ -608,7 +611,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             }
             describe(data, session, id, type, written);
             owners.put(id, engine.sessionUser(session));
-            keptResults.put(id, success(data));
+            answers.add(success(data));
             ids.add(id);
             kinds.add(String.valueOf(type));
         }
@@ -630,7 +633,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         // Kept under the request's own ID too, which the driver reads its statements' ids from (getChildQueryIds).
         final ObjectNode request = success(data);
         owners.put(queryId, engine.sessionUser(session));
-        keptResults.put(queryId, request);
+        // The text's statements are kept with it, all read by the same driver.
+        final List<String> keptIds = new ArrayList<>(ids);
+        keptIds.add(queryId);
+        answers.add(request);
+        keptResults.keep(keptIds, answers, engine.sessionUser(session));
         return request;
     }
 
@@ -709,7 +716,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                 succeeded || history.getErrorCode() == null ? 0 : history.getErrorCode().intValue(),
                 succeeded ? null : history.getErrorMessage(), millis(history.getStartInstant(), now),
                 millis(history.getEndInstant(), now), history.getQueryText());
-        } else if (keptResults.containsKey(queryId)) {
+        } else if (keptResults.holds(queryId)) {
             statusRow(queries, queryId, "SUCCESS", 0, null, now, now, history == null ? null : history.getQueryText());
         } else if (history != null || asyncRunning.contains(queryId)) {
             statusRow(queries, queryId, "RUNNING", 0, null,

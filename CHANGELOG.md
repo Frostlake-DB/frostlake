@@ -27,6 +27,25 @@ for exactly that reason.
 
 ### Fixed
 
+- **A text of more than 256 statements stays readable through Snowflake's JDBC driver over the HTTP server.** The
+  endpoint kept the last 256 statement results, so the driver's read of an early statement of a longer text (a
+  migration of 298 statements) found it gone (`Query '…' does not exist or not authorized.`); it now keeps the last
+  requests' results, a text with every one of its statements, each named to the user who ran it. How many requests
+  is the server's to set: `http.snowflake.keptRequests` (256 by default).
+- **A WHERE's volatile alias is computed again after a sort by a computed key** (live-verified): over `WHERE r = 1`
+  with `r` a RANDOM() item, `ORDER BY i` and `ORDER BY r` show the value tested, while `ORDER BY i + 1`, a function
+  of the row or the alias of another item show the item computed again for the projection.
+- **`ARRAY_CONTAINS` and `ARRAY_POSITION` over a structured ARRAY** look for a value of the element's family
+  (live-verified): any number in a numeric array, a DECFLOAT matching a DECFLOAT member of any spelling of its value
+  and a NUMBER none; any other value, a VARIANT included, is `Invalid type [VARIANT] for function 'ARRAY_CONTAINS'
+  at position 1`.
+- **`TRANSFORM`, `FILTER` and `REDUCE` refuse an input that is no array, VARIANT or NULL** (an OBJECT, a MAP, a text,
+  a number) at the call, typing the lambda as the function binds it; a VARIANT that holds no array is one element
+  (live-verified).
+- **`CREATE CORTEX SEARCH SERVICE` takes `PRIMARY KEY`, `REFRESH_MODE`, `INITIALIZE` and
+  `INHERIT_DATA_GOVERNANCE_POLICIES`** (live-verified), the flag TRUE, FALSE or NULL; a property named twice is
+  `duplicate property 'X';` and an unknown one `invalid property 'X' for 'CORTEX_SEARCH_SERVICE'`. The listing shows
+  the key, the refresh mode and the flag.
 - **`TRANSFORM` takes an index-carrying lambda** (live-verified). `TRANSFORM(arr, (x, i) -> …)` binds the element
   and its index counted from 0, the index untyped or numeric; FILTER still takes one parameter and REDUCE two. A
   lambda a function does not take is refused at the call's place naming its type, `(ARRAY, FUNCTION(VARIANT,ANY))`,

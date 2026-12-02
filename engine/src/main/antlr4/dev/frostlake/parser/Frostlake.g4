@@ -2242,10 +2242,12 @@ createStatement
     | CREATE COMPUTE POOL if_not_exists? identifier (FOR APPLICATION identifier)? computePoolOption* tagList? SEMI?
     // CREATE CORTEX SEARCH SERVICE: WAREHOUSE and TARGET_LAG are required and ON must follow the name
     // (live-verified: `CREATE CORTEX SEARCH SERVICE ON body s` is a syntax error, while a missing
-    // WAREHOUSE or TARGET_LAG is a compilation error the handler reports). The options are order-free,
-    // and the parentheses around the defining query are optional.
+    // WAREHOUSE or TARGET_LAG is a compilation error the handler reports). A PRIMARY KEY, its list bracketed or
+    // not, stands straight after the search column and before ATTRIBUTES; the options are order-free, and the
+    // parentheses around the defining query are optional (live-verified).
     | CREATE or_replace? CORTEX SEARCH SERVICE if_not_exists? qualifiedName ON identifier
-      (ATTRIBUTES identifierList)? cortexSearchOption* AS (LPAREN selectStatement RPAREN | selectStatement) SEMI?
+      cortexSearchPrimaryKey? (ATTRIBUTES identifierList)?
+      cortexSearchCreateOption* AS (LPAREN selectStatement RPAREN | selectStatement) SEMI?
     // A semantic view: logical tables over existing tables, and the relationships, facts, dimensions and metrics
     // defined over them. The clauses stand in this order; IF NOT EXISTS beside OR REPLACE is refused in Java.
     | CREATE or_replace? SEMANTIC VIEW if_not_exists? createdName semanticViewBody SEMI?
@@ -4445,6 +4447,18 @@ cortexSearchOption
     | TARGET_LAG EQ STRING_LITERAL
     | EMBEDDING_MODEL EQ STRING_LITERAL
     | COMMENT EQ (STRING_LITERAL | SESSION_VAR_REF)
+    ;
+
+// A search service's PRIMARY KEY in its CREATE, the columns bracketed or not (live-verified).
+cortexSearchPrimaryKey
+    : PRIMARY KEY (LPAREN identifierList RPAREN | identifierList)
+    ;
+
+// A CREATE's property: one the grammar names, or any other word given a value, which the statement judges (a name
+// that is no property of a service is "invalid property", live-verified).
+cortexSearchCreateOption
+    : cortexSearchOption
+    | identifier EQ (STRING_LITERAL | INTEGER_LITERAL | TRUE | FALSE | NULL)
     ;
 
 // ALTER CORTEX SEARCH SERVICE. UNSET takes PRIMARY KEY and ATTRIBUTES and nothing else: UNSET COMMENT and UNSET

@@ -3927,7 +3927,14 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                                                final List<Expression> args, final DataType accumulator) {
         final LambdaExpression lambda = (LambdaExpression) args.get(args.size() - 1);
         rejectWrongLambdaArity(call, funcName, lambda, args);
-        final ArrayNode array = ArrayFunctionHelper.parseArray(args.get(0).accept(this));
+        final Object input = args.get(0).accept(this);
+        ArrayNode array = ArrayFunctionHelper.parseArray(input);
+        if (array == null && input instanceof VariantValue && !((VariantValue) input).isJsonNull()) {
+            // A VARIANT that holds no array is the one element of its own (live-verified: TRANSFORM(PARSE_JSON('5'),
+            // x -> x + 1) is [6.0]); a JSON null is no input.
+            array = ArrayFunctionHelper.MAPPER.createArrayNode();
+            array.add(((VariantValue) input).node());
+        }
         if (array == null) {
             return null;
         }
@@ -3988,6 +3995,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final List<String> declared = lambda.getParameterTypes();
         if (reduce ? count == 2 : count == 1 || "TRANSFORM".equals(funcName) && count == 2
                 && indexTypeAccepted(declared == null || declared.size() < 2 ? null : declared.get(1))) {
+            rejectNonArrayInput(call, funcName, lambda, args);
             return;
         }
         final StringBuilder types = new StringBuilder();
@@ -4007,6 +4015,71 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         throw new RuntimeException(placed != null
             ? SqlCompilationError.at(placed.getLine(), placed.getCharPositionInLine(), detail)
             : SqlCompilationError.of(detail));
+    }
+
+    /**
+     * Refuses a higher-order call over a value that is no array, a VARIANT or a NULL: an OBJECT, a MAP, a text, a
+     * number (live-verified). The lambda is typed as the function would bind it - each parameter at its declared
+     * type, else the element as VARIANT, TRANSFORM's index as NUMBER(38,0) and REDUCE's accumulator at its initial
+     * value's type, a number widened to 38 digits and an untyped NULL a VARIANT: {@code TRANSFORM({'a':1}::OBJECT,
+     * x -> x)} is "(OBJECT, FUNCTION(VARIANT))", {@code REDUCE(o, 1.5, (acc, x) -> acc)} "(OBJECT, NUMBER(2,1),
+     * FUNCTION(NUMBER(38,1),VARIANT))".
+     */
+    private void rejectNonArrayInput(final Expression call, final String funcName, final LambdaExpression lambda,
+                                     final List<Expression> args) {
+        final Expression input = args.get(0);
+        final DataType inputType = typeInferencer.infer(input);
+        if (isUntypedNullLiteral(input) || inputType == null || inputType instanceof ArrayType
+                || inputType instanceof StructuredArrayType || inputType instanceof VariantType) {
+            return;
+        }
+        final boolean reduce = "REDUCE".equals(funcName);
+        final List<String> declared = lambda.getParameterTypes();
+        final StringBuilder types = new StringBuilder();
+        for (int i = 0; i < args.size() - 1; i++) {
+            types.append(i > 0 ? ", " : "").append(reduce && i == 1 && isUntypedNullLiteral(args.get(1)) ? "VARIANT"
+                : strictArgTypeText(args.get(i)));
+        }
+        types.append(", FUNCTION(");
+        for (int i = 0; i < lambda.getParameters().size(); i++) {
+            final String type = declared == null || i >= declared.size() ? null : declared.get(i);
+            final String shown;
+            if (type != null) {
+                shown = SqlTypeNames.canonical(TypeInferencer.declaredCastTarget(type));
+            } else if (reduce && i == 0) {
+                shown = accumulatorTypeText(args.get(1));
+            } else if (!reduce && i == 1) {
+                shown = "NUMBER(38,0)";
+            } else {
+                shown = "VARIANT";
+            }
+            types.append(i > 0 ? "," : "").append(shown);
+        }
+        types.append(')');
+        final String detail = "Invalid argument types for function '" + funcName + "': (" + types + ")";
+        final SourcePosition placed = call instanceof FunctionCallExpression
+            ? ExpressionSource.resolve(((FunctionCallExpression) call).getPosition()) : null;
+        throw new RuntimeException(placed != null
+            ? SqlCompilationError.at(placed.getLine(), placed.getCharPositionInLine(), detail)
+            : SqlCompilationError.of(detail));
+    }
+
+    /** REDUCE's accumulator type as a refusal names it: its initial value's, a number at 38 digits. */
+    private String accumulatorTypeText(final Expression initial) {
+        if (isUntypedNullLiteral(initial)) {
+            return "VARIANT";
+        }
+        final DataType type = typeInferencer.infer(initial);
+        if (type instanceof NumericType && !NumericType.isDecfloat(type) && !NumericType.isApproximate(type)) {
+            return "NUMBER(38," + ((NumericType) type).getScale() + ")";
+        }
+        return strictArgTypeText(initial);
+    }
+
+    /** Whether an expression is a NULL written with no type. */
+    private static boolean isUntypedNullLiteral(final Expression expression) {
+        return expression instanceof LiteralExpression
+            && ((LiteralExpression) expression).getType() == LiteralType.NULL;
     }
 
     /** Whether TRANSFORM's index parameter may be declared at a type: untyped, or a number. */
@@ -4919,6 +4992,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (DECFLOAT_NARROWING_CALLS.contains(funcName) && !argValues.isEmpty()
                     && argValues.get(0) instanceof BigDecimal && isDecfloatTyped(expr.getArguments().get(0))) {
                 narrowDecfloatArgument(argValues);
+            }
+            if (("ARRAY_CONTAINS".equals(funcName) || "ARRAY_POSITION".equals(funcName)) && !argValues.isEmpty()
+                    && argValues.get(0) instanceof BigDecimal && isDecfloatTyped(expr.getArguments().get(0))) {
+                // A DECFLOAT needle is looked for as a DECFLOAT: it finds a DECFLOAT member of any spelling of its
+                // value, and no NUMBER or text member (live-verified).
+                argValues.set(0, DecfloatTextNode.variantOf((BigDecimal) argValues.get(0)));
             }
             if (func instanceof DecfloatRounding && !argValues.isEmpty() && argValues.get(0) instanceof Number
                     && !(argValues.get(0) instanceof Double) && isDecfloatTyped(expr.getArguments().get(0))) {
@@ -9346,6 +9425,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             requireElementFamily((StructuredArrayType) typeInferencer.infer(args.get(0)), args.get(1));
             return;
         }
+        if (("ARRAY_CONTAINS".equals(funcName) || "ARRAY_POSITION".equals(funcName)) && args.size() == 2
+                && call instanceof FunctionCallExpression
+                && typeInferencer.infer(args.get(1)) instanceof StructuredArrayType) {
+            // A structured ARRAY's elements are of a type, and the value looked for is judged against it instead.
+            StructuredElementRule.requireNeedle(funcName, (FunctionCallExpression) call, this);
+            return;
+        }
         for (final int position : positions) {
             if (position >= args.size()) {
                 continue;
@@ -10625,8 +10711,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         for (int position = 0; position < args.size(); position++) {
             final ArrayArgumentKind kind = function.arrayArgumentKind(position);
             if (kind == null || "ARRAY_REMOVE".equals(funcName) && position == 1
-                    && typeInferencer.infer(args.get(0)) instanceof StructuredArrayType) {
-                // A structured ARRAY's value is judged by its elements' type (see requireElementFamily).
+                    && typeInferencer.infer(args.get(0)) instanceof StructuredArrayType
+                    || ("ARRAY_CONTAINS".equals(funcName) || "ARRAY_POSITION".equals(funcName)) && position == 0
+                    && args.size() == 2 && typeInferencer.infer(args.get(1)) instanceof StructuredArrayType) {
+                // A structured ARRAY's value is judged by its elements' type (see requireElementFamily,
+                // StructuredElementRule#requireNeedle).
                 continue;
             }
             final DataType type = typeInferencer.infer(args.get(position));

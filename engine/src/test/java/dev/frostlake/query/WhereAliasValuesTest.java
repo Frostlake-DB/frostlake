@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
 /**
  * A WHERE computes only the select aliases it reads, and over a single relation the value it tested is the value
  * the row shows: a volatile item is computed once for such a row (live-verified). Over a join, or under a QUALIFY,
- * the account computes the item again for the projection.
+ * the account computes the item again for the projection, and so it does after a sort by a key it computes.
  */
 public class WhereAliasValuesTest extends BaseDatabaseTest {
 
@@ -54,15 +54,22 @@ public class WhereAliasValuesTest extends BaseDatabaseTest {
                 + " (SELECT i, UNIFORM(1, 2, RANDOM()) AS r, r + 10 AS m FROM g WHERE m = 11)", "true, true, true"},
             {"SELECT MIN(n), COUNT(*) FROM (SELECT SEQ4() AS n FROM g WHERE n >= 500)", "500, 500"},
         });
-        if (!isLiveSnowflake()) {
-            // The account computes the item again for the projection when the ORDER BY sorts by a key it computes
-            // (UNIFORM(1, 9, RANDOM()), i + 1), so the value shown is not the one tested there; the engine computes
-            // it once.
-            assertCells(engine, new String[][] {
-                {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY UNIFORM(1, 9, RANDOM())"),
-                    "true, true"},
-            });
-        }
+    }
+
+    @Test
+    public void aSortByAComputedKeyShowsTheItemComputedAgain() {
+        // After a sort by a key it computes the account computes the items again for the projection; a sort by a
+        // column, or by the alias the WHERE read, keeps the value tested.
+        assertCells(engine, new String[][] {
+            {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY i"), "true, true"},
+            {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY r"), "true, true"},
+            {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY UNIFORM(1, 9, RANDOM())"),
+                "true, false"},
+            {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY i + 1"), "true, false"},
+            {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY ABS(i)"), "true, false"},
+            {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r, RANDOM() AS z FROM g WHERE r = 1 ORDER BY z"),
+                "true, false"},
+        });
     }
 
     @Test

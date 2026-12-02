@@ -794,6 +794,8 @@ final class CatalogSnapshotReader {
                     }
                     service.setFullIndexBuildIntervalDays(serviceSnapshot.fullIndexBuildIntervalDays);
                     service.setRequestLogging(serviceSnapshot.requestLogging);
+                    service.setInheritDataGovernancePolicies(serviceSnapshot.inheritDataGovernancePolicies);
+                    service.setRefreshMode(serviceSnapshot.refreshMode);
                     service.setAutoSuspend(serviceSnapshot.autoSuspend);
                     if (serviceSnapshot.tags != null) {
                         for (final Map.Entry<String, String> tag : serviceSnapshot.tags.entrySet()) {

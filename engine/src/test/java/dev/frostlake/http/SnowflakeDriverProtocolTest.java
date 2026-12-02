@@ -257,6 +257,24 @@ public class SnowflakeDriverProtocolTest {
         }
     }
 
+    @Test
+    public void everyStatementOfALongTextStaysReadable() throws SQLException {
+        // The driver reads each statement's result by its query id once the text has run: a text of more statements
+        // than the server keeps requests for still answers every one, the earliest included.
+        final StringBuilder text = new StringBuilder();
+        final List<String> expected = new ArrayList<>();
+        for (int i = 1; i <= 1000; i++) {
+            text.append(i > 1 ? "; " : "").append("SELECT ").append(i);
+            expected.add(String.valueOf(i));
+        }
+        try (Connection connection = connect("sfp_db");
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER SESSION SET MULTI_STATEMENT_COUNT = 0");
+            statement.execute(text.toString());
+            assertEquals(expected, answers(statement));
+        }
+    }
+
     /** Every answer of the statement just run, in order: a result set's rows, or an update count. */
     private static List<String> answers(final Statement statement) throws SQLException {
         final List<String> answers = new ArrayList<>();

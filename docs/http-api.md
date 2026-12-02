@@ -448,7 +448,10 @@ take Arrow (`rowsetBase64`) unless their parameter says `JSON`; `.NET` takes JSO
 `DOTNET_QUERY_RESULT_FORMAT` says `ARROW`; any other client - Snowflake's Node.js driver, which reads no Arrow,
 among them - takes JSON whatever a parameter says. Every other answer comes as a JSON `rowset`, as the account sends
 it: a status, a DML statement's counts, a SHOW, a DESCRIBE, an EXPLAIN, a CALL's or a block's answer, and each
-result of a text of several. A DML answer that changed rows carries them in `stats` (`numRowsInserted`,
+result of a text of several. The driver reads a text of several's statements back by their query IDs, and the
+server keeps them for it by request: a text however long keeps every statement's result, readable only to the user
+who ran it, until `http.snowflake.keptRequests` (256 by default) later requests have come. A DML answer that changed
+rows carries them in `stats` (`numRowsInserted`,
 `numRowsDeleted`, `numRowsUpdated`, `numDmlDuplicates`); Snowflake's Python connector reads a DML statement's
 `rowcount` from that JSON rowset. Each Arrow column is the vector the driver's reader takes for its
 type - a whole or fixed-point number as 64-bit integers, or 128-bit decimals for a batch holding a number past them

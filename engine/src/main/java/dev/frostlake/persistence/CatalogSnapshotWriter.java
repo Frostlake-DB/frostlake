@@ -500,6 +500,8 @@ final class CatalogSnapshotWriter {
             serviceSnapshot.primaryKeyColumns = new ArrayList<>(service.getPrimaryKeyColumns());
             serviceSnapshot.fullIndexBuildIntervalDays = service.getFullIndexBuildIntervalDays();
             serviceSnapshot.requestLogging = service.isRequestLogging();
+            serviceSnapshot.inheritDataGovernancePolicies = service.isInheritDataGovernancePolicies();
+            serviceSnapshot.refreshMode = service.getRefreshMode();
             serviceSnapshot.autoSuspend = service.getAutoSuspend();
             serviceSnapshot.tags = new LinkedHashMap<>(service.getTagValues());
             serviceSnapshot.scoringProfiles = new LinkedHashMap<>(service.getScoringProfiles());

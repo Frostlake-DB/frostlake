@@ -63,6 +63,11 @@ public class EngineConfig {
      */
     public static final String PROP_HTTP_MAX_REQUEST_BYTES = "http.maxRequestBytes";
     /**
+     * How many requests' results the endpoint Snowflake's drivers use keeps for them to read by query id, the
+     * oldest dropped first: a text of several statements counts once, with every statement's result. At least 1.
+     */
+    public static final String PROP_HTTP_SNOWFLAKE_KEPT_REQUESTS = "http.snowflake.keptRequests";
+    /**
      * The port of the server's HTTPS listener, which serves every endpoint the plain one serves - what a Snowflake
      * driver connects to with its default {@code ssl=on}. None by default; it needs {@link #PROP_HTTP_TLS_KEYSTORE}.
      */
@@ -157,6 +162,7 @@ public class EngineConfig {
      * (the JSON reader's longest string), so the bound refuses only what could not have run.
      */
     private static final int DEFAULT_MAX_REQUEST_BYTES = 256 * 1024 * 1024;
+    private static final int DEFAULT_SNOWFLAKE_KEPT_REQUESTS = 256;
     private static final String DEFAULT_SCHEMA = "PUBLIC";
     private static final String DEFAULT_ACCOUNT_ID = "ABC12345";
     // An account's NAME and its LOCATOR are different identifiers and a real account carries both —
@@ -392,6 +398,15 @@ public class EngineConfig {
     public int getMaxRequestBytes() {
         final int bytes = getIntProperty(PROP_HTTP_MAX_REQUEST_BYTES, DEFAULT_MAX_REQUEST_BYTES);
         return Math.max(0, bytes);
+    }
+
+    /**
+     * How many requests' results the Snowflake driver endpoint keeps for the drivers to read by query id.
+     *
+     * @return the count, at least 1
+     */
+    public int getSnowflakeKeptRequests() {
+        return Math.max(1, getIntProperty(PROP_HTTP_SNOWFLAKE_KEPT_REQUESTS, DEFAULT_SNOWFLAKE_KEPT_REQUESTS));
     }
 
     /**
