@@ -23,6 +23,7 @@ import dev.frostlake.executor.AutoRefreshStatus;
 import dev.frostlake.executor.ClusteringStatistics;
 import dev.frostlake.executor.ColumnLengthException;
 import dev.frostlake.executor.ConnectByExpander;
+import dev.frostlake.executor.CorrelatedSubqueryRule;
 import dev.frostlake.executor.DeferredFault;
 import dev.frostlake.executor.DefinitionCompile;
 import dev.frostlake.executor.DynamicStatementBinds;
@@ -217,6 +218,9 @@ import org.antlr.v4.runtime.Token;
 public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     private final Table table;
+
+    /** The relation a SQL function's parameters are read from while its body is typed for a call. */
+    private static final String ROUTINE_PARAMETERS = "$ROUTINE_PARAMETERS";
     private Row row;
     private final FunctionRegistry functionRegistry;
     /** The judge of whether a value may be NULL, made on first use (see mayBeNull). */
@@ -898,6 +902,17 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return null;
         }
         subqueryRanges.remove(expr);
+        if (readsRoutineParameters() && readsEnclosingNames(expr)) {
+            // A SQL function's body typed for a call, its parameters the scope around it: a subquery reading them is
+            // planned with them bound first, not without them, a plan that could only fail. Where that plan types
+            // nothing, or only as always NULL, it is typed as any other subquery.
+            final DataType bound = correlatedSubqueryType(expr);
+            final ValueRange range = subqueryRanges.get(expr);
+            if (bound != null && (range == null || !range.isEmpty())) {
+                return bound;
+            }
+            subqueryRanges.remove(expr);
+        }
         final boolean previous = RelationShapeOnly.begin();
         LateConstantRefusal.beginProbe();
         try {
@@ -979,6 +994,28 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             subqueryRanges.put(expr, carried);
         }
         return columns.get(0).getStaticType();
+    }
+
+    /** Whether this scope is a SQL function's parameters, its body typed as if a call were inlined. */
+    private boolean readsRoutineParameters() {
+        return table != null && ROUTINE_PARAMETERS.equals(table.getName());
+    }
+
+    /** Whether a subquery reads a name of a scope around it that nothing inside it resolves (see CorrelatedSubqueryRule). */
+    private boolean readsEnclosingNames(final SubqueryExpression expr) {
+        final Map<String, Object> outer = correlationNamesContext();
+        if (outer.isEmpty()) {
+            return false;
+        }
+        final FrostlakeParser.SelectStatementContext parsed = queryExecutor.subqueryStatement(expr.getSubquery());
+        if (parsed == null) {
+            return false;
+        }
+        final Set<String> names = new HashSet<>();
+        for (final String name : outer.keySet()) {
+            names.add(name.toUpperCase(Locale.ROOT));
+        }
+        return new CorrelatedSubqueryRule(queryExecutor, names, scopeRelations()).readsOuterName(parsed);
     }
 
     /**
@@ -5882,7 +5919,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             parameters.add(column);
         }
         return new ExpressionEvaluator(
-            new Table("$ROUTINE_PARAMETERS", parameters, true), functionRegistry, catalog, queryExecutor);
+            new Table(ROUTINE_PARAMETERS, parameters, true), functionRegistry, catalog, queryExecutor);
     }
 
     /**

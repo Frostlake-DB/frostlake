@@ -418,7 +418,7 @@ public class CreateRoutineHandler implements CommandHandler {
                     isTableFunction, returnType, parameters, body, compiledIn);
                 if (isTableFunction && "SQL".equals(language)) {
                     SqlTableFunctionReturnTypes.check(queryExecutor, functionName, declaredColumnNames(ctx),
-                        parameterTypes(returnColumns), body, compiledIn);
+                        parameterTypes(returnColumns), body, compiledIn, parameters);
                 }
             }
 

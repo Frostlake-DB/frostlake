@@ -27,6 +27,17 @@ for exactly that reason.
 
 ### Fixed
 
+- **Typing a call no longer logs ERROR for a body it cannot plan on its own.** To type a SQL function's call whose
+  body is a scalar subquery, the engine planned the body without the call's arguments in scope; a non-constant
+  argument left its parameter unresolved, the plan failed and the call was typed another way, but the failure was
+  logged at ERROR (`invalid identifier 'SO'`) on every such call. A subquery that reads a name of a scope around it
+  is now typed with those names bound first, and a failure while only a shape is read is logged at DEBUG; a
+  statement's own failure is still logged at ERROR.
+- **A SQL table function whose body reads its parameters is judged at CREATE** (live-verified). The body was
+  compiled with its parameters unbound, so it failed to compile, the CREATE logged `invalid identifier '<PARAM>'` at
+  ERROR and took the function unchecked: `(p DATE) RETURNS TABLE (a INT) AS 'SELECT p'` was created. The body now
+  compiles with each parameter a NULL of its declared type, winning over a same-named column, and a wrong column
+  count or type is refused as for any body (90212 and 90210 / 42601); nothing is logged.
 - **A semi-structured value cast to text is compact whatever the session's JSON_INDENT** (live-verified).
   `v::VARCHAR`, `CAST(v AS VARCHAR)` and `v::STRING` of an array or an object were laid out across lines at the
   session's width - over the HTTP server, whose sessions start at the account's 2, a VARIANT column read as text

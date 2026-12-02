@@ -460,6 +460,10 @@ final class HandlerErrorCode {
             return message.startsWith("Declared return type '") ? new HandlerErrorCode(90207, "42601")
                 : new HandlerErrorCode(92225, "P0000");
         }
+        if (message.startsWith("Mismatch between declared return signature column count (")) {
+            // A table function's body of another column count than its RETURNS TABLE (live-verified).
+            return new HandlerErrorCode(90212, "42601");
+        }
         if (message.startsWith("Unsupported return type for Snowscript UDF: ")) {
             return new HandlerErrorCode(602001, "0A000");
         }

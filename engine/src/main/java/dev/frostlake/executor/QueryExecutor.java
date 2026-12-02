@@ -3816,7 +3816,7 @@ public class QueryExecutor implements ImportLocalizer {
                     lastTransactionId(), transactionManager, catalog);
                 queryHistoryTracker.addQuery(queryHistory);
             }
-            logger.error("Error executing SQL: {}", SecretLiteralMask.of(sql), e);
+            logFailure(sql, e);
             if (e instanceof ProceduralException) throw (ProceduralException) e;
             throw StatementErrors.propagate(e);
         } catch (final StackOverflowError overflow) {
@@ -4167,7 +4167,7 @@ public class QueryExecutor implements ImportLocalizer {
                         // Re-throw security exceptions as-is
                         throw e;
                     } catch (final Exception e) {
-                        logger.error("Error executing SQL: {}", SecretLiteralMask.of(getOriginalText(ctx)), e);
+                        logFailure(getOriginalText(ctx), e);
                         if (e instanceof ProceduralException) throw (ProceduralException) e;
                         throw StatementErrors.propagate(e);
                     } finally {
@@ -4183,7 +4183,7 @@ public class QueryExecutor implements ImportLocalizer {
         } catch (final Exception e) {
             // getOriginalText, not getText: ANTLR getText concatenates tokens without whitespace,
             // which rendered every logged statement as an unreadable single word.
-            logger.error("Error executing SQL: {}", SecretLiteralMask.of(getOriginalText(ctx)), e);
+            logFailure(getOriginalText(ctx), e);
             if (e instanceof ProceduralException) throw (ProceduralException) e;
             throw StatementErrors.propagate(e);
         }
@@ -15334,6 +15334,19 @@ public class QueryExecutor implements ImportLocalizer {
                                                    final FrostlakeParser.TableExpressionContext tableExpr,
                                                    final List<Table> allTables) {
         return ctx.qualifyClause() == null && carriesWhereAliasValues(ctx.selectList(), tableExpr, allTables);
+    }
+
+    /**
+     * Logs a query that failed. One run only to read its shape - a type or an interval the engine infers by planning
+     * a subquery, a SQL function's body among them, with the outer names it reads not bound - fails as a matter of
+     * course, the caller reading the shape some other way, so it is logged at DEBUG; any other at ERROR.
+     */
+    private static void logFailure(final String sql, final Exception failure) {
+        if (RelationShapeOnly.isActive()) {
+            logger.debug("Shape probe failed: {}", SecretLiteralMask.of(sql), failure);
+        } else {
+            logger.error("Error executing SQL: {}", SecretLiteralMask.of(sql), failure);
+        }
     }
 
     /**
