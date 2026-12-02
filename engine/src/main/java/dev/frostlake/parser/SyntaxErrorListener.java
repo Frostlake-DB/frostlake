@@ -92,9 +92,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
 
     /** Per line, whether it names a token run in after a complete statement. */
     private final List<Boolean> runIns;
-
-    /** Per line, the end of the statement live refuses straight after the line's own token, or null. */
-    private final List<Token> followingEnds;
     /** The token index of the last line's token that was not such a tail, or -1. */
     private int lastRefusedIndex = -1;
     private final String sql;
@@ -188,7 +185,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
         this.openedStatements = new ArrayList<>();
         this.givenUpRunIns = new ArrayList<>();
         this.runIns = new ArrayList<>();
-        this.followingEnds = new ArrayList<>();
         this.coordinates = new ArrayList<>();
         this.stackedSentences = new ArrayList<>();
         this.stackedEnds = new ArrayList<>();
@@ -284,7 +280,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
         boolean literalGivesUp = false;
         boolean runIn = false;
         boolean endsReport = false;
-        Token followingEnd = null;
         if (offendingSymbol instanceof Token) {
             Token reported = (Token) offendingSymbol;
             // A no-viable-alternative that ran to end of input names '<EOF>' as its offending token,
@@ -758,19 +753,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
                     stackedAgain = null;
                 }
             }
-            // ★ A SESSION SET'S NAME WITHOUT ITS '=' is refused itself, and the end of the statement straight after it
-            // too — see SetNameSyntax.
-            if (!openerRefused && !stackDecided && recognizer instanceof Parser) {
-                final Token setName = SetNameSyntax.nameBefore(((Parser) recognizer).getInputStream(), reported);
-                if (setName != null) {
-                    followingEnd = SetNameSyntax.endsStatement(reported) ? reported : null;
-                    reported = setName;
-                    stacked = null;
-                    stackedAgain = null;
-                    openerRefused = true;
-                    stackDecided = true;
-                }
-            }
             if (reported.getType() == Token.EOF && messageLines.isEmpty() && !inColonCastList) {
                 unclosedCall = unclosedCallParen(recognizer, reported);
             }
@@ -885,7 +867,7 @@ public class SyntaxErrorListener extends BaseErrorListener {
             // error distinguishes those two here — one line is the answer that matches the commoner
             // of the pair.
             atEndOfInput.add(Boolean.valueOf(offendingSymbol instanceof Token
-                && ((Token) offendingSymbol).getType() == Token.EOF && followingEnd == null));
+                && ((Token) offendingSymbol).getType() == Token.EOF));
             // A dead end that begins AND ends on the same token is a single-token rejection of one
             // alternative; the parser routinely goes on to consume that very token through another
             // one (`SELECT case …` rejects CASE as a select item, then reads it as a CASE
@@ -908,7 +890,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
                 || refusedRunIn));
             givenUpRunIns.add(Boolean.valueOf(literalGivesUp));
             runIns.add(Boolean.valueOf(runIn || firstFaultRunIn));
-            followingEnds.add(followingEnd);
             if (!groupTail && named != null && named.getType() != Token.EOF) {
                 lastRefusedIndex = named.getTokenIndex();
             }
@@ -3028,11 +3009,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
             }
             reported.add(messageLines.get(i));
             kept.add(Integer.valueOf(i));
-            if (followingEnds.get(i) != null) {
-                // The end of a statement refused together with the name before it — see SetNameSyntax.
-                reported.add(sentence(followingEnds.get(i)));
-                kept.add(Integer.valueOf(i));
-            }
             if (i < surplusEnds.size() && Boolean.TRUE.equals(surplusEnds.get(i))) {
                 // After a surplus END live reports nothing more: the statement list is over.
                 break;

@@ -21,7 +21,7 @@ import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * A structured ARRAY, OBJECT or MAP of DECFLOAT takes only text and DECFLOAT members, each read back a DECFLOAT;
+ * A structured ARRAY, OBJECT or MAP of DECFLOAT takes text, number and DECFLOAT members, each read back a DECFLOAT;
  * a DECFLOAT handed to TYPEOF, TO_JSON or an IS_ function arrives as its VARIANT, a DECFLOAT is no MAP key, and a
  * semi-structured value written to a structured column is "incompatible types" (all live-verified).
  */
@@ -66,15 +66,12 @@ public class StructuredDecfloatMemberTest extends MeasuredCellsTestSupport {
             "SELECT TYPEOF(['1.5']::ARRAY(NUMBER(10,2))[0]), TYPEOF(GET(['1.5']::ARRAY(DECFLOAT), 0))");
         assertAnswer("2.5|DECFLOAT(38)[DECFLOAT18]",
             "SELECT (['1.5']::ARRAY(DECFLOAT)[0] + 1)::VARCHAR, SYSTEM$TYPEOF(['1.5']::ARRAY(DECFLOAT)[0] + 1)");
-        assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'ARRAY_APPEND': (ARRAY(DECFLOAT(38)), NUMBER(2,1))",
+        assertAnswer("[\"1.5\",\"2.5\"]",
             "SELECT ARRAY_APPEND(['1.5']::ARRAY(DECFLOAT), 2.5)");
         assertAnswer("[\"1.5\",\"2.5\"]", "SELECT ARRAY_APPEND(['1.5']::ARRAY(DECFLOAT), DECFLOAT '2.5')");
-        assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'ARRAY_APPEND': (ARRAY(DECFLOAT(38)), VARCHAR(3))",
+        assertAnswer("[\"1.5\",\"2.5\"]",
             "SELECT ARRAY_APPEND(['1.5']::ARRAY(DECFLOAT), '2.5')");
-        assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'ARRAY_APPEND': (ARRAY(DECFLOAT(38)), FLOAT)",
+        assertAnswer("[\"1.5\",\"2.5\"]",
             "SELECT ARRAY_APPEND(['1.5']::ARRAY(DECFLOAT), 2.5::FLOAT)");
         assertAnswer("{\"a\":\"2.25\"}", "SELECT OBJECT_INSERT({'a':'1.5'}::OBJECT(a DECFLOAT), 'a', 2.25, TRUE)");
         assertAnswer("{\"a\":\"2.25\"}", "SELECT OBJECT_INSERT({'a':'1.5'}::OBJECT(a DECFLOAT), 'a', '2.25', TRUE)");

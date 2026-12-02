@@ -36,8 +36,8 @@ public class ScalaProcedureHandlerReportTest extends MeasuredCellsTestSupport {
 
     private static final String MISSING_CLASS = "REFUSED User Error Report:  | Java Stack Trace: | "
         + "java.lang.ClassNotFoundException: %s | \tat java.base/java.net.URLClassLoader.findClass("
-        + "URLClassLoader.java:476) | \tat java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function %s with handler %s";
+        + "URLClassLoader.java:476) | \tat java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function %s with handler %s";
 
     private static String procedure(final String signature, final String returns, final String body) {
         return String.format(HEAD, signature, returns, "H.run", body);

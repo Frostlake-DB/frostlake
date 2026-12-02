@@ -146,8 +146,8 @@ public final class JavaHandlerFailure {
     /** The frames of the account's class loader refusing a class, numbered as the routine's Java level does. */
     private static StackTraceElement[] loaderFrames(final int level) {
         final int found = level >= 17 ? 445 : 476;
-        final int loaded = level >= 21 ? 593 : level >= 17 ? 592 : 589;
-        final int delegated = level >= 21 ? 526 : level >= 17 ? 525 : 522;
+        final int loaded = level >= 21 ? 593 : level >= 17 ? 592 : 594;
+        final int delegated = level >= 21 ? 526 : level >= 17 ? 525 : 527;
         return new StackTraceElement[] {
             new StackTraceElement(null, "java.base", null, "java.net.URLClassLoader", "findClass",
                 "URLClassLoader.java", found),

@@ -22,47 +22,33 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.IntervalSet;
 
 /**
- * What the account reports after the name of a session SET that its '=' does not follow, when a comma or a closing
- * parenthesis stands further on in the statement. The name is refused (see {@link SetNameSyntax}); the account then
- * passes over everything up to the first comma or closing parenthesis and reads on from there as the list form,
- * {@code SET (a, b) = (…)}, would stand at that point (all live-verified):
+ * What the account reports for a session SET whose single name its '=' does not follow: the one token after the name,
+ * whatever it is — the end of the statement included — and nothing more of that statement; the statements after it
+ * are read as written (all live-verified):
  *
  * <pre>
- *   SET x (1)                  'x', then '&lt;EOF&gt;': after the ')' an '=' is due
- *   SET x (1) = 2              'x' alone: the '=' and its value are read
- *   SET x (1) y z              'x', then 'y' — the '=' is missing there — and 'z', which follows the value y
- *   SET x ((1))                'x', then the second ')'
- *   SET x (1, 2)               'x', then '2' — after a comma a name is due — and '&lt;EOF&gt;'
- *   SET x, y                   'x', then '&lt;EOF&gt;': after the names their ')' is due
- *   SET x, y = 1               'x', then '='
- *   SET x,, y                  'x', then the second ',' and '&lt;EOF&gt;'
- *   SET x (1); SELECT 1 x y    'x', ';', then the later 'y': the statement after is read
- *   SET x, y; SELECT 1 x y     'x', ';' alone: the statement after is passed over, and only those after it are read
- *   SET x ]                    'x', then ']': a closing bracket straight after the name is refused with it
- *   SET ()                     ')', then '&lt;EOF&gt;'
+ *   SET x                       '&lt;EOF&gt;'
+ *   SET x 1                     '1'
+ *   SET x (1) = 2; SELECT 1 x y '(', then the later 'y'
+ *   SET x, y = 1                ','
+ *   SELECT 1 +; SET x (1)       the ';' of the first statement, then '('
+ *   SET ()                      ')', then '&lt;EOF&gt;'
  * </pre>
- *
- * <p>Where the statement goes on past its '=', what stands there is read as the value of an ordinary SET, and so
- * are the statements after it; the lines of both are those of the text with the statement rebuilt that way.
  */
 final class SetNameTailLines {
 
     private static final IntervalSet WORDS =
         FrostlakeParser._ATN.nextTokens(FrostlakeParser._ATN.ruleToStartState[FrostlakeParser.RULE_identifier]);
 
-    /** A statement no parse refuses, put where a statement is passed over. */
+    /** A statement no parse refuses, put where the refused statement stood. */
     private static final String FILLER = "COMMIT";
-
-    /** How the text is read on once the statement's own lines are known. */
-    private static final int PASS_NEXT = 0;
-    private static final int READ_NEXT = 1;
-    private static final int READ_VALUE = 2;
 
     private SetNameTailLines() {
     }
 
     /**
-     * The lines of a text that holds such a SET, or null when it holds none.
+     * The lines of a text that holds such a SET, or null when it holds none, or when its statement is too short to be
+     * set aside on its line and the parse's own lines already are the account's.
      *
      * @param sql    the text parsed
      * @param spoken its default-channel tokens, end of input included
@@ -89,10 +75,7 @@ final class SetNameTailLines {
             }
             if (i == start && type == FrostlakeLexer.SET && isName(spoken.get(i + 1).getType())
                     && !followsAName(spoken.get(i + 2).getType())) {
-                final List<String> lines = linesFor(sql, spoken, i);
-                if (lines != null) {
-                    return lines;
-                }
+                return linesFor(sql, spoken, i);
             }
             if (type == FrostlakeLexer.SEMI) {
                 start = i + 1;
@@ -107,171 +90,64 @@ final class SetNameTailLines {
     }
 
     private static List<String> linesFor(final String sql, final List<Token> spoken, final int set) {
-        int end = set;
+        final Token refused = spoken.get(set + 2);
+        int end = set + 2;
         while (spoken.get(end).getType() != FrostlakeLexer.SEMI && spoken.get(end).getType() != Token.EOF) {
             end++;
         }
-        final List<Token> refused = new ArrayList<>();
-        int mode = PASS_NEXT;
-        // Where the value of the rebuilt SET begins, and the '=' it follows when one is written.
-        int value = -1;
-        int sign = -1;
-        int at = set + 2;
-        if (spoken.get(at).getType() == FrostlakeLexer.RBRACKET) {
-            refused.add(spoken.get(at));
-        } else {
-            at = nextStop(spoken, at, end);
-            if (at == end) {
-                return null;
-            }
-            // 0: a name is due; 1: a name was read; 2: an '=' is due.
-            int state = spoken.get(at).getType() == FrostlakeLexer.COMMA ? 0 : 2;
-            at++;
-            boolean reading = true;
-            while (reading) {
-                final Token token = spoken.get(at);
-                final int type = token.getType();
-                if (state == 0) {
-                    if (isName(type)) {
-                        state = 1;
-                        at++;
-                    } else if (at == end) {
-                        refused.add(token);
-                        reading = false;
-                    } else if (type == FrostlakeLexer.COMMA) {
-                        refused.add(token);
-                        at++;
-                    } else if (type == FrostlakeLexer.RPAREN) {
-                        refused.add(token);
-                        state = 2;
-                        at++;
-                    } else {
-                        refused.add(token);
-                        at = nextStop(spoken, at + 1, end);
-                        if (at == end) {
-                            reading = false;
-                        } else {
-                            state = spoken.get(at).getType() == FrostlakeLexer.COMMA ? 0 : 2;
-                            at++;
-                        }
-                    }
-                } else if (state == 1) {
-                    if (type == FrostlakeLexer.COMMA) {
-                        state = 0;
-                        at++;
-                    } else if (type == FrostlakeLexer.RPAREN) {
-                        state = 2;
-                        at++;
-                    } else {
-                        refused.add(token);
-                        reading = false;
-                        if (type == FrostlakeLexer.EQ || type == FrostlakeLexer.EQ_EQ) {
-                            // The ')' of the names is missing at the '=', and the value is read after it.
-                            mode = READ_VALUE;
-                            sign = at;
-                            value = at + 1;
-                        }
-                    }
-                } else {
-                    reading = false;
-                    if (type == FrostlakeLexer.EQ || type == FrostlakeLexer.EQ_EQ) {
-                        mode = READ_VALUE;
-                        sign = at;
-                        value = at + 1;
-                    } else if (at == end) {
-                        refused.add(token);
-                        mode = READ_NEXT;
-                    } else if (type == FrostlakeLexer.RPAREN || type == FrostlakeLexer.COMMA) {
-                        refused.add(token);
-                    } else {
-                        // The '=' is missing where a value begins.
-                        refused.add(token);
-                        mode = READ_VALUE;
-                        value = at;
-                    }
-                }
+        final int from = spoken.get(set).getStartIndex();
+        final int to = spoken.get(end).getType() == Token.EOF ? sql.length() - 1 : spoken.get(end).getStartIndex() - 1;
+        return linesSettingAside(sql, refused, from, to);
+    }
+
+    /**
+     * The lines of a text whose statement at {@code from}..{@code to} is refused at one token alone: that token, and
+     * the lines the other statements give with a statement no parse refuses in its place. Null where the statement
+     * cannot be set aside on its line.
+     *
+     * @param sql     the text
+     * @param refused the token refused
+     * @param from    the statement's first character
+     * @param to      the last character before its end
+     * @return the lines, or null
+     */
+    static List<String> linesSettingAside(final String sql, final Token refused, final int from, final int to) {
+        if (to - from + 1 < FILLER.length() || sql.substring(from, from + FILLER.length()).indexOf('\n') >= 0
+                || sql.substring(from, from + FILLER.length()).indexOf('\r') >= 0) {
+            return null;
+        }
+        // The statement set aside, the lines of the others are those of the text with a statement no parse refuses in
+        // its place.
+        final char[] text = sql.toCharArray();
+        for (int c = from; c <= to && c < text.length; c++) {
+            if (text[c] != '\n' && text[c] != '\r') {
+                text[c] = ' ';
             }
         }
-        final Token name = spoken.get(set + 1);
-        final char[] text = sql.toCharArray();
-        final int first = spoken.get(set).getStartIndex();
-        if (mode == READ_VALUE) {
-            // SET <name> = <value>: the name stays, and what stood between it and the value is the '='.
-            final int from = name.getStopIndex() + 1;
-            final int to = sign >= 0 ? spoken.get(sign).getStopIndex() : spoken.get(value).getStartIndex() - 1;
-            if (to < from) {
-                return null;
-            }
-            blank(text, from, to);
-            text[to] = '=';
-        } else {
-            fill(text, first, spoken.get(end).getStartIndex() - 1);
-            if (mode == PASS_NEXT && spoken.get(end).getType() == FrostlakeLexer.SEMI) {
-                int next = end + 1;
-                while (spoken.get(next).getType() != FrostlakeLexer.SEMI && spoken.get(next).getType() != Token.EOF) {
-                    next++;
-                }
-                if (next > end + 1) {
-                    fill(text, spoken.get(end + 1).getStartIndex(), spoken.get(next).getStartIndex() - 1);
-                }
-            }
+        for (int c = 0; c < FILLER.length(); c++) {
+            text[from + c] = FILLER.charAt(c);
         }
         final List<String> others = SyntaxErrorListener.linesReportedAfresh(new String(text));
+        final int[] refusedAt = SyntaxErrorListener.sentenceCoordinates(SyntaxErrorListener.sentence(refused));
         final List<String> lines = new ArrayList<>();
-        final int[] nameAt = SyntaxErrorListener.sentenceCoordinates(SyntaxErrorListener.sentence(name));
         for (final String line : others) {
-            if (before(SyntaxErrorListener.sentenceCoordinates(line), nameAt)) {
+            if (before(SyntaxErrorListener.sentenceCoordinates(line), refusedAt)) {
                 lines.add(line);
             }
         }
-        lines.add(SyntaxErrorListener.sentence(name));
-        int[] last = nameAt;
-        for (final Token token : refused) {
-            lines.add(SyntaxErrorListener.sentence(token));
-            last = SyntaxErrorListener.sentenceCoordinates(lines.get(lines.size() - 1));
-        }
+        lines.add(SyntaxErrorListener.sentence(refused));
         for (final String line : others) {
-            final int[] place = SyntaxErrorListener.sentenceCoordinates(line);
-            if (place != null && before(last, place)) {
+            if (before(refusedAt, SyntaxErrorListener.sentenceCoordinates(line))) {
                 lines.add(line);
             }
         }
         return lines;
     }
 
-    /** The first comma or closing parenthesis from {@code from} on, or {@code end} when the statement holds none. */
-    private static int nextStop(final List<Token> spoken, final int from, final int end) {
-        int at = from;
-        while (at < end && spoken.get(at).getType() != FrostlakeLexer.COMMA
-                && spoken.get(at).getType() != FrostlakeLexer.RPAREN) {
-            at++;
-        }
-        return Math.min(at, end);
-    }
-
     /** Whether a place stands before another in the text. */
     private static boolean before(final int[] place, final int[] other) {
         return place != null && other != null
             && (place[0] < other[0] || place[0] == other[0] && place[1] < other[1]);
-    }
-
-    /** Puts the filler statement over a stretch of the text, blank where the filler ends. */
-    private static void fill(final char[] text, final int from, final int to) {
-        if (to - from + 1 < FILLER.length()) {
-            return;
-        }
-        blank(text, from, to);
-        for (int c = 0; c < FILLER.length(); c++) {
-            text[from + c] = FILLER.charAt(c);
-        }
-    }
-
-    private static void blank(final char[] text, final int from, final int to) {
-        for (int c = from; c <= to && c < text.length; c++) {
-            if (text[c] != '\n' && text[c] != '\r') {
-                text[c] = ' ';
-            }
-        }
     }
 
     private static boolean isName(final int type) {

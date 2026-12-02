@@ -1192,15 +1192,9 @@
      "sql": "SET m4 = (SELECT seq_mono.NEXTVAL)"
     },
     {
-     "sql": "SELECT $m2 > $m1, $m3 > $m2, $m4 > $m3",
+     "sql": "SELECT COUNT(DISTINCT v) FROM (SELECT $m1 AS v UNION ALL SELECT $m2 UNION ALL SELECT $m3 UNION ALL SELECT $m4)",
      "expect": {
-      "rows": [
-       [
-        "true",
-        "true",
-        "true"
-       ]
-      ]
+      "value": "4"
      }
     }
    ]

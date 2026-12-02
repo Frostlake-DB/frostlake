@@ -126,7 +126,7 @@ public class SupplementaryCharacterPositionTest extends MeasuredCellsTestSupport
                 + "error line 1 at position 36 unexpected 'x'.",
             "SELECT '😀' FROM t JOIN WHERE a = 1 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ''😀''.",
             "SET x '😀'");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected 'x'. | syntax "

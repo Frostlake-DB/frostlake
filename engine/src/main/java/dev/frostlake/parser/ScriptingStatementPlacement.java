@@ -80,7 +80,7 @@ public final class ScriptingStatementPlacement {
                 || parseFaultAt[0] == wordAt[0] && parseFaultAt[1] < wordAt[1])) {
             return;
         }
-        throw refusal(word, sql);
+        throw refusal(script, word, sql);
     }
 
     /**
@@ -92,7 +92,7 @@ public final class ScriptingStatementPlacement {
     public static void requireSqlStatements(final FrostlakeParser.SqlScriptContext script, final String sql) {
         final Token word = firstScriptingStatement(script);
         if (word != null) {
-            throw refusal(word, sql);
+            throw refusal(script, word, sql);
         }
     }
 
@@ -110,10 +110,41 @@ public final class ScriptingStatementPlacement {
         return word == null && faulty ? strayOpeningKeyword(tokens) : word;
     }
 
-    private static SqlSyntaxException refusal(final Token word, final String sql) {
-        final List<String> lines = new ArrayList<>();
-        lines.add(SyntaxErrorListener.sentence(word));
-        return new SqlSyntaxException(SqlCompilationError.of(lines.get(0)), lines, sql);
+    private static SqlSyntaxException refusal(final FrostlakeParser.SqlScriptContext script, final Token word,
+                                              final String sql) {
+        List<String> lines = null;
+        if (word.getType() == FrostlakeLexer.COLON_EQ) {
+            // A session SET's ':=' is refused as the account refuses any token after its name: the statements after it
+            // are read on (see SetNameTailLines).
+            final FrostlakeParser.SetStatementContext set = colonSet(script, word);
+            if (set != null && sql != null) {
+                // The statement's own semicolon stays: the statements after it are read from there.
+                final Token stop = set.getStop();
+                lines = SetNameTailLines.linesSettingAside(sql, word, set.getStart().getStartIndex(),
+                    stop.getType() == FrostlakeLexer.SEMI ? stop.getStartIndex() - 1 : stop.getStopIndex());
+            }
+        }
+        if (lines == null) {
+            lines = new ArrayList<>();
+            lines.add(SyntaxErrorListener.sentence(word));
+        }
+        return new SqlSyntaxException(SqlCompilationError.of(String.join("\n", lines)), lines, sql);
+    }
+
+    /** The session SET whose ':=' a token is, or null. */
+    private static FrostlakeParser.SetStatementContext colonSet(final FrostlakeParser.SqlScriptContext script,
+                                                              final Token word) {
+        for (final FrostlakeParser.FlowChainContext chain : script.flowChain()) {
+            for (final FrostlakeParser.StatementContext statement : chain.statement()) {
+                final FrostlakeParser.ProceduralStatementContext procedural = statement.proceduralStatement();
+                if (procedural != null && procedural.setStatement() != null
+                        && procedural.setStatement().COLON_EQ() != null
+                        && procedural.setStatement().COLON_EQ().getSymbol() == word) {
+                    return procedural.setStatement();
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -141,11 +172,11 @@ public final class ScriptingStatementPlacement {
                         && opensAStatement(statement)) {
                     return procedural.getStart();
                 }
-                // A SET that assigns with ':=' is a block's statement too, and there it is the name live refuses:
-                // SET x := 1 is 'x' (live-verified).
+                // A SET that assigns with ':=' is a block's statement too, and there it is the ':=' live refuses:
+                // SET x := 1 is ':=' (live-verified).
                 if (procedural != null && procedural.setStatement() != null
                         && procedural.setStatement().COLON_EQ() != null && opensAStatement(statement)) {
-                    return procedural.setStatement().identifier().getStart();
+                    return procedural.setStatement().COLON_EQ().getSymbol();
                 }
             }
         }

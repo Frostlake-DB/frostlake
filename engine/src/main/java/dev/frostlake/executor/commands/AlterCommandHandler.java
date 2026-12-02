@@ -1608,7 +1608,8 @@ public class AlterCommandHandler implements CommandHandler {
                 branchHandlesIfExists = true;
                 judgeViewProperties(ctx.viewAction().viewSetItem(), ctx.viewAction().propertyName(),
                     ctx.viewAction().COMMA(), false, queryExecutor.alterTargetNameParts(ctx), ctx);
-                // IF EXISTS does not forgive a missing view whose columns' comments change (live-verified).
+                // IF EXISTS does not forgive a missing view whose columns' comments change: its first column is refused
+                // (live-verified).
                 branchHandlesIfExists = !ctx.viewAction().viewColumnComment().isEmpty();
                 if (ctx.viewAction().SECURE() != null) {
                     if (ifExists) {
@@ -1633,6 +1634,16 @@ public class AlterCommandHandler implements CommandHandler {
                     branchHandlesIfExists = true;
                     alterViewOfOtherKind(viewParts, otherKind, ctx.viewAction());
                     return null;
+                }
+                if (ifExists && !ctx.viewAction().viewColumnComment().isEmpty() && otherKind == null
+                        && viewUnder(viewParts) == null) {
+                    // IF EXISTS on a view that is not there judges the columns whose comments change against none: the
+                    // first is an invalid identifier at its place, where its schema is there (live-verified).
+                    catalog.requireOwningSchema(QualifiedName.of(viewParts));
+                    final FrostlakeParser.IdentifierContext first =
+                        ctx.viewAction().viewColumnComment().get(0).identifier();
+                    throw new RuntimeException(SqlCompilationError.invalidIdentifier(first.getStart().getLine(),
+                        first.getStart().getCharPositionInLine(), SqlIdentifiers.spellCanonical(visitor.getText(first))));
                 }
                 final View view = catalog.resolveView(QualifiedName.of(viewParts));
                 if (!view.getName().equals(viewParts[viewParts.length - 1])) {

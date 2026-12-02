@@ -406,9 +406,10 @@ final class ShowSessionExecutor {
         if (warehouse == null) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Warehouse", warehouseName));
         }
-        // ENABLE_USE_STABLE_PATH and FALLBACK_WAREHOUSE are listed at their defaults; a warehouse sets neither here.
+        // ENABLE_USE_STABLE_PATH is listed as the system sets it, FALLBACK_WAREHOUSE at its default; a warehouse sets
+        // neither here.
         final Object[][] params = {
-            {"ENABLE_USE_STABLE_PATH", "false", "false", "BOOLEAN", "Add support for stable path"},
+            {"ENABLE_USE_STABLE_PATH", "true", "true", "BOOLEAN", "Add support for stable path"},
             {"FALLBACK_WAREHOUSE", "", "", "STRING",
                 "If not null, the warehouse to use as a fallback for statements that timed out"},
             {"MAX_CONCURRENCY_LEVEL", String.valueOf(warehouse.getMaxConcurrencyLevel()), "8", "NUMBER",
@@ -430,8 +431,9 @@ final class ShowSessionExecutor {
             if (!matchesParameterFilter(key, likePattern)) {
                 continue;
             }
-            rows.add(new Row(Arrays.asList(key, param[1], param[2],
-                warehouse.isParameterSetOnWarehouse(key) ? "WAREHOUSE" : "", param[4], param[3])));
+            final String level = warehouse.isParameterSetOnWarehouse(key) ? "WAREHOUSE"
+                : SystemParameters.value(key) != null ? "SYSTEM" : "";
+            rows.add(new Row(Arrays.asList(key, param[1], param[2], level, param[4], param[3])));
         }
         return new ResultSet(parameterColumns(), rows);
     }

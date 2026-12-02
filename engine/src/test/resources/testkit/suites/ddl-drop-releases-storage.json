@@ -4,17 +4,17 @@
   "tags": ["ddl", "storage", "converted"],
   "tests": [
     {"name": "recreating-table-after-drop-database-starts-empty", "steps": [
-      {"sql": "CREATE DATABASE d"},
-      {"sql": "CREATE SCHEMA d.s"},
-      {"sql": "CREATE TABLE d.s.t (id INTEGER)"},
-      {"sql": "INSERT INTO d.s.t VALUES (7), (8)"},
-      {"sql": "DROP DATABASE d"},
-      {"sql": "CREATE DATABASE d"},
-      {"sql": "CREATE SCHEMA d.s"},
-      {"sql": "CREATE TABLE d.s.t (id INTEGER)"},
-      {"sql": "SELECT COUNT(*) FROM d.s.t", "expect": {"value": "0"}},
+      {"sql": "CREATE OR REPLACE DATABASE drs_d"},
+      {"sql": "CREATE SCHEMA drs_d.s"},
+      {"sql": "CREATE TABLE drs_d.s.t (id INTEGER)"},
+      {"sql": "INSERT INTO drs_d.s.t VALUES (7), (8)"},
+      {"sql": "DROP DATABASE drs_d"},
+      {"sql": "CREATE DATABASE drs_d"},
+      {"sql": "CREATE SCHEMA drs_d.s"},
+      {"sql": "CREATE TABLE drs_d.s.t (id INTEGER)"},
+      {"sql": "SELECT COUNT(*) FROM drs_d.s.t", "expect": {"value": "0"}},
       {"sql": "USE DATABASE test_db"},
-      {"sql": "DROP DATABASE IF EXISTS d"}
+      {"sql": "DROP DATABASE IF EXISTS drs_d"}
     ]},
     {"name": "recreating-table-after-drop-schema-starts-empty", "steps": [
       {"sql": "CREATE DATABASE seed"},

@@ -837,11 +837,14 @@ public class ShowCommandHandler implements CommandHandler {
                 throw SyntaxAfter.unexpected(ctx.stringText());
             }
             // The organization's accounts are listed to its administrator alone, any other role refused as an
-            // operation on the account's own system, naming no privilege; and only the organization account lists
-            // any, which this account is not, so the administrator reads SHOW ACCOUNTS's columns and no row
-            // (live-verified).
+            // operation on the account's own system, naming the MANAGE ACCOUNTS it lacks; and only the organization
+            // account lists any, which this account is not, so the administrator reads SHOW ACCOUNTS's columns and no
+            // row (live-verified).
             if (!actsAsOrganizationAdministrator()) {
-                throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused());
+                throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused(
+                    queryExecutor.getSecurityManager().getSessionContext().getCurrentRole(),
+                    queryExecutor.getSecurityManager().getSessionContext().isSecondaryRolesInUse(),
+                    catalog.getAccountLocator()));
             }
             // HISTORY reads SHOW ACCOUNTS HISTORY's columns, with no row either (live-verified).
             final ResultSet shape = ctx.HISTORY() != null
@@ -867,7 +870,10 @@ public class ShowCommandHandler implements CommandHandler {
             // CREATE LISTING the listing needs.
             if (!actsAsOrganizationAdministrator()) {
                 if (ctx.HISTORY() != null) {
-                    throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused());
+                    throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused(
+                    queryExecutor.getSecurityManager().getSessionContext().getCurrentRole(),
+                    queryExecutor.getSecurityManager().getSessionContext().isSecondaryRolesInUse(),
+                    catalog.getAccountLocator()));
                 }
                 final SecurityManager security = queryExecutor.getSecurityManager();
                 if (!security.actsAsAccountAdministrator()) {

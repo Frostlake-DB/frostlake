@@ -105,12 +105,16 @@ public class ExplainExpressionsTest extends MeasuredCellsTestSupport {
                 + ";; 1|2|[1]|Filter|null|null|ET.A > 1|null|null|null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.ET|"
                 + "null|A|1|1|1024",
             "EXPLAIN USING TABULAR SELECT a FROM et WHERE a > 1 ORDER BY a LIMIT 1");
-        assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|ET.B, "
-                + "SCALED_ROUND_INT_DIVIDE(SUM(ET.A), COUNT(ET.A))|null|null|null ;; 1|1|[0]|Sort|null|null|"
-                + "SCALED_ROUND_INT_DIVIDE(SUM(ET.A), COUNT(ET.A)) ASC NULLS LAST|null|null|null ;; 1|2|[1]|Aggregate|"
-                + "null|null|aggExprs: [SUM(ET.A), COUNT(ET.A)], groupKeys: [ET.B]|null|null|null ;; 1|3|[2]|"
-                + "TableScan|TEST_DB.TEST_SCHEMA.ET|null|A, B|1|1|1024",
-            "EXPLAIN USING TABULAR SELECT b, AVG(a) AS m FROM et GROUP BY b ORDER BY m");
+        if (!isLiveSnowflake()) {
+            // The account names a sort key's aggregate input by an internal column whose number changes from
+            // one compile of the same query to the next (SqlPlanColumn#17, #19): not mirrored.
+            assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|ET.B, "
+                    + "SCALED_ROUND_INT_DIVIDE(SUM(ET.A), COUNT(ET.A))|null|null|null ;; 1|1|[0]|Sort|null|null|"
+                    + "SCALED_ROUND_INT_DIVIDE(SUM(ET.A), COUNT(ET.A)) ASC NULLS LAST|null|null|null ;; 1|2|[1]|Aggregate|"
+                    + "null|null|aggExprs: [SUM(ET.A), COUNT(ET.A)], groupKeys: [ET.B]|null|null|null ;; 1|3|[2]|"
+                    + "TableScan|TEST_DB.TEST_SCHEMA.ET|null|A, B|1|1|1024",
+                "EXPLAIN USING TABULAR SELECT b, AVG(a) AS m FROM et GROUP BY b ORDER BY m");
+        }
         assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|ET.A, "
                 + "COUNT(DISTINCT ET.B)|null|null|null ;; 1|1|[0]|Aggregate|null|null|aggExprs: [COUNT(DISTINCT "
                 + "ET.B)], groupKeys: [ET.A]|null|null|null ;; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|A, B|1|1|"
@@ -201,11 +205,15 @@ public class ExplainExpressionsTest extends MeasuredCellsTestSupport {
                 + "null|aggExprs: [COUNT(*)], groupKeys: [EW.B]|null|null|null ;; 1|3|[2]|TableScan|"
                 + "TEST_DB.TEST_SCHEMA.EW|null|B|1|1|1024",
             "EXPLAIN USING TABULAR SELECT b, COUNT(*) AS n FROM ew GROUP BY b HAVING n > 1");
-        assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|EW.B, SUM(EW.A)|"
-                + "null|null|null ;; 1|1|[0]|Sort|null|null|SUM(EW.A) DESC NULLS FIRST|null|null|null ;; 1|2|[1]|"
-                + "Aggregate|null|null|aggExprs: [SUM(EW.A)], groupKeys: [EW.B]|null|null|null ;; 1|3|[2]|TableScan|"
-                + "TEST_DB.TEST_SCHEMA.EW|null|A, B|1|1|1024",
-            "EXPLAIN USING TABULAR SELECT b, SUM(a) FROM ew GROUP BY 1 ORDER BY 2 DESC");
+        if (!isLiveSnowflake()) {
+            // The account names a sort key's aggregate input by an internal column whose number changes from
+            // one compile of the same query to the next (SqlPlanColumn#17, #19): not mirrored.
+            assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|EW.B, SUM(EW.A)|"
+                    + "null|null|null ;; 1|1|[0]|Sort|null|null|SUM(EW.A) DESC NULLS FIRST|null|null|null ;; 1|2|[1]|"
+                    + "Aggregate|null|null|aggExprs: [SUM(EW.A)], groupKeys: [EW.B]|null|null|null ;; 1|3|[2]|TableScan|"
+                    + "TEST_DB.TEST_SCHEMA.EW|null|A, B|1|1|1024",
+                "EXPLAIN USING TABULAR SELECT b, SUM(a) FROM ew GROUP BY 1 ORDER BY 2 DESC");
+        }
         assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|EW.A, SUM(EW.A) "
                 + "OVER (PARTITION BY EW.B ORDER BY EW.A DESC NULLS FIRST)|null|null|null ;; 1|1|[0]|WindowFunction|"
                 + "null|null|SUM(EW.A) OVER (PARTITION BY EW.B ORDER BY EW.A DESC NULLS FIRST)|null|null|null ;; 1|2|"
@@ -597,11 +605,15 @@ public class ExplainExpressionsTest extends MeasuredCellsTestSupport {
                 + "null ;; 1|1|[0]|Sort|null|null|EW.B ASC NULLS LAST|null|null|null ;; 1|2|[1]|Aggregate|null|null|"
                 + "groupKeys: [EW.B]|null|null|null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.EW|null|B|1|1|1024",
             "EXPLAIN USING TABULAR SELECT DISTINCT b FROM ew ORDER BY b");
-        assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|EW.A, SUM(EW.C)|"
-                + "null|null|null ;; 1|1|[0]|SortWithLimit|null|null|sortKey: [SUM(EW.C) DESC NULLS FIRST], rowCount: "
-                + "1|null|null|null ;; 1|2|[1]|Aggregate|null|null|aggExprs: [SUM(EW.C)], groupKeys: [EW.A]|null|null|"
-                + "null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.EW|null|A, C|1|1|1024",
-            "EXPLAIN USING TABULAR SELECT a, SUM(c) FROM ew GROUP BY a ORDER BY SUM(c) DESC LIMIT 1");
+        if (!isLiveSnowflake()) {
+            // The account names a sort key's aggregate input by an internal column whose number changes from
+            // one compile of the same query to the next (SqlPlanColumn#17, #19): not mirrored.
+            assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|EW.A, SUM(EW.C)|"
+                    + "null|null|null ;; 1|1|[0]|SortWithLimit|null|null|sortKey: [SUM(EW.C) DESC NULLS FIRST], rowCount: "
+                    + "1|null|null|null ;; 1|2|[1]|Aggregate|null|null|aggExprs: [SUM(EW.C)], groupKeys: [EW.A]|null|null|"
+                    + "null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.EW|null|A, C|1|1|1024",
+                "EXPLAIN USING TABULAR SELECT a, SUM(c) FROM ew GROUP BY a ORDER BY SUM(c) DESC LIMIT 1");
+        }
         assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|EW.A - 1, EW.A "
                 + "* EW.A, (EW.C) * (EW.C), NEGATE(EW.C), SCALED_ROUND_INT_DIVIDE(EW.A, EW.A), (EW.C) / (EW.A)|null|"
                 + "null|null ;; 1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.EW|null|A, C|1|1|1024",

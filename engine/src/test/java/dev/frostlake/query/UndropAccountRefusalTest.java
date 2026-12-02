@@ -19,7 +19,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * UNDROP ACCOUNT is the organization's administrator's: any other role is refused as one that may not operate on the
- * account, naming no privilege, whether the account is there or not; to the administrator, an account that is not
+ * account, naming the MANAGE ACCOUNTS it lacks, whether the account is there or not; to the administrator, an account that is not
  * there does not exist, its name as resolved and unquoted. A qualified name is refused for its qualifier, and the
  * statement's own faults where they stand. Every answer is live-verified.
  */
@@ -30,10 +30,10 @@ public class UndropAccountRefusalTest extends MeasuredCellsTestSupport {
         engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertAnswer("REFUSED SQL access control error: | Insufficient privileges to operate on account "
-                + "'NOSUCH_ACCT_W7'.",
+                + "'NOSUCH_ACCT_W7'. Your primary role <ROLE> must have MANAGE ACCOUNTS granted on ACCOUNT <ACCOUNT>.",
             "UNDROP ACCOUNT nosuch_acct_w7");
         assertAnswer("REFUSED SQL access control error: | Insufficient privileges to operate on account "
-                + "'nosuch_acct_w7'.",
+                + "'nosuch_acct_w7'. Your primary role <ROLE> must have MANAGE ACCOUNTS granted on ACCOUNT <ACCOUNT>.",
             "UNDROP ACCOUNT \"nosuch_acct_w7\"");
         assertAnswer(
             "REFUSED Cannot specify qualifier for account.",

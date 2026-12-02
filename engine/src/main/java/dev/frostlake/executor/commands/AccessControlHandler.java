@@ -719,8 +719,15 @@ public final class AccessControlHandler {
         final Account existing = directory.account(name);
         if (first != FrostlakeParser.DROP && !actsAsOrganizationAdministrator()) {
             // Only the organization's administrator creates and restores accounts: any other role is refused before
-            // the account is looked for or the options are judged, naming no privilege (live-verified).
-            throw new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges("account", name));
+            // the account is looked for or the options are judged (live-verified); an UNDROP names the MANAGE ACCOUNTS
+            // the role lacks.
+            if (first == FrostlakeParser.CREATE) {
+                throw new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges("account", name));
+            }
+            throw new PrivilegeRefusal(SqlAccessControlError.manageAccountsRequired("account", name,
+                queryExecutor.getSecurityManager().getSessionContext().getCurrentRole(),
+                queryExecutor.getSecurityManager().getSessionContext().isSecondaryRolesInUse(),
+                catalog.getAccountLocator()));
         }
         if (first == FrostlakeParser.CREATE) {
             if (existing != null || isCurrentAccount(name)) {

@@ -239,7 +239,7 @@ public class DataMetricReferencesArgumentTest extends MeasuredCellsTestSupport {
                 + "METRIC_NAME => 'y'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function "
-                + "[INFORMATION_SCHEMA] unexpected argument [NOSUCH_ARG] at position 1,",
+                + "[DATA_METRIC_FUNCTION_REFERENCES] unexpected argument [NOSUCH_ARG] at position 1,",
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.DATA_METRIC_FUNCTION_REFERENCES(NOSUCH_ARG => 'x'))");
         assertAnswer(
             "",

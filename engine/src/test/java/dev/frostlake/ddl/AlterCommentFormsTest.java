@@ -99,7 +99,17 @@ public class AlterCommentFormsTest extends BaseDatabaseTest {
         final String missing = hinted("SQL compilation error:\nView 'TEST_DB.TEST_SCHEMA.NOSUCH_V' does not exist or "
             + "not authorized.");
         assertEquals(missing, refusalOf("ALTER VIEW nosuch_v ALTER COLUMN a COMMENT 'x'"));
-        assertEquals(missing, refusalOf("ALTER VIEW IF EXISTS nosuch_v ALTER COLUMN a COMMENT 'x'"));
+        // IF EXISTS judges the columns against none: the first is refused at its place.
+        assertEquals("SQL compilation error: error line 1 at position 43\ninvalid identifier 'A'",
+            refusalOf("ALTER VIEW IF EXISTS nosuch_v ALTER COLUMN a COMMENT 'x'"));
+        assertEquals("SQL compilation error: error line 1 at position 43\ninvalid identifier '\"a\"'",
+            refusalOf("ALTER VIEW IF EXISTS nosuch_v ALTER COLUMN \"a\" COMMENT 'x'"));
+        assertEquals("SQL compilation error: error line 1 at position 43\ninvalid identifier 'A'",
+            refusalOf("ALTER VIEW IF EXISTS nosuch_v ALTER COLUMN a COMMENT 'x', COLUMN b COMMENT 'y'"));
+        assertEquals("SQL compilation error: error line 1 at position 43\ninvalid identifier 'A'",
+            refusalOf("ALTER VIEW IF EXISTS nosuch_v ALTER COLUMN a UNSET COMMENT"));
+        assertEquals("SQL compilation error: error line 1 at position 44\ninvalid identifier 'A'",
+            refusalOf("ALTER VIEW IF EXISTS nosuch_v MODIFY COLUMN a COMMENT 'x'"));
     }
 
     @Test

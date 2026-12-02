@@ -159,7 +159,7 @@ public class CortexSearchServiceTest extends BaseDatabaseTest {
             "search_column", "attribute_columns", "columns", "definition", "comment",
             "embedding_model", "indexing_state", "serving_state", "source_data_num_rows",
             "primary_key_columns", "scoring_profile_count", "auto_suspend", "refresh_mode",
-            "vector_indexes");
+            "vector_indexes", "inherit_data_governance_policies");
         assertEquals(expected, columnNames(engine.executeQuery("SHOW CORTEX SEARCH SERVICES")));
     }
 
@@ -284,7 +284,7 @@ public class CortexSearchServiceTest extends BaseDatabaseTest {
         engine.execute(CREATE_S1);
         final ResultSet rs = engine.executeQuery("DESCRIBE CORTEX SEARCH SERVICE s1");
         assertEquals(1, rs.getRowCount());
-        assertEquals(20, rs.getColumnCount());
+        assertEquals(21, rs.getColumnCount());
         assertEquals("S1", cell(rs, "name"));
     }
 

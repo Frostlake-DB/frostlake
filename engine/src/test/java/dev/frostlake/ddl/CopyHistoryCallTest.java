@@ -69,11 +69,11 @@ public class CopyHistoryCallTest extends BaseDatabaseTest {
     public void aCallShortOfItsArgumentsIsRefused() {
         engine.execute("CREATE TABLE h (id INT, v VARCHAR)");
         assertEquals("SQL compilation error: error line 1 at position 20\nnot enough arguments for function"
-            + " [INFORMATION_SCHEMA], expected 2, got 1", refusal(CALL + "TABLE_NAME => 'H'))"));
+            + " [COPY_HISTORY], expected 2, got 1", refusal(CALL + "TABLE_NAME => 'H'))"));
         assertEquals("SQL compilation error: error line 1 at position 20\nnot enough arguments for function"
-            + " [INFORMATION_SCHEMA], expected 2, got 1", refusal(CALL + RANGE + "))"));
+            + " [COPY_HISTORY], expected 2, got 1", refusal(CALL + RANGE + "))"));
         assertEquals("SQL compilation error: error line 1 at position 20\nmissing required argument [TABLE_NAME]"
-            + " for function [INFORMATION_SCHEMA]", refusal(CALL + "TABLE_NAME => NULL, " + RANGE + "))"));
+            + " for function [COPY_HISTORY]", refusal(CALL + "TABLE_NAME => NULL, " + RANGE + "))"));
         assertEquals("SQL compilation error:\ninvalid type [VARCHAR(1)] for parameter 'START_TIME'",
             refusal(CALL + "TABLE_NAME => 'H', START_TIME => 'x'))"));
     }

@@ -27,6 +27,36 @@ for exactly that reason.
 
 ### Fixed
 
+- **`TRANSFORM` takes an index-carrying lambda** (live-verified). `TRANSFORM(arr, (x, i) -> …)` binds the element
+  and its index counted from 0, the index untyped or numeric; FILTER still takes one parameter and REDUCE two. A
+  lambda a function does not take is refused at the call's place naming its type, `(ARRAY, FUNCTION(VARIANT,ANY))`,
+  each parameter at its declared type.
+- **A `DECFLOAT` parameter takes a number, a text, a VARIANT and an untyped NULL** (live-verified): a SQL function's
+  and a procedure's, and a structured `ARRAY(DECFLOAT)` member (`ARRAY_APPEND`, `ARRAY_PREPEND`, `ARRAY_INSERT`),
+  converted as the value arrives; a BOOLEAN, a date or time, a binary or a semi-structured array is refused as
+  before, and a SQL table function's DECFLOAT parameter still takes a DECFLOAT only.
+- **A session `SET` whose name its `=` does not follow is refused at the token after the name** (live-verified):
+  `SET x` at the end of the input, `SET x 1` at the `1`, `SET x := 1` at the `:=`; nothing more of that statement
+  is reported, and the statements after it are read as written.
+- **A table function's argument refusals name it as the account does** (live-verified): an unqualified call as
+  written (`[flatten]`), a qualified one by the function's own name (`[FLATTEN]`, `[COPY_HISTORY]` for
+  `information_schema.copy_history`), where the engine named the qualifier's first part.
+- **The set-operation echo in a refusal marks a cast arm nullable** (live-verified):
+  `ENSURE_NULLABLE(CAST(OB$1."1" AS NUMBER(38,0)))` where the arm answers no NULL and the combined column can.
+- **UNDROP ACCOUNT, SHOW ORGANIZATION ACCOUNTS and SHOW ACCOUNTS HISTORY name the MANAGE ACCOUNTS** a role that
+  does not administer the organization lacks (live-verified).
+- **Java handler stack traces** name `ClassLoader.java` lines 594 and 527 for Java 11 and Scala handlers, as the
+  account's runtime does now.
+- **Parameters** follow the account: `ENABLE_USE_STABLE_PATH` defaults to true (and a warehouse lists it at level
+  SYSTEM), `JS_QUERY_RESULT_FORMAT` has no system override, and the account and session listings gained and lost
+  the parameters the account lists (live-verified).
+- **`SHOW CORTEX SEARCH SERVICES` and DESCRIBE end with `inherit_data_governance_policies`.**
+- **`INFORMATION_SCHEMA.PACKAGES` lists the account's Java and Scala packages**, the Spark Connect libraries
+  included (62 each).
+- **`ALTER VIEW IF EXISTS` on a view that is not there refuses its first column whose comment changes** as an
+  invalid identifier at its place (live-verified); `UNSET ARCHIVE_TIER` names the value `'null'`.
+- **`COMPLETE_TASK_GRAPHS(RESULT_LIMIT => 0)` answers no row**, as the other task history functions do; and a SEQ
+  item of a DISTINCT grouped select numbers the groups in the order they were formed (live-verified).
 - **`DatabaseEngine.cloneInstance()` keeps the source engine's configuration.** The clone used to start with a
   default configuration, losing what an embedder passed through `EngineConfig`: `stage.s3.*`, limits, `python.*`,
   and `host.lockdown` — a locked-down engine's clone ran host-reaching handlers again. The clone now starts with a

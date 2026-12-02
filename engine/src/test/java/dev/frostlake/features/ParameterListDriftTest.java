@@ -59,7 +59,7 @@ public class ParameterListDriftTest extends MeasuredCellsTestSupport {
     public void aWarehouseListsFiveAndADatabaseNoIcebergReplicationFlag() {
         final String warehouse = answer("SELECT COALESCE(CURRENT_WAREHOUSE(), 'COMPUTE_WH')");
         answer("SHOW PARAMETERS IN WAREHOUSE " + warehouse);
-        assertAnswer("ENABLE_USE_STABLE_PATH|false|BOOLEAN ;; FALLBACK_WAREHOUSE||STRING ;; "
+        assertAnswer("ENABLE_USE_STABLE_PATH|true|BOOLEAN ;; FALLBACK_WAREHOUSE||STRING ;; "
             + "MAX_CONCURRENCY_LEVEL|8|NUMBER ;; STATEMENT_QUEUED_TIMEOUT_IN_SECONDS|0|NUMBER ;; "
             + "STATEMENT_TIMEOUT_IN_SECONDS|172800|NUMBER", ROWS);
         answer("SHOW PARAMETERS LIKE 'ENABLE_ICEBERG_MANAGED%' IN DATABASE TEST_DB");

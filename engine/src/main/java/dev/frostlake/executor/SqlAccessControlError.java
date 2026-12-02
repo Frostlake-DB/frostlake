@@ -121,13 +121,36 @@ public final class SqlAccessControlError {
 
     /**
      * The refusal of a listing of the organization's accounts to a role that does not administer the organization:
-     * what the session may not operate on is the account's own system, named with no kind, and no privilege is named
-     * (live-verified, the two spaces before the name included).
+     * what the session may not operate on is the account's own system, named with no kind, then the MANAGE ACCOUNTS
+     * the role lacks (live-verified, the two spaces before the name included).
      *
+     * @param primaryRole the session's primary role
+     * @param secondary   whether the session asked for secondary roles
+     * @param locator     the account's locator
      * @return the refusal
      */
-    public static String organizationListingRefused() {
-        return insufficientPrivileges("", "SYSTEM");
+    public static String organizationListingRefused(final String primaryRole, final boolean secondary,
+                                                    final String locator) {
+        return manageAccountsRequired("", "SYSTEM", primaryRole, secondary, locator);
+    }
+
+    /**
+     * The refusal of an operation on an organization's account to a role that does not administer the organization:
+     * {@code Insufficient privileges to operate on account 'X'. Your primary role R must have MANAGE ACCOUNTS granted
+     * on ACCOUNT L.} (live-verified).
+     *
+     * @param objectKind  the kind named, or empty for the account's own system
+     * @param name        the account, or SYSTEM
+     * @param primaryRole the session's primary role
+     * @param secondary   whether the session asked for secondary roles
+     * @param locator     the account's locator
+     * @return the refusal
+     */
+    public static String manageAccountsRequired(final String objectKind, final String name, final String primaryRole,
+                                                final boolean secondary, final String locator) {
+        return insufficientPrivileges(objectKind, name) + " Your primary role " + primaryRole
+            + (secondary ? " or one of your secondary roles" : "") + " must have MANAGE ACCOUNTS granted on ACCOUNT "
+            + locator + ".";
     }
 
     /**

@@ -310,7 +310,7 @@ public class TagReferencesArgumentTest extends MeasuredCellsTestSupport {
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES('t'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | too many arguments for function "
-                + "[INFORMATION_SCHEMA] expected 2, got 3",
+                + "[TAG_REFERENCES] expected 2, got 3",
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES('t', 'table', 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 419 | missing required argument "
@@ -619,7 +619,7 @@ public class TagReferencesArgumentTest extends MeasuredCellsTestSupport {
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('t', 'Table'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | too many arguments for function "
-                + "[INFORMATION_SCHEMA] expected 2, got 3",
+                + "[TAG_REFERENCES_ALL_COLUMNS] expected 2, got 3",
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('t', 'table', 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 419 | missing required argument [DOMAIN] for "

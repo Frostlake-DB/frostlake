@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
 /**
  * A DECFLOAT argument converts to a SQL function's exact NUMBER parameter, rounding half away from zero at the
  * parameter's scale, and the body is typed at the parameter's type; a SQL table function refuses it, and a
- * DECFLOAT parameter takes nothing but a DECFLOAT (all live-verified).
+ * DECFLOAT parameter takes a NUMBER and a FLOAT too (all live-verified).
  */
 public class DecfloatUdfArgumentTest extends MeasuredCellsTestSupport {
 
@@ -69,19 +69,13 @@ public class DecfloatUdfArgumentTest extends MeasuredCellsTestSupport {
         assertShape("C:DECFLOAT(38,0)", "SELECT 1.5::DECFLOAT AS c");
         assertShape("C:DECFLOAT(38,0)", "SELECT $w AS c");
         assertShape("C:NUMBER(2,1)", "SELECT $n AS c");
-        assertAnswer("REFUSED SQL compilation error: error line 1 at position 21 | Invalid argument types for "
-                + "function 'D2244': (NUMBER(2,1))",
+        assertAnswer("DECFLOAT(38)[DECFLOAT18]",
             "SELECT SYSTEM$TYPEOF(d2244(1.5))");
-        assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'D2244': (NUMBER(2,1))",
-            "SELECT d2244(1.5), d2244(1.5)::VARCHAR");
-        assertShape("REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'D2244': (NUMBER(2,1))",
-            "SELECT d2244(1.5) AS c");
+        assertAnswer("1.5|1.5", "SELECT d2244(1.5), d2244(1.5)::VARCHAR");
+        assertShape("C:DECFLOAT(38,0)", "SELECT d2244(1.5) AS c");
         assertShape("C:NUMBER(38,0)", "SELECT f2244(1.5::DECFLOAT) AS c");
         assertAnswer("NUMBER(38,0)[SB1]", "SELECT SYSTEM$TYPEOF(f2244(TO_DECFLOAT('2.5')))");
-        assertAnswer("REFUSED SQL compilation error: error line 1 at position 21 | Invalid argument types for "
-                + "function 'D2244': (NUMBER(1,0))",
+        assertAnswer("DECFLOAT(38)[DECFLOAT18]|DECFLOAT(38)[DECFLOAT18]",
             "SELECT SYSTEM$TYPEOF(d2244(2)), SYSTEM$TYPEOF(d2244(1.5::FLOAT))");
         assertShape("C:DECFLOAT(38,0)", "SELECT $w + 1 AS c");
         assertShape("C:VARCHAR(134217728)", "SELECT $w::VARCHAR AS c");

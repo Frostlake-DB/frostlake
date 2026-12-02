@@ -127,8 +127,8 @@ public final class OverloadConversionCosts {
      */
     public static int of(final String argument, final String parameter) {
         if (UNTYPED_NULL.equals(argument)) {
-            // An untyped NULL reaches every parameter but a DECFLOAT one (live-verified).
-            return "DECFLOAT".equals(parameter) ? -1 : 0;
+            // An untyped NULL reaches every parameter (live-verified).
+            return 0;
         }
         final Map<String, Integer> row = argument == null ? null : WEIGHTS.get(argument);
         final Integer weight = row == null || parameter == null ? null : row.get(parameter);

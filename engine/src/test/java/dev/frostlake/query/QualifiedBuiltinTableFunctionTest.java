@@ -22,9 +22,9 @@ import org.junit.jupiter.api.Test;
  * function named FLATTEN, SPLIT_TO_TABLE, GENERATOR, RESULT_SCAN or STRTOK_SPLIT_TO_TABLE - the account
  * creates it and lists it - and a call qualified with that schema, with its database too, or with a schema
  * that does not exist still runs the built-in: its columns, its argument names and its refusals. A scalar
- * function of a built-in's name is reached through its schema. A refusal of FLATTEN or SPLIT_TO_TABLE names
- * the call by the first part of its name as written - {@code [fq_s]}, {@code [flatten]}, {@code ["fq_n"]}
- * - and FLATTEN takes one to five arguments by position. Every answer is live-verified.
+ * function of a built-in's name is reached through its schema. A refusal of FLATTEN or SPLIT_TO_TABLE names an
+ * unqualified call as written - {@code [flatten]} - and a qualified one by the function's own name,
+ * {@code [FLATTEN]} - and FLATTEN takes one to five arguments by position. Every answer is live-verified.
  */
 public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport {
 
@@ -48,7 +48,7 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
                 "SELECT * FROM TABLE(fq_s.flatten(PARSE_JSON('[1,2]')))");
             assertAnswer(
                 "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function "
-                    + "[fq_s] unexpected argument [X] at position 1,",
+                    + "[FLATTEN] unexpected argument [X] at position 1,",
                 "SELECT * FROM TABLE(fq_s.flatten(x => PARSE_JSON('[1,2]')))");
             assertAnswer(
                 "1|null|[0]|0|1|[1,2] ;; 1|null|[1]|1|2|[1,2]",
@@ -195,13 +195,13 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
     }
 
     @Test
-    public void aRefusalNamesTheCallAsWritten() {
+    public void aRefusalNamesAnUnqualifiedCallAsWrittenAndAQualifiedOneByItsFunction() {
         assertAnswer(
-            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [test_db] "
+            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [FLATTEN] "
                 + "unexpected argument [X] at position 1,",
             "SELECT * FROM TABLE(test_db.fq_n.flatten(x => 1))");
         assertAnswer(
-            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [fq_n] "
+            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [FLATTEN] "
                 + "unexpected argument [X] at position 1,",
             "SELECT * FROM TABLE(fq_n.flatten(x => 1))");
         assertAnswer(
@@ -209,15 +209,15 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
                 + "unexpected argument [X] at position 1,",
             "SELECT * FROM TABLE(flatten(x => 1))");
         assertAnswer(
-            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [FQ_N] "
+            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [FLATTEN] "
                 + "unexpected argument [X] at position 1,",
             "SELECT * FROM TABLE(FQ_N.FLATTEN(X => 1))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function "
-                + "[\"fq_n\"] unexpected argument [X] at position 1,",
+                + "[FLATTEN] unexpected argument [X] at position 1,",
             "SELECT * FROM TABLE(\"fq_n\".flatten(x => 1))");
         assertAnswer(
-            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [fq_n] "
+            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [SPLIT_TO_TABLE] "
                 + "unexpected argument [A] at position 1,",
             "SELECT * FROM TABLE(fq_n.split_to_table(a => 'x'))");
         assertAnswer(
@@ -228,7 +228,7 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
             "0",
             "SELECT COUNT(*) FROM TABLE(fq_n.generator(nosuch => 1))");
         assertAnswer(
-            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [fq_n] "
+            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function [FLATTEN] "
                 + "unexpected argument [X] at position 2,",
             "SELECT * FROM TABLE(fq_n.flatten(INPUT => PARSE_JSON('[1]'), x => 2))");
         assertAnswer(
@@ -251,14 +251,14 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
             "SELECT * FROM TABLE(split_to_table(1, 2))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | not enough arguments for function "
-                + "[fq_n], expected 1, got 0",
+                + "[FLATTEN], expected 1, got 0",
             "SELECT * FROM TABLE(fq_n.flatten())");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | not enough arguments for function "
                 + "[flatten], expected 1, got 0",
             "SELECT * FROM TABLE(flatten())");
         assertAnswer(
-            "REFUSED SQL compilation error: error line 1 at position 20 | too many arguments for function [fq_n] "
+            "REFUSED SQL compilation error: error line 1 at position 20 | too many arguments for function [FLATTEN] "
                 + "expected 5, got 6",
             "SELECT * FROM TABLE(fq_n.flatten(PARSE_JSON('[1]'), 'a', TRUE, TRUE, 'BOTH', 6))");
         assertAnswer(
@@ -275,7 +275,7 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
             "SELECT * FROM TABLE(split_to_table('a,b'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | missing required argument [INPUT] for "
-                + "function [fq_n]",
+                + "function [FLATTEN]",
             "SELECT * FROM TABLE(fq_n.flatten(PATH => 'a'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | missing required argument [INPUT] for "
@@ -290,7 +290,7 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
         answer(
             "SELECT * FROM TABLE(a.b.c.flatten(PARSE_JSON('[1]')))");
         assertAnswer(
-            "REFUSED SQL compilation error: error line 1 at position 57 | invalid argument for function [fq_n] "
+            "REFUSED SQL compilation error: error line 1 at position 57 | invalid argument for function [FLATTEN] "
                 + "unexpected argument [X] at position 1,",
             "SELECT * FROM (SELECT PARSE_JSON('[1]') AS j) s, LATERAL fq_n.flatten(x => s.j)");
         assertAnswer(

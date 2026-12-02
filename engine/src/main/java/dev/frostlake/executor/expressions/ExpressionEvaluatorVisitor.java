@@ -3919,13 +3919,14 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * once; the lambda body is then applied per element with its parameter(s) bound (element [, index] — or
      * accumulator, element for REDUCE). A NULL/non-array input yields NULL.
      *
+     * @param call        the call, whose place a refusal names
      * @param accumulator REDUCE's declared type, or null: a numeric accumulator is held at it from the start
      *                    and after every step, as live holds it
      */
-    private Object evaluateHigherOrderFunction(final String funcName, final List<Expression> args,
-                                               final DataType accumulator) {
+    private Object evaluateHigherOrderFunction(final Expression call, final String funcName,
+                                               final List<Expression> args, final DataType accumulator) {
         final LambdaExpression lambda = (LambdaExpression) args.get(args.size() - 1);
-        rejectWrongLambdaArity(funcName, lambda, args);
+        rejectWrongLambdaArity(call, funcName, lambda, args);
         final ArrayNode array = ArrayFunctionHelper.parseArray(args.get(0).accept(this));
         if (array == null) {
             return null;
@@ -3973,24 +3974,44 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /**
-     * TRANSFORM and FILTER take a ONE-parameter lambda; the index-carrying two-parameter form is
-     * not Snowflake syntax (live-verified: {@code FILTER([1,2,3], (x, i) -> i > 0)} errors "Invalid
-     * argument types for function 'FILTER': (ARRAY, FUNCTION(VARIANT,ANY))"). REDUCE's lambda
-     * legitimately takes two (accumulator, element).
+     * The lambdas a higher-order function takes (live-verified): FILTER one parameter, the element; TRANSFORM the
+     * element and optionally its index, counted from 0 and untyped or numeric; REDUCE the accumulator and the
+     * element. Any other lambda is refused naming its type, each parameter at its declared type or — untyped — the
+     * element as VARIANT and the others as ANY, REDUCE's every one as ANY: {@code FILTER([1,2,3], (x, i) -> i > 0)}
+     * is "Invalid argument types for function 'FILTER': (ARRAY, FUNCTION(VARIANT,ANY))", {@code TRANSFORM(a, (x, i
+     * VARCHAR) -> i)} "(ARRAY, FUNCTION(VARIANT,VARCHAR(134217728)))".
      */
-    private void rejectWrongLambdaArity(final String funcName, final LambdaExpression lambda,
+    private void rejectWrongLambdaArity(final Expression call, final String funcName, final LambdaExpression lambda,
                                         final List<Expression> args) {
-        final int expected = funcName.equals("REDUCE") ? 2 : 1;
-        if (lambda.getParameters().size() == expected) {
+        final int count = lambda.getParameters().size();
+        final boolean reduce = funcName.equals("REDUCE");
+        final List<String> declared = lambda.getParameterTypes();
+        if (reduce ? count == 2 : count == 1 || "TRANSFORM".equals(funcName) && count == 2
+                && indexTypeAccepted(declared == null || declared.size() < 2 ? null : declared.get(1))) {
             return;
         }
         final StringBuilder types = new StringBuilder();
         for (int i = 0; i < args.size() - 1; i++) {
             types.append(strictArgTypeText(args.get(i))).append(", ");
         }
-        types.append("FUNCTION(VARIANT,ANY)");
-        throw new RuntimeException("Invalid argument types for function '" + funcName
-            + "': (" + types + ")");
+        types.append("FUNCTION(");
+        for (int i = 0; i < count; i++) {
+            final String type = declared == null || i >= declared.size() ? null : declared.get(i);
+            types.append(i > 0 ? "," : "").append(type != null ? SqlTypeNames.canonical(TypeInferencer.declaredCastTarget(type))
+                : i == 0 && !reduce ? "VARIANT" : "ANY");
+        }
+        types.append(')');
+        final String detail = "Invalid argument types for function '" + funcName + "': (" + types + ")";
+        final SourcePosition placed = call instanceof FunctionCallExpression
+            ? ExpressionSource.resolve(((FunctionCallExpression) call).getPosition()) : null;
+        throw new RuntimeException(placed != null
+            ? SqlCompilationError.at(placed.getLine(), placed.getCharPositionInLine(), detail)
+            : SqlCompilationError.of(detail));
+    }
+
+    /** Whether TRANSFORM's index parameter may be declared at a type: untyped, or a number. */
+    private static boolean indexTypeAccepted(final String declared) {
+        return declared == null || TypeInferencer.declaredCastTarget(declared) instanceof NumericType;
     }
 
     /**
@@ -4478,7 +4499,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // set decides both this dispatch and what SHOW FUNCTIONS lists (via allDispatchableNames()); these
         // three never reach the registry maps, which is why the listing used to miss them entirely.
         if (HigherOrderFunctionNames.contains(funcName) && hasLambdaArgument(expr)) {
-            return evaluateHigherOrderFunction(funcName, expr.getArguments(),
+            return evaluateHigherOrderFunction(expr, funcName, expr.getArguments(),
                 "REDUCE".equals(funcName) ? typeInferencer.infer(expr) : null);
         }
 
@@ -6123,12 +6144,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             for (int i = 0; i < types.size() && i < params.size(); i++) {
                 final DataType param = params.get(i).getDataType();
                 if (types.get(i) == null) {
-                    if (NumericType.isDecfloat(param)) {
-                        // An untyped NULL binds to every parameter but a DECFLOAT one (live-verified).
-                        refused = true;
-                        unreachable = true;
-                        incompatible = "";
-                    }
+                    // An untyped NULL binds to every parameter, a DECFLOAT one included (live-verified).
                     continue;
                 }
                 if (UdfArgumentTypes.timeIntoTimestamp(param, types.get(i))) {

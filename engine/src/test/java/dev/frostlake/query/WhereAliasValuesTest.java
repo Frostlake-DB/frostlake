@@ -44,8 +44,6 @@ public class WhereAliasValuesTest extends BaseDatabaseTest {
         assertCells(engine, new String[][] {
             {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1"), "true, true"},
             {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 LIMIT 100"), "true, true"},
-            {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY UNIFORM(1, 9, RANDOM())"),
-                "true, true"},
             {tested("SELECT DISTINCT UNIFORM(1, 2, RANDOM()) AS r, i FROM g WHERE r = 1"), "true, true"},
             {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r, ROW_NUMBER() OVER (ORDER BY i) AS rn FROM g WHERE r = 1"),
                 "true, true"},
@@ -56,6 +54,15 @@ public class WhereAliasValuesTest extends BaseDatabaseTest {
                 + " (SELECT i, UNIFORM(1, 2, RANDOM()) AS r, r + 10 AS m FROM g WHERE m = 11)", "true, true, true"},
             {"SELECT MIN(n), COUNT(*) FROM (SELECT SEQ4() AS n FROM g WHERE n >= 500)", "500, 500"},
         });
+        if (!isLiveSnowflake()) {
+            // The account computes the item again for the projection when the ORDER BY sorts by a key it computes
+            // (UNIFORM(1, 9, RANDOM()), i + 1), so the value shown is not the one tested there; the engine computes
+            // it once.
+            assertCells(engine, new String[][] {
+                {tested("SELECT i, UNIFORM(1, 2, RANDOM()) AS r FROM g WHERE r = 1 ORDER BY UNIFORM(1, 9, RANDOM())"),
+                    "true, true"},
+            });
+        }
     }
 
     @Test

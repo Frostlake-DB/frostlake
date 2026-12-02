@@ -28611,8 +28611,10 @@ public class QueryExecutor implements ImportLocalizer {
                 argumentTexts.add(namedArgumentText(arg));
             }
         }
-        TableFunctionArguments.validateNames(functionName, nameToken, namesInOrder);
-        TableFunctionArguments.validateRequiredArguments(functionName, nameToken, namesInOrder, argumentTexts);
+        final boolean qualified = writtenName != null && writtenName.length > 1;
+        TableFunctionArguments.validateNames(functionName, nameToken, qualified, namesInOrder);
+        TableFunctionArguments.validateRequiredArguments(functionName, nameToken, qualified, namesInOrder,
+            argumentTexts);
         if (InferSchemaArguments.FUNCTION.equals(functionName)) {
             new InferSchemaArguments(this, new ExpressionEvaluator(null, functionRegistry, catalog, this))
                 .validate(nameToken, positional, named);
@@ -28625,7 +28627,7 @@ public class QueryExecutor implements ImportLocalizer {
         // FLATTEN's count is judged over the arguments as written: a bare subquery is one of them.
         if ((named == null || named.isEmpty())
                 && !("FLATTEN".equals(functionName) && writtenCount != argumentTexts.size())) {
-            TableFunctionArguments.validateArity(functionName, nameToken, argumentTexts);
+            TableFunctionArguments.validateArity(functionName, nameToken, qualified, argumentTexts);
         }
         final int positionalCount = positional == null ? 0 : positional.size();
         Set<String> correlated = null;
@@ -29704,6 +29706,7 @@ public class QueryExecutor implements ImportLocalizer {
             return null;
         }
         final Token nameToken = nameCtx.getStart();
+        final boolean qualified = ParseTreeText.functionNameParts(nameCtx).length > 1;
         final List<String> namesInOrder = new ArrayList<>();
         for (final WrittenArgument argument : written) {
             namesInOrder.add(argument.getName() == null ? null : argument.getName().toUpperCase(Locale.ROOT));
@@ -29723,7 +29726,7 @@ public class QueryExecutor implements ImportLocalizer {
             return plannedCall(functionName, callText, tableFunc, bound, null, lateralContext);
         }
         if (!"FLATTEN".equals(functionName)) {
-            TableFunctionArguments.validateNames(functionName, nameToken, namesInOrder);
+            TableFunctionArguments.validateNames(functionName, nameToken, qualified, namesInOrder);
             return null;
         }
         if (written.size() > TableFunctionArguments.flattenParameterCount()) {
@@ -29735,10 +29738,11 @@ public class QueryExecutor implements ImportLocalizer {
         for (int i = 0; i < written.size(); i++) {
             placed.add(namesInOrder.get(i) != null ? null : TableFunctionArguments.flattenParameterAt(i));
         }
-        TableFunctionArguments.validateNames(functionName, nameToken, namesInOrder);
+        TableFunctionArguments.validateNames(functionName, nameToken, qualified, namesInOrder);
         if (!namesInOrder.contains("INPUT") && !"INPUT".equals(placed.get(0))) {
             throw new RuntimeException(SqlCompilationError.at(nameToken.getLine(), nameToken.getCharPositionInLine(),
-                "missing required argument [INPUT] for function [FLATTEN]"));
+                "missing required argument [INPUT] for function [" + (qualified ? "FLATTEN" : nameToken.getText())
+                    + "]"));
         }
         String inputText = null;
         for (int i = 0; i < written.size(); i++) {

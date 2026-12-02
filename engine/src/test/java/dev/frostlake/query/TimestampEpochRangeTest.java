@@ -191,20 +191,26 @@ public class TimestampEpochRangeTest extends MeasuredCellsTestSupport {
                 "17:46:40"},
             {"SELECT (TO_TIMESTAMP('1000000000000000000000000'))::VARCHAR",
                 "31690708-07-05 01:46:40.000"},
-            {"SELECT TO_TIMESTAMP('1000000000000000000000000000000')",
-                "REFUSED Timestamp '1000000000000000000000000000000' is not recognized"},
-            {"SELECT TO_TIMESTAMP('99999999999999999999999999999999999999')",
-                "REFUSED Timestamp '99999999999999999999999999999999999999' is not recognized"},
             {"SELECT TO_TIMESTAMP('999999999999999999999999999999999999999')",
                 "REFUSED Timestamp '999999999999999999999999999999999999999' is not recognized"},
-            {"SELECT TO_DATE('1000000000000000000000000000000')",
-                "REFUSED Date '1000000000000000000000000000000' is not recognized"},
-            {"SELECT TO_TIMESTAMP('170141183460469231731687303715884105727')",
-                "REFUSED Timestamp '170141183460469231731687303715884105727' is not recognized"},
             {"SELECT TO_TIMESTAMP('170141183460469231731687303715884105728')",
                 "REFUSED Timestamp '170141183460469231731687303715884105728' is not recognized"},
             {"SELECT (TO_TIME('31556889832780800000000000'))::VARCHAR",
                 "00:00:00"},
         });
+        if (!isLiveSnowflake()) {
+            // The account answers these with a value its seconds wrapped around into (TO_TIMESTAMP of 31 digits is
+            // year -1734202511): an overflow, not mirrored; the engine refuses the text it cannot place.
+            assertCells(new String[][] {
+                {"SELECT TO_TIMESTAMP('170141183460469231731687303715884105727')",
+                    "REFUSED Timestamp '170141183460469231731687303715884105727' is not recognized"},
+                {"SELECT TO_TIMESTAMP('1000000000000000000000000000000')",
+                    "REFUSED Timestamp '1000000000000000000000000000000' is not recognized"},
+                {"SELECT TO_TIMESTAMP('99999999999999999999999999999999999999')",
+                    "REFUSED Timestamp '99999999999999999999999999999999999999' is not recognized"},
+                {"SELECT TO_DATE('1000000000000000000000000000000')",
+                    "REFUSED Date '1000000000000000000000000000000' is not recognized"},
+            });
+        }
     }
 }

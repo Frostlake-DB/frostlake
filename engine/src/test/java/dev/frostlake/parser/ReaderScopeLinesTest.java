@@ -55,11 +55,11 @@ public class ReaderScopeLinesTest extends MeasuredCellsTestSupport {
             "SELECT * FROM T ORDER BY 1 FOR SHARE");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected 'x'.",
             "SELECT * FROM T FOR UPDATE NOWAIT x");
-        assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 10 unexpected ')'.",
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '('.",
             "SET x ((1)); SELECT 1");
-        assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 10 unexpected ','.",
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '('.",
             "SET x ((1), 2); SELECT 1");
         assertAnswer("REFUSED SQL compilation error: error line 0 at position -1 | Session variable '$X.Y' does not "
                 + "exist",

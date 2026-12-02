@@ -258,8 +258,8 @@ final class LaterStatementLines {
         }
         final int kind = type(s);
         if (kind == FrostlakeLexer.SET) {
-            // The name itself is the line where its '=' is missing: see SetNameSyntax.
-            return (s + 2 == f || s + 1 == f) && isName(s + 1) ? LaterLineVerdict.SKIPPED : LaterLineVerdict.READ;
+            // A session SET refused after its name is reported at that token alone: see SetNameTailLines.
+            return LaterLineVerdict.READ;
         }
         if (kind == FrostlakeLexer.WITH) {
             return withFault(s, f, semicolon);

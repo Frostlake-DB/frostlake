@@ -26,9 +26,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A SEQ1, SEQ2, SEQ4 or SEQ8 call in a grouped select's item, outside an aggregate, numbers the rows the query
- * answers in the order it answers them - after the ORDER BY, a DISTINCT and a LIMIT with its OFFSET, a window
- * beside it or not - unless the ORDER BY reads the item, by its alias, its position or its text: then it numbers
- * the groups the HAVING kept in the order they were formed, before the sort. A SEQ inside an aggregate still
+ * answers in the order it answers them - after the ORDER BY and a LIMIT with its OFFSET, a window beside it or
+ * not - unless the ORDER BY reads the item, by its alias, its position or its text, or the select is DISTINCT: then
+ * it numbers the groups the HAVING kept in the order they were formed, before the sort. A SEQ inside an aggregate still
  * numbers the scan the grouping read (all live-verified). The order the groups are formed in is the order the
  * grouping first meets them in here, as the account answers it most of the time; nothing fixes it there, where the
  * same statement can number the groups 3, 1, 4, 2 as well, so the cells resting on it hold the account only to the
@@ -114,7 +114,7 @@ public class GroupedSeqNumberingTest extends MeasuredCellsTestSupport {
         assertFormedOrder("1|1 ;; 2|2 ;; 3|0 ;; 4|3",
             "SELECT a, s FROM (SELECT a, SEQ4() AS s FROM gs679 GROUP BY a) ORDER BY a");
         assertFormedOrder("1|1 ;; 2|2 ;; 3|0 ;; 4|3", "SELECT a, SEQ4() AS s FROM gs679 GROUP BY a ORDER BY a, s");
-        assertAnswer("1|0 ;; 2|1 ;; 3|2 ;; 4|3", "SELECT DISTINCT a, SEQ4() AS s FROM gs679 GROUP BY a ORDER BY a");
+        assertFormedOrder("1|1 ;; 2|2 ;; 3|0 ;; 4|3", "SELECT DISTINCT a, SEQ4() AS s FROM gs679 GROUP BY a ORDER BY a");
         assertAnswer("1|0 ;; 2|1 ;; 3|2 ;; 4|3", "SELECT a, SEQ4() AS s FROM gs679 GROUP BY a ORDER BY 1");
         assertFormedOrder("3|0 ;; 1|1 ;; 2|2 ;; 4|3", "SELECT a, SEQ4() AS s FROM gs679 GROUP BY a ORDER BY 2");
         assertFormedOrder("4|0|3 ;; 2|1|2 ;; 1|2|1 ;; 3|3|0",

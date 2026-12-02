@@ -45,8 +45,8 @@ public class JarHandlerSnowparkPackageTest extends MeasuredCellsTestSupport {
                     + "com/snowflake/snowpark_java/Session | \tat function_handler_0//Sp1.run(InlineCode.java:1) | "
                     + "Caused by: java.lang.ClassNotFoundException: com.snowflake.snowpark_java.Session | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) | \t... 1 more |  in "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) | \t... 1 more |  in "
                     + "function JSP2 with handler Sp1.run"},
             {"CREATE OR REPLACE FUNCTION jsp3(x INT) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' IMPORTS = "
                 + "('@jst/sp1.jar') PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'Sp1.run'",

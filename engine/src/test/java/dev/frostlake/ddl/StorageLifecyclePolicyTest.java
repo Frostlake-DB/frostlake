@@ -133,7 +133,7 @@ public class StorageLifecyclePolicyTest extends MeasuredCellsTestSupport {
         assertDescribed("SL959|(A NUMBER)|BOOLEAN|a > 0|120|COOL", "sl959");
         assertAnswer("Statement executed successfully.", "ALTER STORAGE LIFECYCLE POLICY sl959 UNSET ARCHIVE_FOR_DAYS");
         assertDescribed("SL959|(A NUMBER)|BOOLEAN|a > 0|null|COOL", "sl959");
-        assertAnswer("REFUSED SQL compilation error: | invalid value 'NULL' for property 'ARCHIVE_TIER'",
+        assertAnswer("REFUSED SQL compilation error: | invalid value 'null' for property 'ARCHIVE_TIER'",
             "ALTER STORAGE LIFECYCLE POLICY sl959 UNSET ARCHIVE_TIER");
         assertAnswer("REFUSED SQL compilation error: | invalid property 'x' for 'STORAGE_LIFECYCLE_POLICY'",
             "ALTER STORAGE LIFECYCLE POLICY sl959 SET x = 1");
