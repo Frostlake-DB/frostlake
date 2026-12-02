@@ -27,6 +27,10 @@ for exactly that reason.
 
 ### Fixed
 
+- **A semi-structured value cast to text is compact whatever the session's JSON_INDENT** (live-verified).
+  `v::VARCHAR`, `CAST(v AS VARCHAR)` and `v::STRING` of an array or an object were laid out across lines at the
+  session's width - over the HTTP server, whose sessions start at the account's 2, a VARIANT column read as text
+  differed from the same read in process. JSON_INDENT now lays out only how a result column is displayed.
 - **A text of more than 256 statements stays readable through Snowflake's JDBC driver over the HTTP server.** The
   endpoint kept the last 256 statement results, so the driver's read of an early statement of a longer text (a
   migration of 298 statements) found it gone (`Query '…' does not exist or not authorized.`); it now keeps the last

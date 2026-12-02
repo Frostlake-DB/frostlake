@@ -10,6 +10,7 @@ itself.
 | `jdbc:frostlake:file:<dir>` | inside DBeaver | DBeaver's **driver libraries** |
 | `jdbc:frostlake:direct:<name>` | inside DBeaver | DBeaver's **driver libraries** |
 | `jdbc:frostlake://host:port/db` | in the HTTP server | the **server's** classpath |
+| `jdbc:snowflake://host:port/?account=…` | in the HTTP server | the **server's** classpath |
 
 Get that one table right and everything else follows.
 
@@ -165,6 +166,99 @@ To keep a DBeaver connection's session for as long as the connection stays open,
 
 ---
 
+## Option C — DBeaver's built-in Snowflake connection (Snowflake's JDBC driver)
+
+The HTTP server also speaks the protocol of Snowflake's own JDBC driver, so DBeaver's stock **Snowflake** connection
+type works against it with no Frostlake jar in DBeaver at all. Start the server as in Option B, then pick
+**Snowflake** in DBeaver's new-connection wizard.
+
+### Plain HTTP
+
+Switch the connection to **URL** mode and use:
+
+```
+jdbc:snowflake://127.0.0.1:18082/?account=frostlake&ssl=off&disablePlatformDetection=true
+```
+
+- `ssl=off` is required on the plain port. Without it the driver speaks HTTPS to a port that speaks HTTP, gets no
+  answer to its handshake, and retries until its login timeout - **Test Connection appears stuck for minutes**.
+  DBeaver's host/port form builds its URL without it, so with the form, add the driver property `ssl` = `off` on
+  the **Driver properties** tab.
+- `account` can be any name; the driver requires one.
+- User and password can be anything unless the server requires sign-in.
+- `disablePlatformDetection=true` is optional: it spares the driver the cloud-metadata lookups (169.254.169.254
+  and the like) it makes at every connect, about 3 seconds.
+- Database, schema, role and warehouse go in DBeaver's fields or as `&db=…&schema=…&role=…&warehouse=…`; they are
+  applied as `USE` statements, so each must exist.
+
+### HTTPS with a self-signed certificate
+
+1. Make a keystore holding a key and a certificate for the name clients will use:
+
+   ```
+   keytool -genkeypair -alias frostlake -keyalg RSA -keysize 2048 -validity 825 \
+     -dname "CN=localhost" -ext "SAN=dns:localhost,ip:127.0.0.1" \
+     -storetype PKCS12 -keystore server.p12 -storepass changeit
+   ```
+
+2. Turn the HTTPS listener on in `frostlake.properties`; it serves every endpoint the plain port serves, beside it:
+
+   ```properties
+   http.tls.port=18443
+   http.tls.keystore=/path/to/server.p12
+   http.tls.keystorePassword=changeit
+   ```
+
+3. Make DBeaver trust the certificate. Export it and put it in a trust store:
+
+   ```
+   keytool -exportcert -alias frostlake -keystore server.p12 -storepass changeit -rfc -file server.crt
+   keytool -importcert -noprompt -alias frostlake -file server.crt \
+     -storetype PKCS12 -keystore trust.p12 -storepass changeit
+   ```
+
+   then add to `dbeaver.ini`, after `-vmargs`:
+
+   ```
+   -Djavax.net.ssl.trustStore=/path/to/trust.p12
+   -Djavax.net.ssl.trustStorePassword=changeit
+   ```
+
+   (or import `server.crt` into the trust store of the Java runtime DBeaver runs on).
+
+4. Connect by the name the certificate carries, without `ssl=off`:
+
+   ```
+   jdbc:snowflake://localhost:18443/?account=frostlake&disableOCSPChecks=true&disablePlatformDetection=true
+   ```
+
+   `disableOCSPChecks=true` spares the driver the revocation check a self-signed certificate cannot answer.
+
+### HTTPS with a certificate for your own domain
+
+A certificate from a public authority needs no trust-store step in DBeaver. With a domain whose DNS you control, a
+free one from Let's Encrypt is issued over the DNS challenge, so the server need not be reachable from the internet:
+
+1. Point a name at the server, e.g. an A record `db.example.com` → its address (`127.0.0.1` works for a server on
+   the same machine).
+2. Issue the certificate with the DNS challenge, e.g. `certbot certonly --dns-route53 -d db.example.com` (or the
+   plugin for your DNS provider, or `acme.sh`).
+3. Convert it to the PKCS12 keystore the server reads, and point `http.tls.keystore` at it:
+
+   ```
+   openssl pkcs12 -export -in fullchain.pem -inkey privkey.pem \
+     -out server.p12 -name frostlake -passout pass:changeit
+   ```
+
+4. Connect with `jdbc:snowflake://db.example.com:18443/?account=frostlake&disablePlatformDetection=true`.
+
+The certificate lasts 90 days: renew it with certbot's timer and rebuild `server.p12` (and restart the server)
+after each renewal. Keep the private key on servers you run - a key shipped in an image, a release or a
+repository lets anyone impersonate that name, and gets the certificate revoked. If the driver's revocation check
+fails, add `disableOCSPChecks=true`.
+
+---
+
 ## Configuring the modules
 
 Two knobs matter, and both are read the same way: **system property first, then
@@ -213,6 +307,14 @@ jdbc:frostlake:file:/home/you/frostlake-data?venv=%2Fopt%2Fgraalpy-packages%2Fve
 ---
 
 ## Troubleshooting
+
+**Test Connection hangs with DBeaver's Snowflake connection** — the URL has no `ssl=off` while the port is the
+server's plain HTTP one, so the driver waits for a TLS handshake that never comes. Add `ssl=off` (URL or driver
+property), or connect to the HTTPS port (see Option C).
+
+**`PKIX path building failed`** — the server's certificate is not one DBeaver's Java trusts. Add it to a trust
+store DBeaver reads (Option C, *HTTPS with a self-signed certificate*, step 3), or use a certificate from a public
+authority.
 
 **`ClassNotFoundException: dev.frostlake.jdbc.DatabaseDriver`** — the driver jar is not in the
 library list. Re-add the bundle folder.

@@ -34,6 +34,7 @@ import dev.frostlake.values.Decfloats;
 import dev.frostlake.values.VariantBooleans;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
+import dev.frostlake.values.XmlVariants;
 import dev.frostlake.values.YearMonthInterval;
 
 import tools.jackson.databind.JsonNode;
@@ -179,6 +180,14 @@ public final class ValueCaster {
                 final String convertedJson = VariantJsonText.stringConversionTextOf(value);
                 if (convertedJson != null) {
                     return convertedJson;
+                }
+                if (value instanceof VariantValue && (((VariantValue) value).node().isArray()
+                        || ((VariantValue) value).node().isObject())
+                        && !XmlVariants.isXmlElement(((VariantValue) value).node())) {
+                    // An array's or an object's text is compact whatever the session's JSON_INDENT, which lays out
+                    // only how a result column is displayed (live-verified: at JSON_INDENT 4, LENGTH(v::VARCHAR) of
+                    // {"a":null,"b":[1,2]} is 20).
+                    return ((VariantValue) value).text();
                 }
                 return SharedFunctionHelpers.textOf(value);
             }
