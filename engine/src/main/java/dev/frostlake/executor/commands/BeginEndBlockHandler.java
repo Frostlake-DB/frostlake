@@ -842,9 +842,15 @@ public class BeginEndBlockHandler implements CommandHandler {
                 queryExecutor.endApartRecording(apart, text, false);
             }
         }
+        // A SQL statement that answered no rows answered its status line, as it does sent on its own: RESULT_SCAN
+        // reads it under the statement's query ID, and a flow chain's next stage reads it as the stage's result.
+        final boolean plainSql = stmtCtx.proceduralStatement() == null;
+        final ResultSet status = stmtResult instanceof ResultSet
+            || !BlockFlowChains.feedsTheNext(stmtCtx) && (row == null || !plainSql) ? null
+            : queryExecutor.statusAnswer(stmtCtx);
         if (BlockFlowChains.feedsTheNext(stmtCtx)) {
             final List<ResultSet> kept = stages != null ? stages : new ArrayList<ResultSet>();
-            kept.add(stmtResult instanceof ResultSet ? (ResultSet) stmtResult : queryExecutor.statusAnswer(stmtCtx));
+            kept.add(stmtResult instanceof ResultSet ? (ResultSet) stmtResult : status);
             runningChains.put(stmtCtx.getParent(), kept);
         } else {
             runningChains.remove(stmtCtx.getParent());
@@ -860,8 +866,8 @@ public class BeginEndBlockHandler implements CommandHandler {
                 proceduralExecutor().recordSqlRowCount((ResultSet) stmtResult);
             }
         } else {
-            queryExecutor.completeChildStatement(row, text, null);
-            if (!inHandler && stmtCtx.proceduralStatement() == null) {
+            queryExecutor.completeChildStatement(row, text, plainSql ? status : null);
+            if (!inHandler && plainSql) {
                 // A plain SQL statement (TRUNCATE, some DDL) that surfaced no result set still resets the DML
                 // trio and counts one status line.
                 proceduralExecutor().recordStatementWithoutResult();

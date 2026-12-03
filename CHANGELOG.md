@@ -27,6 +27,11 @@ for exactly that reason.
 
 ### Fixed
 
+- **RESULT_SCAN reads the status of a DDL statement run inside a block or procedure.** A `CREATE … AS SELECT`,
+  `CREATE TABLE`/`VIEW`, `DROP`, `ALTER` or `TRUNCATE` in a Snowflake Scripting block answered its status line at
+  top level but stored nothing under its query ID inside a block, so `RESULT_SCAN(LAST_QUERY_ID())` after it failed
+  with `Statement <id> not found`. It now reads the one-row `status` result, e.g.
+  `Table T successfully created.`, as Snowflake does.
 - **Typing a call no longer logs ERROR for a body it cannot plan on its own.** To type a SQL function's call whose
   body is a scalar subquery, the engine planned the body without the call's arguments in scope; a non-constant
   argument left its parameter unresolved, the plan failed and the call was typed another way, but the failure was
