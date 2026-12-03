@@ -422,8 +422,10 @@ jdbc:snowflake://127.0.0.1:18082/?account=frostlake&ssl=off
 `ssl=off` (or writing the scheme, `jdbc:snowflake://http://127.0.0.1:18082/?account=frostlake`) keeps the driver
 on plain HTTP. The account is any name: the driver requires one, and with no `account` it takes the host's first
 part. Any user and password log in, as nothing here is authenticated. `db`, `schema`, `role` and `warehouse` are
-set as a USE sets them - a `role` the session cannot take (one that does not exist, or is not granted) refuses the
-login with vendor code 390189, SQLSTATE 08001, as the account does - and the session parameters the connection carries (`TIMEZONE`, the output formats, …) as
+set as a USE sets them - save that a `db` enters no schema of its own: the session stands in the `schema` named
+beside it when that is there, and in none otherwise, as on the account; a `db`, `schema` or `warehouse` that names
+nothing usable is left unset, while a `role` the session cannot take (one that does not exist, or is not granted)
+refuses the login with vendor code 390189, SQLSTATE 08001, as the account does - and the session parameters the connection carries (`TIMEZONE`, the output formats, …) as
 ALTER SESSION sets them. `disablePlatformDetection=true` spares the driver its cloud-metadata lookups at connect.
 
 | Endpoint | What it does |

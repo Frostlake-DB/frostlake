@@ -259,8 +259,12 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             : data.path("LOGIN_NAME").isMissingNode() ? engine.currentUser() : data.path("LOGIN_NAME").asString();
         // The namespace the connection names, set as a USE sets it; a database, schema or warehouse that reaches
         // nothing leaves the session where it is, as the account's login does. A role the session cannot take
-        // refuses the login (live-verified).
-        use(session, "DATABASE", query.get("databaseName"));
+        // refuses the login (live-verified). Unlike USE DATABASE, a login's database enters no schema of its own:
+        // the session stands in the schema the login names, when it is there, and in none otherwise.
+        final String database = query.get("databaseName");
+        if (use(session, "DATABASE", database) && database != null && !database.isEmpty()) {
+            session.setCurrentSchema(null);
+        }
         use(session, "SCHEMA", query.get("schemaName"));
         final String role = query.get("roleName");
         if (!use(session, "ROLE", role)) {

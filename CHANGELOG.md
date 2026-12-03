@@ -27,6 +27,9 @@ for exactly that reason.
 
 ### Fixed
 
+- **A Snowflake-driver login naming a database no longer enters its PUBLIC schema unasked.** With `db` and no
+  `schema`, or a `schema` that is not there, the session started in the database's `PUBLIC`; it now starts in the
+  database with no current schema, as the account's login does. A login that names `PUBLIC` still enters it.
 - **RESULT_SCAN reads the status of a DDL statement run inside a block or procedure.** A `CREATE … AS SELECT`,
   `CREATE TABLE`/`VIEW`, `DROP`, `ALTER` or `TRUNCATE` in a Snowflake Scripting block answered its status line at
   top level but stored nothing under its query ID inside a block, so `RESULT_SCAN(LAST_QUERY_ID())` after it failed

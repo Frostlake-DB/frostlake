@@ -166,6 +166,34 @@ public class SnowflakeDriverProtocolTest {
     }
 
     @Test
+    public void aLoginDatabaseEntersOnlyTheSchemaItNames() throws SQLException {
+        // Unlike USE DATABASE, a login's database enters no PUBLIC of its own: the session stands in the schema the
+        // login names when it is there, and in none otherwise; a database that is not there leaves it nowhere
+        // (live-verified).
+        for (final String[] login : new String[][] {{"sfp_db", null, "SFP_DB|null"},
+                {"sfp_db", "no_such_schema", "SFP_DB|null"}, {"sfp_db", "public", "SFP_DB|PUBLIC"},
+                {"SFP_DB", "PUBLIC", "SFP_DB|PUBLIC"}, {"no_such_db", "PUBLIC", "null|null"},
+                {null, "PUBLIC", "null|null"}}) {
+            final Properties properties = new Properties();
+            properties.put("user", "any_user");
+            properties.put("password", "any_password");
+            properties.put("disablePlatformDetection", "true");
+            if (login[0] != null) {
+                properties.put("db", login[0]);
+            }
+            if (login[1] != null) {
+                properties.put("schema", login[1]);
+            }
+            try (Connection connection = DriverManager.getConnection(url, properties);
+                 Statement statement = connection.createStatement()) {
+                assertEquals(List.of(login[2]),
+                    rows(statement.executeQuery("SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()")),
+                    login[0] + "." + login[1]);
+            }
+        }
+    }
+
+    @Test
     public void statementsAnswerTheirCountsAndTheirValues() throws SQLException {
         try (Connection connection = connect("sfp_db");
              Statement statement = connection.createStatement()) {
