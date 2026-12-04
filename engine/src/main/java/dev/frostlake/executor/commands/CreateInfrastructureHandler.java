@@ -581,17 +581,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             boolean order = false; // Default is NOORDER
 
             if (ctx.sequenceOptions() != null) {
-                // Each bound may be given ONCE, and live reports the INTERNAL property name
-                // (START is SEQUENCE_START, INCREMENT is SEQUENCE_INCREMENT) — live-verified.
-                final List<String> sequenceKeys = new ArrayList<>();
-                for (final FrostlakeParser.SequenceOptionContext optionCtx : ctx.sequenceOptions().sequenceOption()) {
-                    if (optionCtx.START() != null) {
-                        sequenceKeys.add("SEQUENCE_START");
-                    } else if (optionCtx.INCREMENT() != null) {
-                        sequenceKeys.add("SEQUENCE_INCREMENT");
-                    }
-                }
-                PropertyDuplicates.reject(sequenceKeys);
+                // A bound given twice was refused with the statement's other repeats (see WrittenPropertyRepeats).
                 for (final FrostlakeParser.SequenceOptionContext optionCtx : ctx.sequenceOptions().sequenceOption()) {
                     if (optionCtx.START() != null) {
                         final long value = Long.parseLong(optionCtx.INTEGER_LITERAL().getText());
@@ -825,6 +815,29 @@ public class CreateInfrastructureHandler implements CommandHandler {
         "CREDENTIALS", "STORAGE_INTEGRATION", "DIRECTORY", "COPY_OPTIONS",
         "AWS_ROLE", "AWS_EXTERNAL_ID", "SNOWFLAKE_IAM_USER", "ENCRYPTION", StageEndpoint.PROPERTY);
 
+    /** The switch for private connectivity to an external stage's storage, TRUE or FALSE. */
+    static final String PRIVATE_LINK = "USE_PRIVATELINK_ENDPOINT";
+
+    /**
+     * USE_PRIVATELINK_ENDPOINT's value: TRUE or FALSE written bare; any other value is refused as written, a list as
+     * no value at all (live-verified).
+     *
+     * @param list  the list written for it, or null
+     * @param value the value written for it, or null
+     * @return the switch
+     */
+    static boolean privateLinkValue(final FrostlakeParser.ParenOptionListContext list,
+                                    final FrostlakeParser.CopyOptionValueContext value) {
+        if (value != null && value.booleanValue() != null) {
+            return value.booleanValue().TRUE() != null;
+        }
+        if (value == null) {
+            throw new RuntimeException("Invalid value specified for property '" + PRIVATE_LINK + "'");
+        }
+        throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
+            ParseTreeText.getOriginalText(value), PRIVATE_LINK));
+    }
+
     /** Whether a word names a stage property a CREATE STAGE or an ALTER STAGE … SET takes by a plain name. */
     static boolean isStageOption(final String name) {
         return STAGE_OPTION_NAMES.contains(name);
@@ -910,7 +923,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 url = ddl.extractStringLiteral(option.copyOptionValue().STRING_LITERAL());
             }
         }
-        final RuntimeException refusal = StageCredentials.refusal(credentials, url);
+        final RuntimeException refusal = StageCredentials.refusal(credentials, CloudStageUrls.withoutLeadingBlanks(url));
         if (refusal == null) {
             return;
         }
@@ -939,8 +952,14 @@ public class CreateInfrastructureHandler implements CommandHandler {
             requireCreateUnlessTemporary(ctx, Privilege.CREATE_STAGE, stageName);
         }
         requireWellFormedCredentials(ctx.stageProperties());
+        final boolean orAlter = ctx.or_alter() != null;
+        if (orAlter && ctx.tagList() != null) {
+            // A CREATE OR ALTER sets no tags: each one it names must exist, and then the clause is refused.
+            InlineTags.requireApplicable(ctx.tagList(), queryExecutor);
+            InlineTags.refuseOnOrAlter(ctx.tagList(), queryExecutor);
+        }
         try {
-            DDLCommandHandler.refuseTakenName(ctx.or_replace() == null && !ifNotExists
+            DDLCommandHandler.refuseTakenName(ctx.or_replace() == null && ctx.or_alter() == null && !ifNotExists
                     && !TemporaryObjectStatements.isTemporary(ctx),
                 ddl.resolveSchemaFromQualifiedName(stageName).hasStageExact(ddl.extractObjectName(stageName)),
                 stageParts);
@@ -953,7 +972,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
             // A URL-less CREATE STAGE makes an internal named stage (Snowflake's default when URL is omitted);
             // a URL (except file://) denotes an external stage.
             final boolean hasProps = ctx.stageProperties() != null;
-            String url = hasProps && ctx.stageProperties().URL() != null
+            // The stage stands on its location without the blanks written ahead of it, and tells it as written.
+            String writtenUrl = hasProps && ctx.stageProperties().URL() != null
                 ? ddl.extractStringLiteral(ctx.stageProperties().STRING_LITERAL()) : null;
             String fileFormat = "CSV";
             boolean encryptionGiven = false;
@@ -966,6 +986,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             String endpoint = null;
             boolean credentials = false;
             StageDirectoryOptions directory = null;
+            Boolean privateLink = null;
             final Map<String, String> formatOptions = new LinkedHashMap<>();
             final Map<String, String> copyOptions = new LinkedHashMap<>();
 
@@ -1033,6 +1054,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
                     } else if (option.COMMENT() != null && option.constantList() != null) {
                         throw CreatedObjectProperties.listedTextValue("COMMENT",
                             option.constantList().propertyListConstant());
+                    } else if (option.COMMENT() != null && option.NULL() != null) {
+                        // A COMMENT of NULL sets none (live-verified).
+                        comment = null;
                     } else if (option.COMMENT() != null) {
                         comment = ddl.extractStringLiteral(option.STRING_LITERAL());
                     } else if (option.COPY_OPTIONS() != null) {
@@ -1049,7 +1073,12 @@ public class CreateInfrastructureHandler implements CommandHandler {
                                 && option.copyOptionValue().STRING_LITERAL() != null) {
                             // Stage options come in ANY order live, URL included. The grammar anchors
                             // URL first, so one written after another option arrives here instead.
-                            url = ddl.extractStringLiteral(option.copyOptionValue().STRING_LITERAL());
+                            writtenUrl = ddl.extractStringLiteral(option.copyOptionValue().STRING_LITERAL());
+                            continue;
+                        }
+                        if (PRIVATE_LINK.equals(key)) {
+                            // TRUE or FALSE, judged against the location once it is known.
+                            privateLink = privateLinkValue(option.parenOptionList(), option.copyOptionValue());
                             continue;
                         }
                         if (!STAGE_OPTION_NAMES.contains(key)) {
@@ -1086,16 +1115,30 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 }
             }
 
+            final String url = CloudStageUrls.withoutLeadingBlanks(writtenUrl);
+            if (orAlter && directory != null && directory.namesRefreshOnCreate()) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Invalid operation Cannot use REFRESH_ON_CREATE option in CREATE OR ALTER STAGE."));
+            }
             // The group is judged where its stage's location is known, before the location's own checks.
             final StageEncryption judgedEncryption = encryptionGiven
                 ? StageEncryption.judge(encryptionWritten, encryptionGroup, url, url == null, true) : null;
 
-            // Cloud access options make no sense without a location, live-verified wording.
-            if (sawCloudAccessOption && url == null) {
+            final boolean temporary = ctx.TEMPORARY() != null || ctx.TEMP() != null;
+            // A CREATE OR ALTER changes the stage of its own lifetime there is, and makes one where there is none.
+            final Stage existing = orAlter ? StageCreateOrAlter.existing(
+                ddl.resolveSchemaFromQualifiedName(stageName), ddl.extractObjectName(stageName), temporary) : null;
+            // Cloud access options make no sense without a location, live-verified wording; an internal stage a
+            // CREATE OR ALTER changes refuses credentials as its own (see StageCreateOrAlter).
+            if (sawCloudAccessOption && url == null && (existing == null || existing.getUrl() != null)) {
                 throw new RuntimeException(SqlCompilationError.of("invalid stage ("
                     + ddl.extractObjectName(stageName).toUpperCase(Locale.ROOT) + "): location not specified"));
             }
 
+            if (existing != null && (storageIntegration != null || url == null
+                    || !url.regionMatches(true, 0, "gcs://", 0, 6))) {
+                StageCreateOrAlter.requireSameProvider(existing, url);
+            }
             CloudStageUrls.require(url);
             StorageIntegrationReference.requireLocation(storageIntegration, url);
             // A GCS stage reaches its bucket through a storage integration alone (live-verified); its CREDENTIALS
@@ -1106,11 +1149,44 @@ public class CreateInfrastructureHandler implements CommandHandler {
                     + " administrator for details."));
             }
             StageEndpoint.require(endpoint, url);
+            CloudStageUrls.refuseBlankLedLocalLocation(writtenUrl);
             CloudStageUrls.requireLocation(url, queryExecutor.getEngineConfig() == null
                 || queryExecutor.getEngineConfig().isStageFileUrlEnabled(), true);
+            CloudStageUrls.requireDeployment(url);
+            if (existing != null) {
+                StageCreateOrAlter.requireKept(existing, url, credentials, Boolean.TRUE.equals(privateLink),
+                    judgedEncryption == null ? null : judgedEncryption.type());
+            }
+            if (privateLink != null && (existing == null || existing.getUrl() != null)) {
+                StageCreateOrAlter.requirePrivateLinkLocation(url);
+            }
+            if (existing != null) {
+                existing.setUrl(url);
+                existing.setWrittenUrl(url != null && !url.equals(writtenUrl) ? writtenUrl : null);
+                existing.setFileFormat(fileFormat);
+                existing.getFileFormatOptions().clear();
+                existing.getFileFormatOptions().putAll(formatOptions);
+                existing.getCopyOptions().clear();
+                existing.getCopyOptions().putAll(copyOptions);
+                existing.setEncryptionType(judgedEncryption == null ? null : judgedEncryption.type());
+                existing.setCredentials(credentials);
+                existing.setEndpoint(endpoint);
+                existing.setStorageIntegration(storageIntegration == null ? null : storageIntegration.getName());
+                existing.setEncryptionKey(judgedEncryption != null && judgedEncryption.key());
+                existing.setPrivateLink(Boolean.TRUE.equals(privateLink));
+                existing.setComment(comment);
+                // A directory table it turns on registers nothing before its first refresh.
+                if (directory != null) {
+                    existing.setDirectoryDeclared(true);
+                }
+                existing.switchDirectory(directory != null && directory.enables());
+                existing.setDirectoryAutoRefresh(directory != null && directory.autoRefreshes());
+                ConditionalDdlOutcome.alteredInPlace();
+                logger.trace("Altered stage in place: {}", stageName);
+                return null;
+            }
             // A replacement drops the stage it replaces once the new one is judged whole, so a refused statement
             // leaves that stage as it was (live-verified).
-            final boolean temporary = ctx.TEMPORARY() != null || ctx.TEMP() != null;
             if (ctx.or_replace() != null) {
                 try {
                     // A temporary stage replaces its session's own, never the permanent stage it hides.
@@ -1128,6 +1204,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
             }
 
             final Stage created = catalog.getStage(stageName);
+            if (url != null && !url.equals(writtenUrl)) {
+                created.setWrittenUrl(writtenUrl);
+            }
+            created.setPrivateLink(Boolean.TRUE.equals(privateLink));
             if (ctx.tagList() != null) {
                 InlineTags.apply(created, ctx.tagList(), queryExecutor);
             }
@@ -1145,7 +1225,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 // internal stage holds none, so its replayed CREATE registers none either: the files on disk then are
                 // the ones the statements after it staged.
                 final boolean replayedInternal = url == null && StatementClock.isReplay();
-                if (directory.enables() && directory.refreshesOnCreate() && !replayedInternal) {
+                // A CREATE OR ALTER registers none either.
+                if (directory.enables() && directory.refreshesOnCreate() && !replayedInternal && !orAlter) {
                     final Schema owner = catalog.resolveOwningSchema(stageName);
                     StageDirectoryRefresh.refresh(queryExecutor, created, owner.getDatabaseName(),
                         owner.getDatabaseName() + "." + owner.getName() + "." + created.getName(), "");

@@ -61,8 +61,16 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>a day name under DY is read and ignored ('Mon 2020-01-15' is a Wednesday);</li>
  *   <li>TZH / TZHTZM / TZH:TZM read a signed offset or Z; TZD reads a standard-time abbreviation;</li>
  *   <li>a space in the model is optional in the input except at the very end, where it is required,
- *       and where leaving it out would split a run of digits ('1000' is no HH24 MI);
- *       the input's own leading and trailing spaces are forgiven, inner ones are not;</li>
+ *       and where leaving it out would split a run of digits ('1000' is no HH24 MI); inside the input it
+ *       matches a whole run of whitespace (space, tab, line breaks);</li>
+ *   <li>the input's own leading and trailing spaces are forgiven; inner whitespace the model does not
+ *       ask for is skipped before a numeric element - the two-digit year, month, day, hour, minute,
+ *       second and an offset, a four-digit year by its own rules (spaces only, and with an element after it
+ *       counting the space in its four places: '15 2020' under DDYYYY is 2020-01-15, '01 202001' under
+ *       MMYYYYDD 0202-01-01), not UUUU or FF - and nowhere else ('10:00 5' is 10:00:05 under HH24:MISS,
+ *       '2020 -01' is no YYYY-MM); a two-digit element after such whitespace reads one digit first and takes
+ *       the second only when the rest needs it ('2020 115' under YYYYMMDD is January 15th), unless the element
+ *       after it reads the same field;</li>
  *   <li>a repeated element keeps the last value.</li>
  * </ul>
  */
@@ -88,16 +96,29 @@ public final class SnowflakeDateParser {
     private static final int[] YEAR_WIDTHS = {4, 3, 2, 1, 5, 6, 7, 8, 9};
     private static final int[] ADJACENT_YEAR_WIDTHS = {4};
     private static final int[] TWO_DIGIT_WIDTHS = {2, 1};
+    // After input whitespace the model did not ask for, a two-digit element tries one digit first and gives
+    // the second back freely: '2020 115' under YYYYMMDD is January 15th, '10 597' under HH24MISS is 10:59:07.
+    private static final int[] SPACED_TWO_DIGIT_WIDTHS = {1, 2};
 
     private final List<FormatPiece> pieces;
     private final String input;
     private final Map<String, Integer> fields = new HashMap<>();
+    // Per piece: whether the numeric element there skipped whitespace and then read two digits.
+    private final boolean[] widened;
+    // Per piece: whether the four-digit year there was read from a space and the three digits after it.
+    private final boolean[] windowed;
     private String zone;
     private TemporalAccessor result;
 
-    private SnowflakeDateParser(final List<FormatPiece> pieces, final String input) {
+    // Whether this is the second reading, of the input with its own leading and trailing whitespace taken off.
+    private final boolean trimmed;
+
+    private SnowflakeDateParser(final List<FormatPiece> pieces, final String input, final boolean trimmed) {
         this.pieces = pieces;
         this.input = input;
+        this.trimmed = trimmed;
+        this.widened = new boolean[pieces.size()];
+        this.windowed = new boolean[pieces.size()];
     }
 
     /**
@@ -112,9 +133,9 @@ public final class SnowflakeDateParser {
      * @throws RuntimeException when the input does not match the model
      */
     public static TemporalAccessor parse(final String input, final String format, final String kind) {
-        TemporalAccessor parsed = attempt(input, format);
+        TemporalAccessor parsed = attempt(input, format, false);
         if (parsed == null && !input.trim().equals(input)) {
-            parsed = attempt(input.trim(), format);
+            parsed = attempt(input.trim(), format, true);
         }
         if (parsed == null) {
             throw new RuntimeException(
@@ -123,8 +144,8 @@ public final class SnowflakeDateParser {
         return parsed;
     }
 
-    private static TemporalAccessor attempt(final String text, final String format) {
-        final SnowflakeDateParser parser = new SnowflakeDateParser(piecesOf(format), text);
+    private static TemporalAccessor attempt(final String text, final String format, final boolean trimmed) {
+        final SnowflakeDateParser parser = new SnowflakeDateParser(piecesOf(format), text, trimmed);
         return parser.parseFrom(0, 0) ? parser.result : null;
     }
 
@@ -166,8 +187,7 @@ public final class SnowflakeDateParser {
             case "UUUU":
                 return parseSignedYear(index, pos);
             case "YYYY":
-                return parseNumber(YEAR, elementFollows(index) ? ADJACENT_YEAR_WIDTHS : YEAR_WIDTHS,
-                    0, 999_999_999, index, pos);
+                return parseFourDigitYear(index, pos);
             case "YY":
             case "Y":
                 return parseTwoDigitYear(index, pos);
@@ -175,8 +195,12 @@ public final class SnowflakeDateParser {
             case "MO":
                 return parseNumber(MONTH, TWO_DIGIT_WIDTHS, 1, 12, index, pos);
             case "DD":
-            case "D":
                 return parseNumber(DAY, TWO_DIGIT_WIDTHS, 1, 31, index, pos);
+            case "D":
+                // A last D after a DD may read nothing: '202013' under YYYYDDD is January 13th.
+                return parseNumber(DAY, TWO_DIGIT_WIDTHS, 1, 31, index, pos)
+                    || index == pieces.size() - 1 && "DD".equals(pieces.get(index - 1).element())
+                    && parseFrom(index + 1, pos);
             case "HH24":
             case "H24":
             case "HH":
@@ -222,8 +246,9 @@ public final class SnowflakeDateParser {
             final char expected = literal.charAt(i);
             final boolean trailing = index == pieces.size() - 1 && i == literal.length() - 1;
             if (expected == ' ' && !trailing) {
-                if (at < input.length() && input.charAt(at) == ' ') {
-                    at++;
+                final int after = skipBlanks(at);
+                if (after > at) {
+                    at = after;
                 } else if (splitsDigits(at)) {
                     // A space left out never splits a run of digits: '1000' is no HH24 MI.
                     return false;
@@ -238,16 +263,32 @@ public final class SnowflakeDateParser {
         return parseFrom(index + 1, at);
     }
 
-    private boolean parseNumber(final String key, final int[] widths, final int min, final int max,
-                                final int index, final int pos) {
+    private boolean parseNumber(final String key, final int[] givenWidths, final int min, final int max,
+                                final int index, final int at) {
+        final boolean afterWindow = index > 0 && windowed[index - 1];
+        final int pos = !afterWindow && skipsBlanksBefore(key, index) ? skipBlanks(at) : at;
         final int digits = digitRun(pos);
+        final int[] widths;
+        if (afterWindow) {
+            widths = new int[Math.min(digits, 9)];
+            for (int i = 0; i < widths.length; i++) {
+                widths[i] = i + 1;
+            }
+        } else if (pos > at && givenWidths == TWO_DIGIT_WIDTHS && !sameFieldFollows(key, index)) {
+            widths = SPACED_TWO_DIGIT_WIDTHS;
+        } else {
+            widths = givenWidths;
+        }
         for (final int width : widths) {
             if (width > digits) {
                 continue;
             }
             final int value = Integer.parseInt(input.substring(pos, pos + width));
             if (value >= min && value <= max) {
-                if (tryField(key, value, index, pos + width)) {
+                widened[index] = pos > at && width == 2;
+                final boolean read = tryField(key, value, index, pos + width);
+                widened[index] = false;
+                if (read) {
                     return true;
                 }
                 if (widths == TWO_DIGIT_WIDTHS) {
@@ -283,7 +324,8 @@ public final class SnowflakeDateParser {
         return tryField(YEAR, year, index, start + digits);
     }
 
-    private boolean parseTwoDigitYear(final int index, final int pos) {
+    private boolean parseTwoDigitYear(final int index, final int at) {
+        final int pos = skipsBlanksBefore(YEAR, index) ? skipBlanks(at) : at;
         final int digits = digitRun(pos);
         for (final int width : TWO_DIGIT_WIDTHS) {
             if (width > digits) {
@@ -354,7 +396,8 @@ public final class SnowflakeDateParser {
         return letter == 'P' && tryField(MERIDIEM, 1, index, pos + 1);
     }
 
-    private boolean parseOffset(final int index, final int pos) {
+    private boolean parseOffset(final int index, final int at) {
+        final int pos = skipBlanks(at);
         if (pos < input.length() && (input.charAt(pos) == 'Z' || input.charAt(pos) == 'z')) {
             return tryField(OFFSET, 0, index, pos + 1);
         }
@@ -362,22 +405,22 @@ public final class SnowflakeDateParser {
             return false;
         }
         final int sign = input.charAt(pos) == '-' ? -1 : 1;
-        int at = pos + 1;
-        if (digitRun(at) < 2) {
+        int next = pos + 1;
+        if (digitRun(next) < 2) {
             return false;
         }
-        final int hours = Integer.parseInt(input.substring(at, at + 2));
-        at += 2;
+        final int hours = Integer.parseInt(input.substring(next, next + 2));
+        next += 2;
         int minutes = 0;
-        final int afterColon = at < input.length() && input.charAt(at) == ':' ? at + 1 : at;
+        final int afterColon = next < input.length() && input.charAt(next) == ':' ? next + 1 : next;
         if (digitRun(afterColon) >= 2) {
             minutes = Integer.parseInt(input.substring(afterColon, afterColon + 2));
-            at = afterColon + 2;
+            next = afterColon + 2;
         }
         if (minutes > 59) {
             return false;
         }
-        return tryField(OFFSET, sign * (hours * 3600 + minutes * 60), index, at);
+        return tryField(OFFSET, sign * (hours * 3600 + minutes * 60), index, next);
     }
 
     private boolean parseZoneName(final int index, final int pos) {
@@ -414,6 +457,123 @@ public final class SnowflakeDateParser {
             fields.put(key, previous);
         }
         return false;
+    }
+
+    /**
+     * Whether the numeric element at {@code index}, reading {@code key}, skips the input's whitespace before it.
+     * Every element but the four-digit year does, which {@link #parseFourDigitYear} reads itself. Of the elements
+     * another element of the same field follows, only a day does ('2020 123' is January 3rd under YYYYDDD).
+     */
+    private boolean skipsBlanksBefore(final String key, final int index) {
+        if (!DAY.equals(key) && sameFieldFollows(key, index)) {
+            return false;
+        }
+        return !YEAR.equals(key) || !"YYYY".equals(pieces.get(index).element());
+    }
+
+    /**
+     * The YYYY element. Input spaces before it - spaces only, not tabs or line breaks, and not in an input whose
+     * own trailing whitespace was taken off - are skipped after a separator of the model or after an element other
+     * than a year, MO, or a month or day that itself skipped whitespace and read two digits ('15 2020' is
+     * 2020-01-15 under DDYYYY, '10 2020' 10:00 under HH24YYYY, where '01 15 2020' under MMDDYYYY and '15\t2020'
+     * under DDYYYY are refused). With a separator or the end after it, the year is then read as anywhere else.
+     * With an element after it, the year is the three digits after a single space - the space counts in its four
+     * places - and the element after it reads as many digits as it needs, fewest first ('01 202001' is 0202-01-01
+     * under MMYYYYDD, '15 202012' 0202-12-15 under DDYYYYMM).
+     */
+    private boolean parseFourDigitYear(final int index, final int at) {
+        final boolean followed = elementFollows(index);
+        final int[] widths = followed ? ADJACENT_YEAR_WIDTHS : YEAR_WIDTHS;
+        if (at >= input.length() || input.charAt(at) != ' ' || !yearSkipsSpaces(index, followed)) {
+            return parseNumber(YEAR, widths, 0, 999_999_999, index, at);
+        }
+        int pos = at;
+        while (pos < input.length() && input.charAt(pos) == ' ') {
+            pos++;
+        }
+        if (skipBlanks(pos) > pos) {
+            return false;
+        }
+        if (!followed) {
+            return parseNumber(YEAR, widths, 0, 999_999_999, index, pos);
+        }
+        if (pos != at + 1 || digitRun(pos) < 3) {
+            return false;
+        }
+        windowed[index] = true;
+        final boolean read = tryField(YEAR, Integer.parseInt(input.substring(pos, pos + 3)), index, pos + 3);
+        windowed[index] = false;
+        return read;
+    }
+
+    private boolean yearSkipsSpaces(final int index, final boolean followed) {
+        if (trimmed || index == 0) {
+            return false;
+        }
+        final FormatPiece previous = pieces.get(index - 1);
+        if (!previous.isElement()) {
+            return true;
+        }
+        final String element = previous.element();
+        return !widened[index - 1] && !YEAR.equals(numericField(element)) && !"MO".equals(element)
+            && !(followed && "DY".equals(element));
+    }
+
+    /**
+     * Whether the element after {@code index} reads the same field: such an element reads its two digits first
+     * even after whitespace, leaving the rest to the one after it ('2020 123' under YYYYDDD is January 3rd).
+     */
+    private boolean sameFieldFollows(final String key, final int index) {
+        return index + 1 < pieces.size() && pieces.get(index + 1).isElement()
+            && key.equals(numericField(pieces.get(index + 1).element()));
+    }
+
+    /** The field a numeric element reads, or null for any other element. */
+    private static String numericField(final String element) {
+        switch (element) {
+            case "YYYY":
+            case "YY":
+            case "Y":
+                return YEAR;
+            case "MM":
+            case "MO":
+                return MONTH;
+            case "DD":
+            case "D":
+                return DAY;
+            case "HH24":
+            case "H24":
+            case "HH":
+            case "H":
+                return HOUR;
+            case "HH12":
+            case "H12":
+                return HOUR12;
+            case "MI":
+            case "ME":
+                return MINUTE;
+            case "SS":
+            case "S":
+                return SECOND;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * The position after the input's whitespace from {@code pos} on: space, tab, line feed, vertical tab,
+     * form feed and carriage return; a no-break space is not whitespace here.
+     */
+    private int skipBlanks(final int pos) {
+        int at = pos;
+        while (at < input.length() && isBlank(input.charAt(at))) {
+            at++;
+        }
+        return at;
+    }
+
+    private static boolean isBlank(final char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
     }
 
     private int digitRun(final int pos) {

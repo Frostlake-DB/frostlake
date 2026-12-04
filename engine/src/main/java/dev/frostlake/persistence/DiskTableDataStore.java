@@ -28,7 +28,9 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -38,7 +40,8 @@ import java.util.Objects;
  * whatever their names hold: an underscore, a slash, or a case only a case-sensitive disk tells apart. Each file
  * also names the table it was written for, and a file written for another table is refused rather than restored.
  * A snapshot written before the digest names kept each table under {@code <database>_<schema>_<table>.dat}; such a
- * file is still read, when the table it names is the one restored.
+ * file is still read, when the table it names is the one restored; when two tables of the snapshot restored take the
+ * same former name, or the name would lead out of the directory, the file is refused rather than read.
  */
 public final class DiskTableDataStore implements TableDataStore {
 
@@ -47,8 +50,41 @@ public final class DiskTableDataStore implements TableDataStore {
 
     private final Path tablesDir;
 
+    /** How many tables of the snapshot restored take each former file name, visible tables and hidden apart. */
+    private final Map<String, Integer> formerNameUses = new HashMap<>();
+    private final Map<String, Integer> shadowedFormerNameUses = new HashMap<>();
+
     public DiskTableDataStore(final Path tablesDir) {
         this.tablesDir = tablesDir;
+    }
+
+    /**
+     * A store restoring the given snapshot's tables, which knows the tables whose former file names coincide.
+     *
+     * @param tablesDir the checkpoint's tables directory
+     * @param restored the catalog snapshot whose tables are restored from it
+     */
+    public DiskTableDataStore(final Path tablesDir, final CatalogSnapshot restored) {
+        this.tablesDir = tablesDir;
+        if (restored == null || restored.databases == null) {
+            return;
+        }
+        for (final DatabaseSnapshot db : restored.databases) {
+            if (db.schemas == null) {
+                continue;
+            }
+            for (final SchemaSnapshot schema : db.schemas) {
+                if (schema.tables == null) {
+                    continue;
+                }
+                for (final TableSnapshot table : schema.tables) {
+                    final Map<String, Integer> uses = table.shadowed ? shadowedFormerNameUses : formerNameUses;
+                    final String former = formerFileName(db.name, schema.name, table.name);
+                    final Integer count = uses.get(former);
+                    uses.put(former, count == null ? 1 : count + 1);
+                }
+            }
+        }
     }
 
     @Override
@@ -60,7 +96,7 @@ public final class DiskTableDataStore implements TableDataStore {
     @Override
     public TableDataSnapshot load(final String database, final String schema, final String table)
             throws IOException, ClassNotFoundException {
-        return read(tablesDir, database, schema, table);
+        return read(tablesDir, database, schema, table, formerNameUses);
     }
 
     @Override
@@ -74,7 +110,7 @@ public final class DiskTableDataStore implements TableDataStore {
     @Override
     public TableDataSnapshot loadShadowed(final String database, final String schema, final String table)
             throws IOException, ClassNotFoundException {
-        return read(tablesDir.resolve(SHADOWED_DIR), database, schema, table);
+        return read(tablesDir.resolve(SHADOWED_DIR), database, schema, table, shadowedFormerNameUses);
     }
 
     /** Forces the directories the table files went to onto the disk, once every file is written. */
@@ -97,14 +133,22 @@ public final class DiskTableDataStore implements TableDataStore {
 
     /**
      * The saved rows of a table, from the file of its digest name or, for a snapshot written before those names, from
-     * the file of its former name; null when neither holds any.
+     * the file of its former name; null when neither holds any. A former file that names no table is refused when
+     * another table of the snapshot restored takes the same former name: whose rows it holds cannot be told.
      */
     private static TableDataSnapshot read(final Path dir, final String database, final String schema,
-                                          final String table) throws IOException, ClassNotFoundException {
+                                          final String table, final Map<String, Integer> formerNameUses)
+            throws IOException, ClassNotFoundException {
         TableDataSnapshot data = read(dir.resolve(fileName(database, schema, table)));
         if (data == null) {
             final Path former = formerFile(dir, database, schema, table);
             data = former == null ? null : read(former);
+            final Integer uses = formerNameUses.get(formerFileName(database, schema, table));
+            if (data != null && data.table == null && uses != null && uses > 1) {
+                throw new IOException("The saved rows of table " + database + "." + schema + "." + table
+                    + " cannot be told apart from another table's: " + uses + " tables share the file "
+                    + former.getFileName());
+            }
         }
         if (data != null && data.table != null && !(Objects.equals(database, data.database)
                 && Objects.equals(schema, data.schema) && Objects.equals(table, data.table))) {
@@ -149,12 +193,23 @@ public final class DiskTableDataStore implements TableDataStore {
         return database + "_" + schema + "_" + table + ".dat";
     }
 
-    /** The file a snapshot written before the digest names kept a table's rows in, or null for a name no path takes. */
+    /**
+     * The file a snapshot written before the digest names kept a table's rows in, or null for a name no path takes:
+     * one holding a path separator, or leading anywhere but straight into the directory.
+     */
     private static Path formerFile(final Path dir, final String database, final String schema, final String table) {
+        final String former = formerFileName(database, schema, table);
+        if (former.indexOf('/') >= 0 || former.indexOf('\\') >= 0
+                || former.contains(dir.getFileSystem().getSeparator())) {
+            return null;
+        }
+        final Path file;
         try {
-            return dir.resolve(formerFileName(database, schema, table));
+            file = dir.resolve(former);
         } catch (final InvalidPathException notAPath) {
             return null;
         }
+        final Path parent = file.normalize().getParent();
+        return parent != null && parent.equals(dir.normalize()) ? file : null;
     }
 }

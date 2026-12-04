@@ -18,6 +18,7 @@ package dev.frostlake.metastore.model;
 
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.metastore.NameKeys;
+import dev.frostlake.metastore.NameMap;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.StatementSession;
 import dev.frostlake.types.DataType;
@@ -27,7 +28,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The functions or the procedures a schema holds, by name and signature. A routine is held under its canonical
@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class OverloadStore<R extends SqlObject & Routine> {
 
-    private final Map<String, List<R>> byName = new ConcurrentHashMap<>();
+    private final Map<String, List<R>> byName = new NameMap<>();
     private final Schema home;
     private final String kind;
 

@@ -100,6 +100,16 @@ final class StageDirectoryOptions {
         throw new RuntimeException(SqlCompilationError.invalidValueForParameter(written, key));
     }
 
+    /** Whether the list names REFRESH_ON_CREATE, which a CREATE OR ALTER STAGE refuses. */
+    boolean namesRefreshOnCreate() {
+        return refreshOnCreate != null;
+    }
+
+    /** Whether the list turns automatic refreshes on. */
+    boolean autoRefreshes() {
+        return Boolean.TRUE.equals(autoRefresh);
+    }
+
     /** Whether the list turns the directory table on. */
     boolean enables() {
         return Boolean.TRUE.equals(enable);

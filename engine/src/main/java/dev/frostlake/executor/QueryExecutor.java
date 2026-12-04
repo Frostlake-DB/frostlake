@@ -43,6 +43,7 @@ import dev.frostlake.executor.expressions.FoldedValues;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.executor.expressions.GroupingKeys;
 import dev.frostlake.executor.expressions.GroupingSetScope;
+import dev.frostlake.executor.expressions.ImpliedTextNumber;
 import dev.frostlake.executor.expressions.IntervalCasts;
 import dev.frostlake.executor.expressions.IntervalLiteralSyntax;
 import dev.frostlake.executor.expressions.LateConstantRefusal;
@@ -603,35 +604,44 @@ public class QueryExecutor implements ImportLocalizer {
     // UPDATE / DELETE write-path query stage (plain + UPDATE…FROM / DELETE…USING + deferred-apply variants).
     private final UpdateDeleteExecutor updateDeleteExecutor = new UpdateDeleteExecutor(this);
 
-    // Parsed scripts keyed by SQL text. Correlated subqueries re-run the same SQL once per outer row,
-    // so caching the (immutable, read-only re-walked) parse tree turns N re-parses into one; top-level
-    // execute() also flows through here, so repeated identical statements parse once. Bounded (LRU +
-    // max-size guard) so a bulk load issuing thousands of distinct multi-row INSERTs can't grow it
-    // without limit — ANTLR trees run ~100x their source text. See BoundedParseCache.
+    /** The characters the texts over a statement cache's key cap may hold together in it. */
+    private static final long LARGE_TEXT_BUDGET = 1L << 19;
+
     /** The parsed scripts found to call nothing over a bare star under DISTINCT (see DistinctStarCalls). */
     private static final Map<ParseTree, Boolean> STAR_JUDGED =
         Collections.synchronizedMap(new WeakHashMap<ParseTree, Boolean>());
 
+    // Parsed scripts keyed by SQL text. Correlated subqueries re-run the same SQL once per outer row,
+    // so caching the (immutable, read-only re-walked) parse tree turns N re-parses into one; top-level
+    // execute() also flows through here, so repeated identical statements parse once. Bounded (LRU +
+    // max-size guard) so a bulk load issuing thousands of distinct multi-row INSERTs can't grow it
+    // without limit — ANTLR trees run ~100x their source text. Texts over 4,096 characters share a budget of
+    // LARGE_TEXT_BUDGET characters of their own, so the several consumers of one large request (the read-only
+    // check, the abort and cancel scans, the run) parse it once. See BoundedParseCache.
     private static final BoundedParseCache<FrostlakeParser.SqlScriptContext> SCRIPT_CACHE =
-        new BoundedParseCache<>(256, 4096);
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
     // Caches whether a SQL-UDF body parses as a query statement (vs a bare scalar expression), so the
     // classifying parse — and its throw for expression bodies — happens once per distinct body, not per row.
-    private static final BoundedParseCache<Boolean> QUERY_BODY_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<Boolean> QUERY_BODY_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     /**
      * Whether a text is one scripting block, by the text: a SQL function's body is asked on every call, and a body
      * that is no block - an expression - never parses as a script, so the answer was a failed parse each time.
      */
-    private static final BoundedParseCache<Boolean> BLOCK_BODY_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<Boolean> BLOCK_BODY_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     /** A body written without a block as the block it runs in, by the text; the empty text for a body that has none. */
-    private static final BoundedParseCache<String> BLOCKLESS_BODY_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<String> BLOCKLESS_BODY_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     /** Whether a text's first token opens a scripting block, by the text, for the same callers. */
-    private static final BoundedParseCache<Boolean> BLOCK_OPENING_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<Boolean> BLOCK_OPENING_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
     // A view's, a materialized view's or a dynamic table's body parses once, however many statements read it.
     private static final BoundedParseCache<FrostlakeParser.SelectStatementContext> SELECT_CACHE =
-        new BoundedParseCache<>(256, 4096);
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     public QueryExecutor(final Catalog catalog, final StorageEngine storageEngine,
                         final FunctionRegistry functionRegistry, final TransactionManager transactionManager,
@@ -916,13 +926,13 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * Refuses a CALL whose name reaches no routine, as compiling it does, without running it (see
-     * {@link SQLCommandVisitor#requireCalledRoutine}).
+     * Compiles a CALL without running it: its arguments, the name it calls, the procedure's arity and argument types
+     * (see {@link SQLCommandVisitor#compileCall}).
      *
      * @param call the CALL as written
      */
-    public void requireCalledRoutine(final FrostlakeParser.CallStatementContext call) {
-        visitor.requireCalledRoutine(call);
+    public void compileCall(final FrostlakeParser.CallStatementContext call) {
+        visitor.compileCall(call);
     }
 
     /** Whether the body of a procedure that runs with its owner's rights is executing. */
@@ -3017,6 +3027,16 @@ public class QueryExecutor implements ImportLocalizer {
         return row;
     }
 
+    /** Begins the row of one stage of a chain whose stages are recorded, else none. */
+    private QueryHistory beginStage(final boolean recorded, final FrostlakeParser.StatementContext stage) {
+        return recorded ? beginChildStatement(visitor.getOriginalText(stage), stage) : null;
+    }
+
+    /** The text a stage's row lists, or null for a stage that records none. */
+    private static String stageText(final QueryHistory row) {
+        return row == null ? null : row.getQueryText();
+    }
+
     /**
      * Records a child statement that completed (see {@link #beginChildStatement}): it takes its query ID - holding its
      * result for RESULT_SCAN when it answered one - and its row joins QUERY_HISTORY, dated like a statement sent on
@@ -3503,6 +3523,11 @@ public class QueryExecutor implements ImportLocalizer {
                 final boolean chained = stages.size() > 1 && lateralContext == null
                     && (depth == 1 || depth == ownChainDepth.get()[0]);
                 boolean stagesRunning = false;
+                // Each stage of a recorded chain is a child statement of the chain's: it takes a query ID and a row
+                // of its own as it completes, so LAST_QUERY_ID in a later stage names the stage before it, and the
+                // chain, which ends last, is named after its stages (live-verified).
+                final boolean recordsStages = chained && (recordsItself || childRow != null);
+                QueryHistory stageRow = null;
                 // Each stage of such a chain is a statement of its own (see StatementBoundaries#beginStage).
                 final StatementBoundaries stageBoundaries = chained ? statementBoundaries.get() : null;
                 WriteSetSavepoint stageSavepoint = null;
@@ -3547,6 +3572,7 @@ public class QueryExecutor implements ImportLocalizer {
                             if (stageBoundaries != null) {
                                 stageSavepoint = stageBoundaries.beginStage();
                             }
+                            stageRow = beginStage(recordsStages, failingStage);
                             try {
                                 stageResult = visitor.visit(stages.get(stage));
                             } finally {
@@ -3559,8 +3585,11 @@ public class QueryExecutor implements ImportLocalizer {
                                 stageSavepoint = null;
                             }
                             // A stage that answers no rows - a DDL statement - hands on its status row (live-verified).
-                            flowChainResults.add(stageResult instanceof ResultSet ? (ResultSet) stageResult
-                                : statusAnswer(stages.get(stage)));
+                            final ResultSet stageAnswer = stageResult instanceof ResultSet ? (ResultSet) stageResult
+                                : statusAnswer(stages.get(stage));
+                            completeChildStatement(stageRow, stageText(stageRow), stageAnswer);
+                            stageRow = null;
+                            flowChainResults.add(stageAnswer);
                             // Time-travel snapshots per stage, mirroring the per-statement behavior below.
                             if (lateralContext == null) {
                                 storageEngine.snapshotDirtyTables();
@@ -3573,6 +3602,7 @@ public class QueryExecutor implements ImportLocalizer {
                     if (stageBoundaries != null) {
                         stageSavepoint = stageBoundaries.beginStage();
                     }
+                    stageRow = beginStage(recordsStages, stmtCtx);
                     // The conditional-DDL branch is per STATEMENT: whatever an earlier statement's
                     // handler reported must not leak into this one's status sentence.
                     ConditionalDdlOutcome.clear();
@@ -3623,6 +3653,8 @@ public class QueryExecutor implements ImportLocalizer {
                     if (stageBoundaries != null && stagesRunning) {
                         stageBoundaries.failStage(stageSavepoint, raised);
                     }
+                    failChildStatement(stageRow, stageText(stageRow), raised);
+                    stageRow = null;
                     final RuntimeException statementFailure = chained && stagesRunning
                         ? FlowChainFailure.wrapping(failingStage, raised, sql) : raised;
                     if (boundaries != null) {
@@ -3649,6 +3681,8 @@ public class QueryExecutor implements ImportLocalizer {
                         && !isProceduralControlFlow(tree)) {
                     final ResultSet status = statusAnswer(executedStatement);
                     results.add(status);
+                    completeChildStatement(stageRow, stageText(stageRow), status);
+                    stageRow = null;
                     // The status row is the statement's result like any other: RESULT_SCAN reads it under the
                     // statement's id, after a DDL, a SET, a USE or an ALTER SESSION as after a query. SQL the engine
                     // composes for itself is no statement and takes no id.
@@ -3674,6 +3708,8 @@ public class QueryExecutor implements ImportLocalizer {
                     && executedStatement.proceduralStatement().executeImmediateStatement() != null;
                 if (answer instanceof ResultSet) {
                     final ResultSet resultSet = (ResultSet) answer;
+                    completeChildStatement(stageRow, stageText(stageRow), resultSet);
+                    stageRow = null;
                     // Cache the result for RESULT_SCAN (only for non-correlated, recorded queries)
                     if (childRow != null) {
                         resultSet.markQueryId(completeChildStatement(childRow, childText, resultSet));
@@ -3707,6 +3743,7 @@ public class QueryExecutor implements ImportLocalizer {
                     storageEngine.snapshotDirtyTables();
                 }
                 // A statement that answered nothing to hand out - one a block's flow runs - completes all the same.
+                completeChildStatement(stageRow, stageText(stageRow), null);
                 completeChildStatement(childRow, childText, null);
                 if (boundaries != null) {
                     boundaries.complete(visitor.getOriginalText(chainCtx));
@@ -5146,6 +5183,9 @@ public class QueryExecutor implements ImportLocalizer {
             }
         }
         final List<List<NumericType>> literalMeasurements = stringLiteralMeasurements(operands);
+        if (!anyByName) {
+            rejectOverScaledTextArms(operands, branchColumns);
+        }
         final List<List<Boolean>> nullArms = withNullTextArms(
             withUntypedNullColumns(nullLiteralArms(operands), branchColumns), operands, branchColumns);
         // Eager conversion applies to all-UNION chains only: a subtractive operator over an EMPTY
@@ -5157,6 +5197,10 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final List<ResultSetColumn> reconciled = anyByName ? null
             : reconcileBranchTypes(firstColumns, branchColumns, literalMeasurements, nullArms);
+        if (!anyByName) {
+            SetOperandFolds.judge(operands, setOperators, reconciled, new ExpressionEvaluator(
+                new Table("DUMMY", new ArrayList<>(), false), functionRegistry, catalog, this));
+        }
         final List<ResultSetColumn> unified = allUnion ? reconciled : null;
         // Any other chain converts both sides of each combination toward the same types once it compares them, past
         // an empty left side's short-circuit (see SetOperations.emptyLeftResult), and answers in those types: an
@@ -5202,6 +5246,8 @@ public class QueryExecutor implements ImportLocalizer {
         // A column every arm projects as one folded constant wrap is judged from the arms' rows, so where an
         // arm's shape allows one the arms are read while planning.
         final boolean wrapsNeedRows = !anyByName && SetOperationFoldedWraps.needsRows(columnCount, branchColumns);
+        // So is a column every arm projects as a folded text (see SetOperationFoldedTexts).
+        final boolean textsNeedRows = !anyByName && SetOperationFoldedTexts.needsRows(columnCount, branchColumns, setOperators);
         // The plan: the first term's arms, then every later term combined with the rows so far.
         final SelectPlan plan = new SelectPlan(this, functionRegistry);
         final RowsProvider firstArm = armRows.get(0);
@@ -5352,6 +5398,13 @@ public class QueryExecutor implements ImportLocalizer {
             for (int i = 0; i < accColumns.size() && i < keptWraps.length; i++) {
                 keptWraps[i] = accColumns.get(i).isUncheckedConstant();
             }
+        }
+        if (textsNeedRows) {
+            final List<List<Row>> branchRows = new ArrayList<>();
+            for (final RowsProvider arm : armRows) {
+                branchRows.add(arm.rows());
+            }
+            SetOperationFoldedTexts.keep(accColumns, branchColumns, branchRows, setOperators);
         }
         // ORDER BY / LIMIT / FETCH apply once to the combined result (statement level). A set
         // operation's ORDER BY resolves against the combined OUTPUT only (its column names,
@@ -6229,6 +6282,7 @@ public class QueryExecutor implements ImportLocalizer {
                     if (isLateral) {
                         // LATERAL takes a bare call, never TABLE( … ), whichever function it names (live-verified).
                         rejectLateralTableWrapper(rightTableRef.LATERAL() != null, rightTableRef.tableSource());
+                        rejectLateralValuesReads(rightTableRef, table, aliasToTable);
                         // LATERAL with comma syntax: evaluate right side for each left side row
                         subqueryRefusal = firstRefusal(subqueryRefusal,
                     compileLateralSubquery(rightTableRef, null, table, aliasToTable, allTables, lateralContext, ctx));
@@ -6242,7 +6296,16 @@ public class QueryExecutor implements ImportLocalizer {
                         fromItems.head(rightTableRef, lateralData.table);
                     } else {
                         // Regular comma-separated tables are CROSS JOIN
-                        final TableData rightData = executeTableReference(rightTableRef, sourceContext(rightTableRef, lateralContext), cteResults);
+                        // A VALUES clause resolves the names of the relations before it, to refuse them as no constant.
+                        final Set<String> offered = ValuesOuterNames.begin(rightTableRef.tableSource() != null
+                            && rightTableRef.tableSource().VALUES() != null ? aliasToTable : null);
+                        final TableData rightData;
+                        try {
+                            rightData = executeTableReference(rightTableRef, sourceContext(rightTableRef, lateralContext),
+                                cteResults);
+                        } finally {
+                            ValuesOuterNames.end(offered);
+                        }
 
                         // Self-join guard: a distinct Table instance so each alias resolves to its own side.
                         final Table rightJoinTable = distinctJoinTable(rightData.table, allTables);
@@ -6711,6 +6774,27 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 displacedCorrelations = PlannedCorrelations.begin(correlations.refusedKeys());
                 plannedCorrelations = true;
+            }
+            if (correlations == null && planTime && !hasPivotSource && !qualifiesWithoutWindow(ctx)) {
+                // A select no judgement reads is held to the QUALIFY rule as a statement of its own.
+                final boolean compiled = lateralContext != null && SubqueryCompilation.compiles(lateralContext);
+                final Set<String> enclosingNames = new HashSet<>();
+                if (compiled) {
+                    for (final String name : lateralContext.keySet()) {
+                        enclosingNames.add(name.toUpperCase(Locale.ROOT));
+                    }
+                }
+                subqueryRefusal = firstRefusal(subqueryRefusal, QualifiedQuantifiedSubqueries.blockRefusal(this, ctx,
+                    stmtCtx, compiled, enclosingNames));
+            }
+            if (planTime && !hasPivotSource) {
+                // A ROW NOT IN over a query naming one column twice is refused for the name ahead of its shape.
+                final RuntimeException duplicated = QualifiedQuantifiedSubqueries.duplicateNameRefusal(this, ctx,
+                    stmtCtx, aliasToTable);
+                if (duplicated != null && (subqueryRefusal == null
+                        || subqueryRefusal instanceof UnsupportedSubqueryException)) {
+                    subqueryRefusal = duplicated;
+                }
             }
             if (planTime && !hasPivotSource) {
                 // A select item opening with this query's aggregate is refused last of all, so a row reaching a
@@ -8365,7 +8449,9 @@ public class QueryExecutor implements ImportLocalizer {
                     // judges a FROM query's items — the calls in the order written, each after the calls it
                     // holds: ABS(1, 2) + f(1) is refused for the ABS and f(ABS(1, 2)) too, and
                     // 'x' || ARRAY_CONSTRUCT(1) before anything is computed.
-                    evaluator.validateStrict(ExpressionEvaluator.parse(exprText));
+                    evaluator.validateStrictSelectItem(ExpressionEvaluator.parse(exprText),
+                        selectList.getParent() instanceof FrostlakeParser.SelectClauseContext
+                            ? (FrostlakeParser.SelectClauseContext) selectList.getParent() : null);
                     value = RelationShapeOnly.isActive()
                         ? shapeOnlyValue(evaluator, exprText, dummyRow)
                         : fromlessItemValue(evaluator, exprText, dummyRow);
@@ -13386,6 +13472,25 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
+    /**
+     * Refuse a reference to a named or a table stage that names no stage exactly, the missing database, schema or
+     * stage named: a table stage's {@code @%t} is read as a stage named {@code "%T"} in the schema its name resolves
+     * in (live-verified, for the directory an application is upgraded from). A user stage is left to the caller.
+     *
+     * @param stage the reference
+     */
+    public void requireStageByName(final FrostlakeParser.StageRefContext stage) {
+        final List<String> parts = new ArrayList<>(StageReferenceShape.nameParts(stage));
+        final int last = parts.size() - 1;
+        if (stage.PERCENT() != null) {
+            parts.set(last, "%" + parts.get(last));
+        }
+        final Schema owner = catalog.requireOwningSchema(QualifiedName.of(parts.toArray(new String[0])));
+        if (!owner.hasStageExact(parts.get(last))) {
+            throw new RuntimeException(SqlCompilationError.doesNotExist("Stage", owner.qualifiedName(parts.get(last))));
+        }
+    }
+
     /** Whether a stage's name finds an external stage: one that reads a URL. A name that finds none is no such. */
     private boolean isExternalStage(final String[] parts) {
         try {
@@ -14162,6 +14267,13 @@ public class QueryExecutor implements ImportLocalizer {
                 return systemViews.queryUsagePrivileges(new PrivilegeViews(this).usagePrivileges(database));
             case "LOAD_HISTORY":
                 return loadHistoryView(database);
+            case "SEMANTIC_VIEWS":
+            case "SEMANTIC_TABLES":
+            case "SEMANTIC_DIMENSIONS":
+            case "SEMANTIC_FACTS":
+            case "SEMANTIC_METRICS":
+            case "SEMANTIC_RELATIONSHIPS":
+                return systemViews.querySemanticViews(viewName, database, unmodeledSystemViews.query(viewName));
             default:
                 // Every other INFORMATION_SCHEMA view a real account exposes: present with its live
                 // column shape and no rows, because this engine does not model those objects. A
@@ -16854,7 +16966,7 @@ public class QueryExecutor implements ImportLocalizer {
             // An ORDER BY expression is re-printed as it resolves in the OUTPUT scope — see
             // PlanEcho.printInOutputScope — so the echo needs the names that scope carries.
             echo.printInOutputScope(selectOutputColumnNames(ctx, table, aliasToTable));
-            throw new RuntimeException(SqlCompilationError.of("[" + echo.printWindowCall(found.get(0))
+            throw new RuntimeException(SqlCompilationError.of("[" + echo.printPlannedWindowCall(found.get(0))
                 + "] is not a valid order by expression"));
         }
     }
@@ -17790,11 +17902,27 @@ public class QueryExecutor implements ImportLocalizer {
                 if (parsed instanceof FunctionCallExpression && !scan.resolvesToAFunctionName(parsed)) {
                     unresolvable.add((FunctionCallExpression) parsed);
                 }
+                if (parsed instanceof FunctionCallExpression) {
+                    requireQualifierDatabase((FunctionCallExpression) parsed);
+                }
+            } catch (final MissingQualifierDatabase missing) {
+                throw missing;
             } catch (final RuntimeException notACallOnItsOwn) {
                 // A windowed or otherwise non-standalone form: left to the paths that already judge it.
             }
         }
         return unresolvable;
+    }
+
+    /**
+     * Refuses a call named under the INFORMATION_SCHEMA of a database that is not there, as the statement compiles:
+     * {@code SELECT NOSUCH.INFORMATION_SCHEMA.UPPER('a') FROM t WHERE FALSE} is refused (live-verified).
+     */
+    private void requireQualifierDatabase(final FunctionCallExpression call) {
+        final String database = call.getQualifierDatabase();
+        if (database != null && !catalog.hasDatabaseExact(database)) {
+            throw new MissingQualifierDatabase(database);
+        }
     }
 
     /**
@@ -18380,7 +18508,7 @@ public class QueryExecutor implements ImportLocalizer {
             final SourcePosition displaced = ExpressionSource.beginNested(new SourcePosition(
                 itemExpr.getStart().getLine(), itemExpr.getStart().getCharPositionInLine()));
             try {
-                strictEval.validateStrict(ExpressionEvaluator.parse(getOriginalText(itemExpr)));
+                strictEval.validateStrictSelectItem(ExpressionEvaluator.parse(getOriginalText(itemExpr)), ctx);
             } finally {
                 ExpressionSource.end(displaced);
             }
@@ -18627,7 +18755,7 @@ public class QueryExecutor implements ImportLocalizer {
             final SourcePosition displacedOrigin = ExpressionSource.beginNested(projectionOrigins.get(i));
             try {
                 if (!starProjected.contains(i)) {
-                    strictEval.validateStrict(ExpressionEvaluator.parse(projectionExpressions.get(i)));
+                    strictEval.validateStrictSelectItem(ExpressionEvaluator.parse(projectionExpressions.get(i)), ctx);
                 }
             } finally {
                 ExpressionSource.end(displacedOrigin);
@@ -21695,7 +21823,8 @@ public class QueryExecutor implements ImportLocalizer {
             rejectInvalidIdentifierReference(nameVal.toString(), source.identifierArgument());
             final String dynamicTableName = SqlIdentifiers.identifierReferenceText(nameVal.toString().trim());
             if (source.timeTravelClause() != null) {
-                return identifierSourceAtTravelPoint(dynamicTableName, alias, source.timeTravelClause());
+                return identifierSourceAtTravelPoint(dynamicTableName, alias, source.timeTravelClause(),
+                    source.identifierArgument().getStart());
             }
             // IDENTIFIER() can name a view / materialized view / dynamic table / stream, not only a base
             // table — resolve it the same way a direct FROM reference does. A common pattern is
@@ -21961,221 +22090,7 @@ public class QueryExecutor implements ImportLocalizer {
                     columnAliases.add(colName);
                 }
             }
-            final List<Row> rows = new ArrayList<>();
-            final List<TableColumn> columns = new ArrayList<>();
-            // Each column's DECLARED type is the fold of its rows' expression types, exactly as a set
-            // operation folds its arms — (1), (100000) declares NUMBER(6,0), (1.5), (200.25)
-            // NUMBER(5,2), ('a'), ('bb') VARCHAR(2) — a bare NULL row contributing nothing; the plan has no
-            // statistics of the rows, so the storage tag follows that type alone (live-verified).
-            final List<List<DataType>> columnTypes = new ArrayList<>();
-            // Every row's cell of each column, as written and as typed, a bare NULL's type being null: what the
-            // column folds from and each value is converted by (see ValuesColumnFold).
-            final List<List<Expression>> columnCells = new ArrayList<>();
-            final List<List<DataType>> columnCellTypes = new ArrayList<>();
-
-            // Every item's own refusal comes before any is computed: a division or a math function live does
-            // not fold is refused in VALUES (see ValuesFoldRule).
-            final ExpressionEvaluator valuesTyper = new ExpressionEvaluator(
-                new Table("DUMMY", new ArrayList<>(), false), functionRegistry, catalog, this);
-            // Every row holds as many values as the first: VALUES (1), (1, 2) is refused (live-verified).
-            final int width = ValueTuples.of(source).get(0).valueList().booleanExpr().size();
-            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
-                final int written = tuple.valueList().booleanExpr().size();
-                if (written != width) {
-                    throw new RuntimeException(SqlCompilationError.of(
-                        "Inconsistent number of values in the VALUES clause expecting " + width + " but got " + written));
-                }
-            }
-            boolean laterRow = false;
-            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
-                for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
-                    final String exprText = getOriginalText(expr);
-                    Expression parsed = null;
-                    try {
-                        parsed = ExpressionEvaluator.parse(exprText);
-                    } catch (final RuntimeException notAnExpression) {
-                        parsed = null;
-                    }
-                    if (parsed instanceof RowExpression) {
-                        // A ROW is no value of a column: one row of VALUES holds it as a select item of several
-                        // columns, placed nowhere, and several rows cannot fold it into a type (live-verified).
-                        throw new RuntimeException(ValueTuples.of(source).size() > 1
-                            ? SqlCompilationError.of("Invalid data type [" + valuesTyper.argumentTypeText(parsed)
-                                + "] in VALUES clause")
-                            : SqlCompilationError.at(0, -1, "Unsupported: SELECT list element with multiple columns."));
-                    }
-                    // A later row's item that is a semi-structured value is refused by its type, and an item holding
-                    // one anywhere by its expression (see ValuesSemiStructuredParts).
-                    final RuntimeException typed =
-                        laterRow ? ValuesSemiStructuredParts.typeRefusalOf(parsed, valuesTyper) : null;
-                    if (typed != null) {
-                        throw typed;
-                    }
-                    final RuntimeException semiStructured =
-                        ValuesSemiStructuredParts.refusalOf(parsed, valuesTyper, functionRegistry);
-                    // A refused call's argument types are judged first, as in an INSERT's VALUES: ENCRYPT_RAW answers
-                    // an OBJECT, and its VARCHAR arguments are refused ahead of it.
-                    if (ValuesRefusedFunctions.holdsOne(parsed)) {
-                        ValuesRefusedFunctions.judgeArgumentTypes(valuesTyper, parsed, expr.getStart());
-                    }
-                    if (semiStructured != null) {
-                        throw semiStructured;
-                    }
-                    // A function VALUES refuses, wherever it sits in the item, as in an INSERT's VALUES.
-                    if (ValuesRefusedFunctions.holdsOne(parsed)) {
-                        throw new RuntimeException(SqlCompilationError.of("Invalid expression ["
-                            + ParsedEchoPrinter.print(parsed, new ValuesItemEcho(valuesTyper)) + "] in VALUES clause"));
-                    }
-                    final RuntimeException unfolded = ValuesFoldRule.refusalOf(parsed, exprText, valuesTyper, this);
-                    if (unfolded != null) {
-                        throw unfolded;
-                    }
-                }
-                laterRow = true;
-            }
-
-            // Parse all value tuples
-            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
-                final List<Object> values = new ArrayList<>();
-                int colIndex = 0;
-
-                // Parse each value as an expression
-                for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
-                    final String exprText = getOriginalText(expr);
-                    // Create dummy table/row for expression evaluation
-                    final Table dummyTable = new Table("DUMMY", new ArrayList<>(), false);
-                    final Row dummyRow = new Row(new ArrayList<>());
-                    final ExpressionEvaluator evaluator = new ExpressionEvaluator(dummyTable, functionRegistry, catalog, this);
-                    evaluator.setOuterLateralContext(lateralContext);
-                    final Object value = evaluator.evaluate(exprText, dummyRow);
-                    values.add(value);
-                    while (columnTypes.size() <= colIndex) {
-                        columnTypes.add(new ArrayList<>());
-                        columnCells.add(new ArrayList<>());
-                        columnCellTypes.add(new ArrayList<>());
-                    }
-                    final DataType cellType = isBareNullLiteral(exprText) ? null
-                        : valuesItemStaticType(exprText, evaluator);
-                    if (!isBareNullLiteral(exprText)) {
-                        columnTypes.get(colIndex).add(cellType);
-                    }
-                    Expression cell = null;
-                    try {
-                        cell = ExpressionEvaluator.parse(exprText);
-                    } catch (final RuntimeException notAnExpression) {
-                        cell = null;
-                    }
-                    columnCells.get(colIndex).add(cell);
-                    columnCellTypes.get(colIndex).add(cellType);
-
-                    // Create columns based on first row
-                    if (rows.isEmpty()) {
-                        // Use column alias if provided, otherwise default to COLUMN1, COLUMN2, etc.
-                        final String colName;
-                        if (columnAliases != null && colIndex < columnAliases.size()) {
-                            colName = columnAliases.get(colIndex);
-                        } else {
-                            colName = "COLUMN" + (colIndex + 1);
-                        }
-                        final DataType colType = inferDataType(value);
-                        columns.add(new TableColumn(colName, colType, true, null, false, false, false));
-                    }
-                    colIndex++;
-                }
-
-                rows.add(new Row(values));
-            }
-
-            for (int i = 0; i < columns.size() && i < columnTypes.size(); i++) {
-                untypeNullTextCells(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
-                final DataType folded = columnTypes.get(i).isEmpty() ? null
-                    : foldedValuesColumn(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
-                if (folded != null) {
-                    // Every row's value is converted to the column's type, as an INSERT's VALUES converts it:
-                    // (1.50::NUMBER(10,2)), (1) answers 1.00, (TRUE), (0) FALSE, and (TRUE), (2) fails its row —
-                    // where the row's value is read: a value nothing reads raises nothing (see DeferredFault).
-                    // A UUID column's rows are presented below, which converts and checks them.
-                    for (int r = 0; !(folded instanceof UuidType) && r < rows.size()
-                            && r < columnCellTypes.get(i).size(); r++) {
-                        final Row row = rows.get(r);
-                        if (i < row.getValues().size()) {
-                            Object converted;
-                            try {
-                                converted = ValuesColumnFold.convert(row.getValue(i),
-                                    columnCellTypes.get(i).get(r), folded);
-                            } catch (final RuntimeException unconverted) {
-                                if (!DeferredFault.deferrable(unconverted)) {
-                                    throw unconverted;
-                                }
-                                converted = new DeferredFault(unconverted);
-                            }
-                            if (converted != row.getValue(i)) {
-                                final List<Object> replaced = new ArrayList<>(row.getValues());
-                                replaced.set(i, converted);
-                                rows.set(r, new Row(replaced));
-                            }
-                        }
-                    }
-                    final TableColumn untyped = columns.get(i);
-                    final TableColumn typed = new TableColumn(untyped.getName(), folded, true, null, false, false, false);
-                    typed.setStaticallyTyped(true);
-                    // The plan has no statistics of a VALUES clause: its column carries no interval of the values
-                    // written, and is told by its type alone (see TableColumn#isWithoutStatistics).
-                    typed.setWithoutStatistics(true);
-                    columns.set(i, typed);
-                    if (folded instanceof UuidType) {
-                        presentAsUuids(rows, i);
-                    }
-                } else if (columnTypes.get(i).isEmpty()) {
-                    // Written as the bare word NULL in every row: the column has no type at all.
-                    columns.set(i, FromlessDual.untypedNullColumn(columns.get(i).getName()));
-                }
-            }
-            // A result's metadata tells a column of the clause nullable only where a row holds NULL in it: COLUMN1 of
-            // VALUES (1), (2) is not (live-verified).
-            for (int i = 0; i < columns.size(); i++) {
-                boolean heldNull = false;
-                for (final Row row : rows) {
-                    heldNull |= i >= row.getValues().size() || row.getValue(i) == null;
-                }
-                columns.get(i).setHeldNull(Boolean.valueOf(heldNull));
-            }
-            // A value read from the clause may be NULL where a row's expression may be, as a refusal spells the
-            // type: COLUMN1 of VALUES (1234567.1234), (7654321.4321) cast to NUMBER(10,4) is {not null}, and with a
-            // row (NULL), (NULLIF(…)) or (1 + NULL) {nullable} (live-verified). A name a row reads is an outer
-            // query's column, which may.
-            final ResultNullability cellNullability = ResultNullability.judgingReferences(new ReferenceNullability() {
-                @Override
-                public boolean nullable(final ColumnReferenceExpression reference) {
-                    return true;
-                }
-            });
-            for (int i = 0; i < columns.size(); i++) {
-                boolean cellNullable = i >= columnCells.size();
-                for (int r = 0; !cellNullable && r < columnCells.get(i).size(); r++) {
-                    final Expression cell = columnCells.get(i).get(r);
-                    cellNullable = cell == null || cellNullability.of(cell);
-                }
-                cellNullable |= columnCells.size() > i && columnCells.get(i).size() < rows.size();
-                columns.get(i).setValuesNullable(Boolean.valueOf(cellNullable));
-            }
-
-            // Create virtual table
-            // An unaliased VALUES clause is spelled VALUES where an unaliased subquery is "values":
-            // CAST(VALUES.COLUMN1 AS DATE) against CAST("values".X AS DATE) in the same sentence.
-            final String tableName = alias != null ? alias : "VALUES";
-            final Table virtualTable = new Table(tableName, columns, false);
-            // A relation over the clause is still merged into the query over it (see ValuesRelationStatistics).
-            virtualTable.setRelationStatistics(ValuesRelationStatistics.INSTANCE);
-            if (columnAliases != null && !columnAliases.isEmpty()) {
-                // The alias list renames the columns for the query, where the plan keeps the clause's own names.
-                final List<String> planNames = new ArrayList<>();
-                for (int i = 0; i < columns.size(); i++) {
-                    planNames.add("COLUMN" + (i + 1));
-                }
-                virtualTable.setPlanColumnNames(planNames);
-            }
-            return new TableData(virtualTable, rows, alias).describedAs("VALUES");
+            return valuesSource(ValueTuples.of(source), alias, columnAliases, lateralContext);
         }
 
         // A parenthesized join reaching here is one nested on the RIGHT of an outer join
@@ -22333,8 +22248,8 @@ public class QueryExecutor implements ImportLocalizer {
             // Time Travel (AT/BEFORE) does not apply to streams (Snowflake). Reject it rather than
             // silently reading the stream at its current offset as if the clause were absent.
             if (source.timeTravelClause() != null) {
-                throw new RuntimeException(
-                    "Time Travel (AT / BEFORE) is not supported on a stream: " + tableName);
+                throw StreamTimeTravelRefusal.of(findStream(tableName).getName(), alias,
+                    source.tableQualifiedName().getStart());
             }
             return streamData;
         }
@@ -22414,6 +22329,296 @@ public class QueryExecutor implements ImportLocalizer {
                 return null;
             }
         }), alias, "SCAN[" + table.getName() + "]");
+    }
+
+    /**
+     * A VALUES list as a relation: its rows, each column typed by the fold of its rows' values and named COLUMN1 to
+     * COLUMNn unless an alias list renames it, the table named by the alias or VALUES.
+     *
+     * @param tuples         the list's rows as written
+     * @param alias          the relation's alias, or null
+     * @param columnAliases  the alias list's names, or null
+     * @param lateralContext the lateral row a value may read, or null
+     * @return the relation
+     */
+    TableData valuesSource(final List<FrostlakeParser.ValueTupleContext> tuples, final String alias,
+                           final List<String> columnAliases, final Map<String, Object> lateralContext) {
+        // The names outside the clause an item may resolve, to be refused as no constant (see ValuesOuterNames).
+        final Set<String> leftNames = ValuesOuterNames.take();
+        RuntimeException readsOutside = null;
+        final List<Row> rows = new ArrayList<>();
+        final List<TableColumn> columns = new ArrayList<>();
+        // Each column's DECLARED type is the fold of its rows' expression types, exactly as a set
+        // operation folds its arms — (1), (100000) declares NUMBER(6,0), (1.5), (200.25)
+        // NUMBER(5,2), ('a'), ('bb') VARCHAR(2) — a bare NULL row contributing nothing; the plan has no
+        // statistics of the rows, so the storage tag follows that type alone (live-verified).
+        final List<List<DataType>> columnTypes = new ArrayList<>();
+        // Every row's cell of each column, as written and as typed, a bare NULL's type being null: what the
+        // column folds from and each value is converted by (see ValuesColumnFold).
+        final List<List<Expression>> columnCells = new ArrayList<>();
+        final List<List<DataType>> columnCellTypes = new ArrayList<>();
+
+        // Every item's own refusal comes before any is computed: a division or a math function live does
+        // not fold is refused in VALUES (see ValuesFoldRule).
+        final ExpressionEvaluator valuesTyper = new ExpressionEvaluator(
+            new Table("DUMMY", new ArrayList<>(), false), functionRegistry, catalog, this);
+        // Every row holds as many values as the first: VALUES (1), (1, 2) is refused (live-verified).
+        final int width = tuples.get(0).valueList().booleanExpr().size();
+        for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+            final int written = tuple.valueList().booleanExpr().size();
+            if (written != width) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Inconsistent number of values in the VALUES clause expecting " + width + " but got " + written));
+            }
+        }
+        boolean laterRow = false;
+        for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+            for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
+                final String exprText = getOriginalText(expr);
+                Expression parsed = null;
+                try {
+                    parsed = ExpressionEvaluator.parse(exprText);
+                } catch (final RuntimeException notAnExpression) {
+                    parsed = null;
+                }
+                if (parsed instanceof RowExpression) {
+                    // A ROW is no value of a column: one row of VALUES holds it as a select item of several
+                    // columns, placed nowhere, and several rows cannot fold it into a type (live-verified).
+                    throw new RuntimeException(tuples.size() > 1
+                        ? SqlCompilationError.of("Invalid data type [" + valuesTyper.argumentTypeText(parsed)
+                            + "] in VALUES clause")
+                        : SqlCompilationError.at(0, -1, "Unsupported: SELECT list element with multiple columns."));
+                }
+                // A later row's item that is a semi-structured value is refused by its type, and an item holding
+                // one anywhere by its expression (see ValuesSemiStructuredParts).
+                final RuntimeException typed =
+                    laterRow ? ValuesSemiStructuredParts.typeRefusalOf(parsed, valuesTyper) : null;
+                if (typed != null) {
+                    throw typed;
+                }
+                final RuntimeException semiStructured =
+                    ValuesSemiStructuredParts.refusalOf(parsed, valuesTyper, functionRegistry);
+                // A refused call's argument types are judged first, as in an INSERT's VALUES: ENCRYPT_RAW answers
+                // an OBJECT, and its VARCHAR arguments are refused ahead of it.
+                if (ValuesRefusedFunctions.holdsOne(parsed)) {
+                    ValuesRefusedFunctions.judgeArgumentTypes(valuesTyper, parsed, expr.getStart());
+                }
+                if (semiStructured != null) {
+                    throw semiStructured;
+                }
+                // A function VALUES refuses, wherever it sits in the item, as in an INSERT's VALUES.
+                if (ValuesRefusedFunctions.holdsOne(parsed)) {
+                    throw new RuntimeException(SqlCompilationError.of("Invalid expression ["
+                        + ParsedEchoPrinter.print(parsed, new ValuesItemEcho(valuesTyper)) + "] in VALUES clause"));
+                }
+                final RuntimeException unfolded = ValuesFoldRule.refusalOf(parsed, exprText, valuesTyper, this);
+                if (unfolded != null) {
+                    throw unfolded;
+                }
+            }
+            laterRow = true;
+        }
+        // A row whose type does not fold into its column is refused while the statement compiles, ahead of any
+        // item's value: (1), ('abc'::DATE) is "Invalid data type [DATE] in VALUES clause".
+        if (lateralContext == null && tuples.size() > 1) {
+            rejectUnfoldedValuesColumns(tuples, valuesTyper);
+        }
+
+        // Parse all value tuples
+        for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+            final List<Object> values = new ArrayList<>();
+            int colIndex = 0;
+
+            // Parse each value as an expression
+            for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
+                final String exprText = getOriginalText(expr);
+                // Create dummy table/row for expression evaluation
+                final Table dummyTable = new Table("DUMMY", new ArrayList<>(), false);
+                final Row dummyRow = new Row(new ArrayList<>());
+                final ExpressionEvaluator evaluator = new ExpressionEvaluator(dummyTable, functionRegistry, catalog, this);
+                evaluator.setOuterLateralContext(lateralContext);
+                // The item is placed where it stands, so a name it cannot resolve is refused at its position.
+                final SourcePosition displaced = ExpressionSource.begin(ExpressionSource.place(
+                    expr.getStart().getLine(), expr.getStart().getCharPositionInLine()));
+                Object value = null;
+                // An item of a LATERAL clause reading the row it is read for is no constant (see ValuesOuterNames).
+                boolean outerRead = lateralContext != null
+                    && ValuesOuterNames.readsOnlyOuter(parsedValuesItem(exprText), null, lateralContext);
+                if (outerRead && readsOutside == null) {
+                    valuesTyper.setOuterLateralContext(lateralContext);
+                    final RuntimeException echoed =
+                        ValuesFoldFault.refusalEchoing(parsedValuesItem(exprText), valuesTyper, false);
+                    valuesTyper.setOuterLateralContext(null);
+                    readsOutside = echoed == null ? null : new ValuesOuterReadRefusal(echoed);
+                }
+                try {
+                    if (!outerRead) {
+                        value = evaluator.evaluate(exprText, dummyRow);
+                    }
+                    // A value past every NUMBER's digits does not fold (see ValuesFoldFault).
+                    final RuntimeException overflow = lateralContext != null ? null
+                        : ValuesFoldFault.overflowOf(value, parsedValuesItem(exprText), valuesTyper);
+                    if (overflow != null) {
+                        throw overflow;
+                    }
+                } catch (final RuntimeException uncomputed) {
+                    // A data exception computing a constant item refuses the item (see ValuesFoldFault); an item
+                    // that reads a lateral row's columns is computed per row.
+                    if (lateralContext != null) {
+                        throw uncomputed;
+                    }
+                    final Expression item = parsedValuesItem(exprText);
+                    // An item reading a name found outside the clause is no constant; a name found nowhere in a
+                    // later item is refused first (see ValuesOuterNames).
+                    outerRead = SqlCompilationError.isCompilationError(FailureCode.messageOf(uncomputed))
+                        && ValuesOuterNames.readsOnlyOuter(item, leftNames, null);
+                    if (outerRead) {
+                        if (readsOutside == null) {
+                            final RuntimeException echoed = ValuesFoldFault.refusalEchoing(item, valuesTyper,
+                                ValuesOuterNames.readsCorrelation(item, leftNames, null));
+                            readsOutside = echoed == null ? null : new ValuesOuterReadRefusal(echoed);
+                        }
+                    } else if (!ValuesFoldFault.foldsToNull(uncomputed, item, valuesTyper, this)) {
+                        throw ValuesFoldFault.refusalOf(uncomputed, expr, item, valuesTyper, this);
+                    }
+                    if (outerRead && readsOutside == null) {
+                        throw uncomputed;
+                    }
+                    value = null;
+                } finally {
+                    ExpressionSource.end(displaced);
+                }
+                values.add(value);
+                while (columnTypes.size() <= colIndex) {
+                    columnTypes.add(new ArrayList<>());
+                    columnCells.add(new ArrayList<>());
+                    columnCellTypes.add(new ArrayList<>());
+                }
+                final DataType cellType = isBareNullLiteral(exprText) || outerRead ? null
+                    : valuesItemStaticType(exprText, evaluator);
+                if (!isBareNullLiteral(exprText)) {
+                    columnTypes.get(colIndex).add(cellType);
+                }
+                Expression cell = null;
+                try {
+                    cell = ExpressionEvaluator.parse(exprText);
+                } catch (final RuntimeException notAnExpression) {
+                    cell = null;
+                }
+                columnCells.get(colIndex).add(cell);
+                columnCellTypes.get(colIndex).add(cellType);
+
+                // Create columns based on first row
+                if (rows.isEmpty()) {
+                    // Use column alias if provided, otherwise default to COLUMN1, COLUMN2, etc.
+                    final String colName;
+                    if (columnAliases != null && colIndex < columnAliases.size()) {
+                        colName = columnAliases.get(colIndex);
+                    } else {
+                        colName = "COLUMN" + (colIndex + 1);
+                    }
+                    final DataType colType = inferDataType(value);
+                    columns.add(new TableColumn(colName, colType, true, null, false, false, false));
+                }
+                colIndex++;
+            }
+
+            rows.add(new Row(values));
+        }
+        if (readsOutside != null) {
+            throw readsOutside;
+        }
+
+        for (int i = 0; i < columns.size() && i < columnTypes.size(); i++) {
+            untypeNullTextCells(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
+            final DataType folded = columnTypes.get(i).isEmpty() ? null
+                : foldedValuesColumn(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
+            if (folded != null) {
+                // Every row's value is converted to the column's type, as an INSERT's VALUES converts it:
+                // (1.50::NUMBER(10,2)), (1) answers 1.00, (TRUE), (0) FALSE, and (TRUE), (2) fails its row —
+                // where the row's value is read: a value nothing reads raises nothing (see DeferredFault).
+                // A UUID column's rows are presented below, which converts and checks them.
+                for (int r = 0; !(folded instanceof UuidType) && r < rows.size()
+                        && r < columnCellTypes.get(i).size(); r++) {
+                    final Row row = rows.get(r);
+                    if (i < row.getValues().size()) {
+                        Object converted;
+                        try {
+                            converted = ValuesColumnFold.convert(row.getValue(i),
+                                columnCellTypes.get(i).get(r), folded);
+                        } catch (final RuntimeException unconverted) {
+                            if (!DeferredFault.deferrable(unconverted)) {
+                                throw unconverted;
+                            }
+                            converted = new DeferredFault(unconverted);
+                        }
+                        if (converted != row.getValue(i)) {
+                            final List<Object> replaced = new ArrayList<>(row.getValues());
+                            replaced.set(i, converted);
+                            rows.set(r, new Row(replaced));
+                        }
+                    }
+                }
+                final TableColumn untyped = columns.get(i);
+                final TableColumn typed = new TableColumn(untyped.getName(), folded, true, null, false, false, false);
+                typed.setStaticallyTyped(true);
+                // The plan has no statistics of a VALUES clause: its column carries no interval of the values
+                // written, and is told by its type alone (see TableColumn#isWithoutStatistics).
+                typed.setWithoutStatistics(true);
+                columns.set(i, typed);
+                if (folded instanceof UuidType) {
+                    presentAsUuids(rows, i);
+                }
+            } else if (columnTypes.get(i).isEmpty()) {
+                // Written as the bare word NULL in every row: the column has no type at all.
+                columns.set(i, FromlessDual.untypedNullColumn(columns.get(i).getName()));
+            }
+        }
+        // A result's metadata tells a column of the clause nullable only where a row holds NULL in it: COLUMN1 of
+        // VALUES (1), (2) is not (live-verified).
+        for (int i = 0; i < columns.size(); i++) {
+            boolean heldNull = false;
+            for (final Row row : rows) {
+                heldNull |= i >= row.getValues().size() || row.getValue(i) == null;
+            }
+            columns.get(i).setHeldNull(Boolean.valueOf(heldNull));
+        }
+        // A value read from the clause may be NULL where a row's expression may be, as a refusal spells the
+        // type: COLUMN1 of VALUES (1234567.1234), (7654321.4321) cast to NUMBER(10,4) is {not null}, and with a
+        // row (NULL), (NULLIF(…)) or (1 + NULL) {nullable} (live-verified). A name a row reads is an outer
+        // query's column, which may.
+        final ResultNullability cellNullability = ResultNullability.judgingReferences(new ReferenceNullability() {
+            @Override
+            public boolean nullable(final ColumnReferenceExpression reference) {
+                return true;
+            }
+        });
+        for (int i = 0; i < columns.size(); i++) {
+            boolean cellNullable = i >= columnCells.size();
+            for (int r = 0; !cellNullable && r < columnCells.get(i).size(); r++) {
+                final Expression cell = columnCells.get(i).get(r);
+                cellNullable = cell == null || cellNullability.of(cell);
+            }
+            cellNullable |= columnCells.size() > i && columnCells.get(i).size() < rows.size();
+            columns.get(i).setValuesNullable(Boolean.valueOf(cellNullable));
+        }
+
+        // Create virtual table
+        // An unaliased VALUES clause is spelled VALUES where an unaliased subquery is "values":
+        // CAST(VALUES.COLUMN1 AS DATE) against CAST("values".X AS DATE) in the same sentence.
+        final String tableName = alias != null ? alias : "VALUES";
+        final Table virtualTable = new Table(tableName, columns, false);
+        // A relation over the clause is still merged into the query over it (see ValuesRelationStatistics).
+        virtualTable.setRelationStatistics(ValuesRelationStatistics.INSTANCE);
+        if (columnAliases != null && !columnAliases.isEmpty()) {
+            // The alias list renames the columns for the query, where the plan keeps the clause's own names.
+            final List<String> planNames = new ArrayList<>();
+            for (int i = 0; i < columns.size(); i++) {
+                planNames.add("COLUMN" + (i + 1));
+            }
+            virtualTable.setPlanColumnNames(planNames);
+        }
+        return new TableData(virtualTable, rows, alias).describedAs("VALUES");
     }
 
     /** A table's rows as this transaction sees them, read when the source stage runs. */
@@ -22943,10 +23148,12 @@ public class QueryExecutor implements ImportLocalizer {
     /**
      * The relation an IDENTIFIER() reference names in FROM, or a MERGE source names, read at the point its time travel
      * clause names, as the relation written by name in FROM is: a view's body as of the point, a dynamic table's refresh, a base table's version;
-     * a materialized view and a stream keep no history to read.
+     * a materialized view and a stream keep no history to read; {@code where} is where the reference starts, which a
+     * stream's refusal names.
      */
     TableData identifierSourceAtTravelPoint(final String name, final String alias,
-                                                    final FrostlakeParser.TimeTravelClauseContext travel) {
+                                                    final FrostlakeParser.TimeTravelClauseContext travel,
+                                                    final Token where) {
         final String[] parts = QualifiedName.parse(name).parts();
         if (parts.length == 3 && WrittenDatabases.hides(parts[0], this)) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", parts[0]));
@@ -22986,9 +23193,10 @@ public class QueryExecutor implements ImportLocalizer {
         if (dynamicTable != null) {
             return dynamicTableAsOf(dynamicTable, name, alias, travel);
         }
-        if (findStream(name) != null) {
+        final Stream stream = findStream(name);
+        if (stream != null) {
             requireSelect(name);
-            throw new RuntimeException("Time Travel (AT / BEFORE) is not supported on a stream: " + name);
+            throw StreamTimeTravelRefusal.of(stream.getName(), alias, where);
         }
         final Table table = catalog.resolveTableAsWritten(name, "Object");
         requireSelect(name);
@@ -24543,6 +24751,15 @@ public class QueryExecutor implements ImportLocalizer {
             throw new RuntimeException(reference == null ? SqlCompilationError.of(sentence + ".")
                 : sentence + " in line " + reference.getLine() + " position "
                     + reference.getCharPositionInLine() + ".");
+        }
+        if (source.getQualifiedName() == null) {
+            // A table no query has read by name yet is named where it is held: the tags of its schema and
+            // database reach its columns through that name.
+            final Schema holder = StreamSources.holderOf(catalog, source);
+            if (holder != null && holder.getDatabaseName() != null) {
+                source.setQualifiedName(QualifiedName.key(holder.getDatabaseName(), holder.getName(),
+                    source.getName()));
+            }
         }
         return source;
     }
@@ -28707,12 +28924,49 @@ public class QueryExecutor implements ImportLocalizer {
                 GeneratorBounds.requireConstant(functionName, named, i - positionalCount,
                     lateralArgumentTypes.aliases(), lateralArgumentTypes.tables(), correlated, values);
             }
-            validateTableFunctionArgumentType(
-                written == null ? TableFunctionArguments.kindOfPositional(functionName, i)
-                    : TableFunctionArguments.kindOfNamed(functionName, written),
-                written == null ? TableFunctionArguments.nameOfPositional(functionName, i) : spelledNames.get(i),
-                argumentTexts.get(i));
+            try {
+                validateTableFunctionArgumentType(
+                    written == null ? TableFunctionArguments.kindOfPositional(functionName, i)
+                        : TableFunctionArguments.kindOfNamed(functionName, written),
+                    written == null ? TableFunctionArguments.nameOfPositional(functionName, i) : spelledNames.get(i),
+                    argumentTexts.get(i));
+            } catch (final MultiColumnScalarSubqueryException severalColumns) {
+                throw placedMultiColumnRefusal(severalColumns,
+                    i < positionalCount ? positional.get(i) : named.get(i - positionalCount).expression(),
+                    argumentTexts.size());
+            }
         }
+    }
+
+    /**
+     * A table function's argument that is a scalar subquery of several columns, refused where the account places
+     * it: at the argument's first parenthesis when it is the call's only argument, as
+     * {@code GENERATOR(ROWCOUNT => (SELECT 1, 2))}, and at the subquery's SELECT beside other arguments
+     * (live-verified). The argument is typed from its own text, which knows no place in the statement, so the
+     * place is read from the call's parse tree; a subquery nested deeper in the argument keeps the refusal as it is.
+     *
+     * @param refused       the refusal as the typing pass raised it
+     * @param argument      the argument's expression, or null for one written otherwise
+     * @param argumentCount how many arguments the call writes
+     * @return the placed refusal
+     */
+    private static MultiColumnScalarSubqueryException placedMultiColumnRefusal(
+            final MultiColumnScalarSubqueryException refused, final FrostlakeParser.ExpressionContext argument,
+            final int argumentCount) {
+        ParserRuleContext inner = argument;
+        while (inner instanceof FrostlakeParser.ParenExprContext
+                && ((FrostlakeParser.ParenExprContext) inner).booleanExpr() instanceof FrostlakeParser.ValueExprContext) {
+            inner = ((FrostlakeParser.ValueExprContext) ((FrostlakeParser.ParenExprContext) inner).booleanExpr())
+                .expression();
+        }
+        if (!(inner instanceof FrostlakeParser.ScalarSubqueryExprContext)) {
+            return refused;
+        }
+        final Token anchor = argumentCount == 1 ? argument.getStart()
+            : ((FrostlakeParser.ScalarSubqueryExprContext) inner).selectStatement().getStart();
+        final SourcePosition at = ExpressionSource.place(anchor.getLine(), anchor.getCharPositionInLine());
+        return new MultiColumnScalarSubqueryException(
+            SqlCompilationError.at(at.getLine(), at.getCharPositionInLine(), MultiColumnScalarSubqueryException.DETAIL));
     }
 
     /**
@@ -28729,6 +28983,18 @@ public class QueryExecutor implements ImportLocalizer {
             @Override
             public Object valueOf(final ParserRuleContext expression) {
                 return evaluateTableFunctionArgument(expression, getOriginalText(expression), null);
+            }
+
+            @Override
+            public DataType typeOf(final ParserRuleContext expression) {
+                try {
+                    final ExpressionEvaluator typer =
+                        new ExpressionEvaluator(null, functionRegistry, catalog, QueryExecutor.this);
+                    lateralArgumentTypes.typeArgumentsOf(typer);
+                    return typer.inferStaticType(ExpressionEvaluator.parse(getOriginalText(expression)));
+                } catch (final RuntimeException untyped) {
+                    return null;
+                }
             }
 
             @Override
@@ -31687,6 +31953,66 @@ public class QueryExecutor implements ImportLocalizer {
         return perBranch;
     }
 
+    /**
+     * Refuses, while the statement compiles, a set operation's string literal arm in a column beside an exact or an
+     * approximate number arm when the number it spells has more than 38 digits after its point: the arms meet at an
+     * intermediate NUMBER no NUMBER takes, so {@code SELECT '1e-400' UNION ALL SELECT 1.5::FLOAT} is "Invalid
+     * intermediate datatype: NUMBER(401,400)." and {@code SELECT 1 INTERSECT SELECT '1e-39'} NUMBER(40,39), while
+     * beside a DECFLOAT or a text it is read (live-verified; see ImpliedTextNumber#overScaledRefusal).
+     */
+    private static void rejectOverScaledTextArms(final List<FrostlakeParser.SelectOperandContext> operands,
+                                                 final List<List<ResultSetColumn>> branchColumns) {
+        final int columns = branchColumns.isEmpty() ? 0 : branchColumns.get(0).size();
+        for (int i = 0; i < columns; i++) {
+            if (!anyArmNumber(branchColumns, i)) {
+                continue;
+            }
+            for (final FrostlakeParser.SelectOperandContext operand : operands) {
+                if (operand.selectClause() == null || operand.selectClause().selectList() == null
+                        || i >= operand.selectClause().selectList().selectItem().size()) {
+                    continue;
+                }
+                final String written = stringLiteralText(operand.selectClause().selectList().selectItem(i));
+                final String refusal = written == null ? null : ImpliedTextNumber.overScaledRefusal(written);
+                if (refusal != null) {
+                    throw new RuntimeException(refusal);
+                }
+            }
+        }
+    }
+
+    /** Whether any arm's column {@code i} is declared an exact or an approximate number, a DECFLOAT not. */
+    private static boolean anyArmNumber(final List<List<ResultSetColumn>> branchColumns, final int i) {
+        for (final List<ResultSetColumn> branch : branchColumns) {
+            if (i < branch.size()) {
+                final DataType type = branch.get(i).getStaticType();
+                if (type instanceof NumericType && !NumericType.isDecfloat(type)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The text of a select item that is a bare string literal, else null. */
+    private static String stringLiteralText(final FrostlakeParser.SelectItemContext item) {
+        if (!SelectItemAccessors.isExprItem(item)) {
+            return null;
+        }
+        final FrostlakeParser.ExpressionContext valueExpr = SelectItemAccessors.getItemValueExpr(item);
+        if (valueExpr == null) {
+            return null;
+        }
+        try {
+            final Expression parsed = ExpressionEvaluator.parse(ParseTreeText.getOriginalText(valueExpr));
+            return parsed instanceof LiteralExpression && ((LiteralExpression) parsed).getType() == LiteralType.STRING
+                && ((LiteralExpression) parsed).getValue() != null
+                ? String.valueOf(((LiteralExpression) parsed).getValue()) : null;
+        } catch (final RuntimeException notALiteral) {
+            return null;
+        }
+    }
+
     /** The numeric measurement of one select item when it is a bare string literal spelling a
      *  number, else null. */
     /**
@@ -32091,14 +32417,18 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
-    /** Whether a select item is a reference to a column holding nothing but an untyped NULL. */
+    /**
+     * Whether a select item is a reference to a column holding nothing but an untyped NULL, or an aggregate or
+     * window function answering one of its values over such a column or the bare word.
+     */
     private static boolean projectsUntypedNullColumn(final String expressionText,
                                                      final ExpressionEvaluator projectionTypes) {
         if (expressionText == null || projectionTypes == null || expressionText.trim().isEmpty()) {
             return false;
         }
         try {
-            return projectionTypes.readsUntypedNull(ExpressionEvaluator.parse(expressionText));
+            final Expression parsed = ExpressionEvaluator.parse(expressionText);
+            return projectionTypes.readsUntypedNull(parsed) || projectionTypes.picksUntypedNull(parsed);
         } catch (final RuntimeException notAnExpression) {
             return false;
         }
@@ -32252,6 +32582,91 @@ public class QueryExecutor implements ImportLocalizer {
                 values.set(column, FoldedValues.presented(values.get(column), UuidType.UUID));
                 rows.set(r, new Row(values));
             }
+        }
+    }
+
+    /**
+     * Refuses a FROM-clause VALUES column a row's type cannot fold into, judging the rows' static types alone (see
+     * ValuesColumnFold); a column with a row the channel cannot read or type is left to the rows' computation.
+     */
+    private void rejectUnfoldedValuesColumns(final List<FrostlakeParser.ValueTupleContext> tuples,
+                                             final ExpressionEvaluator valuesTyper) {
+        final int width = tuples.get(0).valueList().booleanExpr().size();
+        for (int column = 0; column < width; column++) {
+            final List<Expression> cells = new ArrayList<>();
+            final List<DataType> cellTypes = new ArrayList<>();
+            final List<DataType> typed = new ArrayList<>();
+            boolean readable = true;
+            for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+                final String exprText = getOriginalText(tuple.valueList().booleanExpr(column));
+                final Expression cell = parsedValuesItem(exprText);
+                DataType type = null;
+                if (cell != null && !isBareNullLiteral(exprText)) {
+                    try {
+                        type = valuesTyper.inferStaticType(cell);
+                    } catch (final RuntimeException untyped) {
+                        readable = false;
+                    }
+                    if (type == null) {
+                        readable = false;
+                    }
+                }
+                readable &= cell != null;
+                cells.add(cell);
+                cellTypes.add(type);
+                if (type != null) {
+                    typed.add(type);
+                }
+            }
+            if (readable && !typed.isEmpty()) {
+                untypeNullTextCells(cells, cellTypes, typed);
+                if (!typed.isEmpty()) {
+                    ValuesColumnFold.fold(cells, cellTypes);
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses a LATERAL VALUES clause whose item reads a relation before it, while the statement compiles and so
+     * whatever rows that relation holds: {@code FROM fy, LATERAL (VALUES (fy.id))} is
+     * {@code Invalid expression [FY.ID] in VALUES clause}. A clause naming a column found nowhere is left to its
+     * rows, which refuse that name.
+     */
+    private void rejectLateralValuesReads(final FrostlakeParser.TableReferenceContext ref, final Table left,
+                                          final Map<String, Table> relations) {
+        final FrostlakeParser.TableSourceContext source = ref.tableSource();
+        if (source == null || source.VALUES() == null || ValueTuples.of(source) == null) {
+            return;
+        }
+        final Set<String> leftNames = ValuesOuterNames.namesOf(relations);
+        final List<Expression> items = new ArrayList<>();
+        for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
+            for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
+                final Expression item = parsedValuesItem(getOriginalText(expr));
+                if (item == null || ValuesOuterNames.readsUnknown(item, leftNames)) {
+                    return;
+                }
+                items.add(item);
+            }
+        }
+        for (final Expression item : items) {
+            if (ValuesOuterNames.readsOnlyOuter(item, leftNames, null)) {
+                final RuntimeException echoed = ValuesFoldFault.refusalEchoing(item,
+                    new ExpressionEvaluator(left, functionRegistry, catalog, this), false);
+                if (echoed != null) {
+                    throw new ValuesOuterReadRefusal(echoed);
+                }
+            }
+        }
+    }
+
+    /** A VALUES item's text, parsed, or null when it is no expression. */
+    private static Expression parsedValuesItem(final String exprText) {
+        try {
+            return ExpressionEvaluator.parse(exprText);
+        } catch (final RuntimeException notAnExpression) {
+            return null;
         }
     }
 

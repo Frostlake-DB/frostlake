@@ -18,6 +18,11 @@ package dev.frostlake.executor;
 
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.types.ArrayType;
+import dev.frostlake.types.DataType;
+import dev.frostlake.types.ObjectType;
+import dev.frostlake.types.VariantType;
+import dev.frostlake.values.VariantValue;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.ParseTree;
 
@@ -54,6 +59,12 @@ import java.util.Set;
  * </pre>
  * while {@code NVL(NULL, t.n)} is refused for {@code 'T.N'}, what is left of it, and {@code NULLIF(t.n, t.n)}
  * and {@code a.n + b.n} whole.
+ *
+ * <p>A VARIANT, an ARRAY or an OBJECT is no constant either, however it is written (live-verified): {@code 3::VARIANT},
+ * {@code [3]}, {@code {'a':3}}, {@code [3][0]} and {@code NVL(3::VARIANT, 1)} are refused for what they hold, as
+ * {@code found 'CAST(3 AS VARIANT)'}, while a number computed from one ({@code 3::VARIANT + 1},
+ * {@code 3::VARIANT::INT}) is a constant, and PARSE_JSON is never folded, so {@code PARSE_JSON('3')::INT} and
+ * {@code PARSE_JSON(NULL)} are refused too.
  */
 final class GeneratorBounds {
 
@@ -70,7 +81,7 @@ final class GeneratorBounds {
      */
     private static final Set<String> UNFOLDED = Set.of("LENGTH", "LEN", "DATEDIFF", "TIMEDIFF", "TIMESTAMPDIFF",
         "SQRT", "TRUNC", "TRUNCATE", "CEIL", "ROUND", "POWER", "POW", "BITAND", "ARRAY_SIZE", "REGEXP_COUNT", "HASH",
-        "SIGN", "LN", "EXP", "LOG", "CHARINDEX", "POSITION");
+        "SIGN", "LN", "EXP", "LOG", "CHARINDEX", "POSITION", "PARSE_JSON");
 
     /** The functions that answer the first of their arguments that is no NULL. */
     private static final Set<String> FIRST_NON_NULL = Set.of("NVL", "IFNULL", "COALESCE");
@@ -221,7 +232,7 @@ final class GeneratorBounds {
                 + " to function GENERATOR needs to be constant, found '" + lateResidual(written) + "'"));
         }
         if (readsNoRow(written)) {
-            return null;
+            return semiStructuredRefusal(written, position);
         }
         final BoundFold fold = fold(written);
         if (!fold.isConstant()) {
@@ -231,6 +242,29 @@ final class GeneratorBounds {
                 + "'"));
         }
         return null;
+    }
+
+    /**
+     * The refusal of a bound reading no row whose value is a VARIANT, an ARRAY or an OBJECT, or null: the account
+     * folds none of them into a constant. A NULL is left for the bound's type check, and a fault for the call itself.
+     */
+    private RuntimeException semiStructuredRefusal(final ParserRuleContext written, final int position) {
+        final Object value;
+        try {
+            value = values.valueOf(written);
+        } catch (final RuntimeException raisedByTheCall) {
+            return null;
+        }
+        if (value == null) {
+            return null;
+        }
+        final DataType type = values.typeOf(written);
+        if (!(value instanceof VariantValue) && !(type instanceof VariantType) && !(type instanceof ArrayType)
+                && !(type instanceof ObjectType)) {
+            return null;
+        }
+        return new RuntimeException(SqlCompilationError.of("argument " + position
+            + " to function GENERATOR needs to be constant, found '" + values.planText(written) + "'"));
     }
 
     /**

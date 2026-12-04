@@ -439,6 +439,31 @@ import java.util.List;
 }
 
 @parser::members {
+    /**
+     * Refuses what follows a block's flow arrow when it opens no statement: the arrow chains statements only, so a
+     * semicolon, another arrow or the word closing the statement list after it is refused where it stands
+     * ({@code BEGIN SELECT 1 ->> ; END;} at the ';', {@code ->> END} at the END, {@code ->> ->>} at the second
+     * arrow; live-verified). The lexer hands the arrow to the parser as the statement's semicolon, its text kept.
+     *
+     * @param list the statement list being read
+     */
+    private void refuseArrowWithoutStatement(final ParserRuleContext list) {
+        if (!"->>".equals(_input.LT(-1).getText())) {
+            return;
+        }
+        final Token after = _input.LT(1);
+        final int type = after.getType();
+        if (type != SEMI && type != END && type != Token.EOF && type != EXCEPTION && type != ELSE && type != ELSEIF
+                && type != WHEN && type != UNTIL) {
+            return;
+        }
+        final RefusedWordFault fault = new RefusedWordFault(this, list, true);
+        if (getErrorHandler() instanceof BailErrorStrategy) {
+            throw new ParseCancellationException(fault);
+        }
+        notifyErrorListeners(after, "unexpected '" + after.getText() + "'", fault);
+    }
+
     /** Refuses a token a statement read only to refuse it, where it stands (sequenceStrayToken). */
     private void refuseStrayToken(final Token stray, final ParserRuleContext node) {
         notifyErrorListeners(stray, "unexpected '" + stray.getText() + "'", new RefusedWordFault(this, node, true));
@@ -1287,7 +1312,8 @@ import java.util.List;
      * SNAPSHOT take no tag, TAG being read as a property's name, refused at the name after it; ADD and DROP lead
      * nothing a class's instance or these kinds read here but a DATASET's VERSION, refused at what follows them, or at
      * the word itself for a CONNECTION and a SNAPSHOT; an APPLICATION PACKAGE written with IF EXISTS sets and unsets
-     * its tags alone, any other property refused at its name.
+     * its tags alone, any other property refused at its name, and reads no ADD and no DROP, refused at the word; a
+     * package's version named by a string is refused at the string.
      */
     private void refuseUnmodelledAction(final ParserRuleContext action) {
         final UnmodelledCommentKindContext kind = ((AlterStatementContext) action.getParent()).unmodelledCommentKind();
@@ -1301,7 +1327,11 @@ import java.util.List;
         final int first = _input.LA(1);
         final boolean tags = _input.LA(2) == TAG;
         Token at = null;
-        if (guarded && (first == SET || first == UNSET) && !tags) {
+        if (first == UNSET && kind != null && kind.PACKAGE() != null && !guarded
+                && UnmodelledKindWords.is(_input.LT(2), "RELEASE") && UnmodelledKindWords.is(_input.LT(3), "DIRECTIVE")) {
+            // A release directive unset with no name after it, which the package's release actions read.
+            at = _input.LT(4);
+        } else if (guarded && (first == SET || first == UNSET) && !tags) {
             at = _input.LT(2);
         } else if ((first == SET || first == UNSET) && tags) {
             at = snapshot && first == UNSET ? _input.LT(1) : untagged ? _input.LT(3) : null;
@@ -1309,6 +1339,12 @@ import java.util.List;
             at = dataset ? _input.LT(2) : snapshot && first == UNSET ? _input.LT(1) : null;
         } else if (first == RENAME) {
             at = dataset || snapshot ? _input.LT(1) : null;
+        } else if ((first == ADD || first == DROP) && guarded) {
+            at = _input.LT(1);
+        } else if ((first == ADD || first == DROP) && kind != null && kind.PACKAGE() != null
+                && _input.LA(2) == VERSION) {
+            // A package's version is named by an identifier, and refused at a string written in its place.
+            at = _input.LT(3);
         } else if ((first == ADD || first == DROP) && dataset && _input.LA(2) == VERSION) {
             // A version is named by a string, and refused at anything else written in its place.
             final int named = _input.LA(3);
@@ -1412,6 +1448,131 @@ import java.util.List;
             notifyErrorListeners(word, "unexpected '" + word.getText() + "'", new RefusedWordFault(this, kind, true));
         } else if (next.getType() == (workload ? ACCESS : IDENTITY)) {
             notifyErrorListeners(next, "unexpected '" + next.getText() + "'", new RefusedWordFault(this, kind, true));
+        }
+    }
+
+    /**
+     * Refuses a plain word of ALTER APPLICATION PACKAGE's release actions where another word stands (live-verified):
+     * at the word itself, but at the token after it where a SET or an UNSET reads it as a property's name.
+     */
+    private void refuseReleaseWord(final ParserRuleContext rule, final Token word, final String expected) {
+        Token at = UnmodelledKindWords.is(word, expected) ? null : word;
+        if (at != null && rule instanceof ReleaseDirectiveWordsContext && "RELEASE".equals(expected)) {
+            final int before = _input.LA(-2);
+            if (before == SET || before == UNSET) {
+                at = _input.LT(1);
+            }
+        }
+        if (at != null) {
+            notifyErrorListeners(at, "unexpected '" + at.getText() + "'", new RefusedWordFault(this, rule, true));
+        }
+    }
+
+    /**
+     * Refuses a word in REGISTER's or DEREGISTER's place where it stands; once the version is named, a REGISTER
+     * without its USING and a DEREGISTER with one, at what follows the version.
+     */
+    private void refuseRegistration(final ParserRuleContext rule, final Token word, final boolean named) {
+        final boolean register = UnmodelledKindWords.is(word, "REGISTER");
+        Token at = null;
+        if (!named && !register && !UnmodelledKindWords.is(word, "DEREGISTER")) {
+            at = word;
+        } else if (named && register != (_input.LA(1) == USING)) {
+            at = _input.LT(1);
+        }
+        if (at != null) {
+            notifyErrorListeners(at, "unexpected '" + at.getText() + "'", new RefusedWordFault(this, rule, true));
+        }
+    }
+
+    /** Refuses the word after a package's MODIFY RELEASE where it is neither CHANNEL nor DIRECTIVE. */
+    private void refuseModifiedRelease(final ParserRuleContext rule, final Token word) {
+        if (!UnmodelledKindWords.is(word, "CHANNEL") && !UnmodelledKindWords.is(word, "DIRECTIVE")) {
+            notifyErrorListeners(word, "unexpected '" + word.getText() + "'", new RefusedWordFault(this, rule, true));
+        }
+    }
+
+    /**
+     * Refuses what follows a modified release channel's or release directive's name where the other one reads it: a
+     * directive is given its version, refused at the word after an ADD or a DROP and at any other word, and a channel
+     * is not, refused at the VERSION.
+     */
+    private void refuseModifiedReleaseAction(final ParserRuleContext rule, final Token word) {
+        if (UnmodelledKindWords.is(word, "DIRECTIVE") != (_input.LA(1) == VERSION)) {
+            final Token at = _input.LA(1) == ADD || _input.LA(1) == DROP ? _input.LT(2) : _input.LT(1);
+            notifyErrorListeners(at, "unexpected '" + at.getText() + "'", new RefusedWordFault(this, rule, true));
+        }
+    }
+
+    /** Refuses a word in LABEL's place, then a label with no '=' after it, then one with no string after its '='. */
+    private void refuseReleaseLabel(final ParserRuleContext rule, final Token word) {
+        Token at = null;
+        if (!UnmodelledKindWords.is(word, "LABEL")) {
+            at = word;
+        } else if (_input.LA(1) != EQ) {
+            at = _input.LT(1);
+        } else if (_input.LA(2) != STRING_LITERAL) {
+            at = _input.LT(2);
+        }
+        if (at != null) {
+            notifyErrorListeners(at, "unexpected '" + at.getText() + "'", new RefusedWordFault(this, rule, true));
+        }
+    }
+
+    /**
+     * Refuses an UPGRADE's USING followed by neither a directory nor a VERSION, and a VERSION followed by no name, at
+     * what follows it.
+     */
+    private void refuseUpgradeSource(final ParserRuleContext rule) {
+        final int next = _input.LA(1);
+        final boolean refused = _input.LA(-1) == VERSION ? next == EOF || next == SEMI
+            : next != STRING_LITERAL && next != AT && next != VERSION;
+        if (refused) {
+            final Token at = _input.LT(1);
+            notifyErrorListeners(at, "unexpected '" + at.getText() + "'", new RefusedWordFault(this, rule, true));
+        }
+    }
+
+    /** Refuses an UPGRADE's PATCH at the word where no number follows it, and any other word where it stands. */
+    private void refuseUpgradePatch(final ParserRuleContext rule, final Token word) {
+        if (!UnmodelledKindWords.is(word, "PATCH") || _input.LA(1) != INTEGER_LITERAL) {
+            notifyErrorListeners(word, "unexpected '" + word.getText() + "'", new RefusedWordFault(this, rule, true));
+        }
+    }
+
+    /**
+     * Refuses a CREATE SCHEMA clause written where the account reads none (live-verified): WITH MANAGED ACCESS after
+     * any other clause, itself included, at its MANAGED; and anything after the tag clause - at the comma before it,
+     * at the word after a WITH, else at its first word.
+     */
+    private void refuseSchemaClauseRepeats(final CreateStatementContext statement) {
+        boolean written = false;
+        boolean tagged = false;
+        for (final SchemaPropertyContext property : statement.schemaProperty()) {
+            if (property.exception != null) {
+                return;
+            }
+            final Token word;
+            if (property.MANAGED() != null) {
+                word = written ? property.MANAGED().getSymbol() : null;
+            } else if (tagged) {
+                final int index = statement.children.indexOf(property);
+                final Object before = index > 0 ? statement.children.get(index - 1) : null;
+                final Token first = property.getStart();
+                word = before instanceof TerminalNode && ((TerminalNode) before).getSymbol().getType() == COMMA
+                    ? ((TerminalNode) before).getSymbol()
+                    : first.getType() == WITH && property.databaseProperty().tagList() != null
+                    ? property.databaseProperty().tagList().TAG().getSymbol() : first;
+            } else {
+                word = null;
+            }
+            if (word != null) {
+                notifyErrorListeners(word, "unexpected '" + word.getText() + "'",
+                    new RefusedWordFault(this, statement, true));
+                return;
+            }
+            written = true;
+            tagged = tagged || property.databaseProperty() != null && property.databaseProperty().tagList() != null;
         }
     }
 
@@ -2168,6 +2329,8 @@ undropStatement
     | UNDROP DYNAMIC TABLE undroppedName SEMI?
     // A session, an authentication or a packages policy is read and restored by no UNDROP (live-verified).
     | UNDROP (SESSION | AUTHENTICATION | PACKAGES) POLICY qualifiedName SEMI?
+    // Nor is an alert (live-verified).
+    | UNDROP ALERT qualifiedName SEMI?
     ;
 
 createStatement
@@ -2190,7 +2353,7 @@ createStatement
     | CREATE (or_replace? (TRANSIENT | TEMPORARY | TEMP | VOLATILE)? SCHEMA if_not_exists? containerName
         | or_alter (TRANSIENT | TEMPORARY | TEMP | VOLATILE)? SCHEMA if_not_exists? createdName)
         (CLONE sourceObjectName (timeTravelClause cloneTimedOption* | cloneContentOption*))?
-        (schemaProperty (COMMA? schemaProperty)*)? SEMI?
+        (schemaProperty (COMMA? schemaProperty)*)? {refuseSchemaClauseRepeats($ctx);} SEMI?
     // A table must say what its columns ARE: an explicit column list, CLONE, LIKE, or CTAS. A body-less
     // `CREATE TABLE t`, `CREATE TABLE t TAG (…)` or `CREATE TABLE t CLUSTER BY (…)` is a syntax error in
     // Snowflake (live-verified), so the shape group below is NOT optional.
@@ -2255,6 +2418,9 @@ createStatement
     // A temporary clone of a stage or a file format is taken; a transient one is a syntax error at the kind
     // (live-verified).
     | CREATE or_replace? (TEMPORARY | TEMP)? STAGE if_not_exists? createdName CLONE sourceObjectName SEMI?
+    // CREATE OR ALTER makes the stage the statement writes; it takes no IF NOT EXISTS and no CLONE.
+    // A tag clause is read to be refused (see StageCreateOrAlter).
+    | CREATE or_alter (TEMPORARY | TEMP)? STAGE createdName stageProperties? tagList? SEMI?
     | CREATE or_replace? (TEMPORARY | TEMP)? FILE FORMAT if_not_exists? createdName (copyFormatOption (COMMA? copyFormatOption)*)? commentClause? SEMI?
     | CREATE or_replace? (TEMPORARY | TEMP)? FILE FORMAT if_not_exists? createdName CLONE sourceObjectName SEMI?
     // ALLOWED_VALUES comes first; PROPAGATE, ON_CONFLICT and COMMENT follow in any order, and the handler refuses
@@ -2743,11 +2909,13 @@ packagesClause
 databaseProperty
     : DATA_RETENTION_TIME_IN_DAYS EQ (MINUS? INTEGER_LITERAL | SESSION_VAR_REF)
     | commentClause
+    // A COMMENT of NULL sets none (live-verified).
+    | COMMENT EQ NULL
     | tagList
     | optionKey EQ copyOptionValue
     ;
 
-// CREATE SCHEMA takes the database's properties and WITH MANAGED ACCESS.
+// CREATE SCHEMA takes the database's properties and WITH MANAGED ACCESS (see refuseSchemaClauseRepeats).
 schemaProperty
     : WITH MANAGED ACCESS
     | databaseProperty
@@ -2880,8 +3048,13 @@ alterStatement
     | ALTER TAG if_exists? qualifiedName tagAction SEMI?
     | ALTER ALERT if_exists? qualifiedName alertAction SEMI?
     | ALTER SEMANTIC VIEW if_exists? qualifiedName RENAME TO objectName SEMI?
+    // An application package's versions, patches, release directives and release channels, read without IF EXISTS,
+    // and an application's upgrade: the package or the application is then looked up (AlterCommandHandler). The
+    // upgrade stands after the unmodelled kinds' ALTER, which a statement cut short after its action falls back to.
+    | ALTER APPLICATION PACKAGE objectName applicationPackageRelease SEMI?
     // After the semantic view's RENAME, which a modelled view takes (SemanticViewCommandHandler).
     | ALTER unmodelledCommentKind if_exists? objectName unmodelledAlterAction SEMI?
+    | ALTER APPLICATION if_exists? objectName applicationUpgrade SEMI?
     // An event table's ALTER is read when it sets properties, and is then an unsupported feature (live-verified).
     | ALTER EVENT TABLE if_exists? (objectName | openedIdentifierReference) SET tableSetProperty (COMMA tableSetProperty)* SEMI?
     | ALTER MASKING POLICY if_exists? qualifiedName policyAction SEMI?
@@ -3231,6 +3404,74 @@ unmodelledAlterAction
 
 unmodelledProperty
     : unmodelledPropertyName EQ unmodelledPropertyValue
+    ;
+
+// What ALTER APPLICATION PACKAGE does to the package's versions and patches, its release directives and its release
+// channels. RELEASE, DIRECTIVE, CHANNEL, PATCH, LABEL, REGISTER and DEREGISTER are plain words, each refused where
+// another word stands (refuseReleaseWord). A version is named by an identifier, a channel by one or by DEFAULT.
+applicationPackageRelease
+    : ADD VERSION releaseName? USING stageLocation releaseLabel?
+    | ADD patch=IDENTIFIER {refuseReleaseWord($ctx, $patch, "PATCH");} INTEGER_LITERAL? FOR VERSION releaseName?
+        USING stageLocation releaseLabel?
+    | DROP VERSION releaseName
+    // A version registered from its directory, or deregistered.
+    | registered=IDENTIFIER {refuseRegistration($ctx, $registered, false);} VERSION releaseName
+        {refuseRegistration($ctx, $registered, true);} (USING stageLocation releaseLabel?)?
+    // A release channel, named by an identifier or DEFAULT, and what it does; or a release directive's version.
+    | MODIFY releaseWord=IDENTIFIER {refuseReleaseWord($ctx, $releaseWord, "RELEASE");}
+        modified=IDENTIFIER {refuseModifiedRelease($ctx, $modified);} (releaseName | DEFAULT)
+        {refuseModifiedReleaseAction($ctx, $modified);} (releaseChannelAction | releaseVersion)
+    | releaseDirectiveAction
+    ;
+
+// What a release channel's MODIFY does: a version or accounts added or removed, the accounts set, a release directive
+// modified, or one of the release directives a package itself sets.
+releaseChannelAction
+    : ADD VERSION releaseName
+    | DROP VERSION releaseName
+    | (ADD | REMOVE | SET) ACCOUNTS EQ releaseAccounts
+    | MODIFY releaseDirectiveWords identifier releaseVersion
+    | releaseDirectiveAction
+    ;
+
+// The default release directive set, a named one set with its accounts, or one unset.
+releaseDirectiveAction
+    : SET DEFAULT releaseDirectiveWords releaseVersion
+    | SET releaseDirectiveWords identifier ACCOUNTS EQ releaseAccounts releaseVersion
+    | UNSET releaseDirectiveWords identifier
+    ;
+
+releaseDirectiveWords
+    : releaseWord=IDENTIFIER {refuseReleaseWord($ctx, $releaseWord, "RELEASE");}
+      directive=IDENTIFIER {refuseReleaseWord($ctx, $directive, "DIRECTIVE");}
+    ;
+
+releaseVersion
+    : VERSION EQ releaseName patch=IDENTIFIER {refuseReleaseWord($ctx, $patch, "PATCH");} EQ INTEGER_LITERAL
+    ;
+
+// A version's or a release channel's name: an identifier, a string being refused where it stands.
+releaseName
+    : identifier
+    | written=STRING_LITERAL {notifyErrorListeners($written, "unexpected '" + $written.getText() + "'",
+        new RefusedWordFault(this, $ctx, true));}
+    ;
+
+releaseAccounts
+    : LPAREN qualifiedName (COMMA qualifiedName)* RPAREN
+    ;
+
+// A version's or a patch's label. Any word is read in LABEL's place, and refused where the account refuses it.
+releaseLabel
+    : label=IDENTIFIER {refuseReleaseLabel($ctx, $label);} (EQ STRING_LITERAL)?
+    ;
+
+// ALTER APPLICATION's UPGRADE, to the package's release directive or to a version, a patch or a directory named.
+// UPGRADE is a keyword, so that an application named PACKAGE reads no upgrade from the package's name after it.
+applicationUpgrade
+    : UPGRADE
+      (USING {refuseUpgradeSource($ctx);} (stageLocation | VERSION {refuseUpgradeSource($ctx);} releaseName?
+          (patch=IDENTIFIER {refuseUpgradePatch($ctx, $patch);} INTEGER_LITERAL)?)?)?
     ;
 
 // A dataset version's property: any word after the query is read as a property's name, and the token after it is
@@ -4128,7 +4369,7 @@ stageOption
     // judges (live-verified).
     : FILE_FORMAT EQ (STRING_LITERAL | parenOptionList | constantList | qualifiedName | SESSION_VAR_REF)
     | ENCRYPTION EQ (booleanValue | parenOptionList | constantList)
-    | COMMENT EQ (STRING_LITERAL | SESSION_VAR_REF | parenOptionList | constantList)
+    | COMMENT EQ (STRING_LITERAL | SESSION_VAR_REF | parenOptionList | constantList | NULL)
     | COPY_OPTIONS EQ (stageCopyOptionList | copyOptionValue)
     | identifier EQ (parenOptionList | copyOptionValue)   // CREDENTIALS=(...), TEMPORARY-stage props, ...
     ;
@@ -5159,7 +5400,6 @@ accessControlStatement
     | UNDROP ACCOUNT objectName SEMI?
     | CREATE MANAGED ACCOUNT identifier managedAccountProperty (COMMA managedAccountProperty)* SEMI?
     | DROP MANAGED ACCOUNT identifier SEMI?
-    | SHOW MANAGED ACCOUNTS (LIKE stringText)? SEMI?
     ;
 
 // SET takes its assignments with or without a comma between them; UNSET's names need theirs.
@@ -5632,11 +5872,12 @@ viewPolicyClause
     : WITH? (aggregationPolicyClause | joinPolicyClause)
     ;
 
-// CREATE TABLE tail modifiers, in any order: comments, clustering, tags, a row access policy.
+// CREATE TABLE tail modifiers, in any order: comments, clustering, tags, a row access policy. WITH may stand before
+// a property written name = value, COMMENT's included, as it may before a tag list or a policy.
 // A comma may follow a property written name = value, the last one's too, but no other option: CLUSTER BY (a),
 // COMMENT = 'x' is a syntax error at the comma (live-verified).
 tableTailOption
-    : commentClause COMMA?
+    : WITH? commentClause COMMA?
     | copyGrants
     | clusterByClause
     | tagList
@@ -5648,8 +5889,8 @@ tableTailOption
     // What a temporary table keeps at a commit, judged where the statement runs (see CreatedObjectProperties).
     | ON COMMIT (DELETE | onCommitWord=IDENTIFIER {refuseKindWord($ctx, $onCommitWord, "PRESERVE");}) ROWS
     // A table's STAGE_COPY_OPTIONS reads its list as a stage's COPY_OPTIONS does (live-verified).
-    | {ClauseWords.isWord(_input.LT(1), "STAGE_COPY_OPTIONS")}? propertyName EQ stageCopyOptionList COMMA?
-    | propertyName EQ (parenOptionList | copyOptionValue | tablePropertyConstant) COMMA?   // CHANGE_TRACKING=TRUE etc.
+    | {ClauseWords.isWord(_input.LT(_input.LA(1) == WITH ? 2 : 1), "STAGE_COPY_OPTIONS")}? WITH? propertyName EQ stageCopyOptionList COMMA?
+    | WITH? propertyName EQ (parenOptionList | copyOptionValue | tablePropertyConstant) COMMA?   // CHANGE_TRACKING=TRUE etc.
     ;
 
 // The options after a template's query: a table's, but a property's name is no reserved word. A reserved word there
@@ -5804,6 +6045,9 @@ mergeStatement
 mergeSource
     : (objectName | openedIdentifierReference) timeTravelClause?  # MergeSourceTable
     | LPAREN VALUES valueTupleList RPAREN       # MergeSourceValues
+    // A bare VALUES list as well: USING VALUES (1), (2) AS s (x) reads two rows, and a comma after its last row starts
+    // another, so USING VALUES (1), t u is a syntax error at the t (live-verified).
+    | VALUES valueTupleList                     # MergeSourceValues
     | LPAREN selectStatement RPAREN             # MergeSourceSubquery
     ;
 
@@ -5830,8 +6074,9 @@ assignmentList
     ;
 
 assignment
-    // namePart targets: UPDATE kw SET inner = 10 is live-legal (measured).
-    : (identifier '.')? namePart EQ expression
+    // namePart targets: UPDATE kw SET inner = 10 is live-legal (measured). The value is a boolean expression as a
+    // select item is: SET b = NOT EXISTS (…), SET b = x > 1 AND y (live-verified).
+    : (identifier '.')? namePart EQ booleanExpr
     ;
 
 queryStatement
@@ -6519,6 +6764,7 @@ showStatement
         | PIPES
         | SEQUENCES
         | WAREHOUSES
+        | MANAGED ACCOUNTS HISTORY?
         | CORTEX SEARCH SERVICES
         | STREAMLITS
         | STAGES
@@ -6540,9 +6786,10 @@ showStatement
     // The same listings of the kinds that read no TERSE.
     | SHOW (NOTEBOOKS | MODELS | COMPUTE POOLS) (LIKE stringText)? (IN (ACCOUNT (objectName objectSignature? | openedValueReference)? | (DATABASE | SCHEMA | TABLE) (objectName objectSignature? | openedValueReference)? | objectName ({scopeNameTakesSignature()}? objectSignature | showInstanceName ({scopeObjectTakesSignature($ctx)}? objectSignature)?)? | openedValueReference))? showTail SEMI?
     | SHOW TERSE? SCHEMAS HISTORY? (LIKE stringText)? (IN (ACCOUNT (objectName objectSignature? | openedValueReference)? | DATABASE (objectName objectSignature? | openedValueReference)? | (SCHEMA | TABLE) (objectName objectSignature? | openedValueReference)? | objectName ({scopeNameTakesSignature()}? objectSignature | showInstanceName ({scopeObjectTakesSignature($ctx)}? objectSignature)?)? | openedValueReference))? showTail SEMI?
-    // The integration listing takes a LIKE and an account, named after IN ACCOUNT, and nothing else. The external
-    // volume listing reads a scope, though only the account's is listed (live-verified).
-    | SHOW integrationKind? INTEGRATIONS (LIKE stringText)? integrationListingScope? SEMI?
+    // The integration listing takes a LIKE and an account, named after IN ACCOUNT, and nothing else; TERSE is read
+    // and changes nothing, the six columns answering. The external volume listing reads a scope, though only the
+    // account's is listed (live-verified).
+    | SHOW TERSE? integrationKind? INTEGRATIONS (LIKE stringText)? integrationListingScope? SEMI?
     | SHOW TERSE? COLUMNS (LIKE stringText)? (IN (ACCOUNT (objectName objectSignature? | openedValueReference)? | (TABLE | VIEW | DATABASE | SCHEMA) (objectName objectSignature? | openedValueReference)? | objectName ({scopeNameTakesSignature()}? objectSignature | showInstanceName ({scopeObjectTakesSignature($ctx)}? objectSignature)?)? | openedValueReference))? showTail SEMI?   // FROM is not Snowflake syntax (live-verified)
     // The versions of a notebook or a Streamlit app, listed in one form only, which a LIMIT and its count may close;
     // the tail is read leniently so that any other modifier is refused where the account's parser stops
@@ -7436,7 +7683,8 @@ statementList
     // nameAssignedWord and nameDeclaredWords). A flow arrow between two of them reaches the parser as their
     // semicolon (see the lexer's blocksOpen).
     : {nameAssignedWord(); nameDeclaredWords();}
-        (statement {_input.LT(-1).getType() == SEMI}? SEMI* {nameAssignedWord(); nameDeclaredWords();})+
+        (statement {_input.LT(-1).getType() == SEMI}? {refuseArrowWithoutStatement($ctx);} SEMI*
+            {nameAssignedWord(); nameDeclaredWords();})+
     ;
 
 // Boolean tier wrapping the value/predicate `expression` below. Currently a pass-through; the
@@ -8254,6 +8502,7 @@ identifier
     | SUSPEND_ALERT_AFTER_NUM_FAILURES
     | RETRY
     | ROOT
+    | UPGRADE       // Allow UPGRADE as identifier (ALTER APPLICATION ... UPGRADE is anchored by the name before it)
     | YEAR          // Allow YEAR as identifier (can be column name)
     | YEARS         // Allow YEARS as identifier (can be column name)
     | SHOW_INITIAL_ROWS
@@ -8625,6 +8874,7 @@ UPDATE: U P D A T E;
 DELETE: D E L E T E;
 SET: S E T;
 UNSET: U N S E T;
+UPGRADE: U P G R A D E;
 PRIMARY: P R I M A R Y;
 KEYS: K E Y S;
 KEY: K E Y;

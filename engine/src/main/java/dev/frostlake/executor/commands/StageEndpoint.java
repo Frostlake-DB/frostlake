@@ -29,6 +29,7 @@ import java.util.Locale;
  * <pre>
  *   s3compat:// location without an ENDPOINT, or with ''   Missing option(s): ENDPOINT
  *   ENDPOINT beside an s3:// or azure:// location           Endpoint cannot be used with storage type S3.
+ *   ENDPOINT beside an s3gov:// location                    Endpoint cannot be used with storage type S3GOV.
  *   ENDPOINT = 'https://host' | 'a_b.host'                   Endpoint 'https://host' invalid. Expect no scheme
  *                                                            endpoint, for example: my.storage.com
  *   ENDPOINT = 'storage.example.com'                         Endpoint storage.example.com not allowed.
@@ -178,8 +179,11 @@ final class StageEndpoint {
 
     /** The storage type a refusal names for a location's scheme, or null for one it does not judge. */
     private static String storageType(final String scheme) {
-        if ("s3".equals(scheme) || "s3gov".equals(scheme) || "s3china".equals(scheme)) {
+        if ("s3".equals(scheme) || "s3china".equals(scheme)) {
             return "S3";
+        }
+        if ("s3gov".equals(scheme)) {
+            return "S3GOV";
         }
         if ("azure".equals(scheme)) {
             return "AZURE";

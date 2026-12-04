@@ -20,6 +20,7 @@ import com.snowflake.snowpark.SnowparkClientException;
 import com.snowflake.snowpark_java.types.Geography;
 import com.snowflake.snowpark_java.types.Geometry;
 import com.snowflake.snowpark_java.types.Variant;
+import dev.frostlake.executor.GeoOutput;
 import dev.frostlake.executor.SessionZone;
 import dev.frostlake.executor.udf.SnowparkStatementFailure;
 import dev.frostlake.values.BinaryValue;
@@ -394,7 +395,7 @@ public class Row {
         }
         if (cell instanceof GeoValue) {
             final GeoValue geo = (GeoValue) cell;
-            return geo.isGeography() ? (Object) com.snowflake.snowpark.types.Geography.fromGeoJSON(geo.geoJson())
+            return geo.isGeography() ? (Object) com.snowflake.snowpark.types.Geography.fromGeoJSON(GeoOutput.geoJsonText(geo))
                 : com.snowflake.snowpark.types.Geometry.fromGeoJSON(geometryText(geo.node()));
         }
         return cell;

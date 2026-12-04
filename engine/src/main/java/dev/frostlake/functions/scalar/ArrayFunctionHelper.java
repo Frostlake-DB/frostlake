@@ -206,7 +206,8 @@ public final class ArrayFunctionHelper {
      * LongNode, which makes ARRAY_CONTAINS / ARRAY_REMOVE miss numeric members built by ARRAY_CONSTRUCT.
      */
     /**
-     * The key an array function matches elements by: the element's JSON text, except that an element
+     * The key ARRAYS_OVERLAP matches elements by (the other set functions match through {@link ArrayElementBag}):
+     * the element's JSON text, except that an element
      * holding a UUID, a DECFLOAT or a DATE, TIME, timestamp or BINARY keys by its variant comparison key, since
      * it prints as the string of its text and never equals it (ARRAY_DISTINCT keeps both, ARRAYS_OVERLAP finds
      * no overlap — live-verified).

@@ -398,7 +398,7 @@ final class BlockBindNumbers {
             final FrostlakeParser.UpdateStatementContext update = (FrostlakeParser.UpdateStatementContext) node;
             int cost = PER_UPDATE + where(update.whereClause());
             for (final FrostlakeParser.AssignmentContext set : update.assignmentList().assignment()) {
-                cost += PER_SET + sql(set.expression());
+                cost += PER_SET + sql(set.booleanExpr());
             }
             counter += cost;
         } else if (node instanceof FrostlakeParser.DeleteStatementContext) {

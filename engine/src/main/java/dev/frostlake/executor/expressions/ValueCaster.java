@@ -83,6 +83,24 @@ public final class ValueCaster {
      */
     public static Object castValue(final Object value, final String targetType, final boolean nullableSource,
                                    final int sourcePrecision) {
+        return castValue(value, targetType, nullableSource, sourcePrecision, -1);
+    }
+
+    /**
+     * A cast whose source's NUMBER scale is known: a number too wide for the target is printed at that scale,
+     * trailing zeros and all, as live prints it — {@code (1234567.1234 / 1)::NUMBER(10,4)} names
+     * {@code value 1234567.1234000000}, the quotient at its scale of ten, and a NUMBER(10,2) column holding 1000
+     * cast to NUMBER(2,0) names {@code value 1000.00} (live-verified).
+     *
+     * @param value           the value
+     * @param targetType      the type cast to, as written
+     * @param nullableSource  whether the source may be NULL
+     * @param sourcePrecision the precision the source is tagged by, or 0 where the plan knows its interval
+     * @param sourceScale     the scale of the source's NUMBER type, or -1 where it is not a typed NUMBER
+     * @return the value cast
+     */
+    public static Object castValue(final Object value, final String targetType, final boolean nullableSource,
+                                   final int sourcePrecision, final int sourceScale) {
         if (value == null) {
             return null;
         }
@@ -160,7 +178,7 @@ public final class ValueCaster {
             case DECIMAL:
                 rejectNonFinite(value, targetType, nullableSource);
                 return applyNumberScaleAndPrecision(toBigDecimalCast(value, "FIXED"), targetType,
-                    value, nullableSource, sourcePrecision);
+                    value, nullableSource, sourcePrecision, sourceScale);
 
             case UUID:
                 // The canonical lower-case text, and the conversion's own sentence for anything else,
@@ -272,7 +290,7 @@ public final class ValueCaster {
 
     private static BigDecimal applyNumberScaleAndPrecision(final BigDecimal number, final String targetType,
                                                            final Object source, final boolean nullableSource,
-                                                           final int sourcePrecision) {
+                                                           final int sourcePrecision, final int sourceScale) {
         final int open = targetType.indexOf('(');
         final int close = targetType.indexOf(')');
         if (open < 0 || close <= open) {
@@ -282,7 +300,7 @@ public final class ValueCaster {
             // then refused.
             if (NumericRangeRefusal.exceeds(number, MAX_NUMBER_PRECISION, 0)) {
                 throw new RuntimeException(rangeRefusal(number, source, MAX_NUMBER_PRECISION, 0, nullableSource,
-                    sourcePrecision));
+                    sourcePrecision, sourceScale));
             }
             return NumericRangeRefusal.atScale(number, 0);
         }
@@ -298,7 +316,7 @@ public final class ValueCaster {
         // (precision - scale) is the maximum number of digits allowed left of the decimal point.
         if (NumericRangeRefusal.exceeds(number, precision, scale)) {
             throw new RuntimeException(rangeRefusal(number, source, precision, scale, nullableSource,
-                sourcePrecision));
+                sourcePrecision, sourceScale));
         }
         return NumericRangeRefusal.atScale(number, scale);
     }
@@ -360,7 +378,8 @@ public final class ValueCaster {
      * target's own precision rather than from the value.
      */
     private static String rangeRefusal(final BigDecimal number, final Object source, final int precision,
-                                       final int scale, final boolean nullableSource, final int sourcePrecision) {
+                                       final int scale, final boolean nullableSource, final int sourcePrecision,
+                                       final int sourceScale) {
         if (source instanceof CharSequence) {
             // Two sentences, and which one depends on whether ANY number could have held the value:
             // one that overflows only this target is out of range, one that overflows them all was
@@ -390,6 +409,10 @@ public final class ValueCaster {
             return NumericRangeRefusal.typedText(SignedStorageWidth.tagOfPrecision(sourcePrecision), precision, scale,
                 nullableSource, number.setScale(scale, RoundingMode.HALF_UP).toPlainString());
         }
+        if (sourceScale >= 0 && number.stripTrailingZeros().scale() <= sourceScale) {
+            return NumericRangeRefusal.typedText(SignedStorageWidth.tagOf(number, scale), precision, scale,
+                nullableSource, number.setScale(sourceScale, RoundingMode.UNNECESSARY).toPlainString());
+        }
         return NumericRangeRefusal.typed(SignedStorageWidth.tagOf(number, scale), precision, scale, nullableSource,
             number);
     }
@@ -410,7 +433,7 @@ public final class ValueCaster {
         final BigDecimal decimal = value instanceof BigDecimal
             ? (BigDecimal) value
             : toBigDecimalCast(value, "FIXED");
-        final BigDecimal whole = applyNumberScaleAndPrecision(decimal, "NUMBER", value, nullableSource, 0);
+        final BigDecimal whole = applyNumberScaleAndPrecision(decimal, "NUMBER", value, nullableSource, 0, -1);
         return whole.unscaledValue().bitLength() < Long.SIZE ? (Object) whole.longValueExact() : whole;
     }
 

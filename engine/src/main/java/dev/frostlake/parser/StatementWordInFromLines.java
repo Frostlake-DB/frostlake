@@ -58,6 +58,17 @@ import org.antlr.v4.runtime.Token;
  *                                                        first comma; with no comma, INSERT INTO t VALUES (1),
  *                                                        'INSERT' alone
  * </pre>
+ *
+ * <p>A stage command's word — LIST, LS, REMOVE, RM, GET, PUT — is refused the same way when anything but a name
+ * follows it, and is followed by the ')' that closes the outermost parenthesis around it, when that is not its own
+ * (all live-verified):
+ *
+ * <pre>
+ *   SELECT COUNT(*) FROM (LIST @st)                      'LIST'
+ *   SELECT * FROM t JOIN (LS @s/a) ON 1=1                'LS'
+ *   SELECT * FROM ((LIST @s))                            'LIST', then the second ')'
+ *   SELECT * FROM (SELECT * FROM (REMOVE @s) x)          'REMOVE', then the last ')'
+ * </pre>
  */
 final class StatementWordInFromLines {
 
@@ -68,6 +79,12 @@ final class StatementWordInFromLines {
         Integer.valueOf(FrostlakeLexer.VALUES), Integer.valueOf(FrostlakeLexer.MERGE),
         Integer.valueOf(FrostlakeLexer.TRUNCATE), Integer.valueOf(FrostlakeLexer.INSERT),
         Integer.valueOf(FrostlakeLexer.UPDATE)));
+
+    /** The first words of the stage commands, which this reads in a FROM clause's parentheses as well. */
+    private static final Set<Integer> STAGE_WORDS = new HashSet<Integer>(Arrays.asList(
+        Integer.valueOf(FrostlakeLexer.LIST), Integer.valueOf(FrostlakeLexer.LS),
+        Integer.valueOf(FrostlakeLexer.REMOVE), Integer.valueOf(FrostlakeLexer.RM),
+        Integer.valueOf(FrostlakeLexer.GET), Integer.valueOf(FrostlakeLexer.PUT)));
 
     private StatementWordInFromLines() {
     }
@@ -85,9 +102,9 @@ final class StatementWordInFromLines {
             return null;
         }
         final boolean atComma = spoken.get(fault).getType() == FrostlakeLexer.COMMA && fault + 2 < spoken.size()
-            && spoken.get(fault + 1).getType() == FrostlakeLexer.LPAREN && opensStatement(spoken.get(fault + 2));
+            && spoken.get(fault + 1).getType() == FrostlakeLexer.LPAREN && opensInParentheses(spoken.get(fault + 2));
         final boolean atOpen = spoken.get(fault).getType() == FrostlakeLexer.LPAREN && fault + 1 < spoken.size()
-            && opensStatement(spoken.get(fault + 1));
+            && opensInParentheses(spoken.get(fault + 1));
         final int open = atComma ? fault + 1 : atOpen ? fault : enclosingOpener(spoken, fault);
         if (open < 1) {
             return null;
@@ -110,6 +127,13 @@ final class StatementWordInFromLines {
         lines.add(SyntaxErrorListener.sentence(spoken.get(open + 1)));
         if (exists >= 0) {
             lines.addAll(existsLines(spoken, open, exists));
+            return lines;
+        }
+        if (STAGE_WORDS.contains(Integer.valueOf(word))) {
+            final Token close = outermostClose(spoken, open);
+            if (close != null) {
+                lines.add(SyntaxErrorListener.sentence(close));
+            }
             return lines;
         }
         final Token later = word == FrostlakeLexer.EXPLAIN ? usingAfter(spoken, open + 2)
@@ -196,7 +220,7 @@ final class StatementWordInFromLines {
             } else if (type == FrostlakeLexer.LPAREN && depth > 0) {
                 depth--;
             } else if (type == FrostlakeLexer.LPAREN) {
-                if (opensStatement(spoken.get(i + 1))) {
+                if (opensInParentheses(spoken.get(i + 1))) {
                     return i;
                 }
                 if (!calledArguments(spoken, i)) {
@@ -344,6 +368,62 @@ final class StatementWordInFromLines {
     /** Whether a token is a number. */
     private static boolean isNumber(final Token token) {
         return token.getType() == FrostlakeLexer.INTEGER_LITERAL || token.getType() == FrostlakeLexer.FLOAT_LITERAL;
+    }
+
+    /**
+     * Whether a token is a stage command's first word.
+     *
+     * @param token the token
+     * @return whether it is
+     */
+    static boolean isStageWord(final Token token) {
+        return STAGE_WORDS.contains(Integer.valueOf(token.getType()));
+    }
+
+    /** Whether a token is a statement's first word or a stage command's, either refused in a FROM's parentheses. */
+    private static boolean opensInParentheses(final Token token) {
+        return opensStatement(token) || isStageWord(token);
+    }
+
+    /**
+     * The ')' that closes the outermost parenthesis open at {@code open}, when that parenthesis is not the one at
+     * {@code open} itself; null otherwise, or when the statement ends before it closes.
+     */
+    private static Token outermostClose(final List<Token> spoken, final int open) {
+        int depth = 0;
+        int outermost = -1;
+        for (int i = open - 1; i >= 0; i--) {
+            final int type = spoken.get(i).getType();
+            if (type == FrostlakeLexer.SEMI) {
+                break;
+            }
+            if (type == FrostlakeLexer.RPAREN) {
+                depth++;
+            } else if (type == FrostlakeLexer.LPAREN && depth > 0) {
+                depth--;
+            } else if (type == FrostlakeLexer.LPAREN) {
+                outermost = i;
+            }
+        }
+        if (outermost < 0) {
+            return null;
+        }
+        depth = 0;
+        for (int i = outermost; i < spoken.size(); i++) {
+            final int type = spoken.get(i).getType();
+            if (type == FrostlakeLexer.SEMI || type == Token.EOF) {
+                return null;
+            }
+            if (type == FrostlakeLexer.LPAREN) {
+                depth++;
+            } else if (type == FrostlakeLexer.RPAREN) {
+                depth--;
+                if (depth == 0) {
+                    return spoken.get(i);
+                }
+            }
+        }
+        return null;
     }
 
     /** Whether a token is the first word of a statement this reads in a FROM clause's parentheses. */

@@ -42,6 +42,9 @@ public final class NameKeys {
         if (name == null || map.containsKey(name)) {
             return name;
         }
+        if (map instanceof NameMap) {
+            return ((NameMap<?>) map).storedKeyFor(name);
+        }
         String found = null;
         for (final String key : map.keySet()) {
             if (key.equalsIgnoreCase(name)) {

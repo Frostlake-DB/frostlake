@@ -19,6 +19,7 @@ package dev.frostlake.executor;
 import dev.frostlake.executor.expressions.BetweenExpression;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
 import dev.frostlake.executor.expressions.Expression;
+import dev.frostlake.executor.expressions.ImpliedTextNumber;
 import dev.frostlake.executor.expressions.InExpression;
 import dev.frostlake.executor.expressions.IsNullExpression;
 import dev.frostlake.executor.expressions.LikeAnyAllExpression;
@@ -42,6 +43,7 @@ import dev.frostlake.types.UuidType;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -83,10 +85,19 @@ final class ValuesColumnFold {
         boolean heldIsPredicate = false;
         // Every string row seen so far, as the number it would contribute beside one.
         NumericType stringsAsNumber = null;
+        // Whether a row is an exact or an approximate number, beside which a string literal reads as its own NUMBER.
+        boolean besideNumber = false;
+        final List<Expression> stringLiterals = new ArrayList<>();
         for (int i = 0; i < types.size(); i++) {
             final DataType next = types.get(i);
             if (next == null) {
                 continue;
+            }
+            if (next instanceof NumericType && !NumericType.isDecfloat(next)) {
+                besideNumber = true;
+            }
+            if (next instanceof StringType && ImpliedTextNumber.isTextLiteral(cells.get(i))) {
+                stringLiterals.add(cells.get(i));
             }
             final Expression cell = cells.get(i);
             final boolean predicate = isPredicate(cell);
@@ -107,7 +118,28 @@ final class ValuesColumnFold {
                     : DeclaredTypeFold.numericSupertype(stringsAsNumber, spelled);
             }
         }
+        if (besideNumber) {
+            rejectOverScaledLiterals(stringLiterals);
+        }
         return held;
+    }
+
+    /**
+     * Refuses, while the statement compiles, a string literal in a column beside a number when the number it spells
+     * has more than 38 digits after its point: the column's rows meet at an intermediate NUMBER no NUMBER takes, so
+     * {@code VALUES ('1e-400'), (1.5::FLOAT)} is "Invalid intermediate datatype: NUMBER(401,400)." and
+     * {@code ('1e-39'), (1)} NUMBER(40,39), naming the first such literal, while {@code ('1e-38'), (1.5::FLOAT)}, a
+     * spelling with spaces around it and a column beside a DECFLOAT read (live-verified; see
+     * ImpliedTextNumber#overScaledRefusal).
+     */
+    private static void rejectOverScaledLiterals(final List<Expression> literals) {
+        for (final Expression literal : literals) {
+            final Object written = ((LiteralExpression) literal).getValue();
+            final String refusal = written == null ? null : ImpliedTextNumber.overScaledRefusal(String.valueOf(written));
+            if (refusal != null) {
+                throw new RuntimeException(refusal);
+            }
+        }
     }
 
     /** The type held so far folded with the next row's, or null when the two do not fold. */

@@ -19,6 +19,7 @@ package dev.frostlake.metastore.model;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.NameKeys;
+import dev.frostlake.metastore.NameMap;
 import dev.frostlake.metastore.NameTakenException;
 import dev.frostlake.metastore.Named;
 import dev.frostlake.metastore.SqlObject;
@@ -26,7 +27,6 @@ import dev.frostlake.metastore.SqlObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The objects of one kind a schema holds, by name: its streams, tasks, stages, tags and the rest, a store each. An
@@ -41,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class NamedObjects<T extends Named> {
 
-    private final Map<String, T> byName = new ConcurrentHashMap<>();
+    private final Map<String, T> byName = new NameMap<>();
     private final Schema home;
     private final String kind;
 

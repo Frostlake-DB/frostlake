@@ -17,6 +17,7 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.FileFormatReference;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SQLCommandVisitor;
@@ -27,6 +28,7 @@ import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.ExternalTableMetadata;
+import dev.frostlake.metastore.model.FileFormat;
 import dev.frostlake.metastore.model.MaskingPolicy;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
@@ -39,9 +41,11 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.VariantType;
+import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -104,6 +108,10 @@ public final class ExternalTableCommandHandler {
                 rowAccess = option.rowAccessPolicyClause();
             } else if (option.commentClause() != null) {
                 comment = CommentClauses.text(option.commentClause());
+            } else if (option.PARTITION() != null) {
+                for (final FrostlakeParser.IdentifierContext column : option.identifier()) {
+                    metadata.getPartitionColumns().add(SqlIdentifiers.canonical(column));
+                }
             } else if (option.optionKey() != null) {
                 final String key = ObjectProperties.key(option.optionKey());
                 if ("LOCATION".equals(key) && option.stageRef() != null) {
@@ -111,8 +119,16 @@ public final class ExternalTableCommandHandler {
                 } else if ("FILE_FORMAT".equals(key) && option.parenOptionList() != null) {
                     format = option.parenOptionList();
                 } else if (FLAGS.contains(key) && option.booleanValue() != null) {
-                    continue;
+                    final boolean off = "FALSE".equalsIgnoreCase(option.booleanValue().getText());
+                    if ("REFRESH_ON_CREATE".equals(key)) {
+                        metadata.setRefreshOnCreateOff(off);
+                    } else {
+                        metadata.setAutoRefreshOff(off);
+                    }
                 } else if (TEXTS.contains(key) && (option.STRING_LITERAL() != null || option.valueWord != null)) {
+                    if ("PATTERN".equals(key) && option.STRING_LITERAL() != null) {
+                        metadata.setPattern(SqlStringLiterals.decode(option.STRING_LITERAL().getText()));
+                    }
                     if ("TABLE_FORMAT".equals(key)) {
                         metadata.setTableFormat(option.valueWord != null
                             ? option.valueWord.getText().toUpperCase(Locale.ROOT)
@@ -132,6 +148,7 @@ public final class ExternalTableCommandHandler {
         if (!invalid.isEmpty()) {
             throw new RuntimeException(SqlCompilationError.of("invalid property '" + invalid.get(0) + "' for 'TABLE'"));
         }
+        requireNamedFormat(format);
         readFormat(format, metadata);
         final Stage stage = stage(location);
         if (stage.getUrl() == null) {
@@ -270,13 +287,51 @@ public final class ExternalTableCommandHandler {
         table.setRowAccessPolicyColumns(policyColumns);
     }
 
-    /** FILE_FORMAT = ( FORMAT_NAME = '...' | TYPE = ... [ options ] ): the format's name or its type is kept. */
+    /**
+     * The format FILE_FORMAT's FORMAT_NAME names has to exist, which is asked before the list's TYPE is judged and
+     * before the stage is looked for (live-verified). A name of one part is named as written, upper-cased unless
+     * quoted; a longer one by its full name.
+     */
+    private void requireNamedFormat(final FrostlakeParser.ParenOptionListContext format) {
+        for (final FrostlakeParser.ParenOptionContext option : format.parenOption()) {
+            final FrostlakeParser.CopyOptionValueContext value = option.copyOptionValue();
+            if (value == null || !"FORMAT_NAME".equals(ObjectProperties.key(option.optionKey()))) {
+                continue;
+            }
+            final String name = SqlIdentifiers.canonicalText(value.STRING_LITERAL() != null
+                ? SqlStringLiterals.decode(value.STRING_LITERAL().getText()) : value.getText());
+            if (name.isEmpty()) {
+                throw new RuntimeException(SqlCompilationError.doesNotExistAsSpelled("File format", "\"\""));
+            }
+            if (QualifiedName.parse(name).parts().length == 1) {
+                FileFormatReference.require(catalog, name);
+            } else if (catalog.getFileFormatExact(name) == null) {
+                throw new RuntimeException(SqlCompilationError.doesNotExist("File format",
+                    catalog.qualifiedExactName(name)));
+            }
+        }
+    }
+
+    /**
+     * FILE_FORMAT = ( FORMAT_NAME = '...' | TYPE = ... [ options ] ): the format's name or its type is kept, and the
+     * options as written, which GET_DDL spells back.
+     */
     private static void readFormat(final FrostlakeParser.ParenOptionListContext format,
                                    final ExternalTableMetadata metadata) {
+        final FileFormat inline = new FileFormat("WRITTEN", "CSV");
         for (final FrostlakeParser.ParenOptionContext option : format.parenOption()) {
             final String key = ObjectProperties.key(option.optionKey());
             final FrostlakeParser.CopyOptionValueContext value = option.copyOptionValue();
             if (value == null) {
+                if ("NULL_IF".equals(key) && option.LPAREN() != null) {
+                    final List<String> values = new ArrayList<>();
+                    if (option.stringLiteralList() != null) {
+                        for (final TerminalNode literal : option.stringLiteralList().STRING_LITERAL()) {
+                            values.add(SqlStringLiterals.decode(literal.getText()));
+                        }
+                    }
+                    inline.setNullIfValues(values);
+                }
                 continue;
             }
             final String text = value.STRING_LITERAL() != null
@@ -286,9 +341,18 @@ public final class ExternalTableCommandHandler {
                     throw new RuntimeException(SqlCompilationError.invalidValueForParameter(text, "TYPE"));
                 }
                 metadata.setFileFormatType(text.toUpperCase(Locale.ROOT));
+                metadata.setWrittenFormatType(text);
+                inline.setType(text);
             } else if ("FORMAT_NAME".equals(key)) {
                 metadata.setFileFormatName(text);
+            } else if ("NULL_IF".equals(key)) {
+                inline.setNullIfValues(Collections.singletonList(text));
+            } else {
+                inline.setOption(key, text);
             }
+        }
+        if (metadata.getFileFormatName() == null) {
+            metadata.setInlineFormat(inline);
         }
     }
 
@@ -319,6 +383,8 @@ public final class ExternalTableCommandHandler {
                               final ExternalTableMetadata metadata) {
         final String qualified = owner(location).qualifiedName(stage.getName());
         metadata.setStage("@" + qualified);
+        metadata.setStageName(stage.getName());
+        metadata.setPath(path(location.stagePath() == null ? "" : location.stagePath().getText()));
         metadata.setLocation(locationUrl(stage.getUrl(), location.stagePath() == null ? ""
             : location.stagePath().getText()));
     }
@@ -383,15 +449,21 @@ public final class ExternalTableCommandHandler {
      * {@code s3://b/x/a/} (live-verified).
      */
     private static String locationUrl(final String url, final String path) {
-        int start = 0;
-        while (start < path.length() && path.charAt(start) == '/') {
-            start++;
-        }
-        final String rest = path.substring(start);
+        final String rest = path(path);
         if (rest.isEmpty()) {
             return url;
         }
-        return (url.endsWith("/") ? url : url + "/") + rest + (rest.endsWith("/") ? "" : "/");
+        return (url.endsWith("/") ? url : url + "/") + rest;
+    }
+
+    /** A path written after a stage without its leading slashes and closed by one, or empty when it names nothing. */
+    private static String path(final String written) {
+        int start = 0;
+        while (start < written.length() && written.charAt(start) == '/') {
+            start++;
+        }
+        final String rest = written.substring(start);
+        return rest.isEmpty() || rest.endsWith("/") ? rest : rest + "/";
     }
 
     /** The cloud a stage's URL names by its scheme. */

@@ -55,6 +55,7 @@ import dev.frostlake.functions.aggregate.DeclaredArgumentAccumulator;
 import dev.frostlake.functions.aggregate.ListAggAccumulator;
 import dev.frostlake.functions.aggregate.MaxByMinByAccumulator;
 import dev.frostlake.functions.aggregate.MedianAccumulator;
+import dev.frostlake.functions.aggregate.NumericAggregateInput;
 import dev.frostlake.functions.aggregate.ObjectAggAccumulator;
 import dev.frostlake.functions.aggregate.PairStatisticAccumulator;
 import dev.frostlake.functions.aggregate.PinnedArgument;
@@ -71,6 +72,7 @@ import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.ValueRange;
 import dev.frostlake.values.VariantJsonNulls;
@@ -1463,7 +1465,7 @@ final class GroupByAggregateEvaluator {
             final SourcePosition displacedItem = ExpressionSource.beginNested(new SourcePosition(
                 expr.getStart().getLine(), expr.getStart().getCharPositionInLine()));
             try {
-                strictEval.validateStrict(ExpressionEvaluator.parse(ParseTreeText.getOriginalText(expr)));
+                strictEval.validateStrictSelectItem(ExpressionEvaluator.parse(ParseTreeText.getOriginalText(expr)), ctx);
                 validateWithinGroupValues(expr, strictEval);
             } finally {
                 ExpressionSource.end(displacedItem);
@@ -2022,7 +2024,10 @@ final class GroupByAggregateEvaluator {
                     return idx >= 0 && !(distinct && isCollatedColumn(table, args.get(0)))
                         ? new AggregatePlan(AggregateKind.COUNT, idx, distinct) : null;
                 case "SUM": case "AVG":
+                    // A column carrying a folded text out of a derived relation reads it as the plan folds it, on
+                    // the per-group path (see foldedOverflowTexts).
                     return idx >= 0 && !NumericType.isDecfloat(table.getColumns().get(idx).getDataType())
+                            && !table.getColumns().get(idx).isFoldedText()
                         ? new AggregatePlan("SUM".equals(funcName) ? AggregateKind.SUM : AggregateKind.AVG, idx, distinct)
                         : null;
                 case "MIN":
@@ -3212,7 +3217,60 @@ final class GroupByAggregateEvaluator {
         for (final Object v : raw) {
             values.add(VariantJsonNulls.asAggregateInput(aggregateName, v));
         }
+        return foldedOverflowTexts(aggregateName, arg, values, table, aliasToTable, allTables);
+    }
+
+    /**
+     * The aggregates that read a text argument as a FLOAT, refusing a column's text past the double's range: SUM,
+     * AVG, the variance family, SKEW, KURTOSIS and the statistics of pairs.
+     */
+    private static final Set<String> TEXT_AS_DOUBLE_AGGREGATES = Set.of("SUM", "AVG", "VARIANCE", "VARIANCE_SAMP",
+        "VARIANCE_POP", "VAR_SAMP", "VAR_POP", "STDDEV", "STDDEV_SAMP", "STDDEV_POP", "SKEW", "KURTOSIS", "CORR",
+        "COVAR_POP", "COVAR_SAMP", "REGR_SLOPE", "REGR_INTERCEPT", "REGR_R2", "REGR_SXX", "REGR_SYY", "REGR_SXY",
+        "REGR_AVGX", "REGR_AVGY", "REGR_COUNT");
+
+    /**
+     * An aggregate's argument values with a text past the double's range read as the infinity of its sign where the
+     * plan folds the argument to a constant: {@code SUM('2e308')} and {@code VARIANCE('2e308')} read inf, where the
+     * same text in a column is "Numeric value '5e308' is not recognized" (live-verified; see NumericAggregateInput).
+     * Any other value, and every value of an aggregate that does not read its text as a FLOAT, is left as it is.
+     */
+    private List<Object> foldedOverflowTexts(final String aggregateName, final String arg, final List<Object> values,
+                                             final Table table, final Map<String, Table> aliasToTable,
+                                             final List<Table> allTables) {
+        if (!TEXT_AS_DOUBLE_AGGREGATES.contains(aggregateName)) {
+            return values;
+        }
+        Boolean folds = null;
+        for (int i = 0; i < values.size(); i++) {
+            final Object value = values.get(i);
+            if (!(value instanceof CharSequence) || !ApproximateText.overflows(value.toString())) {
+                continue;
+            }
+            if (folds == null) {
+                folds = Boolean.valueOf(argumentFolds(arg, table, aliasToTable, allTables));
+            }
+            if (!folds.booleanValue()) {
+                return values;
+            }
+            values.set(i, ApproximateText.folded(value.toString()));
+        }
         return values;
+    }
+
+    /** Whether the plan folds an aggregate's argument to a constant text (see ExpressionEvaluator#projectsFoldedText). */
+    private boolean argumentFolds(final String arg, final Table table, final Map<String, Table> aliasToTable,
+                                  final List<Table> allTables) {
+        try {
+            final ExpressionEvaluator ev =
+                new ExpressionEvaluator(table, executor.getFunctionRegistry(), executor.getCatalog(), executor);
+            if (aliasToTable != null && allTables != null && !allTables.isEmpty()) {
+                ev.setMultiTableContext(aliasToTable, allTables);
+            }
+            return ev.projectsFoldedText(ExpressionEvaluator.parse(arg));
+        } catch (final RuntimeException undetermined) {
+            return false;
+        }
     }
 
     /**
@@ -3370,7 +3428,7 @@ final class GroupByAggregateEvaluator {
         if (v instanceof Number) {
             return ((Number) v).doubleValue();
         }
-        return DecimalText.parse(v.toString()).doubleValue();
+        return NumericAggregateInput.asDouble(v);
     }
 
     /**

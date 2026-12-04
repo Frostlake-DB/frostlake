@@ -243,6 +243,8 @@ public class DDLCommandHandler implements CommandHandler {
             // Live-verified Snowflake rejection, for every object type.
             throw new RuntimeException(SqlCompilationError.of("options IF NOT EXISTS and OR REPLACE are incompatible."));
         }
+        // A database's, a schema's or a sequence's property written twice is refused before anything is resolved.
+        WrittenPropertyRepeats.require(ctx);
         // A template's query must read a table function, which is judged ahead of the properties (live-verified).
         if (ctx.TABLE() != null && ctx.TEMPLATE() != null) {
             CreateTableHandler.requireTemplateTableFunction(ctx);
@@ -1827,6 +1829,18 @@ public class DDLCommandHandler implements CommandHandler {
             throw new RuntimeException("Unsupported feature 'UNDROP not supported for objects of type "
                 + (ctx.SESSION() != null ? "SESSION" : ctx.AUTHENTICATION() != null ? "AUTHENTICATION" : "PACKAGES")
                 + "_POLICY'.");
+        }
+        if (ctx.ALERT() != null) {
+            // No dropped alert is kept either: a name an alert holds is taken, and any other is refused as the kind
+            // no UNDROP restores (live-verified).
+            final String[] parts = undroppedParts(ctx);
+            final Schema owner = catalog.requireOwningSchema(QualifiedName.of(parts));
+            final String alertName = parts[parts.length - 1];
+            if (owner.hasAlertExact(alertName)) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Object '" + SqlIdentifiers.spellCanonical(alertName) + "' already exists."));
+            }
+            throw new RuntimeException("Unsupported feature 'UNDROP not supported for objects of type ALERT'.");
         }
         if (ctx.DYNAMIC() != null) {
             final String[] parts = undroppedParts(ctx);

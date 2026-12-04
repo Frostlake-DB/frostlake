@@ -36,10 +36,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What the endpoints Snowflake's drivers use keep under a query ID - the result of each statement of a text of
- * several, an asynchronous statement's result and its status - is answered to the user whose session ran the
- * query and to nobody else: a query ID is no secret, and another user's is answered as one the server does not
- * know, {@code Query '<id>' does not exist or not authorized.} The same user reads it from another session.
+ * What the endpoints Snowflake's drivers use keep under a query ID - the result of a statement on its own, of each
+ * statement of a text of several, an asynchronous statement's result and its status - is answered to the user whose
+ * session ran the query and to nobody else: a query ID is no secret, and another user's is answered as one the
+ * server does not know, {@code Query '<id>' does not exist or not authorized.} The same user reads it from another
+ * session.
  */
 public class SnowflakeKeptResultOwnerTest {
 
@@ -136,6 +137,20 @@ public class SnowflakeKeptResultOwnerTest {
         final JsonNode again = send("GET", "/queries/" + ids[0] + "/result", null, login("ALICE"));
         assertTrue(again.get("success").asBoolean(), "the same user from another session: " + again);
         assertEquals(1, send("GET", "/monitoring/queries/" + ids[0], null, alice).get("data").get("queries").size());
+    }
+
+    @Test
+    public void aStatementOnItsOwnIsAnsweredToItsUserAlone() throws Exception {
+        final String alice = login("ALICE");
+        final JsonNode ran = send("POST", "/queries/v1/query-request?requestId=5",
+            "{\"sqlText\":\"SELECT A FROM OWN_DB.PUBLIC.T\",\"sequenceId\":1,"
+            + "\"parameters\":{\"JDBC_QUERY_RESULT_FORMAT\":\"JSON\"}}", alice);
+        assertTrue(ran.get("success").asBoolean(), ran.toString());
+        final String id = ran.get("data").get("queryId").asString();
+        assertNoSuchQuery(id, login("BOB"));
+        final JsonNode own = send("GET", "/queries/" + id + "/result", null, alice);
+        assertTrue(own.get("success").asBoolean(), own.toString());
+        assertEquals("7", own.get("data").get("rowset").get(0).get(0).asString());
     }
 
     @Test

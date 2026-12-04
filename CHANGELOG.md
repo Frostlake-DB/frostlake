@@ -12,6 +12,72 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **A correlated EXISTS read first by a CASE or an IFF is judged as the EXISTS alone** (live-verified): `SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL) THEN TRUE END FROM tm` is refused with 2031 at the EXISTS, was
+  answered; also a simple CASE subject, IFF's condition, a SET value, and a query's or an UPDATE's WHERE.
+- **An EXISTS filtering by a derived set operation's column carried from the outer row is refused** (live-verified):
+  `EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d WHERE d.v > 2)` is refused with 2031 at the EXISTS, was
+  answered.
+- **REPEAT in VALUES is refused, as the account refuses it** (live-verified): `VALUES (REPEAT('a', 2))` is `Invalid
+  expression [LPAD('', CAST(2 * (CAST(LENGTH('a') AS NUMBER(18,0))) AS NUMBER(19,0)), 'a')] in VALUES clause` (2014),
+  was 'aa'.
+- **A VALUES item reading another relation's column is no constant** (live-verified): `FROM fy, LATERAL (VALUES
+  (fy.id))` is `Invalid expression [FY.ID] in VALUES clause`, was answered per row; a subquery's `LATERAL (SELECT *
+  FROM VALUES (fy.id), (2))` echoes `[CORRELATION(FY.ID)]`. A name found nowhere is still `invalid identifier`, first.
+- **A membership over a QUALIFY query in a subquery, derived table or CTE body is refused** (live-verified): `SELECT
+  id, (SELECT COUNT(*) FROM nn WHERE nn.k IN (SELECT k FROM nn QUALIFY …)) FROM p` is refused at position 51, was
+  answered.
+- **CREATE SCHEMA takes WITH MANAGED ACCESS first and its tag clause last** (live-verified): `CREATE SCHEMA s
+  COMMENT='a' WITH MANAGED ACCESS` is a syntax error at MANAGED, was created; `CREATE SCHEMA s TAG (a='1') TAG
+  (b='2')` a syntax error at TAG, was taken.
+- **A tab or line break before a four-digit year is refused** (live-verified): `TO_DATE('01-15-' || CHR(9) ||
+  '2020', 'MM-DD-YYYY')` is refused, was 2020-01-15.
+- **An exact division whose intermediate type passes 38 digits is refused** (live-verified): `7::NUMBER(38,5) /
+  3::NUMBER(38,37)` is `Invalid intermediate datatype: NUMBER(81,43).` (1814), as are DIV0, DIV0NULL and
+  SCALED_ROUND_INT_DIVIDE of the same; was answered.
+- **A named call inside a block that no overload takes is refused** (live-verified): `RETURN fd(p => v)` over a BOOLEAN
+  `v`, with `fd(p DATE)`, is `named arguments [P] do not match any signature for function FD` (944 / 42601), where the
+  function ran; an unknown name, `fd(q => v)`, gets the same sentence, where it was `Unknown argument name 'q'` with
+  code 0.
+- **SEARCH's search string must be a constant** (live-verified): `SEARCH(t.s, t.s)`, `SEARCH(t.s, 'f' || 'oo')` and an
+  outer column in a subquery are `argument 1 to function SEARCH needs to be constant, found '…'` (1015 / 22023), the
+  outer column printed `CORRELATION(O.A)`, where they were answered or, correlated, `Unsupported subquery type cannot be
+  evaluated`; another literal, `SEARCH(t.s, 5)`, is `argument needs to be a string: '1'` (1045), where it was answered.
+- **A membership or quantified comparison over a query filtered by QUALIFY is refused where the account cannot plan it**
+  (live-verified): over a table of several rows, `k = ALL (SELECT k FROM nn QUALIFY ROW_NUMBER() OVER (ORDER BY k) > 0)`
+  as a select item is `Unsupported subquery type cannot be evaluated` at the quantifier, and in a WHERE even `k IN (…)`
+  is refused, at the subquery's SELECT; they were answered. `k IN (…)` as a select item is still answered.
+- **A CREATE SCHEMA, CREATE DATABASE or CREATE SEQUENCE property written twice is refused before anything else**
+  (live-verified): `CREATE SCHEMA s COMMENT='a' COMMENT='b'` is `duplicate property 'COMMENT';` (1424 / 22023), named as
+  written, and ORDER beside NOORDER is `'SEQUENCE_ORDER'`; it was created.
+- **A property written twice fails the block holding it as the block compiles, in a branch that never runs too**
+  (live-verified), for CREATE TABLE, VIEW, SCHEMA, SEQUENCE and DATABASE and for ALTER SESSION: `IF (FALSE) THEN ALTER
+  SESSION SET TIMEZONE='UTC' TIMEZONE='UTC'; END IF` is `duplicate property 'TIMEZONE';` (1424), where the block ran.
+- **CREATE STAGE on an `s3gov://` location is refused** (live-verified): `on non-Government deployments, using an S3GOV
+  storage location is not allowed.` (98905 / 0A000), after the location's other checks; the stage was created.
+- **CREATE EXTERNAL TABLE refuses a FILE_FORMAT naming no format** (live-verified): `FILE_FORMAT = (FORMAT_NAME = 'ff')`
+  with no format FF is `File format 'FF' does not exist or not authorized.` (2003), asked before the list's TYPE and the
+  stage; it was accepted.
+- **A block's flow arrow with no statement after it is a syntax error** (live-verified): `BEGIN SELECT 1 ->> ; END;` is
+  refused at the `;`, `->> END` at the END and `->> ->>` at the second arrow; it was read as an empty statement.
+- **An EXISTS in an UPDATE or MERGE SET value is judged as the same select item over the target** (live-verified):
+  `UPDATE t SET b = EXISTS (SELECT 1 FROM i WHERE t.k IS NULL)` is `Unsupported subquery type cannot be evaluated`
+  (2031) at the subquery, where it was answered; an EXISTS the select list answers, one correlated by equality among
+  them, is still answered.
+- **A VARIANT, ARRAY or OBJECT bound of GENERATOR is no constant** (live-verified): `GENERATOR(ROWCOUNT => 3::VARIANT)`
+  is `argument 1 to function GENERATOR needs to be constant, found 'CAST(3 AS VARIANT)'` (1015), where it returned 3
+  rows, and `NULL::VARIANT` is `invalid type [VARIANT] for parameter 'ROWCOUNT'`, where it returned none; a number
+  computed from one, `3::VARIANT + 1`, is still a constant.
+- **The ST_AS output functions take only a GEOGRAPHY or GEOMETRY** (live-verified): ST_ASWKT, ST_ASTEXT, ST_ASWKB,
+  ST_ASBINARY, ST_ASEWKT, ST_ASEWKB and ST_ASGEOJSON; `ST_ASWKT('POINT(1 2)')` is `Invalid argument types for function
+  'ST_ASWKT': (VARCHAR(10))` (1044 / 42P13), where it answered NULL, and `ST_ASWKT()` the same sentence with `()`, where
+  it was `not enough arguments`.
+- **A string literal past 38 decimals beside a number in a multi-row VALUES or a set operation is refused**
+  (live-verified): `VALUES ('1e-400'), (1.5::FLOAT)` and `SELECT '1e-400' UNION ALL SELECT 1.5::FLOAT` are `Invalid
+  intermediate datatype: NUMBER(401,400).` (1814); they answered 0.
+- **A BINARY wider than a declared BINARY(n) is refused** (live-verified), returned from a routine or assigned to a
+  Snowflake Scripting variable: `LET v BINARY(2) := TO_BINARY('414243')` is `Binary value '414243' is too long and would
+  be truncated` (100145 / 22000), where it was kept whole; a text read into BINARY(n) is still not held to the width.
 - **`FIRST_VALUE`, `LAST_VALUE` and `NTH_VALUE` refuse the RANGE frames the account refuses** (live-verified).
   `LAST_VALUE(x) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` and `FIRST_VALUE` over
   `RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING` are `Cumulative window frame unsupported for function
@@ -25,8 +91,240 @@ for exactly that reason.
   opens the properties or follows a comma, and at the COMMENT itself where it follows another property with no
   comma (`ALTER TASK t SET SCHEDULE = '5 MINUTE' COMMENT 'c'`).
 
+### Added
+
+- **CREATE OR ALTER STAGE** (live-verified): creates the stage, or makes the existing one the stage written
+  (properties not written reset, tags kept); refuses a storage-provider change, an unset URL or CREDENTIALS, and on an
+  internal stage credentials, private link or another encryption; was a syntax error.
+- **USE_PRIVATELINK_ENDPOINT on stages** (live-verified): `CREATE STAGE st URL='s3://b/' USE_PRIVATELINK_ENDPOINT =
+  TRUE` runs and DESC STAGE shows it; internal and Azure stages are refused with 511300; was invalid property.
+- **ALTER APPLICATION PACKAGE's version, patch, release-directive and release-channel actions and ALTER APPLICATION …
+  UPGRADE are read** (live-verified): `ALTER APPLICATION PACKAGE x ADD VERSION v1 USING '@s/p'` answers `Application
+  package 'X' does not exist or not authorized.`, where it was a syntax error at VERSION; `ALTER APPLICATION IF EXISTS x
+  UPGRADE USING '@s/p'` over no application still refuses a missing stage (`Stage '<db>.<schema>.S' does not exist or
+  not authorized.`) and a user stage (93014 / 0A000).
+- **UNDROP ALERT** (live-verified): it is read and refused as the account refuses it, `Unsupported feature 'UNDROP not
+  supported for objects of type ALERT'.` (2 / 0A000), or `Object 'A' already exists.` while the alert exists; it was a
+  syntax error.
+- **LIKE_ALL, LIKE_ANY and ILIKE_ANY run as functions** (live-verified): `LIKE_ALL('abc', '!', 'a%')` is TRUE, where it
+  was an unknown function; the escape is one character or NULL, and `LIKE_ALL('abc', 'a%')` is `not enough arguments for
+  function ['abc' LIKE_ALL 'a%'], expected 3, got 2`, as `COUNT_INTERNAL(1)` is counted.
+- **`SCALED_ROUND_INT_DIVIDE(x, y [, z])`** (live-verified): `SCALED_ROUND_INT_DIVIDE(7, 3)` answers NUMBER(7,6)
+  2.333333, dividing as `/` does, a FLOAT, VARIANT or DECFLOAT operand rounded to a whole number first; it was an
+  unknown function.
+- **`INFORMATION_SCHEMA.SEMANTIC_VIEW_IMPORTS` and the `SOURCE_IMPORT` columns of the SEMANTIC_* views**
+  (live-verified), with SEMANTIC_TABLES' `SOURCE_SEMANTIC_VIEW_CATALOG`, `_SCHEMA` and `_NAME`; the schema lists 65
+  views, as the account's does.
+
 ### Fixed
 
+- **An EXISTS keeps its filter's NULL past a disjunct that reads nothing of the outer row** (live-verified): `SELECT
+  EXISTS (SELECT 1 WHERE x.n > 2 OR FALSE) FROM t x` over a NULL n is NULL, was FALSE; `x.n > 2 OR x.n > 5` stays FALSE.
+- **An EXISTS comparing an outer column the comparison casts stays two-valued** (live-verified): `EXISTS (SELECT 1
+  WHERE x.n > 2.5)` over a NULL INT n is FALSE, was NULL; `x.n > 2.0` and `x.n > '2'` stay NULL.
+- **An OR settled TRUE, or an AND settled FALSE, by the table's statistics no longer refuses the correlated EXISTS
+  beside it** (live-verified): `SELECT a = 1 OR EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL) FROM tm` with every a = 1
+  answers TRUE, was refused with 2031; also as an UPDATE or MERGE SET value.
+- **A moving FLOAT frame no longer turns an infinity into NaN once it leaves** (live-verified): `SUM(f) OVER (ORDER BY
+  i ROWS 1 PRECEDING)` over 1, inf, 2, 3 is 1, inf, inf, 5, was NaN from the fourth row on; AVG and the
+  VARIANCE/STDDEV family likewise.
+- **KURTOSIS and SKEW are NaN over an infinity, a NaN or a value whose power overflows** (live-verified):
+  `KURTOSIS('2e308')` over four rows is NaN, was NULL; KURTOSIS over 1e80, 1, 2, 3 is NaN, was 4.0.
+- **A rounding call over an out-of-range item in VALUES is refused, not a Java error** (live-verified): `VALUES
+  (CEIL(1e308::NUMBER(38,0)))` is `Invalid expression [CEIL(CAST(1.0E308 AS NUMBER(38,0)))] in VALUES clause` (2014),
+  was a NullPointerException with code 0.
+- **VALUES folds a constant subquery item, a NULL operand and a 38-digit overflow as the compiler does**
+  (live-verified): `VALUES ((SELECT 'abc'::INT))` is `Invalid expression [TO_NUMBER('abc')]` (was 100038); `VALUES
+  (NULL * 'abc'::INT)` is NULL (was 2014); `VALUES (99999999999999999999999999999999999999 + 1)` is 2014 (was 100046).
+- **A VALUES row whose type does not fold is refused before any item is computed, with its code** (live-verified):
+  `VALUES (1), ('abc'::DATE)` is 2013 `Invalid data type [DATE] in VALUES clause`, was 2014; the 2013 sentence also
+  came back with code 0.
+- **A set operation's operand folds its constant arithmetic only where the account does** (live-verified): an
+  overflowing product in a later UNION ALL operand answers when no row reaches it, was refused; the first operand of an
+  EXCEPT, MINUS or INTERSECT chain over an exact NUMBER, and operands writing one identical item, still fold.
+- **An EXCEPT folds a text from its first operand** (live-verified): `SELECT x::FLOAT FROM (SELECT '2e308' AS x EXCEPT
+  SELECT '1')` answers inf, was "Numeric value '2e308' is not recognized".
+- **SYSTEM$TYPEOF of an overflowing product answers its type, and a cast keeps a folded tree only when it fits**
+  (live-verified): the product's type was refused; `TO_NUMBER(P, 38, 0)` now answers, `(P)::NUMBER(38,6)` is refused.
+- **Exact-number typing of conversions, DIV0 text and derived text literals** (live-verified): `SYSTEM$TYPEOF(TO_NUMBER(1,
+  7, 6) / 2)` is NUMBER(7,6) (was NUMBER(13,12)); `DIV0(' 5 ', 1)` is 5.00000000000 (was 5.000000); `s * 2 FROM
+  (SELECT '12' s)` is NUMBER(19,0) (was NUMBER(19,5)).
+- **A four-digit year after spaces reads as Snowflake reads it** (live-verified): `TO_DATE('15 2020', 'DDYYYY')` is
+  2020-01-15 and `TO_DATE('Jan 2020', 'MONYYYY')` 2020-01-01; with an element after it the space counts in the year's
+  four places, so `TO_DATE('01 202001', 'MMYYYYDD')` is 0202-01-01; `TO_DATE('2020 123', 'YYYYDDD')` is 2020-01-03.
+  All were refused; '01 15 2020' under MMDDYYYY stays refused.
+- **A MERGE's VALUES source names its columns COLUMN1 to COLUMNn** (live-verified): `MERGE INTO t USING VALUES (1) ON
+  k = column1 WHEN MATCHED THEN DELETE` deletes the row, was invalid identifier 'COLUMN1'.
+- **A MERGE refused after its source's alias reads on from its ON** (live-verified): `MERGE INTO t USING src s
+  AT(OFFSET => -1) ON t.k = 1 WHEN MATCHED THEN UPDATE SET a = 7` is the one line at 'AT', where 'SET' and '=' lines
+  followed.
+- **A correlated ALL over a QUALIFY query is answered** (live-verified): `k > ALL (SELECT nn.k FROM nn WHERE nn.k >
+  p.id QUALIFY …)` in a select list or WHERE answers, was refused as an unsupported subquery.
+- **A conditional whose every result is one value no longer refuses an uncorrelated subquery in its conditions**
+  (live-verified): `IFF(k NOT IN (SELECT k FROM w3), 1, 1)` and `WHERE CASE WHEN k NOT IN (…) THEN TRUE ELSE TRUE END`
+  answer, were refused; a simple CASE of that kind folds away whatever its subject reads (`CASE EXISTS (<correlated>)
+  WHEN TRUE THEN 1 ELSE 1 END` answers), and a CASE's anti-join refusal is placed at its last NOT IN.
+- **A ROW NOT IN over a query naming one column twice** (live-verified): `(k, id) NOT IN (SELECT k, k FROM nn)`, k
+  holding a NULL, is `duplicate column name 'K'`, was answered or refused as an unsupported subquery.
+- **CREATE SCHEMA and CREATE DATABASE take COMMENT = NULL, the last COMMENT counts, and a repeated property is refused
+  ahead of an unset session variable** (live-verified): `CREATE SCHEMA s COMMENT=NULL` is created with no comment, was
+  a syntax error; `CREATE SCHEMA s DATA_RETENTION_TIME_IN_DAYS=$x DATA_RETENTION_TIME_IN_DAYS=1` is duplicate
+  property, was Session variable '$X' does not exist.
+- **A stage URL written after blanks** (live-verified): `CREATE STAGE st URL=' s3://bucket/'` is created and shown as
+  written, was invalid URL prefix; an s3gov stage altered by SET URL is listed as AWS/EXTERNAL, was INTERNAL.
+- **A table's options take WITH before any `name = value` option** (live-verified): `CREATE TABLE t (a INT) WITH
+  COMMENT = 'c'` runs, was a syntax error at `=`; `… WITH x` is refused at the end of input, was refused at WITH.
+- **A statement keyword after a CREATE's options is read as a property name** (live-verified): `CREATE TABLE t (a INT)
+  CALL p` is refused at `p`, was refused at the end of input.
+- **A word after an ALTER … SET TAG list is refused where the account refuses it** (live-verified): `ALTER APPLICATION
+  PACKAGE x SET TAG t = 'v' COMMENT = 'c'` is refused at COMMENT and `ALTER MODEL m SET TAG t = 'v' COMMENT = 'c'` at
+  `t`; both were refused at `=`.
+- **Encryption refusals carry their codes** (live-verified): `DECRYPT(TO_BINARY('aa', 'HEX'), 'pw')` is 100307 / 22023,
+  and ENCRYPT, DECRYPT and their RAW forms carry 100299, 100300, 100302 to 100304 and 100308 to 100311 for the method,
+  IV, key, tag and AAD refusals, to the client and to a block's handler; they were 0 with no SQLSTATE.
+- **The OTHER handler's placement refusals carry their codes** (live-verified): `WHEN e1 OR OTHER` is 92202 / P0000 and
+  an OTHER handler that is not the last 92203 / P0000; they were 0 with no SQLSTATE.
+- **A virtual column's usage refusal carries its code** (live-verified): `b INT AS (RANDOM())` is `Invalid usage of … in
+  virtual column definition.` with 11201 / 42611; it was 0 with no SQLSTATE.
+- **A routine signature with a type its language does not carry is refused with 90215 / 42601** (live-verified): `CREATE
+  PROCEDURE p() RETURNS NUMBER(10,2) LANGUAGE JAVASCRIPT …` and a Python procedure's DECFLOAT(38) were code 0 with no
+  SQLSTATE.
+- **A TIME given by name to a user-defined function's timestamp parameter inside a block is refused** (live-verified):
+  `RETURN ov_e(p => v)` over a TIME `v` is `incompatible types: [TIME(9)] and [TIMESTAMP_NTZ(9)]` (1010 / 42846), where
+  the function answered; the positional call's uncaught refusal carries 1010 / 42846 too, where it was code 0.
+- **A scalar subquery of several columns is refused with 2096 / 42601, and placed in a table function's argument**
+  (live-verified): `SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => (SELECT 1, 2)))` is refused at position 49 with
+  2096 / 42601, where it was code 0 with no position.
+- **A constant product inside a select item's FROM-less scalar subquery is refused where no row is selected**
+  (live-verified): `SELECT (SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) WHERE 1 = 0` is `Numeric value
+  '10000000000000000000000000000000000' is not recognized`, and so is the item over `FROM t WHERE 1 = 0` or an empty
+  table; they answered no row.
+- **ENDPOINT beside an `s3gov://` location names storage type S3GOV** (live-verified): `Endpoint cannot be used with
+  storage type S3GOV.`, where it named S3.
+- **GET_DDL of an external table** (live-verified) answers `create or replace external table D1(` with its virtual
+  columns, `partition by`, `location=@ST/…`, the switches written FALSE, the pattern and the file format (a named one as
+  written, an inline one with the options that differ from the type's defaults); it answered a plain TABLE that listed
+  VALUE. A schema's or a database's DDL leaves external tables out.
+- **SHOW TERSE INTEGRATIONS** (live-verified): `SHOW TERSE [kind] INTEGRATIONS [LIKE …]` answers the listing's columns;
+  it was a syntax error at `<EOF>`.
+- **UPDATE and MERGE SET take a boolean expression** (live-verified): `UPDATE t SET b = NOT EXISTS (SELECT …)` and `SET
+  b = a > 1 AND b` run, where they were a syntax error at the NOT and the AND; a value cut short, `SET b = NOT`, is
+  refused at the token after it.
+- **MERGE … USING VALUES (…) without parentheses** (live-verified): `MERGE INTO t USING VALUES (1) s (x) ON …` runs,
+  where it was a syntax error at VALUES.
+- **SHOW MANAGED ACCOUNTS reads a scope, TERSE, HISTORY and the listing modifiers** (live-verified), as SHOW COMPUTE
+  POOLS does: `SHOW MANAGED ACCOUNTS IN ORGANIZATION x` answers `Must specify the full search path starting from
+  database for X`, where it was a syntax error at IN.
+- **EXPLAIN DESCRIBE ROLE plans for the account's administrator** (live-verified): `EXPLAIN DESCRIBE ROLE PUBLIC` as
+  ACCOUNTADMIN answers the bare Result plan, where it was `Unsupported feature 'ROLE'`.
+- **A GEOGRAPHY's DOUBLE coordinates display in the fifteen-decimal form** (live-verified): `SELECT ST_MAKEPOINT(1, 2)`
+  gives `{"coordinates":[1.000000000000000e+00,2.000000000000000e+00],"type":"Point"}`, where it gave `[1.0,2.0]`, and
+  Snowpark Java's Row reads the same; a coordinate written in the input keeps its text.
+- **A cast refused as out of range names the value at its source's scale** (live-verified): `(1234567.1234 /
+  1)::NUMBER(10,4)` names `value 1234567.1234000000`, a NUMBER(10,2) column's 1000 `1000.00`; trailing zeros were
+  dropped.
+- **A folded constant sum its parent sum cannot rescale is refused as the rescale** (live-verified):
+  `(1e37::NUMBER(38,0) + 0) + 1::NUMBER(38,6)` is `Number out of representable range: type FIXED[SB16](38,6){not null},
+  value 1000…0`, where it was `Numeric value '1000…01' is not recognized`.
+- **A sum or remainder operand rescaled past 38 digits is refused** (live-verified): `1e32::NUMBER(38,0) +
+  1::NUMBER(38,6)`, and `a + 0.5` or `a % 0.5` over 1e37, refuse with the rescale overflow; they answered a 39-digit
+  value.
+- **Aggregates, window aggregates, RATIO_TO_REPORT, GREATEST/LEAST and set operations refuse a column's text past the
+  double's range** (live-verified): `SUM(s)` over '5e308' is `Numeric value '5e308' is not recognized`, where it
+  answered inf; a constant the plan folds, `SUM('2e308')`, still answers inf, and `x::FLOAT` over `SELECT '2e308' AS x
+  UNION SELECT '2e308'` answers inf, where it was refused. MEDIAN over a text past a 64-bit whole number is `not
+  recognized`, where it was `out of range`.
+- **A row NOT IN converts a text column against a number in every row of the set** (live-verified): `SELECT 1 WHERE (5,
+  2) NOT IN (SELECT k, s FROM rn2)` over a row `(2, 'y')` is `Numeric value 'y' is not recognized`; it answered no row.
+- **DECODE compares a VARIANT's JSON null as a value** (live-verified): `DECODE(PARSE_JSON('null'), NULL, 'hit',
+  'miss')` is `miss`, where it was `hit`; beside a text or a date search value the JSON null still matches NULL.
+- **A positive EXISTS over no relation or one row keeps its filter's NULL** (live-verified): `SELECT EXISTS (SELECT 1
+  WHERE x.n > 2) FROM t x` over a NULL `n` is NULL, where it was FALSE; NOT EXISTS stays two-valued.
+- **An AND settled FALSE, or an OR settled TRUE, on its right no longer runs the subquery on its left** (live-verified):
+  `(SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 100)` over `g` of 7 and 8 is NULL, where it was
+  refused with 2031.
+- **A SQL procedure's text answer of a BINARY ignores the declared width** (live-verified): a BINARY variable holding
+  414243, returned under `RETURNS VARCHAR(5)`, answers `414243`, where it was refused as too long; a function with the
+  same body, and a value of any other type, is still held to the width.
+- **Unsized text and binary returns of handler and Snowscript routines are typed as the account types them**
+  (live-verified): a Java handler's `RETURNS VARCHAR` is `VARCHAR[LOB]` to SYSTEM$TYPEOF and `VARCHAR(134217728)` in an
+  argument-type refusal, where it was `VARCHAR(16777216)`, and a bare `RETURNS BINARY` `BINARY[LOB]` /
+  `BINARY(67108864)`, where it was `BINARY(8388608)`; FLATTEN's KEY, a table function's VARCHAR column and an unsized
+  VARCHAR variable in `Declared return type … is incompatible` are named `VARCHAR(134217728)` too.
+- **Date and time format parsing skips whitespace the format does not ask for before a numeric element**
+  (live-verified): `TO_TIME('10:00 5', 'HH24:MISS')` is 10:00:05 and `TO_DATE('2020 115', 'YYYYMMDD')` 2020-01-15, where
+  both were refused; a space in the format matches a run of whitespace.
+- **Value-picking aggregates and window functions over an untyped NULL describe as VARCHAR(0)** (live-verified): MAX,
+  MIN, ANY_VALUE, MODE, MIN_BY, MAX_BY, FIRST_VALUE, LAST_VALUE, NTH_VALUE and LAG/LEAD without a default; `SELECT
+  MAX(x) FROM (SELECT NULL AS x)` is VARCHAR(0), where it was VARCHAR(16777216), and `MAX(x) + 1` there NUMBER(19,0) and
+  `COALESCE(MODE(x), 1)` NUMBER(1,0).
+- **INSERT OVERWRITE is listed as INSERT_OVERWRITE in a stream's backlog** (live-verified): `INSERT OVERWRITE INTO t
+  VALUES (7), (8)` over 3 rows gives `INSERT_OVERWRITE|2|3|-1` in SYSTEM$STREAM_BACKLOG, where it gave `UPDATE|2|3|2`
+  (`TRUNCATE|0|n|0` when no row was inserted).
+- **SHOW ALERTS shows `was_auto_suspended` false for a resumed alert** (live-verified): after `ALTER ALERT a RESUME`,
+  and after a SUSPEND that follows, it shows `false`, where it showed null.
+- **ARRAY_DISTINCT, ARRAY_INTERSECTION and ARRAY_EXCEPT match a DOUBLE and the exact number it converts to**
+  (live-verified): `ARRAY_DISTINCT([1, 1::DOUBLE])` is `[1]`, where it was `[1,1.0]`; ARRAY_INTERSECTION keeps the
+  longer array's elements in its order, `ARRAY_INTERSECTION([1, 2], [2, 1])` is `[2,1]`, where it was `[1,2]`.
+- **Names under a database's INFORMATION_SCHEMA are refused as the account refuses them** (live-verified): `SELECT
+  db.INFORMATION_SCHEMA.TAG_REFERENCES('t', 'table')` is `Unknown function DB.INFORMATION_SCHEMA.TAG_REFERENCES.`, where
+  it named `TAG_REFERENCES`; any call under `NOSUCH.INFORMATION_SCHEMA` is `Object 'NOSUCH' does not exist or not
+  authorized.` (2001 / 02000); `TABLE(x.INFORMATION_SCHEMA.GET_CONTACTS(…))` is `Unknown table function …`, where it
+  ran.
+- **Each stage of a `->>` chain is a query of its own** (live-verified): `SELECT 1 AS a ->> SELECT * FROM
+  TABLE(RESULT_SCAN(LAST_QUERY_ID()))` answers 1, not the statement run before the chain; QUERY_HISTORY lists each
+  stage.
+- **A bare name in the arguments of a block's `(WITH p AS PROCEDURE … CALL p(y))` is no variable** (live-verified):
+  `RETURN (… CALL p(y))` is `invalid identifier 'Y'` at its place, where it passed the variable's value; an untyped `LET
+  x := (… CALL p(y))` is refused as the block compiles. `:y` still binds the variable.
+- **An alert on new data compiles its CALL's arguments and the procedure's signature** (live-verified): `IF (EXISTS
+  (CALL p1(1)))` is `too many arguments for function [P1(1)]` and `CALL p2(nosuchcol)` `invalid identifier 'NOSUCHCOL'`,
+  where both were the stored-procedure refusal.
+- **Semantic views are listed** (live-verified): SHOW OBJECTS lists a semantic view as kind VIEW, and
+  INFORMATION_SCHEMA's SEMANTIC_VIEWS, SEMANTIC_TABLES, SEMANTIC_DIMENSIONS, SEMANTIC_FACTS, SEMANTIC_METRICS and
+  SEMANTIC_RELATIONSHIPS answer its rows; they were missing or empty.
+- **Query history lists a statement from its first token** (live-verified): `/* c */ select 5` is listed as `select 5`,
+  where its leading comment was kept; whitespace alone before a statement is kept.
+- **A single statement's result is kept on the Snowflake endpoint** (live-verified): Snowflake JDBC's `getChildQueryIds`
+  and `createResultSet` of a plain statement's ID answer that statement, where they were `does not exist` (002003).
+- **A window call in a grouped query's ORDER BY is echoed as the plan holds it** (live-verified): `ORDER BY
+  SUM(SUM(s::INT)) OVER ()` over a text `s` is refused as `[SUM(SUM(TO_NUMBER(FY.S))) OVER ()]`, where it was
+  `[SUM(SUM((FY.S :: INT))) OVER ()]`.
+- **An invalid identifier in a FROM VALUES row names its position** (live-verified): `SELECT * FROM VALUES (1), (t)`
+  answers `error line 1 at position 27` with `invalid identifier 'T'`, where it was the sentence alone.
+- **SYSTEM$TYPEOF of a virtual column tags its expression** (live-verified): `p NUMBER(38,5) AS (s * 2)` over a text `s`
+  holding '12' is `NUMBER(19,5)[SB16]`, where it was `NUMBER(19,5)[SB4]`.
+- **A SQL function's query body that frames MEDIAN or NTILE wrongly is refused at the frame's own place**
+  (live-verified): `AS ' SELECT MEDIAN(y) OVER (ORDER BY y)'` is refused at line 1 position 18, where it was 19.
+- **A stage command written as a FROM subquery is refused at its first word** (live-verified): `SELECT COUNT(*) FROM
+  (LIST @st)` is a syntax error at position 22, unexpected 'LIST', where it was position 27, unexpected '@st'.
+- **A token after a bare WHEN alias is the one refused** (live-verified): `SELECT 1 WHEN 2` is a syntax error at
+  position 14, unexpected '2', where it was position 9, unexpected 'WHEN'.
+- **A range FOR counter or SQLCODE before a block anti-join's subquery moves its refusal place as NUMBER(38,0)**
+  (live-verified): `FOR i IN 1 TO 1 DO r := i IS NOT NULL AND 1 NOT IN (SELECT k FROM q WHERE g = 0)` is placed at
+  position 60, where it was 59.
+- **Of several refused anti-joins the last is placed, CASE and conditional calls included** (live-verified): `CASE WHEN
+  k NOT IN (SELECT …) THEN 1 WHEN NOT (k NOT IN (SELECT …)) THEN 0 END` is placed at the second NOT IN, where it was the
+  first; a select list's anti-join beside a WHERE's is placed at the select list's.
+- **Inline Java at RUNTIME_VERSION 11 cannot read a packaged class of a newer-Java jar** (live-verified): `import
+  acme.util.Helper23;` with a Java 17 jar refuses `cannot access Helper23 … class file has wrong version 61.0, should be
+  55.0`, then `cannot find symbol`, where the function was created.
+- **A masking-policy tag no longer masks a stream's METADATA$ columns** (live-verified): with a STRING policy on a
+  schema tag, `SELECT METADATA$ACTION FROM s` answers `INSERT`, where it was `***`; and a stream read before its table
+  was ever queried by name is masked by schema and database tags, where it was not masked.
+- **A durability failure is reported as itself**: when the write-ahead log fails to compact, refuses a commit, or a
+  commit does not apply, a second failure while cleaning up (reopening the log, rolling back) is attached as suppressed
+  instead of replacing the original error.
+- **Old checkpoints never restore one table's rows into another**: a table file from a snapshot written before per-table
+  file names is refused when two tables (`A_B.C.T` and `A.B_C.T`) map to it, and a name that would lead outside the
+  checkpoint directory is never read.
+- **A refused `session.sql` statement's SnowparkSQLException carries the connector's error as `conn_error`**
+  (live-verified): `e.conn_error` is a `snowflake.connector.errors.ProgrammingError` with `errno` 100051, `sqlstate`
+  '22012', `sfqid`, `query` and `msg` `100051 (22012): Division by zero`, where it was None.
+- **A Python procedure's session works from a thread its handler starts** (live-verified): a handler that runs
+  `session.sql(…)` in a `threading.Thread` and joins it gets the rows; on an embedded engine it waited for good.
+- **A Python routine on the CPython backend runs in the root directory** (live-verified): `os.getcwd()` answers `/`,
+  where it answered the engine's own working directory.
 - **A Snowflake-driver login naming a database no longer enters its PUBLIC schema unasked.** With `db` and no
   `schema`, or a `schema` that is not there, the session started in the database's `PUBLIC`; it now starts in the
   database with no current schema, as the account's login does. A login that names `PUBLIC` still enters it.
@@ -162,6 +460,30 @@ for exactly that reason.
   `"a"`, a date among the strings. They sort BOOLEAN, NUMBER, the timestamps, TIME, DATE, STRING, BINARY, OBJECT,
   ARRAY, JSON null - in a statement's `ORDER BY`, an aggregate's `WITHIN GROUP (ORDER BY …)` and a window's
   `ORDER BY`, ascending and descending.
+
+### Changed
+
+- **A VALUES item that fails to compute is refused as the statement compiles** (live-verified): `INSERT INTO t (f)
+  VALUES (1e308::NUMBER(38,0))` is `Invalid expression [CAST(1.0E308 AS NUMBER(38,0))] in VALUES clause` (2014 / 22000)
+  and `SELECT $1 FROM VALUES ('abc'::INT)` `Invalid expression [TO_NUMBER('abc')] in VALUES clause`, where they were
+  `Number out of representable range` (100046) and `Numeric value 'abc' is not recognized` (100038).
+- **CREATE SEQUENCE compares a property's spelling as written** (live-verified): `CREATE SEQUENCE q foo=1 FOO=2` is
+  `invalid property 'foo' for 'SEQUENCE'`, where it was `duplicate property 'FOO';`.
+- **A whole number cast six decimals wider and divided by a whole number keeps that type** (live-verified): `CAST(1 AS
+  NUMBER(7,6)) / 2` is 0.500000, NUMBER(7,6), where it was 0.500000000000, NUMBER(13,12).
+- **Time travel on a stream is refused in Snowflake's words and code** (live-verified): `SELECT * FROM s AT(OFFSET =>
+  -1) AS x` fails 1857 / 01000 `Cannot select from stream X: Selecting from streams with time travel is not supported in
+  line 1 position 14`, where it failed uncoded with `Time Travel (AT / BEFORE) is not supported on a stream: S`; the
+  account leaves the position's placeholder unfilled.
+- **Case-insensitive catalog lookups of a missing name no longer scan every object name**, and a table's row count no
+  longer copies its rows.
+- **`jdbc:snowflake://<name>/?httpTransport=frostlake` no longer creates an engine**: the host must name a direct engine
+  already registered (by a `jdbc:frostlake:direct:<name>` connection or `DatabaseDriver.directEngine` /
+  `registerDirectEngine`); a misspelt host is refused at login with a message listing the registered engines, where it
+  logged in to a fresh empty engine.
+- **Statement texts over 4,096 characters are parsed once per request**: a large multi-row INSERT over HTTP was parsed
+  four times (read-only check, abort and cancel scans, run); a 250K-character INSERT takes about 200 ms, where it took
+  about 436 ms.
 
 ## 0.7.0 — 2026-11-29
 

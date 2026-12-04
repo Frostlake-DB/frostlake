@@ -599,6 +599,13 @@ final class TypeInferencer {
                     return new StringType("VARCHAR", StringResultWidths.UNBOUNDED);
                 }
             }
+            if (binary.getOperator() == BinaryOperator.DIVIDE) {
+                rejectOverScaledQuotient(binary.getLeft(), rightType);
+                final NumericType whole = wholeDividend(binary.getLeft(), rightType);
+                if (whole != null) {
+                    leftType = whole;
+                }
+            }
             return BinaryOperationTypes.resultOf(binary.getOperator(), leftType, rightType);
         }
         if (expr instanceof CastExpression) {
@@ -801,6 +808,12 @@ final class TypeInferencer {
             final DataType divided = divisionFamilyResultType(funcName, call.getArguments());
             if (divided != null) {
                 return divided;
+            }
+            if (funcName.equals("SCALED_ROUND_INT_DIVIDE")) {
+                final DataType scaled = scaledDivisionResultType(call.getArguments());
+                if (scaled != null) {
+                    return scaled;
+                }
             }
             final DataType signed = signResultType(funcName, call.getArguments());
             if (signed != null) {
@@ -2068,9 +2081,17 @@ final class TypeInferencer {
         // arithmetic over a block variable holding NULL (see foldsNullTemporalBind): :d + 1 + 1 is a NUMBER(19,0) and
         // COALESCE(:d + 1, CURRENT_DATE()) a DATE (live-verified).
         return UntypedNullFold.isUntypedNull(branch) || UntypedNullFold.picksAnUntypedNull(branch)
-            || branch instanceof ColumnReferenceExpression
-                && visitor.readsUntypedNull((ColumnReferenceExpression) branch)
+            || readsUntypedNullColumn(branch)
+            || readsUntypedNullOrColumn(UntypedNullFold.pickedValue(branch))
             || branch instanceof BinaryOperationExpression && foldsNullTemporalBind((BinaryOperationExpression) branch);
+    }
+
+    private boolean readsUntypedNullColumn(final Expression expr) {
+        return expr instanceof ColumnReferenceExpression && visitor.readsUntypedNull((ColumnReferenceExpression) expr);
+    }
+
+    private boolean readsUntypedNullOrColumn(final Expression value) {
+        return value != null && (UntypedNullFold.isUntypedNull(value) || readsUntypedNullColumn(value));
     }
 
     private boolean laterBranchIsBinary(final List<Expression> branches, final Expression from) {
@@ -2565,7 +2586,149 @@ final class TypeInferencer {
         }
         leftType = impliedNumeric(args.get(0), leftType, rightType, operator);
         rightType = impliedNumeric(args.get(1), rightType, leftType, operator);
+        if (!remainder) {
+            rejectOverScaledQuotient(args.get(0), rightType);
+            final NumericType whole = wholeDividend(args.get(0), rightType);
+            if (whole != null) {
+                leftType = whole;
+            }
+        }
         return BinaryOperationTypes.resultOf(operator, leftType, rightType);
+    }
+
+    /**
+     * The whole number a division reads its dividend as where the dividend is a cast of a NUMBER(d,0) to exactly
+     * NUMBER(d+6,6) and the divisor is a whole NUMBER — the form a whole dividend takes inside a division, six
+     * decimals wider — so the quotient is that of the whole numbers: {@code CAST(1 AS NUMBER(7,6)) / 2} is
+     * 0.500000, a NUMBER(7,6), and {@code CAST(b AS NUMBER(11,6)) / a} over NUMBER(5,0) and NUMBER(38,0) columns a
+     * NUMBER(11,6), as are DIV0 and DIV0NULL of them; a cast to any other width ({@code CAST(1 AS NUMBER(8,6)) / 2}
+     * is a NUMBER(14,12)), a cast of a cast, of a text or of a scaled number, or a divisor with a scale, reads the
+     * dividend as cast (live-verified).
+     *
+     * @param dividend    the dividend
+     * @param divisorType the divisor's type, a bare NULL's already settled
+     * @return the type of the number the cast widens, or null where the dividend reads as cast
+     */
+    NumericType wholeDividend(final Expression dividend, final DataType divisorType) {
+        if (!NumericType.isExactNumber(divisorType) || ((NumericType) divisorType).getScale() != 0) {
+            return null;
+        }
+        final Expression converted = convertedOperand(dividend);
+        if (converted == null) {
+            return null;
+        }
+        final DataType target = infer(dividend);
+        final DataType operand = infer(converted);
+        if (!NumericType.isExactNumber(target) || !NumericType.isExactNumber(operand)) {
+            return null;
+        }
+        final NumericType widened = (NumericType) target;
+        final NumericType whole = (NumericType) operand;
+        return whole.getScale() == 0 && widened.getScale() == WHOLE_DIVIDEND_SCALE
+            && widened.getPrecision() == whole.getPrecision() + WHOLE_DIVIDEND_SCALE ? whole : null;
+    }
+
+    /**
+     * The value a dividend converts where it is a conversion to a declared NUMBER: a cast's operand, or the first
+     * argument of TO_NUMBER, TO_DECIMAL or TO_NUMERIC called with a precision and a scale and no format
+     * ({@code TO_NUMBER(1, 7, 6) / 2} is a NUMBER(7,6) as {@code CAST(1 AS NUMBER(7,6)) / 2} is).
+     */
+    private static Expression convertedOperand(final Expression dividend) {
+        if (dividend instanceof CastExpression) {
+            final CastExpression cast = (CastExpression) dividend;
+            return cast.isTryMode() || cast.isBlockBinding() ? null : cast.getExpression();
+        }
+        if (!(dividend instanceof FunctionCallExpression)) {
+            return null;
+        }
+        final FunctionCallExpression call = (FunctionCallExpression) dividend;
+        if (call.getNameExpression() != null || call.getFunctionName() == null || call.getArguments().size() != 3) {
+            return null;
+        }
+        final String name = call.getFunctionName().toUpperCase(Locale.ROOT);
+        if (!"TO_NUMBER".equals(name) && !"TO_DECIMAL".equals(name) && !"TO_NUMERIC".equals(name)) {
+            return null;
+        }
+        return call.getArguments().get(0);
+    }
+
+    /**
+     * Refuses a division whose dividend converts a numeric literal to another NUMBER and whose divisor has a scale
+     * past 32: the dividend is converted to an intermediate NUMBER(2s+7, s+6) for the divisor's scale s, which no
+     * NUMBER holds. {@code 7::NUMBER(38,5) / 3::NUMBER(38,37)}, its DIV0, DIV0NULL and SCALED_ROUND_INT_DIVIDE are
+     * "Invalid intermediate datatype: NUMBER(81,43).", over a NUMBER(38,33) divisor NUMBER(73,39), whether the
+     * divisor is a cast, a literal or a column, while a literal dividend, a cast that leaves a literal's type as it
+     * is ({@code 7::NUMBER(1,0)}), a column, a cast of a column and any other expression divide (live-verified).
+     *
+     * @param dividend    the dividend
+     * @param divisorType the divisor's type
+     */
+    private void rejectOverScaledQuotient(final Expression dividend, final DataType divisorType) {
+        if (!NumericType.isExactNumber(divisorType)
+                || ((NumericType) divisorType).getScale() + WHOLE_DIVIDEND_SCALE <= MAX_INTERMEDIATE_SCALE) {
+            return;
+        }
+        final Expression converted = convertedOperand(dividend);
+        if (!(converted instanceof LiteralExpression)
+                || ((LiteralExpression) converted).getType() != LiteralType.INTEGER
+                    && ((LiteralExpression) converted).getType() != LiteralType.DECIMAL) {
+            return;
+        }
+        final DataType target = infer(dividend);
+        final DataType own = infer(converted);
+        if (!NumericType.isExactNumber(target) || !NumericType.isExactNumber(own)
+                || SqlTypeNames.canonical(target).equals(SqlTypeNames.canonical(own))) {
+            return;
+        }
+        final int scale = ((NumericType) divisorType).getScale();
+        throw new RuntimeException(SqlCompilationError.withoutPosition("Invalid intermediate datatype: NUMBER("
+            + (2 * scale + WHOLE_DIVIDEND_SCALE + 1) + "," + (scale + WHOLE_DIVIDEND_SCALE) + ")."));
+    }
+
+    /** The widest scale an intermediate NUMBER of an exact division holds. */
+    private static final int MAX_INTERMEDIATE_SCALE = 38;
+
+    /** The decimals a whole dividend is widened by inside a division. */
+    private static final int WHOLE_DIVIDEND_SCALE = 6;
+
+    /**
+     * SCALED_ROUND_INT_DIVIDE declares the type {@code x / y} declares over two exact numbers: a FLOAT, a VARIANT,
+     * a DECFLOAT and a bare NULL operand count as the NUMBER(18,0) they are converted to, and a text as the number
+     * it reads as beside one - {@code SCALED_ROUND_INT_DIVIDE(7, 3)} is NUMBER(7,6), over a FLOAT or a VARIANT
+     * dividend NUMBER(24,6), over a VARCHAR column and 2 NUMBER(24,11) (live-verified).
+     *
+     * @param args the call's arguments
+     * @return the quotient's type, or null when an operand is of no type the division reads
+     */
+    private DataType scaledDivisionResultType(final List<Expression> args) {
+        if (args.size() < 2) {
+            return null;
+        }
+        final DataType left = scaledDivisionOperand(args.get(0));
+        final DataType right = scaledDivisionOperand(args.get(1));
+        if (left == null || right == null) {
+            return null;
+        }
+        rejectOverScaledQuotient(args.get(0), right);
+        return BinaryOperationTypes.resultOf(BinaryOperator.DIVIDE, left, right);
+    }
+
+    /**
+     * The exact number type SCALED_ROUND_INT_DIVIDE reads an operand as (see {@link #scaledDivisionResultType}).
+     *
+     * @param operand the operand
+     * @return its NUMBER type, or null for an operand of no type the division reads
+     */
+    DataType scaledDivisionOperand(final Expression operand) {
+        final DataType type = infer(operand);
+        if (type == null && isNullLiteral(operand) || type instanceof VariantType
+                || NumericType.isApproximate(type) || NumericType.isDecfloat(type)) {
+            return new NumericType("NUMBER", 18, 0);
+        }
+        if (type instanceof StringType) {
+            return impliedNumeric(operand, type, NumericType.NUMBER, BinaryOperator.DIVIDE);
+        }
+        return type instanceof NumericType ? type : null;
     }
 
     /**
@@ -2612,8 +2775,8 @@ final class TypeInferencer {
      * {@code MOD('12345', 2)} NUMBER(5,0), as the digits themselves would (all live-verified). Every other
      * operand is returned as it is.
      */
-    private static DataType impliedNumeric(final Expression operand, final DataType type, final DataType other,
-                                           final BinaryOperator operator) {
+    private DataType impliedNumeric(final Expression operand, final DataType type, final DataType other,
+                                    final BinaryOperator operator) {
         if (!(type instanceof StringType) || !(other instanceof NumericType) || NumericType.isApproximate(other)) {
             return type;
         }
@@ -2629,7 +2792,35 @@ final class TypeInferencer {
             return own != null ? own : type;
         }
         final NumericType settled = PlanTextNumber.typeOfSettled(operand);
-        return settled != null ? settled : ImpliedTextNumber.COLUMN_READING;
+        if (settled != null) {
+            return settled;
+        }
+        final NumericType derived = derivedTextLiteral(operand);
+        if (derived == null) {
+            return ImpliedTextNumber.COLUMN_READING;
+        }
+        return operator == BinaryOperator.MODULO ? derived
+            : new NumericType("NUMBER", Math.max(PLAN_TEXT_DIGITS, derived.getPrecision()), derived.getScale());
+    }
+
+    /** The digits a text literal spelling a number is read at beside an exact number. */
+    private static final int PLAN_TEXT_DIGITS = 18;
+
+    /**
+     * The width of the number a derived relation's column carries when it projects a bare text literal spelling
+     * one: the column reads as the literal does, {@code s * 2} over {@code (SELECT '12' s)} a NUMBER(19,0) and over
+     * {@code (SELECT '1.50' s)} a NUMBER(19,1), as {@code '12' * 2} and {@code '1.50' * 2} are (live-verified); null
+     * for any other operand.
+     *
+     * @param operand the operand
+     * @return the literal's own NUMBER, or null
+     */
+    NumericType derivedTextLiteral(final Expression operand) {
+        if (!(operand instanceof ColumnReferenceExpression)) {
+            return null;
+        }
+        final DataType spelled = visitor.spelledNumber(operand);
+        return NumericType.isExactNumber(spelled) ? (NumericType) spelled : null;
     }
 
     private DataType roundingFamilyResultType(final String funcName, final List<Expression> args) {

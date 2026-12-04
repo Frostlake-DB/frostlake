@@ -52,7 +52,7 @@ Details in [`docs/http-api.md`](docs/http-api.md#the-snowflake-jdbc-driver).
 
 A driver that can carry its requests through an HTTP transport needs no server at all: with the optional
 `frostlake-sf-transport` module on the class path, `jdbc:snowflake://mydb/?account=frostlake&httpTransport=frostlake`
-reaches the engine `jdbc:frostlake:direct:mydb` connections share, in process. No released Snowflake driver offers the
+reaches the engine `jdbc:frostlake:direct:mydb` connections share, in process, once one has registered it. No released Snowflake driver offers the
 transport yet - see [`docs/http-api.md`](docs/http-api.md#without-a-socket).
 
 ## Snowflake's Python connector and Snowflake CLI

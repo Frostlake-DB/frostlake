@@ -83,6 +83,17 @@ final class DdlNames {
     }
 
     /** {@code DB.SCHEMA}, each part quoted only where it must be. */
+    /**
+     * A stage an object reads, with its {@code @}: by its full name when the DDL names objects so, else by its own.
+     *
+     * @param qualified the stage's full name with its {@code @}, as the object keeps it
+     * @param name      the stage's own canonical name
+     * @return the stage as the DDL spells it
+     */
+    String qualifiedStage(final String qualified, final String name) {
+        return qualified() ? qualified : "@" + SqlIdentifiers.spellCanonicalEscaped(name);
+    }
+
     static String path(final Schema schema) {
         return SqlIdentifiers.spellCanonicalEscaped(schema.getDatabaseName()) + "."
             + SqlIdentifiers.spellCanonicalEscaped(schema.getName());

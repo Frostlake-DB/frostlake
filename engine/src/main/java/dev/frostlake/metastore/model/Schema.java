@@ -21,6 +21,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.NameKeys;
+import dev.frostlake.metastore.NameMap;
 import dev.frostlake.metastore.NameTakenException;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.SqlObject;
@@ -172,9 +173,9 @@ public class Schema extends SqlObject {
 
     public Schema(final String name) {
         super(name);
-        this.tables = new ConcurrentHashMap<>();
+        this.tables = new NameMap<>();
         this.shadowedTables = new ConcurrentHashMap<>();
-        this.views = new ConcurrentHashMap<>();
+        this.views = new NameMap<>();
     }
 
     /**
@@ -304,8 +305,11 @@ public class Schema extends SqlObject {
             return own;
         }
         final Table table = tables.get(keyFor(tables, name));
-        if (table == null && anySessionTable(name) != null) {
-            return anySessionTable(name);
+        if (table == null) {
+            final Table session = anySessionTable(name);
+            if (session != null) {
+                return session;
+            }
         }
         if (table == null || hiddenHere(table)) {
             throw new RuntimeException(SqlCompilationError.doesNotExist(reportedKind, reportedName));
@@ -2000,6 +2004,21 @@ public class Schema extends SqlObject {
             return stages.hasExact(name);
         }
         return ownStage(name, true) != null;
+    }
+
+    /**
+     * The stage of exactly this canonical name a CREATE of that lifetime finds taken (see {@link #holdsStageFor}): the
+     * session's own temporary stage for a temporary one, the shared stage otherwise.
+     *
+     * @param name      the canonical name
+     * @param temporary whether the statement makes a temporary stage
+     * @return the stage, or null when there is none
+     */
+    public Stage stageFor(final String name, final boolean temporary) {
+        if (!temporary || StatementSession.current() == null) {
+            return stages.hasExact(name) ? stages.getExact(name) : null;
+        }
+        return ownStage(name, true);
     }
 
     /**

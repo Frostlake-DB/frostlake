@@ -56,7 +56,10 @@ public class OperatorPipeline {
             StatementCancellation.check();
             final PipelineStage stage = stages.get(i);
             final Operator operator = stage.getOperator();
-            logger.debug("Executing operator {}/{}: {}", i + 1, stages.size(), operator.getDescription());
+            final boolean debug = logger.isDebugEnabled();
+            if (debug) {
+                logger.debug("Executing operator {}/{}: {}", i + 1, stages.size(), operator.getDescription());
+            }
 
             final long startTime = System.currentTimeMillis();
             final long mark = QueryMemory.mark();
@@ -66,8 +69,10 @@ public class OperatorPipeline {
             settled = QueryMemory.settle(mark, settled, given, current, operator instanceof SourceOperator);
             final long elapsed = System.currentTimeMillis() - startTime;
 
-            logger.debug("Operator {} completed in {}ms, output: {} rows",
-                operator.getDescription(), elapsed, current.size());
+            if (debug) {
+                logger.debug("Operator {} completed in {}ms, output: {} rows",
+                    operator.getDescription(), elapsed, current.size());
+            }
         }
 
         // A last stage that ran past the statement's time, or through a cancel, is not answered.

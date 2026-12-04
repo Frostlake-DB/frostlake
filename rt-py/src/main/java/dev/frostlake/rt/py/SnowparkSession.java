@@ -30,6 +30,12 @@ import java.util.Locale;
 public class SnowparkSession {
     private final DatabaseEngine engine;
     private final boolean ownersRights;
+    /**
+     * The thread the session was made on, the one running the procedure's statement: a statement another thread
+     * sends, a {@code threading.Thread} the handler hands the session to and joins, runs under what that statement
+     * holds (see {@link DatabaseEngine#beginLentStatement}).
+     */
+    private final Thread owner;
 
     public SnowparkSession(final DatabaseEngine engine) {
         this(engine, false);
@@ -38,6 +44,7 @@ public class SnowparkSession {
     public SnowparkSession(final DatabaseEngine engine, final boolean ownersRights) {
         this.engine = engine;
         this.ownersRights = ownersRights;
+        this.owner = Thread.currentThread();
     }
 
     public PythonResultSet sql(final String sqlText) {
@@ -45,7 +52,7 @@ public class SnowparkSession {
         try {
             // General execute, not executeQuery: handler code runs DDL and DML (CREATE OR REPLACE
             // TABLE, TRUNCATE, MERGE, DELETE, ...) through session.sql exactly as it does queries.
-            final ExecutionResult result = engine.execute(sqlText);
+            final ExecutionResult result = run(sqlText);
             if (!result.isSuccess()) {
                 throw new RuntimeException(result.getErrorMessage());
             }
@@ -56,6 +63,35 @@ public class SnowparkSession {
             return new PythonResultSet(rs);
         } catch (final Exception e) {
             throw new RuntimeException("Error executing SQL: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Runs one statement: on the procedure's own thread as any statement it sends, on another thread inside a lent
+     * statement, since the procedure's statement holds the engine while the handler waits for that thread.
+     */
+    private ExecutionResult run(final String sqlText) {
+        final boolean lent = lendIfForeign();
+        try {
+            return engine.execute(sqlText);
+        } finally {
+            endLent(lent);
+        }
+    }
+
+    /** Begins a lent statement when the calling thread is not the session's own; answers whether it did. */
+    private boolean lendIfForeign() {
+        final boolean lent = Thread.currentThread() != owner;
+        if (lent) {
+            engine.beginLentStatement();
+        }
+        return lent;
+    }
+
+    /** Ends what {@link #lendIfForeign} began. */
+    private void endLent(final boolean lent) {
+        if (lent) {
+            engine.endLentStatement();
         }
     }
 
@@ -85,7 +121,7 @@ public class SnowparkSession {
             final String message = String.format(Locale.ROOT, "%06d", Integer.valueOf(code.code())) + " ("
                 + code.state() + "): " + failure.getMessage();
             return SnowparkOutcome.refusedWith("(1304): " + queryId + ": " + message, queryId, code.code(), message,
-                failure.getMessage());
+                failure.getMessage(), code.state());
         }
     }
 
@@ -123,8 +159,12 @@ public class SnowparkSession {
 
     public List<Row> table(final String tableName) {
         try {
-            final ResultSet rs = engine.executeQuery("SELECT * FROM " + tableName);
-            return rs.getRows();
+            final boolean lent = lendIfForeign();
+            try {
+                return engine.executeQuery("SELECT * FROM " + tableName).getRows();
+            } finally {
+                endLent(lent);
+            }
         } catch (final Exception e) {
             throw new RuntimeException("Error reading table: " + e.getMessage(), e);
         }

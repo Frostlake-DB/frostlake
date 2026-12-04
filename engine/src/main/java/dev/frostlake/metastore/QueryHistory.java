@@ -81,7 +81,7 @@ public class QueryHistory {
         this.startSequence = SnapshotSequence.current();
         // Query ID will be set later from QueryResultCache
         this.queryId = null;
-        this.queryText = SecretLiteralMask.of(queryText);
+        this.queryText = listed(queryText);
         this.database = database;
         this.schema = schema;
         this.warehouse = warehouse;
@@ -336,6 +336,17 @@ public class QueryHistory {
     // Getters
     public String getQueryId() {
         return queryId;
+    }
+
+    /**
+     * A statement's text as the history lists it: from its first token where comments open it (see
+     * ListedQueryText), its secrets masked (see SecretLiteralMask).
+     *
+     * @param text the statement as written; may be null
+     * @return the listed text
+     */
+    public static String listed(final String text) {
+        return SecretLiteralMask.of(ListedQueryText.of(text));
     }
 
     public String getQueryText() {

@@ -60,7 +60,6 @@ import dev.frostlake.storage.ResultSet;
 import dev.frostlake.transaction.TransactionManager;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.DataType;
-import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringResultWidths;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
@@ -101,7 +100,7 @@ public class BeginEndBlockHandler implements CommandHandler {
     private static final String INVALID_IDENTIFIER = "invalid identifier '";
 
     /** The type a FOR loop's counter is compiled with. */
-    private static final DataType COUNTER_TYPE = new NumericType("NUMBER", 9, 0);
+    private static final DataType COUNTER_TYPE = BlockExpressionTypes.SUPPLIED_COUNT;
 
     private final Catalog catalog;
     private final QueryExecutor queryExecutor;

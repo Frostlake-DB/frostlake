@@ -26,6 +26,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -33,6 +34,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayDeque;
@@ -113,7 +115,14 @@ final class CPythonWorker {
         // the engine shares stands in for a standard-library module. The site-packages of the interpreter named
         // (a venv's own, through its pyvenv.cfg) still load. Measured with a decimal.py planted in java.io.tmpdir:
         // without -I the worker imported it at startup; with it the worker imports the standard library's.
-        final ProcessBuilder builder = new ProcessBuilder(executable, "-I", "-u", workerScript().toString());
+        // A routine starts in the file system's root, as one does on the account, so os.getcwd() answers "/"; the
+        // worker puts the directory back after a routine that moved it. An interpreter named by a relative path is
+        // resolved first, against the engine's own directory, as it was before the worker moved.
+        final String interpreter = executable.indexOf(File.separatorChar) >= 0
+            ? Paths.get(executable).toAbsolutePath().toString() : executable;
+        final ProcessBuilder builder = new ProcessBuilder(interpreter, "-I", "-u",
+            workerScript().toAbsolutePath().toString());
+        builder.directory(new File(File.separator));
         builder.environment().put("TZ", HOST_TIME_ZONE.getID());
         final Process process;
         try {

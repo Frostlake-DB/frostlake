@@ -31,6 +31,7 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.MaterializedView;
 import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.SemanticView;
 import dev.frostlake.metastore.model.SequenceDefault;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.StreamSourceType;
@@ -1415,6 +1416,17 @@ final class ShowRelationalExecutor {
                     objectRow(ShowResultHelpers.createdOn(mv.getCreatedTime()), mv.getName(),
                     dbName, scName, "VIEW", ShowResultHelpers.text(mv.getComment()),
                     "", mv.getMaterializedRows(), ShowResultHelpers.text(mv.getOwner()),
+                    effectiveRetention(databaseOrNull(dbName), schema, null), false, false));
+            }
+            for (final SemanticView sv : schema.getSemanticViews()) {
+                if (!seen("SEMANTIC_VIEW", schema, sv.getName(), sv.getOwner())) {
+                    continue;
+                }
+                // A semantic view is a VIEW here, as a plain one is (live-verified).
+                byName.put(scName + "." + sv.getName(),
+                    objectRow(ShowResultHelpers.createdOn(sv.getCreatedTime()), sv.getName(),
+                    dbName, scName, "VIEW", ShowResultHelpers.text(sv.getComment()),
+                    "", 0L, ShowResultHelpers.text(sv.getOwner()),
                     effectiveRetention(databaseOrNull(dbName), schema, null), false, false));
             }
             for (final DynamicTable dt : schema.getDynamicTables()) {

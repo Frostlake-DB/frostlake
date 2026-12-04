@@ -20,7 +20,6 @@ import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
-import dev.frostlake.metastore.SecretLiteralMask;
 import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.AlertExecution;
 import dev.frostlake.metastore.model.AlertState;
@@ -570,14 +569,13 @@ public class TaskScheduler {
 
     /**
      * ALTER ALERT … RESUME: the alert is started and its schedule armed, the first evaluation falling due one
-     * interval (or at the next CRON instant) after the resume. Starts the scheduler when it is not running.
+     * interval (or at the next CRON instant) after the resume. Starts the scheduler when it is not running. A resumed
+     * alert shows was_auto_suspended false from then on, until the account suspends it again (live-verified).
      */
     public void resumeAlert(final String databaseName, final String schemaName, final Alert alert) {
         start();
         alert.setState(AlertState.STARTED);
-        if (Boolean.TRUE.equals(alert.getWasAutoSuspended())) {
-            alert.setWasAutoSuspended(Boolean.FALSE);
-        }
+        alert.setWasAutoSuspended(Boolean.FALSE);
         armAlert(databaseName, schemaName, alert);
     }
 
@@ -935,7 +933,7 @@ public class TaskScheduler {
     private TaskExecution ranAs(final Task task, final TaskExecution run) {
         final QueryHistory ran = taskExecutor.lastRecordedQuery();
         final boolean ours = ran != null && task.getSqlStatement() != null
-            && SecretLiteralMask.of(task.getSqlStatement()).equals(ran.getQueryText());
+            && QueryHistory.listed(task.getSqlStatement()).equals(ran.getQueryText());
         return run.ranAs(ours ? ran.getQueryId() : null, ours && ran.getErrorCode() != null
             ? String.format(Locale.ROOT, "%06d", ran.getErrorCode()) : null, SCHEDULED_BY.get());
     }

@@ -72,6 +72,12 @@ final class VirtualColumnDefinitions {
     static final String MISMATCH =
         "Data type of virtual column does not match the data type of its expression for column '";
 
+    /** How the refusal of a call a virtual column's expression may not hold starts, and how it ends. */
+    static final String USAGE = " Invalid usage of ";
+
+    /** How the refusal of a call a virtual column's expression may not hold ends. */
+    static final String USAGE_END = " virtual column definition.";
+
     private VirtualColumnDefinitions() {
     }
 
@@ -482,7 +488,7 @@ final class VirtualColumnDefinitions {
 
     private static RuntimeException usage(final SourcePosition at, final String refused, final TableColumn column) {
         return new RuntimeException(SqlCompilationError.at(at.getLine(), at.getCharPositionInLine(),
-            " Invalid usage of " + refused + " in " + column.getName() + " virtual column definition."));
+            USAGE + refused + " in " + column.getName() + USAGE_END));
     }
 
     /** Each function name an expression writes, by its canonical name, as the expression first writes it. */

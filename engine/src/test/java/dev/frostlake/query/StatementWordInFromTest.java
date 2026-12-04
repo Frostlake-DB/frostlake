@@ -219,4 +219,75 @@ public class StatementWordInFromTest extends MeasuredCellsTestSupport {
             "0",
             "SELECT COUNT(*) FROM rt_ctas");
     }
+
+    @Test
+    public void aStageCommandsWord() {
+        try {
+            answer("CREATE OR REPLACE STAGE sw_st");
+            answer("CREATE OR REPLACE TABLE sw_t (a INT)");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected 'LIST'.",
+                "SELECT COUNT(*) FROM (LIST @sw_st)");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'LIST'.",
+                "SELECT * FROM (LIST @sw_st) x");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'LIST'.",
+                "SELECT * FROM sw_t JOIN (LIST @sw_st) ON 1=1");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'LIST'.",
+                "SELECT * FROM (LIST @sw_st) JOIN sw_t ON TRUE");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'LS'.",
+                "SELECT * FROM (LS @sw_st/a/b)");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'REMOVE'.",
+                "SELECT * FROM (REMOVE @sw_st) WHERE 1=1");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'RM'.",
+                "SELECT * FROM (RM @sw_st)");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'GET'.",
+                "SELECT * FROM (GET @sw_st 'file:///tmp')");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'PUT'.",
+                "SELECT * FROM (PUT 'file:///tmp/x' @sw_st)");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'LIST'.",
+                "SELECT * FROM (LIST 's3://b/x')");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'list'.",
+                "SELECT * FROM (list @~)");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected 'LIST'. | syntax error "
+                    + "line 1 at position 28 unexpected ')'.",
+                "SELECT * FROM ((LIST @sw_st))");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'LIST'. | syntax error "
+                    + "line 1 at position 30 unexpected ')'.",
+                "SELECT * FROM (((LIST @sw_st)))");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected 'LIST'. | syntax error "
+                    + "line 1 at position 44 unexpected ')'.",
+                "SELECT * FROM (SELECT * FROM (LIST @sw_st) x)");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected 'LIST'. | syntax error "
+                    + "line 1 at position 50 unexpected ')'.",
+                "SELECT 1 WHERE EXISTS (SELECT 1 FROM (LIST @sw_st))");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 12 unexpected 'SELECT'. | syntax "
+                    + "error line 1 at position 27 unexpected 'LIST'. | syntax error line 1 at position 32 unexpected "
+                    + "'@sw_st'.",
+                "SELECT ABS((SELECT 1 FROM (LIST @sw_st)))");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected 'SELECT'. | syntax "
+                    + "error line 1 at position 31 unexpected 'LIST'.",
+                "SELECT 1 WHERE (SELECT 1 FROM (LIST @sw_st)) = 1");
+            assertAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected 'LIST'.",
+                "SELECT * FROM sw_t, (LIST @sw_st) x");
+        } finally {
+            answer("DROP STAGE IF EXISTS sw_st");
+        }
+    }
 }

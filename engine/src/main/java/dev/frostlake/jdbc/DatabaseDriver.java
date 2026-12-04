@@ -34,7 +34,10 @@ import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -168,6 +171,33 @@ public class DatabaseDriver implements Driver {
             }
             return engine;
         }
+    }
+
+    /**
+     * The engine registered under a direct name, created by a {@code jdbc:frostlake:direct:<name>} connection, by
+     * {@link #directEngine(String)} or by {@link #registerDirectEngine}; null when none is. Nothing is created.
+     *
+     * @param name the direct name, as the URL spells it after {@code direct:}
+     * @return the engine, or null
+     */
+    public static DatabaseEngine findDirectEngine(final String name) {
+        synchronized (DIRECT_ENGINES) {
+            return DIRECT_ENGINES.get(name.trim());
+        }
+    }
+
+    /**
+     * The names direct engines are registered under, sorted.
+     *
+     * @return the names
+     */
+    public static List<String> directEngineNames() {
+        final List<String> names;
+        synchronized (DIRECT_ENGINES) {
+            names = new ArrayList<String>(DIRECT_ENGINES.keySet());
+        }
+        Collections.sort(names);
+        return names;
     }
 
     /** Remove a registered direct engine; returns it (for shutdown) or null if the name is unknown. */

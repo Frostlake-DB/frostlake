@@ -29,6 +29,7 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.MapType;
+import dev.frostlake.types.NumericType;
 import dev.frostlake.types.ObjectType;
 import dev.frostlake.types.SqlTypeNames;
 import dev.frostlake.types.StringType;
@@ -90,6 +91,17 @@ public final class BlockExpressionTypes {
 
     private static final Pattern PLACE = Pattern.compile("^SQL compilation error: error line (\\d+) at position (\\d+)");
 
+    /**
+     * The type of a whole number the block itself supplies: a range FOR loop's counter and a handler's SQLCODE. Read
+     * as a bind it is a NUMBER(9,0), {@code :i + 1} a NUMBER(10,0); written out bare in an anti-join's query it is
+     * cast to {@code NUMBER(38,0)} (see {@link #writtenOutShift}). Known by identity, so a variable declared
+     * NUMBER(9,0) keeps its declaration.
+     */
+    public static final DataType SUPPLIED_COUNT = new NumericType("NUMBER", 9, 0);
+
+    /** The type a supplied whole number written out bare is cast to in an anti-join's query. */
+    private static final DataType SUPPLIED_COUNT_WRITTEN_OUT = new NumericType("NUMBER", 38, 0);
+
     /** The lead-in of an expression the account compiles as a query: one that holds a subquery. */
     private static final int QUERY_LEAD = 7;
 
@@ -138,6 +150,12 @@ public final class BlockExpressionTypes {
     public static void judge(final ParserRuleContext expression, final Map<String, DataType> types,
                              final Set<String> counters, final boolean namesBound, final DataType target,
                              final Map<String, Object> values, final QueryExecutor queryExecutor) {
+        // A bare name among the arguments of a CALL of its own procedure is no variable (see AnonymousCallBareNames).
+        final FrostlakeParser.QualifiedNameContext bare = AnonymousCallBareNames.firstInCallsOf(expression);
+        if (bare != null) {
+            throw new BlockExpressionTypeError(placedInExpression(AnonymousCallBareNames.refusalAt(bare), expression,
+                types, counters, namesBound, true));
+        }
         // A call refused for its shape outranks every argument type and the conversion: ABS(ALL n) + TRUE is the
         // 'all' sentence (live-verified). The expression is left to its evaluation, which refuses the call itself.
         if (callShapeRefusal(sqlOf(expression), types, queryExecutor) != null) {
@@ -508,7 +526,11 @@ public final class BlockExpressionTypes {
             final String written = name.getText();
             final String key = SqlIdentifiers.canonicalText(written);
             final boolean bound = namesBound || counters.contains(key);
-            return shiftOf(((ParserRuleContext) node).getStart(), line, column, types.get(key),
+            final DataType type = types.get(key);
+            // An anti-join's query casts a counter or SQLCODE written out bare to NUMBER(38,0): FOR i IN 1 TO 1 DO
+            // r := i IS NOT NULL AND 1 NOT IN (…) is placed seventeen columns on, where :i reads its NUMBER(9,0).
+            return shiftOf(((ParserRuleContext) node).getStart(), line, column,
+                bindsNamed && type == SUPPLIED_COUNT ? SUPPLIED_COUNT_WRITTEN_OUT : type,
                 written.length(), (bound ? "(:" : "(") + written + ")");
         }
         if (node instanceof FrostlakeParser.BindVarExprContext) {

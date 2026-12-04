@@ -130,6 +130,45 @@ final class ObjectDdl {
         return sb.append(';').toString();
     }
 
+    /**
+     * A FILE_FORMAT list as an external table's DDL spells it: {@code (TYPE=csv FIELD_DELIMITER='|')} - TYPE as
+     * written, then each property whose value differs from its default in DESC's order, NULL_IF as a format's DDL
+     * spells it, an integer as a number, COMPRESSION as written (live-verified).
+     *
+     * @param format      the options the list wrote, its type among them
+     * @param writtenType TYPE as the list wrote it, or null when it wrote none
+     * @return the list, in its parentheses
+     */
+    static String inlineFileFormat(final FileFormat format, final String writtenType) {
+        final StringBuilder sb = new StringBuilder("(TYPE=")
+            .append(writtenType == null ? format.getType() : writtenType);
+        for (final FormatProperty property : FileFormatSurfaces.tree(format.getType())) {
+            if ("TYPE".equals(property.name)) {
+                continue;
+            }
+            String line = formatPropertyLine(format, property);
+            if (line == null) {
+                continue;
+            }
+            if ("COMPRESSION".equals(property.name)) {
+                line = format.getOption(property.name);
+            } else if ("Integer".equals(property.type)) {
+                line = integerText(line);
+            }
+            sb.append(' ').append(property.name).append('=').append(line);
+        }
+        return sb.append(')').toString();
+    }
+
+    /** An integer's text as a number spells it, or the text as it is when it is none. */
+    private static String integerText(final String text) {
+        try {
+            return Long.toString(Long.parseLong(text.trim()));
+        } catch (final NumberFormatException notANumber) {
+            return text;
+        }
+    }
+
     /** A property's value as its line spells it, or null when the value is the one DESC calls the default. */
     private static String formatPropertyLine(final FileFormat format, final FormatProperty property) {
         if ("TYPE".equals(property.name)) {

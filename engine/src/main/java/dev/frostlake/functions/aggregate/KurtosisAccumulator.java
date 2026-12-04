@@ -67,6 +67,9 @@ public class KurtosisAccumulator
         }
         final int n = values.size();
         if (n < 4) return null;
+        if (!AggregateNumerics.powerSumsFinite(values, 4)) {
+            return Double.valueOf(Double.NaN);
+        }
         final double sum4 = AggregateNumerics.standardizedMomentSum(values, 4);
         final double kurtosis = (double) n * (n + 1) / ((n - 1) * (n - 2) * (n - 3)) * sum4
             - 3.0 * (n - 1) * (n - 1) / ((n - 2) * (n - 3));

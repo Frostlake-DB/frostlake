@@ -25,6 +25,7 @@ import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.LiteralType;
+import dev.frostlake.executor.expressions.ParsedEchoPrinter;
 import dev.frostlake.executor.expressions.SubqueryExpression;
 import dev.frostlake.executor.expressions.UnaryOperationExpression;
 import dev.frostlake.executor.expressions.UnaryOperator;
@@ -124,6 +125,12 @@ final class ValuesFoldRule {
 
     private static final String VARCHAR_CAST = " AS VARCHAR(134217728))";
 
+    /** REPEAT, refused whatever its count, which the plan holds as a padding of the empty text. */
+    private static final String REPEAT = "REPEAT";
+
+    /** The precision of the text length REPEAT multiplies its count by. */
+    private static final int LENGTH_PRECISION = 18;
+
     /** The precision past which a whole dividend leaves no room for a quotient's fraction. */
     private static final int WIDE_WHOLE_PRECISION = 32;
 
@@ -182,6 +189,19 @@ final class ValuesFoldRule {
         final String echo = rule.print(item, false);
         return new RuntimeException(SqlCompilationError.of(
             "Invalid expression [" + (echo != null ? echo : written.trim()) + "] in VALUES clause"));
+    }
+
+    /**
+     * Whether a VALUES item folds to NULL: a NULL, or an arithmetic operation, a cast or a refused function over an
+     * operand that does.
+     *
+     * @param item     the item, parsed
+     * @param typer    an evaluator that types the item's operations
+     * @param executor the executor that reads the item's subqueries, or null
+     * @return whether the item folds to NULL
+     */
+    static boolean foldsToNull(final Expression item, final ExpressionEvaluator typer, final QueryExecutor executor) {
+        return new ValuesFoldRule(typer, executor).foldsToNull(item);
     }
 
     /**
@@ -408,13 +428,15 @@ final class ValuesFoldRule {
 
     private static boolean refused(final String name) {
         final String upper = name.toUpperCase(Locale.ROOT);
-        return FLOAT_FUNCTIONS.contains(upper) || EXACT_FUNCTIONS.contains(upper);
+        return FLOAT_FUNCTIONS.contains(upper) || EXACT_FUNCTIONS.contains(upper) || REPEAT.equals(upper);
     }
 
     /** The echo of {@code node}, its literals printed as FLOATs when {@code asFloat}; null for an unknown shape. */
     private String print(final Expression node, final boolean asFloat) {
         if (node instanceof LiteralExpression) {
-            return literal((LiteralExpression) node, asFloat);
+            // A number of no exact kind (a FLOAT literal) is spelled as the plan holds it.
+            final LiteralExpression literal = (LiteralExpression) node;
+            return isInexactNumber(literal) ? echoed(node) : literal(literal, asFloat);
         }
         if (node instanceof UnaryOperationExpression) {
             final UnaryOperationExpression unary = (UnaryOperationExpression) node;
@@ -425,7 +447,8 @@ final class ValuesFoldRule {
             if (operand == null) {
                 return null;
             }
-            return unary.getOperand() instanceof LiteralExpression ? "-" + operand : "NEGATE(" + operand + ")";
+            return unary.getOperand() instanceof LiteralExpression || fittedCast(unary.getOperand()) != null
+                ? "-" + operand : "NEGATE(" + operand + ")";
         }
         if (node instanceof CastExpression) {
             return cast((CastExpression) node, asFloat);
@@ -623,7 +646,66 @@ final class ValuesFoldRule {
         if ("VARCHAR".equals(target) || "STRING".equals(target) || "TEXT".equals(target)) {
             return "CAST(" + inner + VARCHAR_CAST;
         }
-        return "NUMBER".equals(target) ? "CAST(" + inner + " AS NUMBER(38,0))" : null;
+        if ("NUMBER".equals(target)) {
+            return "CAST(" + inner + " AS NUMBER(38,0))";
+        }
+        // A number cast to another exact number names the type in full: 1e308::NUMBER(38,0) is
+        // CAST(1.0E308 AS NUMBER(38,0)); a text's conversion is spelled as the plan holds it (see ValuesFoldEcho).
+        final DataType type = cast.getTargetDataType();
+        if (!(type instanceof NumericType) || !NumericType.isExactNumber(type) || NumericType.isDecfloat(type)
+                || cast.isTryMode()) {
+            return null;
+        }
+        if (operand instanceof LiteralExpression && ((LiteralExpression) operand).getType() == LiteralType.STRING) {
+            return echoed(cast);
+        }
+        // A number the type holds folds to its value: CEIL(1.5::NUMBER(10,2)) is CEIL(1.5).
+        final BigDecimal fitted = fittedCast(cast);
+        if (fitted != null) {
+            return number(fitted, asFloat);
+        }
+        final NumericType number = (NumericType) type;
+        return "CAST(" + inner + " AS NUMBER(" + number.getPrecision() + "," + number.getScale() + "))";
+    }
+
+    /** The value a cast of a constant number to an exact number folds to, or null where it does not fit or fold. */
+    private BigDecimal fittedCast(final Expression node) {
+        if (!(node instanceof CastExpression) || ((CastExpression) node).isTryMode()) {
+            return null;
+        }
+        final CastExpression cast = (CastExpression) node;
+        final DataType type = cast.getTargetDataType();
+        if (!(type instanceof NumericType) || !NumericType.isExactNumber(type) || NumericType.isDecfloat(type)
+                || cast.getExpression() instanceof LiteralExpression
+                && ((LiteralExpression) cast.getExpression()).getType() == LiteralType.STRING) {
+            return null;
+        }
+        final BigDecimal value = valueOf(cast.getExpression());
+        if (value == null || exceeds((NumericType) type, value)) {
+            return null;
+        }
+        return value.setScale(((NumericType) type).getScale(), RoundingMode.HALF_UP);
+    }
+
+    /** Whether a value rounded to the type's scale has more whole digits than the type holds. */
+    private static boolean exceeds(final NumericType type, final BigDecimal value) {
+        final BigDecimal rounded = value.setScale(type.getScale(), RoundingMode.HALF_UP);
+        return rounded.precision() - rounded.scale() > type.getPrecision() - type.getScale();
+    }
+
+    /** Whether a numeric literal holds a value of no exact kind. */
+    private static boolean isInexactNumber(final LiteralExpression literal) {
+        return (literal.getType() == LiteralType.INTEGER || literal.getType() == LiteralType.DECIMAL)
+            && exactNumber(literal.getValue()) == null;
+    }
+
+    /** {@code node} as a VALUES item that failed to fold echoes it (see ValuesFoldEcho), or null. */
+    private String echoed(final Expression node) {
+        try {
+            return ParsedEchoPrinter.print(node, new ValuesFoldEcho(typer));
+        } catch (final RuntimeException unprintable) {
+            return null;
+        }
     }
 
     private String call(final FunctionCallExpression call, final boolean asFloat) {
@@ -642,6 +724,9 @@ final class ValuesFoldRule {
             // A call that cannot answer NULL folds NVL away.
             return print(arguments.get(0), asFloat);
         }
+        if (REPEAT.equals(name) && arguments.size() == 2) {
+            return repeat(arguments.get(0), arguments.get(1));
+        }
         final boolean floatParameters = FLOAT_FUNCTIONS.contains(name);
         final StringBuilder out = new StringBuilder(name).append('(');
         for (int i = 0; i < arguments.size(); i++) {
@@ -658,6 +743,32 @@ final class ValuesFoldRule {
             out.append(i > 0 ? ", " : "").append(printed);
         }
         return out.append(')').toString();
+    }
+
+    /**
+     * REPEAT as the plan holds it, a padding of the empty text to the count times the text's length:
+     * {@code REPEAT('a', -1)} is {@code LPAD('', CAST(-1 * (CAST(LENGTH('a') AS NUMBER(18,0))) AS NUMBER(19,0)), 'a')},
+     * the product typed by the count's precision and the length's, and a zero count is the zero it folds to,
+     * {@code LPAD('', 0, 'a')}; null where the count is no whole constant.
+     */
+    private String repeat(final Expression text, final Expression count) {
+        final String printedText = print(text, false);
+        final BigDecimal times = valueOf(count);
+        // A count written as text is read as a whole NUMBER(18,0).
+        final boolean spelled = count instanceof LiteralExpression
+            && ((LiteralExpression) count).getType() == LiteralType.STRING;
+        final DataType countType = spelled ? new NumericType("NUMBER", LENGTH_PRECISION, 0) : typeOf(count);
+        if (printedText == null || times == null || times.stripTrailingZeros().scale() > 0
+                || !(countType instanceof NumericType) || !NumericType.isExactNumber(countType)
+                || ((NumericType) countType).getScale() != 0) {
+            return null;
+        }
+        if (times.signum() == 0) {
+            return "LPAD('', 0, " + printedText + ")";
+        }
+        final int precision = ((NumericType) countType).getPrecision() + LENGTH_PRECISION;
+        return "LPAD('', CAST(" + number(times, false) + " * (CAST(LENGTH(" + printedText + ") AS NUMBER("
+            + LENGTH_PRECISION + ",0))) AS NUMBER(" + precision + ",0)), " + printedText + ")";
     }
 
     private String binary(final BinaryOperationExpression binary) {

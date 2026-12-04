@@ -486,6 +486,18 @@ public abstract class BuiltInFunction {
     }
 
     /**
+     * Whether every argument of a call within the function's argument count must be a GEOGRAPHY or a GEOMETRY:
+     * any other declared type, a text or a VARIANT among them, is refused as the statement compiles, at the call,
+     * "Invalid argument types for function 'ST_ASWKT': (VARCHAR(10))", while a bare NULL is taken. A function saying
+     * so usually refuses a call of no arguments by its types as well ({@link #refusesMissingArgumentsByType}).
+     *
+     * @return true for the functions reading only a geospatial value; false by default
+     */
+    public boolean takesGeoOnly() {
+        return false;
+    }
+
+    /**
      * Whether the function's first argument must be a VARIANT and nothing that merely converts to one: live
      * refuses any other declared type there — a number, a text, an OBJECT, the bare word NULL — as "invalid
      * type [NUMBER(1,0)] for parameter 'AS_INTEGER(variantValue...)'".

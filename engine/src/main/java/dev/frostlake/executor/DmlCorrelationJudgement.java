@@ -99,7 +99,7 @@ final class DmlCorrelationJudgement {
                                  final List<FrostlakeParser.AssignmentContext> assignments) {
         final List<ParserRuleContext> values = new ArrayList<>();
         for (final FrostlakeParser.AssignmentContext assignment : assignments) {
-            values.add(assignment.expression());
+            values.add(assignment.booleanExpr());
         }
         final String name = (alias != null ? ParseTreeText.getIdentifier(alias) : table.getName())
             .toUpperCase(Locale.ROOT);
@@ -190,6 +190,120 @@ final class DmlCorrelationJudgement {
             return neverTrue(((FrostlakeParser.ParenExprContext) value).booleanExpr(), judged);
         }
         return judged.neverTrue(value);
+    }
+
+    /**
+     * Refuses an UPDATE or a MERGE for the first SET value holding an EXISTS the account cannot evaluate: a SET value
+     * is judged as the select item of a query over the target alone, so {@code UPDATE t SET b = NOT EXISTS (SELECT 1
+     * FROM i WHERE t.k IS NULL)} over a {@code k} holding NULLs and other values is refused at the EXISTS, as
+     * {@code SELECT NOT EXISTS (…) FROM t} is, where the same filter in the WHERE is answered (live-verified).
+     *
+     * @param executor    the executor
+     * @param table       the statement's target
+     * @param target      the target's name as written
+     * @param alias       the target's alias as written, or null
+     * @param assignments the SET list
+     */
+    static void requireSetExistences(final QueryExecutor executor, final Table table,
+                                     final FrostlakeParser.ObjectNameContext target,
+                                     final FrostlakeParser.IdentifierContext alias,
+                                     final List<FrostlakeParser.AssignmentContext> assignments) {
+        final RuntimeException refused = setExistenceRefusal(executor, table, target, alias, assignments);
+        if (refused != null) {
+            throw refused;
+        }
+    }
+
+    /**
+     * The refusal {@link #requireSetExistences} raises, or null.
+     *
+     * @param executor    the executor
+     * @param table       the statement's target
+     * @param target      the target's name as written
+     * @param alias       the target's alias as written, or null
+     * @param assignments the SET list
+     * @return the refusal of the first SET value refused, or null
+     */
+    static RuntimeException setExistenceRefusal(final QueryExecutor executor, final Table table,
+                                                final FrostlakeParser.ObjectNameContext target,
+                                                final FrostlakeParser.IdentifierContext alias,
+                                                final List<FrostlakeParser.AssignmentContext> assignments) {
+        for (final FrostlakeParser.AssignmentContext assignment : assignments) {
+            final FrostlakeParser.BooleanExprContext value = assignment.booleanExpr();
+            if (!holdsExists(value)) {
+                continue;
+            }
+            final String text = valueQueryInPlace(target, alias, value);
+            final FrostlakeParser.SqlScriptContext parsed =
+                text == null ? null : SyntaxErrorListener.cleanParse(text);
+            final FrostlakeParser.SelectStatementContext query = parsed == null ? null : firstQuery(parsed);
+            if (query == null || query.selectOperand().size() != 1
+                    || query.selectOperand(0).selectClause() == null) {
+                continue;
+            }
+            final Map<String, Table> relations = new HashMap<>();
+            relations.put((alias != null ? ParseTreeText.getIdentifier(alias) : table.getName())
+                .toUpperCase(Locale.ROOT), table);
+            final CorrelationPlanJudgement judgement = CorrelationPlanJudgement.of(executor, query,
+                query.selectOperand(0).selectClause(), table, relations, null);
+            final RuntimeException refused = judgement == null ? null : judgement.refusal();
+            if (refused != null) {
+                return refused;
+            }
+        }
+        return null;
+    }
+
+    /** Whether a value holds an EXISTS, outside any query of its own. */
+    private static boolean holdsExists(final ParseTree node) {
+        if (node instanceof FrostlakeParser.ExistsExprContext) {
+            return true;
+        }
+        if (node instanceof FrostlakeParser.SelectStatementContext) {
+            return false;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (holdsExists(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The statement's text up to a SET value's end, everything before the value blanked but its line breaks, a
+     * SELECT written into the stretch before it and a FROM over the target after it; null where no stretch holds the
+     * SELECT.
+     */
+    private static String valueQueryInPlace(final FrostlakeParser.ObjectNameContext target,
+                                            final FrostlakeParser.IdentifierContext alias,
+                                            final ParserRuleContext value) {
+        final CharStream input = value.getStart().getInputStream();
+        final int valueStart = value.getStart().getStartIndex();
+        final int valueStop = value.getStop().getStopIndex();
+        if (input == null || valueStart < 0 || valueStop < valueStart) {
+            return null;
+        }
+        final String standIn = "SELECT";
+        final char[] text = input.getText(Interval.of(0, valueStop)).toCharArray();
+        int run = 0;
+        int placedAt = -1;
+        for (int i = 0; i < valueStart; i++) {
+            if (text[i] == '\n' || text[i] == '\r') {
+                run = 0;
+                continue;
+            }
+            text[i] = ' ';
+            run++;
+            if (placedAt < 0 && run == standIn.length() + 1) {
+                placedAt = i - standIn.length();
+            }
+        }
+        if (placedAt < 0) {
+            return null;
+        }
+        standIn.getChars(0, standIn.length(), text, placedAt);
+        return new String(text) + " FROM " + written(target) + (alias != null ? " " + written(alias) : "");
     }
 
     /** Whether the WHERE holds a query at all, the only thing the judgement reads. */

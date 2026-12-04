@@ -24,14 +24,21 @@ import org.antlr.v4.runtime.Parser;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.RecognitionException;
 import org.antlr.v4.runtime.Recognizer;
+import org.antlr.v4.runtime.RuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.atn.ATNState;
+import org.antlr.v4.runtime.atn.RuleStopState;
+import org.antlr.v4.runtime.atn.RuleTransition;
+import org.antlr.v4.runtime.atn.Transition;
 import org.antlr.v4.runtime.misc.Interval;
 import org.antlr.v4.runtime.misc.IntervalSet;
 import org.antlr.v4.runtime.tree.ErrorNode;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -238,6 +245,46 @@ public final class UnseparatedStatementOpener {
     }
 
     /**
+     * Whether a WITH that opens a statement stands straight after a table's options and before the next one's name, or
+     * at the end of input. A table reads WITH before a property written name = value, so live refuses what follows the
+     * name, never the WITH: CREATE TABLE t (a INT) WITH x runs out of input after the x, and so does a WITH alone
+     * after the WITH (live-verified).
+     *
+     * @param recognizer the parser that met the fault
+     * @param word the word the doomed statement opens with
+     * @return whether live reads the WITH as the next table option's
+     */
+    static boolean prefixesTableProperty(final Recognizer<?, ?> recognizer, final Token word) {
+        return recognizer instanceof Parser && word.getType() == FrostlakeLexer.WITH
+            && prefixesTableProperty(((Parser) recognizer).getInputStream(), runOnStatement((Parser) recognizer, word),
+                word);
+    }
+
+    /**
+     * Whether a WITH straight after a statement stands before the name of the statement's next table option, or at
+     * the end of input (see {@link #prefixesTableProperty(Recognizer, Token)}).
+     *
+     * @param stream the tokens of the text
+     * @param last the statement the WITH runs on from, or null
+     * @param word the WITH
+     * @return whether live reads the WITH as the next table option's
+     */
+    static boolean prefixesTableProperty(final TokenStream stream, final FrostlakeParser.StatementContext last,
+                                         final Token word) {
+        if (word.getType() != FrostlakeLexer.WITH || last == null) {
+            return false;
+        }
+        final Token after = nextOnDefaultChannel(stream, word.getTokenIndex());
+        if (after.getType() != Token.EOF && !namesProperty(after)) {
+            return false;
+        }
+        final FrostlakeParser.CreateStatementContext create = last.ddlStatement() == null ? null
+            : last.ddlStatement().createStatement();
+        return create != null && create.TABLE() != null && create.DYNAMIC() == null && create.EXTERNAL() == null
+            && create.TEMPLATE() == null && create.selectStatement() == null;
+    }
+
+    /**
      * The keyword a statement opens with straight after a CREATE or an ALTER that reads a property's name there, when
      * the parse's first fault lies in that statement: live reads the keyword as the name and refuses what follows it,
      * as it does after any name - CREATE TABLE t (a INT) CASE x is refused at the x, CREATE TABLE t (a INT) SHOW runs
@@ -254,15 +301,23 @@ public final class UnseparatedStatementOpener {
         }
         final Parser parser = (Parser) recognizer;
         final Token opener = openerOf(parser, reported);
+        if (opener != null && opener.getType() == FrostlakeLexer.WITH) {
+            // A WITH before a table option's name is read with nothing in its place (see StatementSeparation).
+            return prefixesTableProperty(recognizer, opener)
+                && nextOnDefaultChannel(parser.getInputStream(), opener.getTokenIndex()).getType() != Token.EOF
+                ? opener : null;
+        }
         if (opener == null || opener.getType() == FrostlakeLexer.IDENTIFIER
                 || opener.getType() == FrostlakeLexer.QUOTED_IDENTIFIER || !namesProperty(opener)) {
             return null;
         }
         final FrostlakeParser.StatementContext last = runOnStatement(parser, reported);
         return last == null || endsInQuotedRoutineBody(last) || !readsWordAsProperty(last)
+            || AlterStatementAnchor.runInRefusal(last, parser.getInputStream(), opener) != null
             || opener.getType() == FrostlakeLexer.TAG && altersTable(last)
             || opener.getType() == FrostlakeLexer.COMMENT && alters(last, FrostlakeLexer.TASK)
-            || !RESERVED_PROPERTY_WORDS.contains(opener.getType()) && takesWord(last, opener) ? null : opener;
+            || !RESERVED_PROPERTY_WORDS.contains(opener.getType()) && takesWord(last, opener)
+                && !(last.getStart().getType() == FrostlakeLexer.CREATE && takesAsName(last, opener)) ? null : opener;
     }
 
     /**
@@ -377,6 +432,113 @@ public final class UnseparatedStatementOpener {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a complete statement takes {@code word} as its next token only as a name: after a CREATE, a keyword
+     * that may name a property, as CALL, BEGIN or DECLARE may, is read as the next property's name and never as the
+     * statement it opens elsewhere - CREATE TABLE t (a INT) CALL p is refused at the p, where the property's '='
+     * belongs (live-verified). The statement's text up to and including the word is parsed again as one statement chain,
+     * the word followed by an '=' and a value: the word is a name when the parse reads it as one.
+     */
+    private static boolean takesAsName(final FrostlakeParser.StatementContext statement, final Token word) {
+        final CharStream input = word.getInputStream();
+        if (input == null || statement.getStart() == null) {
+            return false;
+        }
+        final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(
+            input.getText(Interval.of(statement.getStart().getStartIndex(), word.getStopIndex())) + " = 0"));
+        lexer.removeErrorListeners();
+        final CommonTokenStream tokens = new CommonTokenStream(lexer);
+        tokens.fill();
+        final int wordStart = word.getStartIndex() - statement.getStart().getStartIndex();
+        int wordIndex = -1;
+        for (int i = 0; i < tokens.size() && wordIndex < 0; i++) {
+            if (tokens.get(i).getStartIndex() == wordStart && tokens.get(i).getChannel() == Token.DEFAULT_CHANNEL) {
+                wordIndex = i;
+            }
+        }
+        final FrostlakeParser reparser = new FrostlakeParser(tokens);
+        ColdPrediction.arm(reparser);
+        reparser.removeErrorListeners();
+        final int expectedAt = wordIndex;
+        final ATNState[] state = new ATNState[1];
+        final RuleContext[] context = new RuleContext[1];
+        reparser.setErrorHandler(new DefaultErrorStrategy() {
+            @Override
+            public void sync(final Parser syncing) {
+                if (state[0] == null && syncing.getCurrentToken().getTokenIndex() == expectedAt) {
+                    state[0] = syncing.getInterpreter().atn.states.get(syncing.getState());
+                    context[0] = syncing.getContext();
+                }
+                super.sync(syncing);
+            }
+        });
+        final TerminalNode taken = terminalAt(reparser.singleFlowChain(), wordIndex);
+        return taken != null && !(taken instanceof ErrorNode)
+            && taken.getParent() instanceof FrostlakeParser.IdentifierContext && state[0] != null
+            && !opensClause(state[0], new ArrayList<ATNState>(), context[0], word.getType(), new HashSet<String>());
+    }
+
+    /**
+     * Whether the statement, at an ATN state, reads a token type as a word of its own rather than through a name: a
+     * clause's keyword, such as a table's COMMENT or COPY. The states reachable without reading a token are walked,
+     * past the name rule, the rules entered returning to their callers, and the rule left to the caller its context
+     * names - but never past the statement itself.
+     */
+    private static boolean opensClause(final ATNState state, final List<ATNState> follow, final RuleContext outer,
+                                       final int type, final Set<String> seen) {
+        final ATNState back = follow.isEmpty() ? null : follow.get(follow.size() - 1);
+        final String key = state.stateNumber + "/" + (back == null ? -1 : back.stateNumber) + "/" + follow.size()
+            + "/" + System.identityHashCode(outer);
+        if (!seen.add(key)) {
+            return false;
+        }
+        if (state instanceof RuleStopState) {
+            if (back != null) {
+                return opensClause(back, new ArrayList<ATNState>(follow.subList(0, follow.size() - 1)), outer, type,
+                    seen);
+            }
+            if (outer == null || outer instanceof FrostlakeParser.StatementContext || outer.invokingState < 0) {
+                return false;
+            }
+            final ATNState invoking = state.atn.states.get(outer.invokingState);
+            return opensClause(((RuleTransition) invoking.transition(0)).followState, follow, outer.parent, type, seen);
+        }
+        for (int i = 0; i < state.getNumberOfTransitions(); i++) {
+            final Transition transition = state.transition(i);
+            if (transition instanceof RuleTransition) {
+                final RuleTransition call = (RuleTransition) transition;
+                if (call.ruleIndex != FrostlakeParser.RULE_identifier) {
+                    final List<ATNState> deeper = new ArrayList<ATNState>(follow);
+                    deeper.add(call.followState);
+                    if (opensClause(call.target, deeper, outer, type, seen)) {
+                        return true;
+                    }
+                }
+            } else if (transition.isEpsilon()) {
+                if (opensClause(transition.target, follow, outer, type, seen)) {
+                    return true;
+                }
+            } else if (transition.label() != null && transition.label().contains(type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The terminal node of the token at an index, or null when the tree holds none. */
+    private static TerminalNode terminalAt(final ParseTree tree, final int index) {
+        if (tree instanceof TerminalNode) {
+            return ((TerminalNode) tree).getSymbol().getTokenIndex() == index ? (TerminalNode) tree : null;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            final TerminalNode found = terminalAt(tree.getChild(i), index);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 
     /**

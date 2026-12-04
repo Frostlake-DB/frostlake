@@ -47,6 +47,7 @@ import dev.frostlake.metastore.model.Contact;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableColumn;
+import dev.frostlake.metastore.model.ExternalTableMetadata;
 import dev.frostlake.metastore.model.FileFormat;
 import dev.frostlake.metastore.model.ForeignKeyConstraint;
 import dev.frostlake.metastore.model.Function;
@@ -425,7 +426,11 @@ public class GetDdl extends BuiltInFunction {
         final Table table = owner.tableExact(name);
         if (table != null) {
             requireSeen(objectType, "TABLE", parts, owner, table.getOwner());
-            return lookupOnly ? null : tableDdl(table, owner, names);
+            if (lookupOnly) {
+                return null;
+            }
+            return table.getExternalMetadata() != null ? externalTableDdl(table, owner, names)
+                : tableDdl(table, owner, names);
         }
         if (owner.hasView(name) && named(owner.getView(name).getName(), name)) {
             if (InformationSchemaGuard.SCHEMA.equals(owner.getName())) {
@@ -676,6 +681,53 @@ public class GetDdl extends BuiltInFunction {
     }
 
     // ─────────────────────────── TABLE ───────────────────────────
+
+    /**
+     * An external table's DDL: {@code create or replace external table T(}, one tab-indented line per column it
+     * declared - VALUE is none of them - the last closing the list, then one line each for the partition columns in
+     * the table's column order, the location, REFRESH_ON_CREATE and AUTO_REFRESH where written FALSE, the PATTERN,
+     * the file format - the name as written, else the list's TYPE as written and the options that differ from the
+     * type's defaults - and the COMMENT, and the semicolon on a line of its own (live-verified). The stage is named
+     * as the table is: by its full name when the third argument asks for it.
+     */
+    String externalTableDdl(final Table table, final Schema schema, final DdlNames names) {
+        final ExternalTableMetadata metadata = table.getExternalMetadata();
+        final StringBuilder sb = new StringBuilder("create or replace external table ")
+            .append(names.object(schema, table.getName()));
+        final List<String> partitions = new ArrayList<String>();
+        boolean first = true;
+        for (final TableColumn col : table.getColumns()) {
+            if ("VALUE".equals(col.getName())) {
+                continue;
+            }
+            sb.append(first ? "(\n\t" : ",\n\t").append(columnLine(col, schema, false));
+            first = false;
+            if (metadata.getPartitionColumns().contains(col.getName())) {
+                partitions.add(SqlIdentifiers.spellCanonicalEscaped(col.getName()));
+            }
+        }
+        sb.append(first ? "\n" : ")\n");
+        if (!partitions.isEmpty()) {
+            sb.append("partition by (").append(String.join(", ", partitions)).append(")\n");
+        }
+        final String stage = names.qualifiedStage(metadata.getStage(), metadata.getStageName());
+        sb.append("location=").append(stage).append('/').append(metadata.getPath()).append('\n');
+        if (metadata.isRefreshOnCreateOff()) {
+            sb.append("refresh_on_create=false\n");
+        }
+        if (metadata.isAutoRefreshOff()) {
+            sb.append("auto_refresh=false\n");
+        }
+        if (metadata.getPattern() != null) {
+            sb.append("pattern=").append(ObjectDdl.quoted(metadata.getPattern())).append('\n');
+        }
+        sb.append("file_format=").append(metadata.getInlineFormat() == null ? metadata.getFileFormatName()
+            : ObjectDdl.inlineFileFormat(metadata.getInlineFormat(), metadata.getWrittenFormatType())).append('\n');
+        if (ObjectDdl.hasText(table.getComment())) {
+            sb.append("COMMENT=").append(ObjectDdl.quoted(table.getComment())).append('\n');
+        }
+        return sb.append(';').toString();
+    }
 
     /**
      * A table's DDL: {@code create or replace [TEMPORARY |TRANSIENT ]TABLE T[ cluster by (…)](}, one tab-indented

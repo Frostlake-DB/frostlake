@@ -19,15 +19,14 @@ package dev.frostlake.functions.scalar.semistructured;
 import dev.frostlake.functions.ArrayArgumentKind;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
+import dev.frostlake.functions.scalar.ArrayElementBag;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.values.VariantValue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /** ARRAY_EXCEPT(array1, array2) — the MULTISET difference: max(0, N-M) copies of each element. */
 public class ArrayExcept extends BuiltInFunction {
@@ -44,19 +43,15 @@ public class ArrayExcept extends BuiltInFunction {
         // [undefined,undefined] and ARRAY_EXCEPT(ARRAY_CONSTRUCT(1,NULL,2), ARRAY_CONSTRUCT(1)) is
         // [undefined,2]. An `undefined` is removed only by another `undefined`, never by a JSON null:
         // ARRAY_EXCEPT(PARSE_JSON('[1,null,2]'), ARRAY_CONSTRUCT(NULL)) is [1,null,2].
-        final Map<String, Integer> remaining = new HashMap<>();
+        // Each element of array2 removes the earliest element of array1 it matches (see ArrayElementBag), so a
+        // DOUBLE removes an integer that converts to it: ARRAY_EXCEPT([2::DOUBLE, 2, 3], [2]) is [2,3].
+        final ArrayElementBag remaining = new ArrayElementBag();
         for (final JsonNode el : a2) {
-            final String k = ArrayFunctionHelper.elementKey(el);
-            final Integer count = remaining.get(k);
-            remaining.put(k, count == null ? 1 : count + 1);
+            remaining.add(el);
         }
         final ArrayNode result = ArrayFunctionHelper.MAPPER.createArrayNode();
         for (final JsonNode el : a1) {
-            final String k = ArrayFunctionHelper.elementKey(el);
-            final Integer count = remaining.get(k);
-            if (count != null && count > 0) {
-                remaining.put(k, count - 1);
-            } else {
+            if (!remaining.remove(el)) {
                 result.add(el);
             }
         }

@@ -71,6 +71,9 @@ import java.util.List;
  */
 public final class AlterStatementAnchor {
 
+    /** The most lines a fault after a tag list is told in. */
+    private static final int MOST_TAG_LINES = 3;
+
     private static final IntervalSet WORDS =
         FrostlakeParser._ATN.nextTokens(FrostlakeParser._ATN.ruleToStartState[FrostlakeParser.RULE_identifier]);
 
@@ -147,6 +150,10 @@ public final class AlterStatementAnchor {
             lines.add(alter.TABLE().getSymbol());
             return lines;
         }
+        final List<Token> tagged = tagListFault(alter, stream, reported);
+        if (tagged != null) {
+            return tagged;
+        }
         final TerminalNode kind = alter.ROLE() != null ? alter.ROLE()
             : alter.STREAM() != null ? alter.STREAM() : alter.FILE();
         if (kind != null) {
@@ -194,6 +201,78 @@ public final class AlterStatementAnchor {
             }
         }
         return null;
+    }
+
+    /**
+     * The tokens live reports for a fault after the complete tag list of a warehouse's SET TAG, or of a kind this
+     * engine does not model, or null for any other fault (all live-verified). Most such kinds refuse the token after
+     * the list where it stands: {@code ALTER APPLICATION PACKAGE p SET TAG t = 'v' COMMENT = 'c'} is the COMMENT. A
+     * model, a git repository and a warehouse read the TAG as a property's name: they refuse the tag's name, where
+     * that property's '=' belongs, and a qualified name's '=' after it; then they read the list on, and the properties
+     * after it:
+     *
+     * <pre>
+     *   ALTER MODEL m SET TAG t = 'v' COMMENT = 'c'     't'
+     *   ALTER MODEL m SET TAG t = 'v' x                 't', then the end of input where x's '=' belongs
+     *   ALTER MODEL m SET TAG t = 'v' COMMENT           't', then the COMMENT, which opens no property
+     *   ALTER MODEL m SET TAG db.s.t = 'v' x            'db', then the '=' after the name
+     *   ALTER WAREHOUSE w SET TAG t = 'v' x y           't', 'y', then the end of input after y
+     * </pre>
+     *
+     * <p>A warehouse reads any word as a property's name, and a word refused where an '=' belongs as the next one's.
+     */
+    private static List<Token> tagListFault(final FrostlakeParser.AlterStatementContext alter, final TokenStream stream,
+                                            final Token reported) {
+        final FrostlakeParser.TagSetContext tags = alter.unmodelledAlterAction() != null
+            ? alter.unmodelledAlterAction().tagSet()
+            : alter.warehouseAction() != null ? alter.warehouseAction().tagSet() : null;
+        final FrostlakeParser.UnmodelledCommentKindContext kind = alter.unmodelledCommentKind();
+        if (tags == null || tags.exception != null || tags.getStop() == null || kind != null && kind.SEMANTIC() != null
+                || reported.getTokenIndex() <= tags.getStop().getTokenIndex()) {
+            return null;
+        }
+        if (stream instanceof BufferedTokenStream) {
+            ((BufferedTokenStream) stream).fill();
+        }
+        final Token after = nextSpoken(stream, tags.getStop().getTokenIndex());
+        if (after == null || after.getType() == Token.EOF || after.getType() == FrostlakeLexer.SEMI) {
+            return null;
+        }
+        final List<Token> lines = new ArrayList<>();
+        final boolean warehouse = alter.warehouseAction() != null;
+        if (!warehouse && (kind == null || kind.GIT() == null && !UnmodelledKindWords.is(kind.model, "MODEL"))) {
+            lines.add(after);
+            return lines;
+        }
+        final FrostlakeParser.TagAssignContext first = tags.tagAssign(0);
+        lines.add(first.getStart());
+        if (first.qualifiedName().getStart() != first.qualifiedName().getStop()) {
+            lines.add(first.EQ().getSymbol());
+            return lines;
+        }
+        Token word = after;
+        while (lines.size() < MOST_TAG_LINES && word != null && word.getType() != Token.EOF
+                && word.getType() != FrostlakeLexer.SEMI) {
+            final Token next = nextSpoken(stream, word.getTokenIndex());
+            if (next != null && next.getType() == FrostlakeLexer.EQ) {
+                final Token value = nextSpoken(stream, next.getTokenIndex());
+                if (value == null || value.getType() == Token.EOF || value.getType() == FrostlakeLexer.SEMI) {
+                    return lines;
+                }
+                word = nextSpoken(stream, value.getTokenIndex());
+                if (word != null && word.getType() == FrostlakeLexer.COMMA) {
+                    word = nextSpoken(stream, word.getTokenIndex());
+                }
+            } else if (next != null && (warehouse ? UnseparatedStatementOpener.namesProperty(word)
+                    : word.getType() == FrostlakeLexer.IDENTIFIER || word.getType() == FrostlakeLexer.QUOTED_IDENTIFIER)) {
+                lines.add(next);
+                word = warehouse ? next : null;
+            } else {
+                lines.add(word);
+                word = null;
+            }
+        }
+        return lines;
     }
 
     /** The RENAME a statement's action opens with, or null when its action is another. */

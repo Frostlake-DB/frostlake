@@ -21,6 +21,7 @@ import dev.frostlake.executor.MultiStatementFailure;
 import dev.frostlake.executor.SqlAccessControlError;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.StatementCountMismatch;
+import dev.frostlake.executor.StreamTimeTravelRefusal;
 import dev.frostlake.metastore.HybridKeys;
 import dev.frostlake.metastore.SystemDatabase;
 import dev.frostlake.transaction.TransactionManager;
@@ -58,7 +59,8 @@ import dev.frostlake.transaction.TransactionManager;
  * take, 100357 / P0000; a table a RETURNS TABLE procedure returned in a shape it does not declare 92230 / 42804. A
  * routine's or a policy's signature refused is
  * 42601, by what it got wrong: a required argument after an optional one 946, a repeated argument name 90200, a
- * repeated column name 90211, an argument with no type 90201, an external function's type 2176 for an argument and
+ * repeated column name 90211, an argument with no type 90201, a type the routine's language
+ * does not carry 90215, an external function's type 2176 for an argument and
  * 2177 for its result. A constraint that is not there is 1450 / 42601, a key that is not deferrable and initially
  * deferred all the same 1460 and key properties that contradict each other 1461 / 42601, and a column of the
  * clustering key renamed 3320 and dropped 3203 / 42601; a window call reading the outer row 2085, an outer aggregate's
@@ -74,12 +76,12 @@ import dev.frostlake.transaction.TransactionManager;
  * view, a policy, a tag - and 2001 / 02000 for a routine named by its signature; a missing column 1431 / 42601 and
  * a dropped table no UNDROP finds 90025 / 02000; a text that is no timestamp 100035 / 22007, no time 100108 /
  * 22007, no BOOLEAN 100037 / 22018, a number out of its column's range 100039 or 100046 / 22003, a text too long
- * for its column 100078 / 22000, a VARIANT no cast takes 100071 / 22000, no hex 100115 and no base64 100114 /
+ * for its column 100078 / 22000 and a binary 100145 / 22000, a VARIANT no cast takes 100071 / 22000, no hex 100115 and no base64 100114 /
  * 22000, no XML 100100 / 22P02 and no regular expression 100048 / 2201B, a text no format parses 100096 as a
  * timestamp and 100097 as a date / 22007; a MERGE matching a row twice 100090 / 42P18; an unknown table function
  * 2142 / 42601; an expression no GROUP BY or ORDER BY takes 979 or 2024 / 42601, a DISTINCT window call with an
  * order or a frame 2336 / 42601, an argument that must be constant and is not 1015 / 22023, a duplicate column 2025 / 42S21,
- * an unsupported type 2040 / 42601, an unknown parameter 1006 and a value it does not take 1008 / 22023, a type a
+ * an unsupported type 2040 / 42601, a scalar subquery of several columns 2096 / 42601, an unknown parameter 1006 and a value it does not take 1008 / 22023, a type a
  * call or a cast does not take 1065, 1007 / 22023 and 1044 / 42P13, an invalid function 1005 / 42P13, a cumulative or sliding frame a window function does not take 2303 / 0A000,
  * a frame with no ORDER BY 2305 / 42601, a frame of more rows than a window takes 2311 / 0A000, a WITHIN GROUP beside an
  * OVER ordering 10059 / 0A000, a WITHIN GROUP a function does not take 2070 / 42601, a file
@@ -309,6 +311,24 @@ final class HandlerErrorCode {
         if (message.contains("Endpoint cannot be used with storage type ")) {
             return new HandlerErrorCode(1074, "22023");
         }
+        if (message.contains("on non-Government deployments, using an S3GOV storage location is not allowed.")) {
+            return new HandlerErrorCode(98905, "0A000");
+        }
+        if (message.contains("Privatelink endpoints are not supported with '")) {
+            return new HandlerErrorCode(511300, "0A000");
+        }
+        if (message.contains("on non-Government deployments, using an Azure Government storage location is not allowed.")) {
+            return new HandlerErrorCode(98906, "0A000");
+        }
+        if (message.contains("Provided Azure storage endpoint '") && message.endsWith("' is currently not supported.")) {
+            return new HandlerErrorCode(3143, "42601");
+        }
+        if (message.contains("conflicting values file format parameter '")) {
+            return new HandlerErrorCode(2308, "42601");
+        }
+        if (message.startsWith("CREATE OR ALTER does not support setting policies or tags.")) {
+            return new HandlerErrorCode(1506, "0A000");
+        }
         if (message.contains("Endpoint ") && message.endsWith(" not allowed.")) {
             return new HandlerErrorCode(1075, "22023");
         }
@@ -417,6 +437,9 @@ final class HandlerErrorCode {
      * @return the pair, or null for a sentence of none of these families
      */
     private static HandlerErrorCode compileRefusal(final String message) {
+        if (message.contains(StreamTimeTravelRefusal.SENTENCE)) {
+            return new HandlerErrorCode(1857, "01000");
+        }
         if (message.contains(MultiTableInsertShape.UNCONDITIONED_START)) {
             return new HandlerErrorCode(1033, "42601");
         }
@@ -439,7 +462,9 @@ final class HandlerErrorCode {
             return new HandlerErrorCode(1424, "22023");
         }
         if (message.contains("Invalid operation ALTER NOORDER SEQUENCE TO ORDER")
-                || message.contains("Invalid operation Cannot clone a dynamic table from a table.")) {
+                || message.contains("Invalid operation Cannot clone a dynamic table from a table.")
+                || message.contains("Invalid operation Cannot unset property '")
+                || message.contains("Invalid operation Cannot use REFRESH_ON_CREATE option in CREATE OR ALTER STAGE.")) {
             return new HandlerErrorCode(2008, "55000");
         }
         if (message.contains("Variable with name '") && message.contains("' declared twice.")) {
@@ -463,6 +488,9 @@ final class HandlerErrorCode {
         if (message.startsWith("Mismatch between declared return signature column count (")) {
             // A table function's body of another column count than its RETURNS TABLE (live-verified).
             return new HandlerErrorCode(90212, "42601");
+        }
+        if (message.startsWith("Unsupported type of stage to create an application in development mode: ")) {
+            return new HandlerErrorCode(93014, "0A000");
         }
         if (message.startsWith("Unsupported return type for Snowscript UDF: ")) {
             return new HandlerErrorCode(602001, "0A000");
@@ -541,6 +569,10 @@ final class HandlerErrorCode {
         }
         if (message.startsWith("Missing data type for argument '")) {
             return new HandlerErrorCode(90201, "42601");
+        }
+        if (message.startsWith("Language ") && message.contains(" does not support type '")
+                && message.endsWith("' for argument or return type.")) {
+            return new HandlerErrorCode(90215, "42601");
         }
         if (message.contains("External functions may not have datatype '")) {
             return new HandlerErrorCode(message.endsWith("' as arguments") ? 2176 : 2177, "42601");
@@ -849,6 +881,44 @@ final class HandlerErrorCode {
     }
 
     /**
+     * The refusals of ENCRYPT, DECRYPT and their RAW forms, all 22023 (live-verified): an algorithm they do not know
+     * 100299, a mode 100300, a method text they do not read 100302, an IV of the wrong size 100303, a key of the
+     * wrong size 100304, input that is not the method's 100307, a GCM decryption with no tag 100308 and a tag of the
+     * wrong size 100309, an AAD beside a mode that takes none 100310 and a decryption that does not verify 100311.
+     *
+     * @param message the refusal's sentence
+     * @return the pair, or null for a sentence of none of these families
+     */
+    private static HandlerErrorCode cryptoRefusal(final String message) {
+        final int code;
+        if (message.contains("Unsupported encryption algorithm: ")) {
+            code = 100299;
+        } else if (message.contains("Unsupported encryption mode: ")) {
+            code = 100300;
+        } else if (message.contains("Malformed encryption method parameter: ")) {
+            code = 100302;
+        } else if (message.contains("IV/Nonce of size ") && message.contains(" for encryption mode ")) {
+            code = 100303;
+        } else if (message.contains("Key size of ") && message.contains(" not found for encryption algorithm ")) {
+            code = 100304;
+        } else if (message.contains(
+                "Encrypted data input does not comply with the expected input of the selected encryption method")) {
+            code = 100307;
+        } else if (message.contains("Decryption mode requires an AEAD tag as parameter")) {
+            code = 100308;
+        } else if (message.contains("Wrong AEAD tag size. Expected ")) {
+            code = 100309;
+        } else if (message.contains("Encryption mode ") && message.contains(" does not support AAD")) {
+            code = 100310;
+        } else if (message.contains("Decryption failed. Check encrypted data, key, AAD, or AEAD tag.")) {
+            code = 100311;
+        } else {
+            return null;
+        }
+        return new HandlerErrorCode(code, "22023");
+    }
+
+    /**
      * The code and state of a refusal's sentence, or null for a sentence of no known family.
      *
      * @param message the refusal's sentence
@@ -928,6 +998,10 @@ final class HandlerErrorCode {
         final HandlerErrorCode columnDefault = columnDefaultRefusal(message);
         if (columnDefault != null) {
             return columnDefault;
+        }
+        final HandlerErrorCode crypto = cryptoRefusal(message);
+        if (crypto != null) {
+            return crypto;
         }
         final HandlerErrorCode mathRefusal = mathRefusal(message);
         if (mathRefusal != null) {
@@ -1084,6 +1158,9 @@ final class HandlerErrorCode {
         if (message.contains("Invalid expression [") && message.contains("] in VALUES clause")) {
             return new HandlerErrorCode(2014, "22000");
         }
+        if (message.contains("Invalid data type [") && message.contains("] in VALUES clause")) {
+            return new HandlerErrorCode(2013, "22000");
+        }
         if (message.contains("Inconsistent number of values in the VALUES clause expecting ")) {
             return new HandlerErrorCode(2012, "22000");
         }
@@ -1142,7 +1219,8 @@ final class HandlerErrorCode {
      * argument a function takes only as a constant, {@code argument N to function F needs to be constant, found …},
      * 1015; a constant it does not take, {@code Invalid value [V] for function 'F', parameter P: …}, 1046 - the
      * count of MAX_BY and MIN_BY, the counts of APPROX_TOP_K, a percentile, NTH_VALUE's N or GENERATOR's row count
-     * alike; and a value a running call does not take, {@code Invalid parameter value: V. Reason: …}, 100050.
+     * alike; a literal of another type where a text literal is taken, {@code argument needs to be a string: 'N'},
+     * 1045; and a value a running call does not take, {@code Invalid parameter value: V. Reason: …}, 100050.
      *
      * @param message the refusal's sentence
      * @return the pair, or null
@@ -1153,6 +1231,9 @@ final class HandlerErrorCode {
         }
         if (message.contains("Invalid value [") && message.contains("] for function '")) {
             return new HandlerErrorCode(1046, "22023");
+        }
+        if (message.contains("argument needs to be a string: '")) {
+            return new HandlerErrorCode(1045, "22023");
         }
         if (message.startsWith("Invalid parameter value: ") && message.contains(". Reason: ")) {
             return new HandlerErrorCode(100050, "22023");
@@ -1269,6 +1350,9 @@ final class HandlerErrorCode {
         }
         if (message.contains("String '") && message.contains("' is too long and would be truncated")) {
             return new HandlerErrorCode(100078, "22000");
+        }
+        if (message.contains("Binary value '") && message.contains("' is too long and would be truncated")) {
+            return new HandlerErrorCode(100145, "22000");
         }
         if (message.contains("Failed to cast variant value ")) {
             return new HandlerErrorCode(100071, "22000");
@@ -1421,8 +1505,14 @@ final class HandlerErrorCode {
         if (message.contains("More than one function of ") && message.contains(" are resolved in prepare state.")) {
             return new HandlerErrorCode(2237, "22000");
         }
-        if (message.startsWith(SqlCompilationError.PREFIX) && message.contains("incompatible types: [")) {
+        // A block lets it out uncaught under the same pair (live-verified).
+        if ((message.startsWith(SqlCompilationError.PREFIX)
+                || message.startsWith(UNCAUGHT) && message.contains(" : " + SqlCompilationError.PREFIX))
+                && message.contains("incompatible types: [")) {
             return new HandlerErrorCode(1010, "42846");
+        }
+        if (message.contains("Unsupported: Scalar subquery with multi-column SELECT clause.")) {
+            return new HandlerErrorCode(2096, "42601");
         }
         if (message.contains("File format type cannot be changed.")) {
             return new HandlerErrorCode(2134, "42601");
@@ -1494,6 +1584,15 @@ final class HandlerErrorCode {
         }
         if (message.contains(VirtualColumnDefinitions.MISMATCH)) {
             return new HandlerErrorCode(1482, "42601");
+        }
+        if (message.contains(VirtualColumnDefinitions.USAGE) && message.endsWith(VirtualColumnDefinitions.USAGE_END)) {
+            return new HandlerErrorCode(11201, "42611");
+        }
+        if (message.endsWith("The OTHER handler cannot be used in a list")) {
+            return new HandlerErrorCode(92202, "P0000");
+        }
+        if (message.endsWith("The OTHER handler must be the last handler")) {
+            return new HandlerErrorCode(92203, "P0000");
         }
         if (message.contains("cannot drop all the columns of a table")) {
             return new HandlerErrorCode(1432, "42601");

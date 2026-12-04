@@ -568,6 +568,48 @@ final class PlanEcho {
         return text.append(')').toString();
     }
 
+    /**
+     * A WINDOW call as live's PLAN holds it, OVER clause and all: the call through {@link #printPlanned} - a cast
+     * written with {@code ::} is the conversion the plan runs, {@code SUM(SUM(TO_NUMBER(FY.S))) OVER ()} - and each
+     * partition and sort key through {@link #printPlannedValue}, a predicate cast to the BOOLEAN it yields
+     * (live-verified). A call that will not re-parse prints as written.
+     *
+     * @param call the call
+     * @return its plan text
+     */
+    String printPlannedWindowCall(final FrostlakeParser.FunctionCallExprContext call) {
+        final String written = bareCallText(call);
+        if (written == null || written.isEmpty() || call.overClause() == null) {
+            return ParseTreeText.getOriginalText(call);
+        }
+        final String bare;
+        try {
+            bare = printer.plannedText(ExpressionEvaluator.parse(written));
+        } catch (final RuntimeException notAnExpression) {
+            return ParseTreeText.getOriginalText(call);
+        }
+        final StringBuilder text = new StringBuilder(bare).append(" OVER (");
+        final FrostlakeParser.OverClauseContext over = call.overClause();
+        if (over.partitionByClause() != null) {
+            text.append("PARTITION BY ");
+            final List<ParserRuleContext> keys = KeyContexts.partitionKeys(over.partitionByClause());
+            for (int i = 0; i < keys.size(); i++) {
+                if (i > 0) {
+                    text.append(", ");
+                }
+                text.append(printPlannedValue(keys.get(i)));
+            }
+            if (over.orderByClause() != null) {
+                text.append(' ');
+            }
+        }
+        if (over.orderByClause() != null) {
+            text.append("ORDER BY ");
+            appendSortKeys(text, over.orderByClause().orderItem(), true);
+        }
+        return text.append(')').toString();
+    }
+
     private void appendPartitionKeys(final StringBuilder text,
                                      final FrostlakeParser.PartitionByClauseContext partition) {
         final List<ParserRuleContext> keys = KeyContexts.partitionKeys(partition);
@@ -581,6 +623,11 @@ final class PlanEcho {
 
     private void appendSortKeys(final StringBuilder text,
                                 final List<FrostlakeParser.OrderItemContext> items) {
+        appendSortKeys(text, items, false);
+    }
+
+    private void appendSortKeys(final StringBuilder text,
+                                final List<FrostlakeParser.OrderItemContext> items, final boolean planned) {
         for (int i = 0; i < items.size(); i++) {
             if (i > 0) {
                 text.append(", ");
@@ -588,7 +635,7 @@ final class PlanEcho {
             final FrostlakeParser.OrderItemContext item = items.get(i);
             final boolean ascending = item.DESC() == null;
             final Boolean nullsFirst = ValueComparisons.nullsFirstFlag(item);
-            text.append(print(KeyContexts.of(item)))
+            text.append(planned ? printPlannedValue(KeyContexts.of(item)) : print(KeyContexts.of(item)))
                 .append(ascending ? " ASC NULLS " : " DESC NULLS ")
                 .append(SessionNullOrdering.nullsFirst(ascending, nullsFirst) ? "FIRST" : "LAST");
         }

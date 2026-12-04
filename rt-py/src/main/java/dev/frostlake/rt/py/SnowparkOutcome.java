@@ -36,14 +36,17 @@ public final class SnowparkOutcome {
 
     private final String rawMessage;
 
+    private final String sqlState;
+
     private SnowparkOutcome(final PythonResultSet result, final String refusal, final String queryId,
-        final Integer sqlErrorCode, final String message, final String rawMessage) {
+        final Integer sqlErrorCode, final String message, final String rawMessage, final String sqlState) {
         this.result = result;
         this.refusal = refusal;
         this.queryId = queryId;
         this.sqlErrorCode = sqlErrorCode;
         this.message = message;
         this.rawMessage = rawMessage;
+        this.sqlState = sqlState;
     }
 
     /**
@@ -51,7 +54,7 @@ public final class SnowparkOutcome {
      * @return the outcome of a statement that ran
      */
     static SnowparkOutcome of(final PythonResultSet result) {
-        return new SnowparkOutcome(result, null, null, null, null, null);
+        return new SnowparkOutcome(result, null, null, null, null, null, null);
     }
 
     /**
@@ -59,7 +62,7 @@ public final class SnowparkOutcome {
      * @return the outcome of a statement the engine refused
      */
     static SnowparkOutcome refusedWith(final String refusal) {
-        return new SnowparkOutcome(null, refusal, null, null, null, null);
+        return new SnowparkOutcome(null, refusal, null, null, null, null, null);
     }
 
     /**
@@ -68,11 +71,13 @@ public final class SnowparkOutcome {
      * @param sqlErrorCode the refusal's vendor code
      * @param message the refusal as the connector words it: its code in six digits, its SQLSTATE, its text
      * @param rawMessage the refusal's own text
+     * @param sqlState the refusal's SQLSTATE
      * @return the outcome of a statement the engine ran and refused
      */
     static SnowparkOutcome refusedWith(final String refusal, final String queryId, final int sqlErrorCode,
-        final String message, final String rawMessage) {
-        return new SnowparkOutcome(null, refusal, queryId, Integer.valueOf(sqlErrorCode), message, rawMessage);
+        final String message, final String rawMessage, final String sqlState) {
+        return new SnowparkOutcome(null, refusal, queryId, Integer.valueOf(sqlErrorCode), message, rawMessage,
+            sqlState);
     }
 
     /** @return whether the engine refused the statement */
@@ -106,6 +111,11 @@ public final class SnowparkOutcome {
     /** @return the own text of the refusal of a statement the engine ran, or null for any other outcome */
     public String rawMessage() {
         return rawMessage;
+    }
+
+    /** @return the SQLSTATE of the refusal of a statement the engine ran, or null for any other outcome */
+    public String sqlState() {
+        return sqlState;
     }
 
     /** @return what the statement answered, or null when it was refused */

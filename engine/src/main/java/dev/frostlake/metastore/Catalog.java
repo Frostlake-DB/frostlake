@@ -83,7 +83,7 @@ public class Catalog {
     /** Whether a tag has carried a masking policy, so that a query reads the tags reaching what it reads. */
     private volatile boolean tagMasking;
     private final Map<String, Warehouse> warehouses;
-    private final Map<String, ComputePool> computePools = new ConcurrentHashMap<>();
+    private final Map<String, ComputePool> computePools = new NameMap<>();
     private final IntegrationRegistry integrations = new IntegrationRegistry();
     /** The files COPY has loaded, for LOAD_HISTORY and COPY_HISTORY. */
     private final LoadHistory loadHistory = new LoadHistory();
@@ -181,9 +181,9 @@ public class Catalog {
     private volatile DroppedVersionPurge droppedVersionPurge;
 
     public Catalog() {
-        this.databases = new ConcurrentHashMap<>();
-        this.warehouses = new ConcurrentHashMap<>();
-        this.users = new ConcurrentHashMap<>();
+        this.databases = new NameMap<>();
+        this.warehouses = new NameMap<>();
+        this.users = new NameMap<>();
         this.roles = new ConcurrentHashMap<>();
         createSystemDatabase();
         createDefaultWarehouse();

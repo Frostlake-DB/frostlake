@@ -853,19 +853,18 @@ public final class ExpressionArithmetic {
      * raw by {@code 10^(target - own)} can walk it out of the 128-bit carrier before any arithmetic
      * happens, and live refuses THAT step with the aligned type, the operand's own digits printed
      * plain, and the operand's nullability (live-verified: {@code a + 0.5} over a NUMBER(38,0) of 38
-     * nines refuses as {@code (38,1)}, echoing the column's value).
+     * nines refuses as {@code (38,1)}, echoing the column's value). The bound is the 38 digits, not the carrier's
+     * bits: {@code a + 0.5} over a NUMBER(38,0) holding 1e37 is refused too, its raw at scale 1 being 39 digits
+     * though inside the 128-bit window (live-verified).
      */
     private static void requireRescalable(final BigDecimal value, final BigDecimal other, final boolean left) {
         final int own = Math.max(value.scale(), 0);
         final int target = Math.max(own, Math.max(other.scale(), 0));
-        if (target == own || value.precision() + (target - own) <= 38) {
+        if (target == own || value.signum() == 0 || (long) value.precision() - value.scale() + target <= 38) {
             return;
         }
-        final BigInteger raw = value.setScale(target).unscaledValue();
-        if (NumericRangeRefusal.outsideSb16Window(raw)) {
-            throw new RawRangeOverflow(left ? RawOverflowKind.RESCALE_LEFT : RawOverflowKind.RESCALE_RIGHT,
-                value, target);
-        }
+        throw new RawRangeOverflow(left ? RawOverflowKind.RESCALE_LEFT : RawOverflowKind.RESCALE_RIGHT, value,
+            target);
     }
 
     /**

@@ -486,6 +486,55 @@ final class ValueRangeInferencer {
         return intermediateOf(over, under, divisorScale, resultScale);
     }
 
+    /**
+     * SCALED_ROUND_INT_DIVIDE's interval, the quotient's of the exact numbers it divides: a FLOAT, a DECFLOAT or a
+     * VARIANT operand counts as the whole number it is rounded to, and a bare NULL operand empties it -
+     * {@code SCALED_ROUND_INT_DIVIDE(7.0::FLOAT, 3)} is NUMBER(24,6)[SB4] and {@code (NULL, 3)} [SB1]. Over wider
+     * intervals it is tagged as the operator's quotient is (live-verified).
+     */
+    private ValueRange scaledQuotientRange(final FunctionCallExpression call, final List<Expression> args) {
+        if (args.size() < 2) {
+            return null;
+        }
+        if (isBareNull(args.get(0)) || isBareNull(args.get(1))) {
+            return ValueRange.EMPTY;
+        }
+        final ValueRange over = wholeOperandRange(args.get(0));
+        final ValueRange under = wholeOperandRange(args.get(1));
+        final Integer divisorScale = exactScale(visitor.typeInferencer().scaledDivisionOperand(args.get(1)));
+        final Integer resultScale = exactScale(visitor.inferStaticType(call));
+        if (over == null || under == null || divisorScale == null || resultScale == null) {
+            return null;
+        }
+        if (over.isEmpty() || under.isEmpty()) {
+            return ValueRange.EMPTY;
+        }
+        if (over.getMin().compareTo(over.getMax()) == 0 && under.getMin().compareTo(under.getMax()) == 0
+                && under.getMin().signum() != 0) {
+            // Two single values fold to the quotient itself: SCALED_ROUND_INT_DIVIDE(7::NUMBER(10,2),
+            // 3::NUMBER(5,1)) is NUMBER(17,8)[SB4], its 2.33333333, where 7::NUMBER(10,2) / 3::NUMBER(5,1) is [SB8].
+            return ValueRange.of(over.getMin().divide(under.getMin(), resultScale.intValue(), RoundingMode.HALF_UP))
+                .withNullable(over.isNullable() || under.isNullable())
+                .withConditionOpacityOf(over).withConditionOpacityOf(under);
+        }
+        return intermediateOf(over, under, divisorScale, resultScale);
+    }
+
+    private ValueRange wholeOperandRange(final Expression operand) {
+        final DataType type = visitor.inferStaticType(operand);
+        final boolean converted = NumericType.isApproximate(type) || NumericType.isDecfloat(type)
+            || type instanceof VariantType;
+        if (!converted && readsWithoutInterval(operand)) {
+            return null;
+        }
+        final ValueRange read = computedFrom(operand);
+        if (!converted || read == null || read.isEmpty()) {
+            return read;
+        }
+        return ValueRange.between(read.getMin().setScale(0, RoundingMode.HALF_UP),
+            read.getMax().setScale(0, RoundingMode.HALF_UP)).withNullable(read.isNullable());
+    }
+
     private static ValueRange intermediateOf(final ValueRange over, final ValueRange under,
                                              final int divisorScale, final int resultScale) {
         final ValueRange shiftedDividend = over.symmetric().scaledBy(BigDecimal.ONE.scaleByPowerOfTen(divisorScale));
@@ -877,6 +926,8 @@ final class ValueRangeInferencer {
                 return mayBeNull(firstArgument(args));
             case "ANY_VALUE":
                 return writtenNullText(args) ? null : aggregated(firstArgument(args), true);
+            case "SCALED_ROUND_INT_DIVIDE":
+                return scaledQuotientRange(call, args);
             case "DIV0":
             case "DIV0NULL":
                 return args.size() == 2

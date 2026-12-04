@@ -26,6 +26,7 @@ import dev.frostlake.parser.FrostlakeParser;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,6 +52,7 @@ final class NamespaceProperties {
         ParameterLevels.CLASSIFICATION_PROFILE, "OBJECT_VISIBILITY"));
 
     private final List<FrostlakeParser.CommentClauseContext> comments = new ArrayList<>();
+    private boolean commentCleared;
     private final List<FrostlakeParser.TagListContext> tags = new ArrayList<>();
     private final Map<String, String> parameters = new LinkedHashMap<>();
     private String retention;
@@ -118,6 +120,10 @@ final class NamespaceProperties {
             retention = (property.MINUS() != null ? "-" : "") + property.INTEGER_LITERAL().getText();
         } else if (property.commentClause() != null) {
             comments.add(property.commentClause());
+            commentCleared = false;
+        } else if (property.COMMENT() != null) {
+            // COMMENT = NULL, which sets none.
+            commentCleared = true;
         } else if (property.tagList() != null) {
             tags.add(property.tagList());
         } else if (property.optionKey() != null) {
@@ -143,9 +149,17 @@ final class NamespaceProperties {
         return retention;
     }
 
-    /** The comment clauses, in the order written. */
+    /**
+     * The comment clause that counts: the last COMMENT written, which a COMMENT of NULL written after it takes away
+     * (live-verified). Two COMMENTs are two only in two spellings; one written twice is refused beforehand.
+     *
+     * @return the counting clause alone, or none
+     */
     List<FrostlakeParser.CommentClauseContext> comments() {
-        return comments;
+        if (commentCleared || comments.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return Collections.singletonList(comments.get(comments.size() - 1));
     }
 
     /** The inline tag lists, in the order written. */

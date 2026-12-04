@@ -29,8 +29,10 @@ import dev.frostlake.types.NumericLiteralTypes;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.ObjectType;
 import dev.frostlake.types.SqlTypeNames;
+import dev.frostlake.types.StringResultWidths;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.StructuredTypes;
+import dev.frostlake.types.UuidType;
 import dev.frostlake.types.VariantType;
 import dev.frostlake.types.VectorType;
 import dev.frostlake.values.CodePointText;
@@ -87,7 +89,7 @@ final class DeclaredReturnJudge {
     /** A DECLARE of the block: typed as written; a cursor, RESULTSET or exception carries no type. */
     void declared(final FrostlakeParser.DeclarationItemContext item) {
         record(item.identifier(), item.dataTypeName() == null ? null
-            : writtenType(item.dataTypeName(), item.typeParameters(), false));
+            : declaredType(item.dataTypeName(), item.typeParameters()));
     }
 
     /** An untyped DECLARE of the block, typed by its initialiser. */
@@ -112,7 +114,7 @@ final class DeclaredReturnJudge {
 
     private void let(final FrostlakeParser.LetStatementContext let) {
         if (let.dataTypeName() != null) {
-            record(let.variableName(), writtenType(let.dataTypeName(), let.typeParameters(), false));
+            record(let.variableName(), declaredType(let.dataTypeName(), let.typeParameters()));
         } else if (let.CURSOR() == null && let.RESULTSET() == null && let.booleanExpr() != null) {
             record(let.variableName(), initialiserType(let.booleanExpr()));
         } else if (let.anonymousCallValue() != null) {
@@ -270,6 +272,19 @@ final class DeclaredReturnJudge {
         } catch (final RuntimeException unreadable) {
             return null;
         }
+    }
+
+    /**
+     * A variable's type as written: a text declared with no width is a scripting text of the widest width,
+     * VARCHAR(134217728), where a column of the same declaration is VARCHAR(16777216) (live-verified: DECLARE v
+     * VARCHAR, STRING or TEXT returned under RETURNS OBJECT names 'VARCHAR(134217728)').
+     */
+    private static DataType declaredType(final FrostlakeParser.DataTypeNameContext name,
+                                         final FrostlakeParser.TypeParametersContext parameters) {
+        final DataType written = writtenType(name, parameters, false);
+        return parameters == null && written instanceof StringType && !(written instanceof UuidType)
+            && ((StringType) written).getMaxLength() == SqlTypeNames.DESCRIBED_STRING_MAXIMUM
+            ? new StringType("VARCHAR", StringResultWidths.UNBOUNDED) : written;
     }
 
     private void record(final ParserRuleContext name, final DataType type) {

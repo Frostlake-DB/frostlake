@@ -223,8 +223,11 @@ final class InsertExecutor {
                 if (planning) {
                     return null;
                 }
+                // Every item is computed before a row is converted to its columns: an item that fails to compute is
+                // refused while the statement compiles (see ValuesFoldFault), ahead of any row's DML failure.
+                final List<List<Object>> computedRows = new ArrayList<>(tuples.size());
                 for (int row = 0; row < tuples.size(); row++) {
-                    final List<Object> values = new ArrayList<>();
+                    final List<Object> computed = new ArrayList<>();
                     int position = 0;
                     for (final FrostlakeParser.BooleanExprContext expr : tuples.get(row).valueList().booleanExpr()) {
                         final String exprText = executor.getOriginalText(expr);
@@ -233,7 +236,7 @@ final class InsertExecutor {
                         // reported at the colon, which is this fragment's own origin.
                         final SourcePosition displaced = ExpressionSource.beginNested(new SourcePosition(
                             expr.getStart().getLine(), expr.getStart().getCharPositionInLine()));
-                        final Object value;
+                        Object value;
                         try {
                             // The bare DML DEFAULT is not a value: it means "this column's declared
                             // default", which only the row builder knows, so the MARKER travels in the
@@ -249,9 +252,30 @@ final class InsertExecutor {
                             }
                             value = parsed instanceof DefaultMarkerExpression
                                 ? parsed : evaluator.evaluate(exprText, dummyRow);
+                            // A value past every NUMBER's digits does not fold (see ValuesFoldFault).
+                            final RuntimeException overflow = parsed instanceof DefaultMarkerExpression ? null
+                                : ValuesFoldFault.overflowOf(value, rowCells.get(row).get(position), evaluator);
+                            if (overflow != null) {
+                                throw overflow;
+                            }
+                        } catch (final RuntimeException uncomputed) {
+                            final Expression item = rowCells.get(row).get(position);
+                            if (!ValuesFoldFault.foldsToNull(uncomputed, item, evaluator, executor)) {
+                                throw ValuesFoldFault.refusalOf(uncomputed, expr, item, evaluator, executor);
+                            }
+                            value = null;
                         } finally {
                             ExpressionSource.end(displaced);
                         }
+                        computed.add(value);
+                        position++;
+                    }
+                    computedRows.add(computed);
+                }
+                for (int row = 0; row < tuples.size(); row++) {
+                    final List<Object> values = new ArrayList<>();
+                    int position = 0;
+                    for (final Object value : computedRows.get(row)) {
                         final Object folded = convertToFold(value, rowTypes.get(row).get(position),
                             foldedTypes.get(position), table, columnNames, position, tableName);
                         values.add(decfloatTargets[position] != null && !(folded instanceof DefaultMarkerExpression)
@@ -344,7 +368,10 @@ final class InsertExecutor {
             }
 
             logger.trace("Inserted {} row(s) into table: {}", rowsInserted, tableName);
-            if (!isOverwrite) {
+            if (isOverwrite) {
+                // A stream lists the version as an INSERT_OVERWRITE, whatever it removed and added (live-verified).
+                executor.noteStatementTarget(fullyQualifiedName, StreamVersionKind.INSERT_OVERWRITE);
+            } else {
                 executor.noteStatementTarget(fullyQualifiedName, StreamVersionKind.INSERT,
                     rowsInserted == 0 && rewritesUnchanged(fullyQualifiedName, ctx.selectStatement()));
             }
@@ -1202,7 +1229,12 @@ final class InsertExecutor {
                 }
             }
             logger.trace("Multi-table INSERT routed {} row insertion(s)", rowsInserted);
-            if (!overwrite) {
+            if (overwrite) {
+                // Each target the statement emptied lists an INSERT_OVERWRITE version, as INSERT OVERWRITE does.
+                for (final String fqn : insertedInto.keySet()) {
+                    executor.noteStatementTarget(fqn, StreamVersionKind.INSERT_OVERWRITE);
+                }
+            } else {
                 // Every target writes a version, one no row reached too: it rewrote the table where the source was
                 // read rather than settled empty.
                 for (final Map.Entry<String, long[]> target : insertedInto.entrySet()) {

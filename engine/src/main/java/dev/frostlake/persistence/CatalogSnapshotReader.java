@@ -144,7 +144,7 @@ final class CatalogSnapshotReader {
             snapshot = (CatalogSnapshot) ois.readObject();
         }
         SecretSnapshotProtection.reveal(snapshot, cipher);
-        applySnapshot(snapshot, new DiskTableDataStore(tablesDir), s3Resolver, catalog, storageEngine);
+        applySnapshot(snapshot, new DiskTableDataStore(tablesDir, snapshot), s3Resolver, catalog, storageEngine);
     }
 
     /**

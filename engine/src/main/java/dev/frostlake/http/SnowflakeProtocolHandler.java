@@ -75,7 +75,7 @@ import java.util.zip.GZIPInputStream;
  *       (see {@link SnowflakeClientFormat}, {@link SnowflakeRowset}) - or the
  *       statement's refusal with its code and SQLSTATE. A text of several statements, which the driver asks for with
  *       MULTI_STATEMENT_COUNT, answers the ids of each statement's result, read by
- *       {@code GET /queries/<id>/result}; a describe-only request answers the statement's columns without running it
+ *       {@code GET /queries/<id>/result}, as a statement on its own is read by its own id; a describe-only request answers the statement's columns without running it
  *       (see {@link SnowflakeDescribe}), and a batch bound as arrays runs as one statement (see
  *       {@link SnowflakeArrayBinds});</li>
  *   <li>{@code POST /session?delete=true} ends the session, {@code /session/heartbeat} keeps it,
@@ -595,7 +595,15 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             }
             describe(data, session, queryId, SnowflakeStatementTypes.answered(types.get(0).longValue(),
                 results.isEmpty() ? null : results.get(0)), written);
-            return success(data);
+            final ObjectNode single = success(data);
+            if (result.getQueryId() != null) {
+                // A statement on its own is kept under its ID as well: a driver reads it back by that ID, its child
+                // query IDs being the statement itself (getChildQueryIds, createResultSet).
+                owners.put(queryId, engine.sessionUser(session));
+                keptResults.keep(Collections.singletonList(queryId), Collections.singletonList(single),
+                    engine.sessionUser(session));
+            }
+            return single;
         }
         // One result for each statement, or each answer of one EXECUTE IMMEDIATE, whose statements are not the text's.
         final boolean eachStatements = results.size() == types.size();
@@ -917,6 +925,16 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         answer.put("message", reason);
         answer.put("success", false);
         return new SnowflakeReply(status, MAPPER.writeValueAsString(answer));
+    }
+
+    /**
+     * A login refused before any engine is reached, the reason given in the message.
+     *
+     * @param message the reason
+     * @return the refusal the driver reads
+     */
+    static SnowflakeReply loginRefusal(final String message) {
+        return ok(failure(SessionAdmission.REFUSAL_CODE, message, "08001"));
     }
 
     /** An answer the driver reads from a 200, a refusal included. */

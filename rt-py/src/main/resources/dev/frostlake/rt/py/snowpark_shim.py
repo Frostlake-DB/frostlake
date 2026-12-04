@@ -43,6 +43,8 @@ def _frostlake_install_snowpark():
     _se_mod = _types_mod.ModuleType('snowflake.snowpark.session')
     _ex_mod = _types_mod.ModuleType('snowflake.snowpark.exceptions')
     _fi_mod = _types_mod.ModuleType('snowflake.snowpark.files')
+    _co_mod = _types_mod.ModuleType('snowflake.connector')
+    _ce_mod = _types_mod.ModuleType('snowflake.connector.errors')
 
     # ---------------------------------------------------------------- files --
 
@@ -199,6 +201,36 @@ def _frostlake_install_snowpark():
         return StringType()
 
     # ------------------------------------------------------------ exceptions --
+
+    class Error(Exception):
+        # The connector's error for a refused statement: its args the refusal's own text, its msg (and str(), and
+        # repr()) the refusal as the connector words it, <code in six digits> (<SQLSTATE>): <text>, its errno the
+        # vendor code (an int), with the SQLSTATE, the statement's query ID and its text.
+        def __init__(self, msg=None, errno=-1, sqlstate=None, sfqid=None, query=None):
+            super().__init__(msg)
+            self.raw_msg = msg
+            self.errno = errno
+            self.sqlstate = sqlstate or 'n/a'
+            self.sfqid = sfqid
+            self.query = query
+            self.msg = msg
+            if errno != -1:
+                if self.sqlstate != 'n/a':
+                    self.msg = '%06d (%s): %s' % (errno, self.sqlstate, msg)
+                else:
+                    self.msg = '%06d: %s' % (errno, msg)
+
+        def __repr__(self):
+            return self.__str__()
+
+        def __str__(self):
+            return self.msg
+
+    class DatabaseError(Error):
+        pass
+
+    class ProgrammingError(DatabaseError):
+        pass
 
     class SnowparkClientException(Exception):
         # Snowpark's exception reads as its code in brackets, then its message: (1304): <message>.
@@ -1642,8 +1674,10 @@ def _frostlake_install_snowpark():
                 query_id = outcome.queryId()
                 if query_id is None:
                     raise SnowparkSQLException(str(outcome.refusal()))
-                raise SnowparkSQLException(str(outcome.message()), '1304', sfqid=str(query_id), query=sql,
-                                           sql_error_code=int(outcome.sqlErrorCode()),
+                conn_error = ProgrammingError(str(outcome.rawMessage()), int(outcome.sqlErrorCode()),
+                                              str(outcome.sqlState()), str(query_id), sql)
+                raise SnowparkSQLException(str(outcome.message()), '1304', conn_error=conn_error,
+                                           sfqid=str(query_id), query=sql, sql_error_code=int(outcome.sqlErrorCode()),
                                            raw_message=str(outcome.rawMessage()))
             return outcome.result()
 
@@ -1845,6 +1879,13 @@ def _frostlake_install_snowpark():
         _exc.__module__ = 'snowflake.snowpark.exceptions'
         _exc.__qualname__ = _exc.__name__
 
+    for _exc in (Error, DatabaseError, ProgrammingError):
+        _exc.__module__ = 'snowflake.connector.errors'
+        _exc.__qualname__ = _exc.__name__
+        setattr(_ce_mod, _exc.__name__, _exc)
+        setattr(_co_mod, _exc.__name__, _exc)
+    _co_mod.errors = _ce_mod
+
     _se_mod.Session = Session
 
     # Each class carries the name and the module Snowpark gives it, as a routine printing or comparing one sees:
@@ -1875,6 +1916,7 @@ def _frostlake_install_snowpark():
     _sp_mod.__version__ = '1.55.3'
 
     _sf_mod.snowpark = _sp_mod
+    _sf_mod.connector = _co_mod
 
     _sys.modules['snowflake'] = _sf_mod
     _sys.modules['snowflake.snowpark'] = _sp_mod
@@ -1883,6 +1925,8 @@ def _frostlake_install_snowpark():
     _sys.modules['snowflake.snowpark.session'] = _se_mod
     _sys.modules['snowflake.snowpark.exceptions'] = _ex_mod
     _sys.modules['snowflake.snowpark.files'] = _fi_mod
+    _sys.modules['snowflake.connector'] = _co_mod
+    _sys.modules['snowflake.connector.errors'] = _ce_mod
 
 
 if 'snowflake.snowpark' not in _sys.modules:

@@ -126,8 +126,8 @@ final class MergeCompilation {
             }
             if (clause.assignmentList() != null) {
                 for (final FrostlakeParser.AssignmentContext assign : clause.assignmentList().assignment()) {
-                    written.add(assign.expression());
-                    setValues.add(assign.expression());
+                    written.add(assign.booleanExpr());
+                    setValues.add(assign.booleanExpr());
                 }
             }
             if (clause.valueTuple() != null && clause.valueTuple().valueList() != null) {
@@ -158,6 +158,18 @@ final class MergeCompilation {
             values.addAll(notMatchedConditions);
             subqueryRefusal = antiJoinRefusal(values, target, relationName(target, targetAlias), source,
                 relationName(source, sourceAlias), setValues);
+        }
+        if (subqueryRefusal == null) {
+            // An EXISTS of a SET value is judged as a select item's over the target is, as an UPDATE's is.
+            final FrostlakeParser.IdentifierContext aliasWritten = !ctx.identifier().isEmpty()
+                && ctx.identifier(0).getStart().getTokenIndex() < ctx.USING().getSymbol().getTokenIndex()
+                ? ctx.identifier(0) : null;
+            for (final FrostlakeParser.MergeClauseContext clause : ctx.mergeClause()) {
+                if (subqueryRefusal == null && clause.assignmentList() != null) {
+                    subqueryRefusal = DmlCorrelationJudgement.setExistenceRefusal(executor, target,
+                        ctx.objectName(), aliasWritten, clause.assignmentList().assignment());
+                }
+            }
         }
         rejectUnknownTargets(ctx, target);
 

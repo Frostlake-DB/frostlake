@@ -3438,7 +3438,7 @@ final class PlanBuilder {
         if (statement instanceof FrostlakeParser.UpdateStatementContext) {
             for (final FrostlakeParser.AssignmentContext assignment
                     : ((FrostlakeParser.UpdateStatementContext) statement).assignmentList().assignment()) {
-                text(assignment.expression(), state);
+                text(assignment.booleanExpr(), state);
             }
         }
         if (!conditions.isEmpty()) {

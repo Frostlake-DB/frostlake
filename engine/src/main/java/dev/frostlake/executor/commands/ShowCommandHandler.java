@@ -680,6 +680,8 @@ public class ShowCommandHandler implements CommandHandler {
             return showExecutor.showCortexSearchServices(scope.name(), cortexLike);
         } else if (ctx.COMPUTE() != null && ctx.POOLS() != null) {
             return showExecutor.showComputePools();
+        } else if (ctx.MANAGED() != null) {
+            return showExecutor.showManagedAccounts(catalog.getAccountDirectory().managedAccounts());
         } else if (ctx.COMPUTE() != null && ctx.POOL() != null && ctx.FAMILIES() != null) {
             return showExecutor.showComputePoolInstanceFamilies();
         } else if (ctx.WAREHOUSES() != null) {
@@ -1268,10 +1270,11 @@ public class ShowCommandHandler implements CommandHandler {
      * DESCRIBE ROLE describes no role (live-verified): its properties are judged first, then a name of more than one
      * part is refused as a USE of nothing is, a role that is not there as any missing role, and one that is there is
      * an unsupported feature to a session acting as the account's administrator, primary or secondary, and a privilege
-     * refusal asking for MONITOR ROLE on the account to any other — SECURITYADMIN's MANAGE GRANTS included.
+     * refusal asking for MONITOR ROLE on the account to any other — SECURITYADMIN's MANAGE GRANTS included. An EXPLAIN
+     * of it plans what the administrator's session would describe, and refuses the rest alike.
      *
      * @param ctx the statement
-     * @return the refusal to throw
+     * @return the refusal to throw, or null when an EXPLAIN plans the statement
      */
     private RuntimeException describeRole(final FrostlakeParser.DescribeStatementContext ctx) {
         DescribeProperties.describesStage(ctx, queryExecutor);
@@ -1286,7 +1289,7 @@ public class ShowCommandHandler implements CommandHandler {
         final SecurityManager security = queryExecutor.getSecurityManager();
         if (security == null || !security.getSessionContext().isSecurityEnabled()
                 || security.actsAsAccountAdministrator()) {
-            return new RuntimeException("Unsupported feature 'ROLE'.");
+            return QueryExecutor.planningOnly() ? null : new RuntimeException("Unsupported feature 'ROLE'.");
         }
         return new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges("role", name)
             + PrivilegeHint.toHoldOnAccount("MONITOR ROLE"));
@@ -1337,7 +1340,11 @@ public class ShowCommandHandler implements CommandHandler {
             throw describeUnmodelled(unmodelled, parts);
         }
         if (ctx.ROLE() != null) {
-            throw describeRole(ctx);
+            final RuntimeException refusal = describeRole(ctx);
+            if (refusal != null) {
+                throw refusal;
+            }
+            return new ResultSet(new ArrayList<ResultSetColumn>(), new ArrayList<Row>());
         }
         if (ctx.IMAGE() != null && ctx.REPOSITORY() != null) {
             // The account describes no image repository, whatever one is named; a property's name left without

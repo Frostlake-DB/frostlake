@@ -261,4 +261,63 @@ public class BlockAntiJoinVariablePlaceTest extends MeasuredCellsTestSupport {
                 + "compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 37"},
         });
     }
+
+    /**
+     * A range FOR loop's counter and a handler's SQLCODE written out bare read {@code (:i)::NUMBER(38,0)} in an
+     * anti-join's query, seventeen columns on, where the bind {@code :i} reads its NUMBER(9,0) and a variable declared
+     * NUMBER(9,0) keeps its declaration.
+     */
+    @Test
+    public void aCounterBeforeTheSubqueryMovesThePlace() {
+        engine.execute("CREATE OR REPLACE TABLE q (g INT, k INT, s VARCHAR, v INT)");
+        engine.execute("INSERT INTO q VALUES (0, 1, 'x', 10), (0, 2, 'y', 20), (1, 1, 'x', 10), (1, NULL, 'y', 20), "
+            + "(2, 1, 'x', 10), (2, 2, NULL, 20), (3, NULL, NULL, NULL), (5, 1, NULL, 10), (6, NULL, 'x', "
+            + "10)");
+        assertCells(new String[][] {
+            {"EXECUTE IMMEDIATE $$DECLARE r BOOLEAN; BEGIN FOR i IN 1 TO 1 DO r := i IS NOT NULL AND 1"
+                + " NOT IN (SELECT k FROM q WHERE g = 0); END FOR; RETURN r; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 49 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 60"},
+            {"EXECUTE IMMEDIATE $$DECLARE r BOOLEAN; BEGIN FOR iii IN 1 TO 1 DO r := iii IS NOT NULL"
+                + " AND 1 NOT IN (SELECT k FROM q WHERE g = 0); END FOR; RETURN r; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 51 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 62"},
+            {"EXECUTE IMMEDIATE $$DECLARE r BOOLEAN; BEGIN FOR i IN REVERSE 1 TO 3 DO r := i IS NOT"
+                + " NULL AND 1 NOT IN (SELECT k FROM q WHERE g = 0); END FOR; RETURN r; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 57 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 60"},
+            {"EXECUTE IMMEDIATE $$DECLARE r BOOLEAN; BEGIN FOR i IN 1 TO 1 DO r := :i IS NOT NULL AND 1"
+                + " NOT IN (SELECT k FROM q WHERE g = 0); END FOR; RETURN r; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 49 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 57"},
+            {"EXECUTE IMMEDIATE $$BEGIN FOR i IN 1 TO 1 DO RETURN i NOT IN (SELECT k FROM q WHERE g ="
+                + " 0); END FOR; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 32 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 34"},
+            {"EXECUTE IMMEDIATE $$BEGIN FOR i IN 1 TO 1 DO RETURN i + 1 NOT IN (SELECT k FROM q WHERE g"
+                + " = 0); END FOR; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 32 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 38"},
+            {"EXECUTE IMMEDIATE $$BEGIN FOR i IN 1 TO 1 DO FOR j IN 1 TO 1 DO RETURN i + j NOT IN"
+                + " (SELECT k FROM q WHERE g = 0); END FOR; END FOR; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 51 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 55"},
+            {"EXECUTE IMMEDIATE $$BEGIN FOR i IN 1 TO 1 DO IF (i IS NOT NULL AND 1 NOT IN (SELECT k"
+                + " FROM q WHERE g = 0)) THEN RETURN 1; END IF; END FOR; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 29 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 52"},
+            {"EXECUTE IMMEDIATE $$BEGIN FOR i IN 1 TO 1 DO LET x BOOLEAN := i NOT IN (SELECT k FROM q"
+                + " WHERE g = 0); RETURN x; END FOR; END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 42 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 42"},
+            {"EXECUTE IMMEDIATE $$DECLARE e EXCEPTION (-20001, 'x'); BEGIN RAISE e; EXCEPTION WHEN"
+                + " OTHER THEN RETURN sqlcode IS NOT NULL AND 1 NOT IN (SELECT k FROM q WHERE g = 0); END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 83 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 58"},
+            {"EXECUTE IMMEDIATE $$DECLARE n NUMBER(9,0) DEFAULT 1; BEGIN RETURN n NOT IN (SELECT k FROM"
+                + " q WHERE g = 0); END$$",
+                "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 46 : SQL"
+                + " compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 33"},
+        });
+    }
 }

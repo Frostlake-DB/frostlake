@@ -50,6 +50,11 @@ final class FoldedArithmetic {
         return exact == null;
     }
 
+    /** The scale the tree's type declares. */
+    int declaredScale() {
+        return declaredScale;
+    }
+
     /** Whether this is a constant leaf rather than an operation over two. */
     boolean isLeaf() {
         return leaf;

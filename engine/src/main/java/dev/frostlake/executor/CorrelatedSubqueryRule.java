@@ -3003,6 +3003,374 @@ public final class CorrelatedSubqueryRule {
     }
 
     /**
+     * The query that tells a positive EXISTS's NULL: its body's FROM with its WHERE's condition as the one item and no
+     * WHERE. A positive EXISTS whose body is one plain select — no DISTINCT, grouping, HAVING, QUALIFY, aggregate,
+     * limit or alias of its own — over no relation or one relation with no join, filtered by a conjunction whose
+     * conjuncts each read nothing of the outer row or compare a bare outer column (directly or through a one-row
+     * derived table's bare item) with a value reading nothing of the outer row, folds into that condition over the
+     * relation's one row, and keeps its NULL: over n NULL, {@code EXISTS (SELECT 1 WHERE x.n > 2)}, {@code EXISTS
+     * (SELECT 1 FROM (SELECT x.n v) d WHERE d.v > 2)} and {@code EXISTS (SELECT 1 FROM u WHERE u.k < x.n)} over a u
+     * of one row are NULL, where an outer column computed on ({@code x.n + 1 > 3}), compared with another outer
+     * column or with a NULL, an OR, an IN list, a LIKE, DISTINCT, two relations or a NOT EXISTS stay FALSE
+     * (live-verified). Whether the relation holds exactly one row is the caller's to tell, from the rows of
+     * {@link #existsRowsText}.
+     *
+     * @param body the EXISTS's select
+     * @return the text to run, or null where the EXISTS answers two-valued
+     */
+    public String existsConditionText(final FrostlakeParser.SelectStatementContext body) {
+        return foldedExistsText(body, true);
+    }
+
+    /**
+     * The query counting the rows of the relation an EXISTS folding into its filter reads (see
+     * {@link #existsConditionText}): its body with a constant item and no WHERE, so no condition is evaluated.
+     *
+     * @param body the EXISTS's select
+     * @return the text to run, or null where the EXISTS answers two-valued
+     */
+    public String existsRowsText(final FrostlakeParser.SelectStatementContext body) {
+        return foldedExistsText(body, false);
+    }
+
+    /** The stored table the EXISTS being folded reads (see {@link #existsConditionText}), or null. */
+    private Table foldedRelation;
+    /** That table's alias as written, or null. */
+    private String foldedAlias;
+
+    private String foldedExistsText(final FrostlakeParser.SelectStatementContext body, final boolean condition) {
+        foldedRelation = null;
+        foldedAlias = null;
+        final FrostlakeParser.SelectClauseContext clause = mainClause(body);
+        if (clause == null || clause.whereClause() == null || clause.DISTINCT() != null
+                || clause.topClause() != null || clause.intoClause() != null || clause.connectByClause() != null
+                || clause.groupByClause() != null || clause.havingClause() != null || clause.qualifyClause() != null
+                || limited(body) || clause.selectList() == null
+                || !aggregateCalls(clause.selectList()).isEmpty() || holdsWindowCall(clause.selectList())
+                || body.getStart() == null || body.getStart().getInputStream() == null) {
+            return null;
+        }
+        if (holdsNullLiteral(clause.whereClause())) {
+            return null;
+        }
+        for (final FrostlakeParser.SelectItemContext item : clause.selectList().selectItem()) {
+            if (item instanceof FrostlakeParser.ExprItemContext
+                    && (((FrostlakeParser.ExprItemContext) item).aliasName() != null
+                        || ((FrostlakeParser.ExprItemContext) item).identifier() != null
+                        || ((FrostlakeParser.ExprItemContext) item).bareAliasWord() != null)) {
+                return null;
+            }
+        }
+        FrostlakeParser.SelectStatementContext derived = null;
+        final FrostlakeParser.TableExpressionContext from = clause.tableExpression();
+        if (from != null) {
+            if (from.tableReference().size() != 1 || !from.joinClause().isEmpty()) {
+                return null;
+            }
+            final FrostlakeParser.TableReferenceContext relation = from.tableReference(0);
+            final FrostlakeParser.TableSourceContext source = relation.tableSource();
+            if (source == null || relation.pivotClause() != null || relation.unpivotClause() != null
+                    || relation.matchRecognizeClause() != null || relation.sampleClause() != null
+                    || source.selectStatement() == null && source.tableQualifiedName() == null) {
+                return null;
+            }
+            derived = source.selectStatement();
+            if (source.tableQualifiedName() != null) {
+                foldedRelation = storedTable(source.tableQualifiedName());
+                foldedAlias = aliasOf(relation);
+            }
+        }
+        final boolean judgingBefore = judging;
+        judging = true;
+        try {
+            final List<CorrelationScope> scopes = scopeOfAlone(clause);
+            final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
+            collectConjuncts(clause.whereClause().booleanExpr(), conjuncts);
+            for (int i = 0; i < conjuncts.size(); i++) {
+                final FrostlakeParser.BooleanExprContext kept = outerDisjunct(conjuncts.get(i), scopes);
+                if (kept != conjuncts.get(i)) {
+                    // A disjunct reading nothing of the outer row folds away: x.n > 2 OR FALSE and x.n > 2 OR
+                    // u.k = 7 are judged as x.n > 2 is.
+                    conjuncts.remove(i);
+                    collectConjuncts(kept, conjuncts);
+                    i--;
+                }
+            }
+            for (final FrostlakeParser.BooleanExprContext conjunct : conjuncts) {
+                if (!foldsKeepingNull(conjunct, scopes, derived)) {
+                    return null;
+                }
+            }
+        } finally {
+            judging = judgingBefore;
+        }
+        final Map<ParserRuleContext, String> written = new LinkedHashMap<>();
+        written.put(clause.selectList(), condition
+            ? "(" + ParseTreeText.getOriginalText(clause.whereClause().booleanExpr()) + ")" : "1");
+        written.put(clause.whereClause(), "");
+        return rewritten(body, written);
+    }
+
+    /**
+     * The one disjunct of an OR that reads the outer row, where every other reads nothing of it or is a conjunction
+     * holding the literal FALSE: {@code x.n > 2 OR 1 = 0}, {@code x.n > 2 OR u.k = 7} and {@code x.n > 2 OR x.n IS NULL
+     * AND FALSE} keep their NULL as {@code x.n > 2} does, where {@code x.n > 2 OR x.n < 0} does not (live-verified).
+     * The condition itself where it is no such OR.
+     */
+    private FrostlakeParser.BooleanExprContext outerDisjunct(final FrostlakeParser.BooleanExprContext condition,
+                                                             final List<CorrelationScope> scopes) {
+        if (!(condition instanceof FrostlakeParser.OrExprContext)) {
+            return condition;
+        }
+        final List<FrostlakeParser.BooleanExprContext> disjuncts = new ArrayList<>();
+        collectDisjuncts(condition, disjuncts);
+        FrostlakeParser.BooleanExprContext reading = null;
+        for (final FrostlakeParser.BooleanExprContext disjunct : disjuncts) {
+            if (!readsOuterAt(disjunct, scopes) || holdsFalseConjunct(disjunct)) {
+                continue;
+            }
+            if (reading != null) {
+                return condition;
+            }
+            reading = disjunct;
+        }
+        return reading == null ? condition : reading;
+    }
+
+    /** The disjuncts of a condition, through OR and parentheses. */
+    private static void collectDisjuncts(final FrostlakeParser.BooleanExprContext condition,
+                                         final List<FrostlakeParser.BooleanExprContext> into) {
+        if (condition instanceof FrostlakeParser.OrExprContext) {
+            collectDisjuncts(((FrostlakeParser.OrExprContext) condition).booleanExpr(0), into);
+            collectDisjuncts(((FrostlakeParser.OrExprContext) condition).booleanExpr(1), into);
+            return;
+        }
+        if (condition instanceof FrostlakeParser.ValueExprContext
+                && ((FrostlakeParser.ValueExprContext) condition).expression() instanceof FrostlakeParser.ParenExprContext) {
+            collectDisjuncts(((FrostlakeParser.ParenExprContext) ((FrostlakeParser.ValueExprContext) condition)
+                .expression()).booleanExpr(), into);
+            return;
+        }
+        into.add(condition);
+    }
+
+    /** Whether a condition is the literal FALSE or a conjunction one of whose conjuncts is. */
+    private static boolean holdsFalseConjunct(final FrostlakeParser.BooleanExprContext condition) {
+        final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
+        collectConjuncts(condition, conjuncts);
+        for (final FrostlakeParser.BooleanExprContext conjunct : conjuncts) {
+            if (isFalseLiteral(conjunct)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a condition is the literal FALSE, in parentheses or not. */
+    private static boolean isFalseLiteral(final FrostlakeParser.BooleanExprContext condition) {
+        if (!(condition instanceof FrostlakeParser.ValueExprContext)) {
+            return false;
+        }
+        final FrostlakeParser.ExpressionContext value = ((FrostlakeParser.ValueExprContext) condition).expression();
+        if (value instanceof FrostlakeParser.ParenExprContext) {
+            return isFalseLiteral(((FrostlakeParser.ParenExprContext) value).booleanExpr());
+        }
+        return value instanceof FrostlakeParser.LiteralExprContext
+            && ((FrostlakeParser.LiteralExprContext) value).literal().FALSE() != null;
+    }
+
+    /** Whether a part of a query writes a NULL literal, which settles any condition holding it before a row is read. */
+    private static boolean holdsNullLiteral(final ParseTree node) {
+        if (node instanceof FrostlakeParser.LiteralContext) {
+            return ((FrostlakeParser.LiteralContext) node).NULL() != null;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (holdsNullLiteral(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a conjunct of an EXISTS's filter folds into the EXISTS's value: it reads nothing of the outer row, or it
+     * compares (or bounds BETWEEN constants) a bare outer column with values reading nothing of the outer row.
+     */
+    private boolean foldsKeepingNull(final FrostlakeParser.BooleanExprContext conjunct,
+                                     final List<CorrelationScope> scopes,
+                                     final FrostlakeParser.SelectStatementContext derived) {
+        if (!readsOuterAt(conjunct, scopes)) {
+            return true;
+        }
+        if (!(conjunct instanceof FrostlakeParser.ValueExprContext)) {
+            return false;
+        }
+        final FrostlakeParser.ExpressionContext value = ((FrostlakeParser.ValueExprContext) conjunct).expression();
+        final List<FrostlakeParser.ExpressionContext> operands = new ArrayList<>();
+        if (value instanceof FrostlakeParser.ComparisonExprContext) {
+            operands.addAll(((FrostlakeParser.ComparisonExprContext) value).expression());
+        } else if (value instanceof FrostlakeParser.BetweenExprContext
+                && ((FrostlakeParser.BetweenExprContext) value).NOT() == null) {
+            operands.addAll(((FrostlakeParser.BetweenExprContext) value).expression());
+        } else {
+            return false;
+        }
+        int bareOuter = 0;
+        for (final FrostlakeParser.ExpressionContext operand : operands) {
+            if (!readsOuterAt(operand, scopes)) {
+                continue;
+            }
+            if (!bareOuterColumn(operand, scopes, derived) || castForComparison(operand, operands, scopes, derived)) {
+                return false;
+            }
+            bareOuter++;
+        }
+        return bareOuter == 1 && (operands.size() == 2 || bareOuterColumn(operands.get(0), scopes, derived));
+    }
+
+    /**
+     * Whether a comparison casts its outer column to the type of what it is compared with, so the column is no bare
+     * column: a fixed-point column compared with a FLOAT or a number of a greater scale, a text column compared with
+     * a number. Over an INT n, {@code EXISTS (SELECT 1 WHERE x.n > 2.5)}, {@code … x.n > 2::FLOAT} and {@code … FROM u
+     * WHERE u.k + 0.5 < x.n} stay FALSE where n is NULL, where {@code x.n > 2.0}, {@code x.n > '2'} and a FLOAT or a
+     * NUMBER(10,2) column against 2.5 keep the NULL (live-verified).
+     */
+    private boolean castForComparison(final FrostlakeParser.ExpressionContext column,
+                                      final List<FrostlakeParser.ExpressionContext> operands,
+                                      final List<CorrelationScope> scopes,
+                                      final FrostlakeParser.SelectStatementContext derived) {
+        final DataType type = outerColumnType(column, scopes, derived);
+        if (type == null) {
+            return false;
+        }
+        final boolean exact = type instanceof NumericType && !NumericType.isApproximate(type)
+            && !NumericType.isDecfloat(type);
+        if (!exact && !(type instanceof StringType)) {
+            return false;
+        }
+        for (final FrostlakeParser.ExpressionContext operand : operands) {
+            if (operand == column) {
+                continue;
+            }
+            final DataType other = innerOperandType(operand);
+            if (!(other instanceof NumericType) || NumericType.isDecfloat(other)) {
+                continue;
+            }
+            if (!exact || NumericType.isApproximate(other)
+                    || ((NumericType) other).getScale() > ((NumericType) type).getScale()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The type of the outer column an operand reads as it stands or through a derived table's bare item; null if none. */
+    private DataType outerColumnType(final FrostlakeParser.ExpressionContext operand,
+                                     final List<CorrelationScope> scopes,
+                                     final FrostlakeParser.SelectStatementContext derived) {
+        if (!(operand instanceof FrostlakeParser.QualifiedNameExprContext)) {
+            return null;
+        }
+        final FrostlakeParser.QualifiedNameExprContext name = (FrostlakeParser.QualifiedNameExprContext) operand;
+        final List<String> parts = partsOf(name.qualifiedName());
+        final String column = parts.get(parts.size() - 1);
+        final String qualifier = parts.size() == 1 ? null : parts.get(parts.size() - 2);
+        final CorrelationScope own = scopes.get(scopes.size() - 1);
+        if (qualifier == null ? !own.resolvesBare(column) : !own.hasQualifier(qualifier)) {
+            final Table owner = outerRelation(qualifier, column);
+            return owner != null && owner.hasColumn(column) ? owner.getColumn(column).getDataType() : null;
+        }
+        final FrostlakeParser.SelectClauseContext inner = derived == null ? null : mainClause(derived);
+        if (inner == null || inner.tableExpression() != null) {
+            return null;
+        }
+        for (final FrostlakeParser.SelectItemContext item : inner.selectList().selectItem()) {
+            if (!(item instanceof FrostlakeParser.ExprItemContext)) {
+                continue;
+            }
+            final FrostlakeParser.ExprItemContext exprItem = (FrostlakeParser.ExprItemContext) item;
+            final String alias = exprItem.aliasName() != null ? ParseTreeText.getIdentifier(exprItem.aliasName())
+                : exprItem.identifier() != null ? ParseTreeText.getIdentifier(exprItem.identifier())
+                : exprItem.bareAliasWord() != null ? ParseTreeText.getIdentifier(exprItem.bareAliasWord()) : null;
+            if (alias != null && canonical(alias).equals(column)
+                    && exprItem.booleanExpr() instanceof FrostlakeParser.ValueExprContext) {
+                final FrostlakeParser.ExpressionContext read =
+                    ((FrostlakeParser.ValueExprContext) exprItem.booleanExpr()).expression();
+                if (!(read instanceof FrostlakeParser.QualifiedNameExprContext)) {
+                    return null;
+                }
+                final List<String> itemParts = partsOf(((FrostlakeParser.QualifiedNameExprContext) read).qualifiedName());
+                final String itemColumn = itemParts.get(itemParts.size() - 1);
+                final Table owner = outerRelation(itemParts.size() == 1 ? null : itemParts.get(itemParts.size() - 2),
+                    itemColumn);
+                return owner != null && owner.hasColumn(itemColumn) ? owner.getColumn(itemColumn).getDataType() : null;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The static type of an operand reading nothing of the outer row, over the one stored table the folded EXISTS
+     * reads, if any; null where it cannot be typed.
+     */
+    private DataType innerOperandType(final FrostlakeParser.ExpressionContext operand) {
+        final Table owner = foldedRelation;
+        final Table typed = owner != null ? owner : new Table("DUMMY", new ArrayList<TableColumn>(), false);
+        try {
+            final ExpressionEvaluator typing = new ExpressionEvaluator(typed, functions, catalog, executor);
+            if (owner != null) {
+                final Map<String, Table> aliases = new HashMap<>();
+                aliases.put(foldedAlias != null ? foldedAlias : owner.getName().toUpperCase(Locale.ROOT), owner);
+                typing.setMultiTableContext(aliases, Collections.singletonList(owner));
+            }
+            return typing.inferStaticType(ExpressionEvaluator.parse(ParseTreeText.getOriginalText(operand)));
+        } catch (final RuntimeException untypeable) {
+            return null;
+        }
+    }
+
+    /** Whether a part of a filter reads the outer row, directly or through a derived table's column. */
+    private boolean readsOuterAt(final ParseTree node, final List<CorrelationScope> scopes) {
+        return readsOuterIn(node, scopes) || readsOuterDerived(node, scopes);
+    }
+
+    /** Whether an operand is an outer column as it stands, or a derived table's item that is one. */
+    private boolean bareOuterColumn(final FrostlakeParser.ExpressionContext operand,
+                                    final List<CorrelationScope> scopes,
+                                    final FrostlakeParser.SelectStatementContext derived) {
+        if (!(operand instanceof FrostlakeParser.QualifiedNameExprContext)) {
+            return false;
+        }
+        final FrostlakeParser.QualifiedNameExprContext name = (FrostlakeParser.QualifiedNameExprContext) operand;
+        final List<String> parts = partsOf(name.qualifiedName());
+        final String column = parts.get(parts.size() - 1);
+        final String qualifier = parts.size() == 1 ? null : parts.get(parts.size() - 2);
+        final CorrelationScope own = scopes.get(scopes.size() - 1);
+        if (qualifier == null ? !own.resolvesBare(column) : !own.hasQualifier(qualifier)) {
+            return readsOuterIn(name, scopes);
+        }
+        final FrostlakeParser.SelectClauseContext inner = derived == null ? null : mainClause(derived);
+        if (inner == null || inner.tableExpression() != null) {
+            return false;
+        }
+        for (final FrostlakeParser.SelectItemContext item : inner.selectList().selectItem()) {
+            if (!(item instanceof FrostlakeParser.ExprItemContext)) {
+                continue;
+            }
+            final FrostlakeParser.ExprItemContext exprItem = (FrostlakeParser.ExprItemContext) item;
+            final String alias = exprItem.aliasName() != null ? ParseTreeText.getIdentifier(exprItem.aliasName())
+                : exprItem.identifier() != null ? ParseTreeText.getIdentifier(exprItem.identifier())
+                : exprItem.bareAliasWord() != null ? ParseTreeText.getIdentifier(exprItem.bareAliasWord()) : null;
+            if (alias != null && canonical(alias).equals(column)) {
+                return exprItem.booleanExpr() instanceof FrostlakeParser.ValueExprContext
+                    && ((FrostlakeParser.ValueExprContext) exprItem.booleanExpr()).expression()
+                        instanceof FrostlakeParser.QualifiedNameExprContext;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The aggregate calls in the select lists of an EXISTS body — its one select, or each operand of its set
      * operation — whose place a constant takes without changing the body's rows (see {@link #counts}), in the
      * order written.
@@ -3388,7 +3756,75 @@ public final class CorrelatedSubqueryRule {
                 && testsOuterForNull(clause, scopes)) {
             return true;
         }
+        if (!in && filtersCarriedSetColumn(clause, scopes)) {
+            return true;
+        }
         return !filtersSupported(clause, scopes) || !derivedTablesSupported(clause, scopes);
+    }
+
+    /**
+     * Whether a select filters by a column of a derived set operation that an operand's item fills from the outer
+     * row: an EXISTS or a NOT EXISTS, in a select list or a WHERE, is refused for it, {@code EXISTS (SELECT 1 FROM
+     * (SELECT x.n v UNION ALL SELECT 5) d WHERE d.v > 2)}, where the derived table of the one select {@code (SELECT x.n
+     * v) d}, and the set operation read by no filter, are answered (live-verified).
+     */
+    private boolean filtersCarriedSetColumn(final FrostlakeParser.SelectClauseContext clause,
+                                            final List<CorrelationScope> scopes) {
+        if (clause.tableExpression() == null) {
+            return false;
+        }
+        final List<ParseTree> filters = new ArrayList<>();
+        filters.add(clause.whereClause());
+        filters.add(clause.groupByClause());
+        filters.add(clause.havingClause());
+        filters.add(clause.qualifyClause());
+        final List<FrostlakeParser.JoinClauseContext> joins = new ArrayList<>();
+        collectJoins(clause.tableExpression(), joins);
+        for (final FrostlakeParser.JoinClauseContext join : joins) {
+            filters.add(join.booleanExpr());
+        }
+        final List<FrostlakeParser.TableReferenceContext> relations = new ArrayList<>();
+        collectRelations(clause.tableExpression(), relations);
+        for (final FrostlakeParser.TableReferenceContext relation : relations) {
+            final FrostlakeParser.TableSourceContext source = relation.tableSource();
+            final FrostlakeParser.SelectStatementContext derived = source == null ? null : source.selectStatement();
+            if (derived == null || mainClause(derived) != null || !readsOuter(derived, scopes)) {
+                continue;
+            }
+            final List<FrostlakeParser.SelectStatementContext> chain = statementChain(derived);
+            final List<String> names = namesOfQuery(chain.get(chain.size() - 1));
+            if (names == null) {
+                continue;
+            }
+            for (final ParseTree filter : filters) {
+                if (filter != null && readsCarriedColumn(filter, aliasOf(relation), names,
+                        scopes.get(scopes.size() - 1))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a part of a select reads, outside the selects nested in it, a derived column computed from the outer row. */
+    private static boolean readsCarriedColumn(final ParseTree node, final String alias, final List<String> names,
+                                              final CorrelationScope scope) {
+        if (node instanceof FrostlakeParser.SelectStatementContext) {
+            return false;
+        }
+        if (node instanceof FrostlakeParser.QualifiedNameExprContext) {
+            final List<String> parts = partsOf(((FrostlakeParser.QualifiedNameExprContext) node).qualifiedName());
+            final String column = parts.get(parts.size() - 1);
+            final String qualifier = parts.size() == 1 ? null : parts.get(parts.size() - 2);
+            return (qualifier == null ? names.contains(column) : qualifier.equals(alias))
+                && scope.outerDerivedReads(qualifier, column) != null;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (readsCarriedColumn(node.getChild(i), alias, names, scope)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -3399,12 +3835,14 @@ public final class CorrelatedSubqueryRule {
      * QUALIFY reading the outer row while no item holds a window: {@code o.k IN (SELECT k FROM i QUALIFY ROW_NUMBER()
      * OVER (ORDER BY val) = o.id)} is refused where {@code o.id IN (SELECT ROW_NUMBER() OVER (ORDER BY val) FROM i
      * QUALIFY ROW_NUMBER() OVER (ORDER BY val) = o.k)} and the same EXISTS are answered. A NOT IN is answered in each
-     * of these shapes (live-verified).
+     * of these shapes, and so is an ALL, whatever its operator and wherever it stands: {@code SELECT id, k = ALL
+     * (SELECT nn.k FROM nn WHERE nn.k > p.id QUALIFY ROW_NUMBER() OVER (ORDER BY k) > 0) FROM p}, the same with
+     * {@code >} and as a WHERE are answered, where {@code = ANY} is refused (live-verified).
      */
     private boolean refusesMembershipWindow(final FrostlakeParser.SelectStatementContext statement,
                                             final FrostlakeParser.SelectClauseContext clause,
                                             final List<CorrelationScope> scopes, final boolean in) {
-        if (negatedMembership) {
+        if (negatedMembership || universalMembership) {
             return false;
         }
         if (windowOverOuterFilter(statement, clause, scopes, in ? null : Collections.<String>emptySet(), false)
@@ -6151,6 +6589,17 @@ public final class CorrelatedSubqueryRule {
      * Whether a catalog table in the subquery's own FROM holds no row. Live's planner prunes such a
      * subquery before it asks whether it can evaluate it, so an empty lookup table is never refused.
      */
+    /**
+     * The rows a catalog table named in a FROM holds, or -1 where the name reaches no stored table.
+     *
+     * @param name the table's name as written
+     * @return its rows, or -1
+     */
+    long storedRowsOf(final FrostlakeParser.TableQualifiedNameContext name) {
+        // The name's own source text, canonicalised here as a storage key is built from a canonical name.
+        return executor.storedRowCountOf(SqlIdentifiers.canonicalText(name.getText()));
+    }
+
     private boolean innerRelationEmpty(final FrostlakeParser.SelectClauseContext clause) {
         if (clause.tableExpression() == null) {
             return false;

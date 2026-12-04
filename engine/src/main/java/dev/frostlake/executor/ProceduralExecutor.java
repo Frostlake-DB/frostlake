@@ -21,6 +21,7 @@ import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.CastExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionEvaluatorVisitor;
+import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnaryOperationExpression;
 import dev.frostlake.executor.expressions.UnaryOperator;
@@ -236,7 +237,7 @@ public class ProceduralExecutor {
 
     /** What a bare RETURN of SQLROWCOUNT declares before any statement of the block has run. */
     private static final DataType UNCOUNTED_RETURN = new StringType("VARCHAR", StringResultWidths.UNBOUNDED);
-    private static final DataType COUNTER_TYPE = new NumericType("NUMBER", 9, 0);
+    private static final DataType COUNTER_TYPE = BlockExpressionTypes.SUPPLIED_COUNT;
     /** The text names a running handler supplies. */
     private static final String[] HANDLER_TEXT_NAMES = {"SQLSTATE", "SQLERRM"};
     private static final long COUNTER_LIMIT = 999_999_999L;
@@ -303,6 +304,10 @@ public class ProceduralExecutor {
     private final List<String> loopRecords = new ArrayList<>();
     /** How many of the block's own SQL expressions — a scalar subquery on an assignment's right — are running. */
     private int blockExpressionDepth;
+    /** The outermost of the block's own expressions being evaluated now, or null; its parts are placed in it. */
+    private BaseExpression expressionRoot;
+    /** Whether the outermost expression being evaluated converts to a declared type, or false when none is. */
+    private boolean expressionConverted;
 
     /** The block depth an EXECUTE IMMEDIATE's dynamic text started at; blocks inside it nest from here. */
     private int dynamicFrameBase;
@@ -327,6 +332,15 @@ public class ProceduralExecutor {
     /** The names a SELECT … INTO of no rows left NULL and nothing has assigned since, upper-cased. */
     private final Set<String> emptySelectTargets = new HashSet<>();
     private static final Row EMPTY_ROW = new Row(new ArrayList<>());
+
+    /** Where a block's own expression stands in the SELECT it is compiled as: after {@code SELECT }. */
+    private static final SourcePosition BLOCK_EXPRESSION_ITEM = new SourcePosition(1, 7);
+
+    /**
+     * Where an expression given to a variable of a declared type stands in the SELECT it is compiled as, inside the
+     * conversion to that type (live-verified: eight columns past a RETURN's).
+     */
+    private static final SourcePosition CONVERTED_EXPRESSION_ITEM = new SourcePosition(1, 15);
 
     public ProceduralExecutor() {
         this.bindSubstitutor = new BindVariableSubstitutor(scope.variables(), this);
@@ -1640,6 +1654,12 @@ public class ProceduralExecutor {
             if (source instanceof String && "VARIANT".equals(targetName)) {
                 return ValueCaster.castValue(source, "VARIANT");
             }
+            if (source instanceof BinaryValue && target instanceof StringType && !runsFunctionBody()) {
+                // A procedure's text answer of a BINARY is its hex whatever width the type declares, where a
+                // function's is held to it: RETURN v of a BINARY 414243 under RETURNS VARCHAR(2) answers 414243
+                // from a procedure and is refused as too long by a function (live-verified).
+                return coerceToType(source, StringType.VARCHAR);
+            }
             source = castForReturn(source, target);
             // A value that is not an array becomes the one element of an ARRAY result: a DATE, a
             // timestamp, a text and an OBJECT alike (live: a DATE 2020-01-15 under RETURNS ARRAY is
@@ -2538,6 +2558,21 @@ public class ProceduralExecutor {
     }
 
     private Object evaluateExpression(final BaseExpression expr, final DataType target) {
+        final BaseExpression enclosingRoot = expressionRoot;
+        final boolean enclosingConverted = expressionConverted;
+        if (enclosingRoot == null) {
+            expressionRoot = expr;
+            expressionConverted = target != null;
+        }
+        try {
+            return evaluateExpressionPart(expr, target);
+        } finally {
+            expressionRoot = enclosingRoot;
+            expressionConverted = enclosingConverted;
+        }
+    }
+
+    private Object evaluateExpressionPart(final BaseExpression expr, final DataType target) {
         try {
             if (expr != null && expr.getJudgedFrom() != null && queryExecutor != null) {
                 try {
@@ -3067,11 +3102,40 @@ public class ProceduralExecutor {
                 BlockExpressionSubqueries.compile(ev, expr.getExpression());
                 compiledSubqueryHolders.add(expr.getExpression());
             }
+            // A user-defined function's arguments are judged as a query judges them, named ones included: a TIME
+            // variable named for a timestamp parameter is refused before the function runs. The expression is
+            // compiled as the item of a SELECT of its own, so a refusal placed in it counts from that SELECT.
+            final SourcePosition previousOrigin = ExpressionSource.begin(itemPlace(expr));
+            try {
+                ev.validateUdfArguments(expr.getExpression());
+            } finally {
+                ExpressionSource.end(previousOrigin);
+            }
             return ev.evaluate(expr.getExpression(), EMPTY_ROW);
         } finally {
             StatementHandlerStates.end(handlerStates);
             blockExpressionDepth--;
         }
+    }
+
+    /**
+     * Where a part of the block's own expression begins in the SELECT the whole expression is compiled as: after
+     * {@code SELECT } (inside its conversion, for a variable of a declared type) on the expression's first line, at
+     * its own column on a later one. A part of no known place stands where the expression does.
+     */
+    private SourcePosition itemPlace(final BaseExpression part) {
+        final BaseExpression root = expressionRoot;
+        final SourcePosition item = expressionConverted ? CONVERTED_EXPRESSION_ITEM : BLOCK_EXPRESSION_ITEM;
+        if (root == null || root.getSourceLine() <= 0 || part.getSourceLine() < root.getSourceLine()
+                || part.getSourceLine() == root.getSourceLine()
+                    && part.getSourcePosition() < root.getSourcePosition()) {
+            return item;
+        }
+        if (part.getSourceLine() > root.getSourceLine()) {
+            return new SourcePosition(part.getSourceLine() - root.getSourceLine() + 1, part.getSourcePosition());
+        }
+        return new SourcePosition(1, item.getCharPositionInLine()
+            + part.getSourcePosition() - root.getSourcePosition());
     }
 
     /**
@@ -4434,6 +4498,12 @@ public class ProceduralExecutor {
         }
         if (type instanceof NumericType) {
             return toNumericValue(value, (NumericType) type, false);
+        }
+        if (type instanceof BinaryType && value instanceof BinaryValue
+                && ((BinaryValue) value).length() > ((BinaryType) type).getMaxLength()) {
+            // A binary is held to the declared width as a text is: Binary value '414243' is too long and would be
+            // truncated under a BINARY(2) (live-verified).
+            throw ColumnLengthException.forBinary(((BinaryType) type).getMaxLength(), ((BinaryValue) value).toHex());
         }
         if (type instanceof BinaryType && value instanceof String) {
             // A text into a BINARY is read as the cast reads it, hex unless the session says otherwise, and a text

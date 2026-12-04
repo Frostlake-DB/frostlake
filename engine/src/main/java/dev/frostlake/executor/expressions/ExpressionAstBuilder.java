@@ -2135,14 +2135,18 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
     }
 
     /**
-     * Gives a call its name's canonical parts — a built-in named under INFORMATION_SCHEMA its own name alone, the
-     * database written before the schema kept to be looked up.
+     * Gives a call its name's canonical parts — a built-in named under INFORMATION_SCHEMA its own name alone — and
+     * keeps the database a name under INFORMATION_SCHEMA is written with, to be looked up.
      */
     private void nameCall(final FunctionCallExpression call, final FrostlakeParser.FunctionNameContext nameCtx) {
         final List<String> parts = functionNameParts(nameCtx);
         final String builtIn = InformationSchemaCalls.builtIn(parts);
         if (builtIn == null) {
             call.setNameParts(parts);
+            // Any other name under a database's INFORMATION_SCHEMA looks the database up all the same.
+            if (InformationSchemaCalls.isUnder(parts)) {
+                call.setQualifierDatabase(InformationSchemaCalls.database(parts));
+            }
             return;
         }
         call.setNameParts(new ArrayList<>(Collections.singletonList(builtIn)));

@@ -1,0 +1,113 @@
+/*
+ * Copyright 2026 MLorek
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package dev.frostlake.query;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * A correlated EXISTS standing as a value is judged where it is certainly evaluated: in the first condition of a
+ * searched CASE, in a select list, a SET value and a DML WHERE alike. An OR the statistics settle TRUE leaves its
+ * EXISTS unjudged, and a derived set operation carrying the outer row is refused where the EXISTS filters by it.
+ * Every answer is live-verified.
+ */
+public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
+
+    private static final String NULL_KEY = "EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)";
+
+    @BeforeEach
+    public void createTables() {
+        answer("CREATE OR REPLACE TABLE i (k INT, v INT)");
+        answer("INSERT INTO i VALUES (1, 10), (NULL, 20)");
+        answer("CREATE OR REPLACE TABLE tm (k INT, a INT, b BOOLEAN, s VARCHAR)");
+        answer("INSERT INTO tm VALUES (1, 1, TRUE, 'x'), (NULL, 1, FALSE, 'y'), (2, 1, NULL, 'z')");
+    }
+
+    @Test
+    public void anOrSettledTrueLeavesItsExistsUnjudged() {
+        assertAnswer("true ;; true ;; true", "SELECT a = 1 OR " + NULL_KEY + " FROM tm");
+        answer("UPDATE tm SET b = a = 1 OR " + NULL_KEY);
+        assertAnswer("1|true ;; 2|true ;; null|true", "SELECT k, b FROM tm ORDER BY k");
+        answer("UPDATE tm SET b = FALSE");
+        answer("MERGE INTO tm USING (SELECT 1 q) src ON tm.a = src.q WHEN MATCHED THEN UPDATE SET b = a = 1 OR "
+            + NULL_KEY);
+        assertAnswer("1|true ;; 2|true ;; null|true", "SELECT k, b FROM tm ORDER BY k");
+    }
+
+    @Test
+    public void aSearchedCasesFirstConditionIsJudged() {
+        assertAnswer(unsupportedAt(17), "SELECT CASE WHEN " + NULL_KEY + " THEN TRUE END FROM tm");
+        assertAnswer(unsupportedAt(28), "UPDATE tm SET b = CASE WHEN " + NULL_KEY + " THEN TRUE END");
+        assertAnswer(unsupportedAt(36), "UPDATE tm SET a = 1 WHERE CASE WHEN " + NULL_KEY + " THEN TRUE END");
+        assertAnswer(unsupportedAt(96), "MERGE INTO tm USING (SELECT 1 q) src ON tm.a = src.q WHEN MATCHED THEN "
+            + "UPDATE SET b = CASE WHEN " + NULL_KEY + " THEN TRUE END");
+        assertEquals("OK", answerOk("UPDATE tm SET a = 1 WHERE a = 1 OR " + NULL_KEY));
+    }
+
+    @Test
+    public void whatAConditionalReadsFirstIsJudged() {
+        answer("UPDATE tm SET a = 2 WHERE k = 1");
+        answer("UPDATE tm SET a = 3 WHERE k IS NULL");
+        answer("UPDATE tm SET a = 5 WHERE k = 2");
+        assertAnswer(unsupportedAt(20), "SELECT a, CASE WHEN " + NULL_KEY + " THEN TRUE END FROM tm ORDER BY a");
+        assertAnswer(unsupportedAt(14), "SELECT a, IFF(" + NULL_KEY + ", 1, 0) FROM tm ORDER BY a");
+        assertAnswer(unsupportedAt(15), "SELECT a, CASE " + NULL_KEY + " WHEN TRUE THEN 1 END FROM tm ORDER BY a");
+        assertAnswer(unsupportedAt(38),
+            "SELECT a, CASE WHEN a > 9 THEN 0 WHEN " + NULL_KEY + " THEN 1 END FROM tm ORDER BY a");
+        assertAnswer(unsupportedAt(33),
+            "SELECT a FROM tm WHERE CASE WHEN " + NULL_KEY + " THEN TRUE END ORDER BY a");
+        assertAnswer("2|null ;; 3|null ;; 5|null",
+            "SELECT a, CASE WHEN a = 1 THEN " + NULL_KEY + " END FROM tm ORDER BY a");
+    }
+
+    @Test
+    public void anOrOrAnAndTheStatisticsDoNotSettleIsJudged() {
+        answer("UPDATE tm SET a = 2 WHERE k = 1");
+        answer("UPDATE tm SET a = 3 WHERE k IS NULL");
+        answer("UPDATE tm SET a = 5 WHERE k = 2");
+        assertAnswer(unsupportedAt(16), "SELECT a = 1 OR " + NULL_KEY + " FROM tm ORDER BY a");
+        assertAnswer("2|true ;; 3|true ;; 5|true", "SELECT a, a > 1 OR " + NULL_KEY + " FROM tm ORDER BY a");
+        assertAnswer("false ;; false ;; false", "SELECT a = 1 AND " + NULL_KEY + " FROM tm ORDER BY a");
+        assertAnswer("true ;; true ;; true", "SELECT TRUE OR " + NULL_KEY + " FROM tm ORDER BY a");
+        assertAnswer(unsupportedAt(16), "SELECT FALSE OR " + NULL_KEY + " FROM tm ORDER BY a");
+    }
+
+    @Test
+    public void aDerivedUnionCarryingTheOuterRowIsRefusedWhereFiltered() {
+        answer("CREATE OR REPLACE TABLE t (id VARCHAR, n INT)");
+        answer("INSERT INTO t SELECT 'p1', 2 UNION ALL SELECT 'p2', 3 UNION ALL SELECT 'p3', NULL");
+        assertAnswer(unsupportedAt(13),
+            "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d WHERE d.v > 2) FROM t x ORDER BY 1");
+        assertAnswer(unsupportedAt(13),
+            "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT 5 v UNION ALL SELECT x.n) d WHERE d.v > 2) FROM t x ORDER BY 1");
+        assertAnswer(unsupportedAt(17), "SELECT x.id, NOT EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d "
+            + "WHERE d.v > 2) FROM t x ORDER BY 1");
+        assertAnswer(unsupportedAt(27), "SELECT x.id FROM t x WHERE EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL "
+            + "SELECT 5) d WHERE d.v > 2) ORDER BY 1");
+        assertAnswer("p1|true ;; p2|true ;; p3|true",
+            "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d) FROM t x ORDER BY 1");
+        assertAnswer("p1|false ;; p2|true ;; p3|null",
+            "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT x.n v) d WHERE d.v > 2) FROM t x ORDER BY 1");
+    }
+
+    /** "OK" where a statement runs, else its refusal. */
+    private String answerOk(final String sql) {
+        final String answered = answer(sql);
+        return answered.startsWith("REFUSED") ? answered : "OK";
+    }
+}

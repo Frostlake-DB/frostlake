@@ -81,13 +81,17 @@ public enum TableFunctionParameterKind {
     /**
      * A number. {@code GENERATOR(ROWCOUNT =&gt; '3')} is {@code invalid type [VARCHAR(1)] for parameter 'ROWCOUNT'}
      * and a BOOLEAN {@code invalid type [BOOLEAN] …}, a DATE, a TIME, a TIMESTAMP and a BINARY likewise: a text that
-     * spells a number is not converted, while a FLOAT and a NULL of a numeric type are taken.
+     * spells a number is not converted, while a FLOAT and a NULL of a numeric type are taken. A VARIANT, an ARRAY and
+     * an OBJECT are refused as well: {@code GENERATOR(ROWCOUNT =&gt; NULL::VARIANT)} is
+     * {@code invalid type [VARIANT] for parameter 'ROWCOUNT'}.
      */
     NUMBER {
         @Override
         boolean accepts(final DataType declared) {
             return !(declared instanceof StringType || declared instanceof BooleanType
-                || declared instanceof DateTimeType || declared instanceof BinaryType);
+                || declared instanceof DateTimeType || declared instanceof BinaryType
+                || declared instanceof VariantType || declared instanceof ArrayType
+                || declared instanceof ObjectType);
         }
     },
 

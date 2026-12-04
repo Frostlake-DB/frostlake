@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.AnonymousCallBareNames;
 import dev.frostlake.executor.AnonymousCallValues;
 import dev.frostlake.executor.AssignedStatement;
 import dev.frostlake.executor.CallNamedShape;
@@ -724,6 +725,13 @@ final class ScriptingNameValidator {
         }
         if (node instanceof FrostlakeParser.ExecuteImmediateStatementContext) {
             checkImmediate((FrostlakeParser.ExecuteImmediateStatementContext) node, scope);
+            return;
+        }
+        if (node instanceof FrostlakeParser.AnonymousCallExprContext
+                || node instanceof FrostlakeParser.AnonymousCallValueContext) {
+            // A CALL of its own procedure is compiled as a query when it is reached: its binds are the block's, its
+            // bare names refused then (see AnonymousCallBareNames).
+            checkBindsOnly(node, scope);
             return;
         }
         if (isSqlSubtree(node)) {
@@ -1713,6 +1721,12 @@ final class ScriptingNameValidator {
         if (value.callArguments() != null && holdsABind(value.callArguments())) {
             throw new RuntimeException(SqlCompilationError.at(at.getLine(), at.getCharPositionInLine(),
                 " variable '" + canonical(text(name)) + "' cannot have its type inferred from initializer"));
+        }
+        // The CALL is compiled to infer the type, and a bare name among its arguments is no variable (see
+        // AnonymousCallBareNames).
+        final FrostlakeParser.QualifiedNameContext bare = AnonymousCallBareNames.firstIn(value.callArguments());
+        if (bare != null) {
+            throw new RuntimeException(AnonymousCallBareNames.refusalAt(bare));
         }
     }
 

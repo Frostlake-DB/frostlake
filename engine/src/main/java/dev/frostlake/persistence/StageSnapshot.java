@@ -55,6 +55,10 @@ public class StageSnapshot implements Serializable {
     /** The stage's ENDPOINT and its storage integration's name, null for none (and in an older file). */
     public String endpoint;
     public String storageIntegration;
+    /** The location as the statement wrote it, blanks ahead of it included; null where it is the URL itself. */
+    public String writtenUrl;
+    /** USE_PRIVATELINK_ENDPOINT; false in an older file. */
+    public boolean privateLink;
     public Instant directoryRefreshed;
     public HashMap<String, String> fileFormatOptions;
     public HashMap<String, String> copyOptions;

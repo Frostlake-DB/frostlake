@@ -75,7 +75,7 @@ import java.util.Set;
 /**
  * Database roles (CREATE, ALTER, DROP, SHOW DATABASE ROLES, GRANT and REVOKE DATABASE ROLE), the grants listings
  * that name database roles, roles as securables and future grants, and the account records: CREATE, DROP and
- * UNDROP ACCOUNT, CREATE and DROP MANAGED ACCOUNT, SHOW MANAGED ACCOUNTS.
+ * UNDROP ACCOUNT, CREATE and DROP MANAGED ACCOUNT. SHOW MANAGED ACCOUNTS is a listing (ShowCommandHandler).
  *
  * <p>A database role lives in its database and is named {@code <database>.<role>}, or by its bare name relative to
  * the current database. Accounts are records: the engine serves one account, and CREATE ACCOUNT keeps the new
@@ -859,17 +859,6 @@ public final class AccessControlHandler {
 
     private Object managedAccount(final FrostlakeParser.AccessControlStatementContext ctx, final int first) {
         final AccountDirectory directory = catalog.getAccountDirectory();
-        if (first == FrostlakeParser.SHOW) {
-            final List<ManagedAccount> listed = new ArrayList<>();
-            final String pattern = ctx.stringText().isEmpty() ? null
-                : ParseTreeText.stringValue(ctx.stringText(0));
-            for (final ManagedAccount account : directory.managedAccounts()) {
-                if (pattern == null || likeMatches(account.getName(), pattern)) {
-                    listed.add(account);
-                }
-            }
-            return queryExecutor.getShowExecutor().showManagedAccounts(listed);
-        }
         final String name = visitor.getText(ctx.identifier());
         if (first == FrostlakeParser.DROP) {
             if (!directory.removeManagedAccount(name)) {
@@ -927,11 +916,6 @@ public final class AccessControlHandler {
             + ".snowflakecomputing.com\",\"accountLocatorUrl\":\"https://" + locator + ".snowflakecomputing.com\"}";
         return new ResultSet(Arrays.asList(new ResultSetColumn("status", StringType.VARCHAR)),
             new ArrayList<Row>(Arrays.asList(new Row(Arrays.<Object>asList(status)))));
-    }
-
-    /** SQL LIKE, case-insensitive, as the SHOW listings match their LIKE. */
-    private static boolean likeMatches(final String value, final String pattern) {
-        return ShowResultHelpers.matchesLike(value, pattern);
     }
 
     /** LIMIT n FROM 'name': at most n rows, from the first whose name sorts after the given one. */

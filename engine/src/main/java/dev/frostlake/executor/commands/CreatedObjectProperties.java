@@ -511,6 +511,35 @@ final class CreatedObjectProperties {
     }
 
     /**
+     * Refuses a CREATE TABLE or CREATE VIEW, materialized or not, that writes a property twice, its comment written as
+     * a text among them, as the block holding it compiles (see {@link BlockCompiledShapes}); the statement itself
+     * judges the repeat with its other properties. A dynamic table is left to its own statement.
+     *
+     * @param ctx a CREATE statement
+     */
+    static void rejectRepeatedProperties(final FrostlakeParser.CreateStatementContext ctx) {
+        final List<String> names = new ArrayList<String>();
+        if (ctx.TABLE() != null && ctx.DYNAMIC() == null && ctx.STREAM() == null) {
+            for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
+                if (tail.propertyName() != null) {
+                    names.add(tail.propertyName().getText());
+                } else if (tail.commentClause() != null) {
+                    names.add("COMMENT");
+                }
+            }
+        } else if (ctx.VIEW() != null && ctx.SEMANTIC() == null) {
+            for (final ParseTree child : ctx.children) {
+                if (child instanceof FrostlakeParser.CommentClauseContext) {
+                    names.add("COMMENT");
+                } else if (child instanceof FrostlakeParser.ViewPropertyContext) {
+                    names.add(((FrostlakeParser.ViewPropertyContext) child).propertyName().getText());
+                }
+            }
+        }
+        rejectDuplicates(names);
+    }
+
+    /**
      * Judges the properties written among a CREATE MATERIALIZED VIEW's comment and clustering key, for a view
      * made in the named schema.
      */
@@ -644,7 +673,8 @@ final class CreatedObjectProperties {
                 values.add(option.copyOptionValue());
             }
         }
-        rejectDuplicates(names);
+        // A name written twice in the same spelling was refused already (see WrittenPropertyRepeats); two spellings
+        // of one name are two names.
         // Of several names no parameter, the first of a table hashed by name is refused (live-verified).
         for (final Integer i : judgedOrder(names)) {
             if (!PARAMETER_TYPES.containsKey(ParameterRegistry.canonical(names.get(i)))) {

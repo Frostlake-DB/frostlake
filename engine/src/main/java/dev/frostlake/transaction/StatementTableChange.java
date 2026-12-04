@@ -80,7 +80,7 @@ final class StatementTableChange {
         return table;
     }
 
-    /** The statement says what kind of DML it is: INSERT, UPDATE, DELETE or MERGE. */
+    /** The statement says what kind of DML it is: INSERT, INSERT_OVERWRITE, UPDATE, DELETE or MERGE. */
     void noteKind(final StreamVersionKind statementKind) {
         kind = statementKind;
     }
@@ -127,7 +127,9 @@ final class StatementTableChange {
      */
     StreamVersion version(final long before, final long sequence) {
         final boolean changed = inserted > 0 || updated > 0 || deleted > 0 || truncated;
-        final StreamVersionKind written = kind != null && !truncated ? kind : changedKind();
+        // An INSERT OVERWRITE empties the table and says so; any other statement that emptied it is a TRUNCATE.
+        final StreamVersionKind written = kind != null && (!truncated || kind == StreamVersionKind.INSERT_OVERWRITE)
+            ? kind : changedKind();
         if (written == null) {
             return null;
         }

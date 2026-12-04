@@ -368,22 +368,45 @@ final class StrictMessagePrinter extends AstPrinterVisitor {
         }
     }
 
-    /** Whether a call is of DIV, named by one word. */
+    /** The calls named by an operator, echoed as the operator over their operands (see {@link #divOperands}). */
+    private static final Set<String> OPERATOR_NAMED_CALLS = Set.of("DIV", "LIKE_ALL", "LIKE_ANY", "ILIKE_ANY");
+
+    /** Whether a call is of DIV, LIKE_ALL, LIKE_ANY or ILIKE_ANY, named by one word. */
     private static boolean isDivCall(final FunctionCallExpression call) {
-        return call.getNameExpression() == null && "DIV".equalsIgnoreCase(call.getFunctionName())
+        return call.getNameExpression() == null && call.getFunctionName() != null
+            && OPERATOR_NAMED_CALLS.contains(call.getFunctionName().toUpperCase(Locale.ROOT))
             && (call.getNameParts() == null || call.getNameParts().size() == 1);
     }
 
     /**
-     * DIV is the name of an operator, and a call of it is echoed as the operator over its operands: {@code DIV(1)}
-     * is {@code [1]} and {@code DIV()} is {@code []} (live-verified).
+     * DIV, LIKE_ALL, LIKE_ANY and ILIKE_ANY are the names of operators, and a call of one is echoed as the operator
+     * over its operands, an operand that is neither a constant nor a column in parentheses: {@code DIV(1)} is
+     * {@code [1]}, {@code DIV()} is {@code []} and {@code LIKE_ALL(1 + 2, UPPER('x'))} is
+     * {@code [(1 + 2) LIKE_ALL (UPPER('x'))]} (live-verified).
      */
     private String divOperands(final FunctionCallExpression call) {
+        final String operator = " " + call.getFunctionName().toUpperCase(Locale.ROOT) + " ";
         final StringBuilder operands = new StringBuilder();
+        boolean first = true;
         for (final Expression argument : call.getArguments()) {
-            operands.append(operands.length() > 0 ? " DIV " : "").append(argument.accept(this));
+            final String printed = argument.accept(this);
+            operands.append(first ? "" : operator).append(bareOperand(argument) ? printed : "(" + printed + ")");
+            first = false;
         }
         return operands.toString();
+    }
+
+    /** Whether an operator-named call's operand is echoed without parentheses: a constant, a sign over one, a column. */
+    private static boolean bareOperand(final Expression operand) {
+        if (operand instanceof LiteralExpression || operand instanceof ColumnReferenceExpression) {
+            return true;
+        }
+        if (operand instanceof UnaryOperationExpression) {
+            final UnaryOperator sign = ((UnaryOperationExpression) operand).getOperator();
+            return (sign == UnaryOperator.NEGATE || sign == UnaryOperator.PLUS)
+                && bareOperand(((UnaryOperationExpression) operand).getOperand());
+        }
+        return false;
     }
 
     /** The calls whose literals an arity sentence redacts (live-verified). */

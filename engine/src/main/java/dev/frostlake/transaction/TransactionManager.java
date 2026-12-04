@@ -557,9 +557,12 @@ public class TransactionManager {
             try {
                 walSink.appendTransaction(walStatements, txn.getWalInstants(), txn.getWalContexts());
             } catch (final RuntimeException notLogged) {
+                // The log refusing the commit is the failure reported; a rollback failing after it rides along.
                 try {
                     txn.rollback();
                     txn.setState(TransactionState.ROLLED_BACK);
+                } catch (final RuntimeException notRolledBack) {
+                    notLogged.addSuppressed(notRolledBack);
                 } finally {
                     ended(txn);
                     currentTransaction.remove();
@@ -580,12 +583,17 @@ public class TransactionManager {
             }
         } catch (final Exception e) {
             txn.setState(TransactionState.FAILED);
+            final RuntimeException notApplied = new RuntimeException("Failed to commit transaction", e);
             if (walSink != null && !walStatements.isEmpty()) {
                 // The log holds the record of a transaction that did not apply: a checkpoint, which holds what did,
-                // takes the record out of what a restart replays.
-                walSink.appendedNotApplied();
+                // takes the record out of what a restart replays. The commit's failure is the one reported.
+                try {
+                    walSink.appendedNotApplied();
+                } catch (final RuntimeException notNoted) {
+                    notApplied.addSuppressed(notNoted);
+                }
             }
-            throw new RuntimeException("Failed to commit transaction", e);
+            throw notApplied;
         } finally {
             ended(txn);
             currentTransaction.remove();

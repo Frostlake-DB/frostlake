@@ -198,22 +198,14 @@ final class MergeExecutor {
             String sourceDescription = "VALUES";
             final FrostlakeParser.MergeSourceContext mergeSource = ctx.mergeSource();
             if (mergeSource instanceof FrostlakeParser.MergeSourceValuesContext) {
-                // USING (VALUES (...))
-                final FrostlakeParser.MergeSourceValuesContext valuesCtx = (FrostlakeParser.MergeSourceValuesContext) mergeSource;
-                for (final FrostlakeParser.ValueTupleContext tuple : valuesCtx.valueTupleList().valueTuple()) {
-                    final List<Object> values = new ArrayList<>();
-                    for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
-                        final String exprText = executor.getOriginalText(expr);
-                        final Table dummyTable = new Table("DUMMY", new ArrayList<>(), false);
-                        final Row dummyRow = new Row(new ArrayList<>());
-                        final ExpressionEvaluator evaluator = new ExpressionEvaluator(dummyTable, executor.getFunctionRegistry(), executor.getCatalog(), executor);
-                        final Object value = evaluator.evaluate(exprText, dummyRow);
-                        values.add(value);
-                    }
-                    sourceRows.add(new Row(values));
-                }
-                // For VALUES, source has same structure as target
-                sourceTable = targetTable;
+                // USING (VALUES (...)) or USING VALUES ...: the list is a relation as a FROM item's is, its columns
+                // COLUMN1 to COLUMNn unless the alias list renames them (live-verified).
+                final FrostlakeParser.MergeSourceValuesContext valuesCtx =
+                    (FrostlakeParser.MergeSourceValuesContext) mergeSource;
+                final TableData values =
+                    executor.valuesSource(valuesCtx.valueTupleList().valueTuple(), null, null, null);
+                sourceRows = values.rows;
+                sourceTable = values.table;
             } else if (mergeSource instanceof FrostlakeParser.MergeSourceTableContext) {
                 // USING table_name — or a VIEW, whose body is expanded as a FROM clause expands it, or a STREAM,
                 // which is consumed on commit like INSERT ... SELECT FROM stream.
@@ -222,7 +214,8 @@ final class MergeExecutor {
                     executor.searchPathQualified(executor.resolveObjectName(tableCtx.objectName()));
                 // USING s AT(…) / BEFORE(…) / CHANGES(…) reads the source as a FROM item with the clause reads it.
                 final TableData travelSource = tableCtx.timeTravelClause() == null ? null
-                    : executor.identifierSourceAtTravelPoint(sourceTableName, sourceAlias, tableCtx.timeTravelClause());
+                    : executor.identifierSourceAtTravelPoint(sourceTableName, sourceAlias, tableCtx.timeTravelClause(),
+                        tableCtx.objectName().getStart());
                 // A view's body is expanded first, so a relation it may not read is told ahead of the view's own
                 // SELECT.
                 final TableData viewSource = travelSource != null ? travelSource
@@ -294,7 +287,7 @@ final class MergeExecutor {
             sourceNames.rejectDuplicate();
             // The statement compiles once, before any row is read (see MergeCompilation).
             final RuntimeException subqueryRefusal = new MergeCompilation(executor).compile(ctx, targetTable,
-                targetAlias, sourceTable, sourceAlias, !(mergeSource instanceof FrostlakeParser.MergeSourceValuesContext));
+                targetAlias, sourceTable, sourceAlias, true);
             // The source column each target column reads in an UPDATE or INSERT ALL BY NAME.
             final int[] byNamePositions = mergeSourceTable != null
                 ? MergeByName.sourcePositions(targetTable, mergeSourceTable) : new int[0];
@@ -510,7 +503,7 @@ final class MergeExecutor {
                                                     : matchedClause.assignmentList().assignment()) {
                                                 // Handle qualified identifiers (table.column) or simple identifiers
                                                 final String colName = ParseTreeText.namePartText(assign.namePart());
-                                                final String valueExpr = executor.getOriginalText(assign.expression());
+                                                final String valueExpr = executor.getOriginalText(assign.booleanExpr());
                                                 final int colIndex = targetTable.getColumnIndex(colName);
                                                 // Evaluate using merged table context (as evaluateMergeCondition does)
                                                 final Object newValue =
@@ -520,13 +513,13 @@ final class MergeExecutor {
                                                         fullyQualifiedTargetName)
                                                     : evaluateMergeValue(valueExpr, targetRow, sourceRow, targetTable,
                                                         mergeSourceTable, mergeTargetAlias, mergeSourceAlias);
-                                                newValues.set(colIndex, jsonValues.contains(assign.expression())
+                                                newValues.set(colIndex, jsonValues.contains(assign.booleanExpr())
                                                     ? JsonTextWrites.storedOnColumn(newValue,
                                                         executor.getFunctionRegistry(), targetTableName,
                                                         targetTable.getColumns().get(colIndex).getName())
-                                                    : decfloatValues.containsKey(assign.expression())
+                                                    : decfloatValues.containsKey(assign.booleanExpr())
                                                     ? DecfloatWrites.stored(newValue,
-                                                        decfloatValues.get(assign.expression()))
+                                                        decfloatValues.get(assign.booleanExpr()))
                                                     : newValue);
                                                 writtenColumns.add(Integer.valueOf(colIndex));
                                                 nullableWritten[colIndex] = mergeValueNullable(
@@ -949,7 +942,7 @@ final class MergeExecutor {
             for (final FrostlakeParser.AssignmentContext assign : clause.assignmentList().assignment()) {
                 final String named = ParseTreeText.namePartText(assign.namePart());
                 assigned.put(targetTable.hasColumn(named) ? targetTable.getColumn(named).getName() : named,
-                    assign.expression());
+                    assign.booleanExpr());
             }
             for (final TableColumn column : targetTable.getColumns()) {
                 final ParserRuleContext value = assigned.get(column.getName());
@@ -996,7 +989,7 @@ final class MergeExecutor {
         for (final FrostlakeParser.MergeClauseContext clause : matchedClauses) {
             if (clause.assignmentList() != null) {
                 for (final FrostlakeParser.AssignmentContext assign : clause.assignmentList().assignment()) {
-                    values.add(assign.expression());
+                    values.add(assign.booleanExpr());
                 }
             }
         }
@@ -1017,7 +1010,7 @@ final class MergeExecutor {
                                          final Set<ParserRuleContext> jsonValues) {
         boolean[] json = null;
         for (final FrostlakeParser.AssignmentContext assign : assignments) {
-            if (jsonValues.contains(assign.expression())) {
+            if (jsonValues.contains(assign.booleanExpr())) {
                 final int index = targetTable.getColumnIndex(ParseTreeText.namePartText(assign.namePart()));
                 if (index >= 0) {
                     json = json != null ? json : new boolean[targetTable.getColumns().size()];

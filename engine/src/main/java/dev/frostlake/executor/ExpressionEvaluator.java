@@ -40,6 +40,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.StoredRead;
 import dev.frostlake.metastore.model.Table;
+import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ColumnSource;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DataType;
@@ -104,11 +105,11 @@ public class ExpressionEvaluator {
      * Bounded (LRU + max-size guard) so sweeping distinct-literal predicates can't grow it without
      * limit; a genuinely hot expression accessed every row stays cached. See BoundedParseCache.
      * The key cap is deliberately looser than the statement-level caches': an expression over the
-     * cap here would re-parse PER ROW (a large correlated subquery text is the common case), where
-     * an over-cap statement re-parses once per execution.
+     * cap here would re-parse PER ROW (a large correlated subquery text is the common case); texts
+     * over it share a budget of a million characters of their own, so none re-parses per row.
      */
     private static final BoundedParseCache<Expression> AST_CACHE =
-        new BoundedParseCache<>(2048, 16384);
+        new BoundedParseCache<>(2048, 16384, 1L << 20);
 
     public ExpressionEvaluator(final Table table, final FunctionRegistry functionRegistry, final Catalog catalog) {
         this.table = table;
@@ -339,6 +340,34 @@ public class ExpressionEvaluator {
      */
     public void validateStrict(final Expression expression) {
         preparedVisitor().validateStrictArgumentsWithRows(expression);
+    }
+
+    /**
+     * As {@link #validateStrict}, for an item of {@code select}, whose constant arithmetic, its scalar subqueries'
+     * that read no relation included, is folded with it. An operand of a set operation leaves its folding to the set
+     * operation, which decides it once the columns' types are known (see SetOperandFolds); so does a derived table
+     * that an operand other than the first operand of an EXCEPT, a MINUS or an INTERSECT reads (live-verified).
+     *
+     * @param expression the item
+     * @param select     the select whose item it is
+     */
+    public void validateStrictSelectItem(final Expression expression,
+                                         final FrostlakeParser.SelectClauseContext select) {
+        if (SelectItemAccessors.foldWaitsForSetOperation(select)) {
+            preparedVisitor().validateStrictSetOperandItem(expression);
+        } else {
+            preparedVisitor().validateStrictSelectItem(expression);
+        }
+    }
+
+    /**
+     * Folds a select item's constant arithmetic as the item's own, refusing the first folded root its type cannot
+     * hold: see {@link ExpressionEvaluatorVisitor#judgeSelectItemFold}.
+     *
+     * @param expression the item
+     */
+    public void judgeSelectItemFold(final Expression expression) {
+        preparedVisitor().judgeSelectItemFold(expression);
     }
 
     /**
@@ -799,6 +828,20 @@ public class ExpressionEvaluator {
             reusableVisitor.setMultiTableContext(multiTableAliasToTable, multiTableAllTables);
         }
         return reusableVisitor.readsUntypedNull((ColumnReferenceExpression) expression);
+    }
+
+    /**
+     * Whether an expression is an aggregate or a window function that answers one of the values it is given -
+     * MAX, MIN, ANY_VALUE, MODE, MIN_BY, MAX_BY, FIRST_VALUE, LAST_VALUE, NTH_VALUE, and LAG or LEAD without a
+     * default - over an untyped NULL: the bare word, a call that folds to it, or a column holding nothing else.
+     * Such an item projects a VARCHAR(0) column, as the bare word does.
+     *
+     * @param expression the expression
+     * @return true for such a call
+     */
+    public boolean picksUntypedNull(final Expression expression) {
+        final Expression value = UntypedNullFold.pickedValue(expression);
+        return value != null && (UntypedNullFold.isUntypedNull(value) || readsUntypedNull(value));
     }
 
     /**

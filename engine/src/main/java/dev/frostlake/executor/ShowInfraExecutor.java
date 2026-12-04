@@ -193,7 +193,7 @@ final class ShowInfraExecutor {
             if (!ownership.sees("STAGE", schema.qualifiedName(stage.getName()), stage.getOwner())) {
                 continue;
             }
-            final String url = stage.getUrl() != null ? stage.getUrl() : "";
+            final String url = stage.getUrl() != null ? stage.getShownUrl() : "";
             // An internal stage with server-side encryption alone is INTERNAL NO CSE; a temporary stage says so
             // after its kind; the cloud is named in upper case (live-verified).
             final String cloud = stage.locationCloud();
@@ -573,7 +573,7 @@ final class ShowInfraExecutor {
         // An external stage's location is listed as a JSON array of its one URL, ["s3://b/p/"]; an internal stage's
         // is empty (live-verified).
         rows.add(new Row(Arrays.asList("STAGE_LOCATION", "URL", "String",
-            stage.getUrl() != null ? "[\"" + stage.getUrl() + "\"]" : "", "")));
+            stage.getUrl() != null ? "[\"" + stage.getShownUrl() + "\"]" : "", "")));
         if (stage.isDirectoryEnabled()) {
             // Told for a directory table that is on alone: empty until its first refresh, then the moment of
             // the last one at the session's offset (live-verified).
@@ -588,6 +588,12 @@ final class ShowInfraExecutor {
         if (stage.getEndpoint() != null && stage.getUrl() != null) {
             // An external stage's endpoint follows its directory rows; an internal stage's is not told (live-verified).
             rows.add(new Row(Arrays.asList("ENDPOINT", "ENDPOINT", "String", stage.getEndpoint(), "")));
+        }
+        if (stage.getUrl() != null && stage.getUrl().regionMatches(true, 0, "s3://", 0, 5)) {
+            // An S3 stage tells whether it reaches its bucket through private connectivity; a stage elsewhere and an
+            // internal one do not (live-verified).
+            rows.add(new Row(Arrays.asList("PRIVATELINK", "USE_PRIVATELINK_ENDPOINT", "Boolean",
+                String.valueOf(stage.isPrivateLink()), "false")));
         }
         return new ResultSet(columns, rows);
     }

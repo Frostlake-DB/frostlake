@@ -34,7 +34,8 @@ import java.util.Map;
  * <p>An endpoint keeps the sessions its logins open, so a driver sends every request of a session to the same
  * endpoint. {@link #direct(String)} keeps one endpoint per direct engine for that reason; {@link #of(DatabaseEngine)}
  * makes a new one, which its caller keeps and closes. Either one's sessions read and write the engine's one database
- * beside its other clients, as {@code jdbc:frostlake:direct} connections do.
+ * beside its other clients, as {@code jdbc:frostlake:direct} connections do. {@link #direct(String)} never creates an
+ * engine: a name no engine is registered under is answered with a refused login naming the engines that are.
  */
 public final class SnowflakeDirectEndpoint implements AutoCloseable {
 
@@ -49,11 +50,29 @@ public final class SnowflakeDirectEndpoint implements AutoCloseable {
     private final SnowflakeProtocolHandler handler;
     private final String directName;
 
+    /** What every request is answered with when no engine is registered under the name asked for; else null. */
+    private final SnowflakeReply refusal;
+
     private SnowflakeDirectEndpoint(final DatabaseEngine engine, final String directName) {
         this.engine = engine;
         this.sessions = ConcurrentDatabaseEngine.sharing(engine);
         this.handler = new SnowflakeProtocolHandler(sessions, engine.getConfig().getMaxRequestBytes());
         this.directName = directName;
+        this.refusal = null;
+    }
+
+    /** An endpoint for a name no engine is registered under: it refuses every request, naming the engines that are. */
+    private SnowflakeDirectEndpoint(final String unknownName) {
+        this.engine = null;
+        this.sessions = null;
+        this.handler = null;
+        this.directName = null;
+        final List<String> known = DatabaseDriver.directEngineNames();
+        this.refusal = SnowflakeProtocolHandler.loginRefusal("No Frostlake engine is registered under the name '"
+            + unknownName + "' the connection URL's host names; "
+            + (known.isEmpty() ? "none is registered" : "registered: " + String.join(", ", known))
+            + ". Open a jdbc:frostlake:direct:" + unknownName
+            + " connection or register an engine under the name first.");
     }
 
     /**
@@ -68,9 +87,10 @@ public final class SnowflakeDirectEndpoint implements AutoCloseable {
 
     /**
      * The endpoint of the engine {@code jdbc:frostlake:direct:<name>} connections share (see
-     * {@link DatabaseDriver#directEngine(String)}): made when first asked for, and kept while that engine stays the one
-     * registered under the name. An engine registered anew under the name gets a new endpoint, the old one's sessions
-     * ended.
+     * {@link DatabaseDriver#findDirectEngine(String)}): made when first asked for, and kept while that engine stays the
+     * one registered under the name. An engine registered anew under the name gets a new endpoint, the old one's
+     * sessions ended. No engine is created: while none is registered under the name, the endpoint answered refuses
+     * every request, a login with a message naming the engines registered, and is not kept.
      *
      * @param name the direct engine's name, trimmed as the driver trims it
      * @return the endpoint
@@ -78,11 +98,15 @@ public final class SnowflakeDirectEndpoint implements AutoCloseable {
     public static SnowflakeDirectEndpoint direct(final String name) {
         final String key = name.trim();
         synchronized (DIRECT) {
-            final DatabaseEngine engine = DatabaseDriver.directEngine(key);
+            final DatabaseEngine engine = DatabaseDriver.findDirectEngine(key);
             SnowflakeDirectEndpoint endpoint = DIRECT.get(key);
             if (endpoint != null && endpoint.engine != engine) {
+                DIRECT.remove(key);
                 endpoint.sessions.shutdown();
                 endpoint = null;
+            }
+            if (engine == null) {
+                return new SnowflakeDirectEndpoint(key);
             }
             if (endpoint == null) {
                 endpoint = new SnowflakeDirectEndpoint(engine, key);
@@ -103,7 +127,8 @@ public final class SnowflakeDirectEndpoint implements AutoCloseable {
      * @return the response
      */
     public SnowflakeDirectResponse answer(final URI uri, final Map<String, List<String>> headers, final byte[] body) {
-        final SnowflakeReply reply = handler.answer(SnowflakeRequest.of(uri, headers, body));
+        final SnowflakeReply reply = refusal != null ? refusal
+            : handler.answer(SnowflakeRequest.of(uri, headers, body));
         return new SnowflakeDirectResponse(reply.status(), CONTENT_TYPE,
             reply.json().getBytes(StandardCharsets.UTF_8));
     }
@@ -111,7 +136,7 @@ public final class SnowflakeDirectEndpoint implements AutoCloseable {
     /**
      * The engine the endpoint answers for.
      *
-     * @return the engine
+     * @return the engine; null for an endpoint of a name no engine is registered under
      */
     public DatabaseEngine getEngine() {
         return engine;
@@ -130,6 +155,8 @@ public final class SnowflakeDirectEndpoint implements AutoCloseable {
                 }
             }
         }
-        sessions.shutdown();
+        if (sessions != null) {
+            sessions.shutdown();
+        }
     }
 }

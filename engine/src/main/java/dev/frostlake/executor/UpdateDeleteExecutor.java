@@ -129,11 +129,11 @@ final class UpdateDeleteExecutor {
                 final String colName = ParseTreeText.namePartText(assign.namePart());
                 // getOriginalText (not getText) so whitespace is preserved — a value like
                 // (SELECT MAX(value) FROM test) must stay parseable when re-evaluated.
-                final String value = executor.getOriginalText(assign.expression());
+                final String value = executor.getOriginalText(assign.booleanExpr());
                 assignments.put(colName, value);
                 assignmentOrigins.put(colName, new SourcePosition(
-                    assign.expression().getStart().getLine(),
-                    assign.expression().getStart().getCharPositionInLine()));
+                    assign.booleanExpr().getStart().getLine(),
+                    assign.booleanExpr().getStart().getCharPositionInLine()));
             }
             compileNames(ctx, table, ctx.identifier() != null ? executor.getIdentifier(ctx.identifier()) : null,
                 ctx.assignmentList().assignment(), ctx.whereClause(), ctx.tableReference(), ctx.joinClause());
@@ -147,15 +147,18 @@ final class UpdateDeleteExecutor {
                 // A SET value is no filter: an anti-join there is judged as a select item's is (NullableAntiJoins).
                 DmlCorrelationJudgement.requireAntiJoins(executor, table, ctx.identifier(),
                     ctx.assignmentList().assignment());
+                // An EXISTS of a SET value is judged as a select item's is.
+                DmlCorrelationJudgement.requireSetExistences(executor, table, ctx.objectName(), ctx.identifier(),
+                    ctx.assignmentList().assignment());
             }
             // A NOT IN of the WHERE keyed by equalities alone over a query that may answer NULL is refused, whatever
             // else the statement reads (see NullableAntiJoins.refusesKeyedInDml).
             DmlCorrelationJudgement.requireKeyedAntiJoins(executor, table, ctx.identifier(), ctx.whereClause());
             // What the SET list writes is judged by a projection policy as a projection is (an UPDATE ... FROM once
             // its sources are known); the WHERE only uses the column.
-            final List<FrostlakeParser.ExpressionContext> assignedValues = new ArrayList<>();
+            final List<FrostlakeParser.BooleanExprContext> assignedValues = new ArrayList<>();
             for (final FrostlakeParser.AssignmentContext assign : ctx.assignmentList().assignment()) {
-                assignedValues.add(assign.expression());
+                assignedValues.add(assign.booleanExpr());
             }
             if (ctx.tableReference() == null || ctx.tableReference().isEmpty()) {
                 executor.rejectRestrictedAssignments(assignedValues, table, null, null);
@@ -925,7 +928,7 @@ final class UpdateDeleteExecutor {
             final List<FrostlakeParser.TableReferenceContext> sourceRefs,
             final List<FrostlakeParser.JoinClauseContext> joinClauses, final boolean outerJoin,
             final Map<String, ResultSet> cteResults, final String writtenName, final long[] multiJoinedOut,
-            final List<FrostlakeParser.ExpressionContext> assignedValues) {
+            final List<FrostlakeParser.BooleanExprContext> assignedValues) {
         final List<Table> allTables = new ArrayList<>();
         allTables.add(target);
         final Map<String, Table> aliasToTable = new HashMap<>();
@@ -1473,7 +1476,7 @@ final class UpdateDeleteExecutor {
         final boolean joinedSources = sources != null && !sources.isEmpty();
         final List<ParserRuleContext> expressions = new ArrayList<>();
         for (final FrostlakeParser.AssignmentContext assign : assignments) {
-            expressions.add(assign.expression());
+            expressions.add(assign.booleanExpr());
         }
         Table scopeTable = table;
         // A join's ON condition reads the FROM or USING sources alone: the target is not in its scope.
@@ -1597,7 +1600,7 @@ final class UpdateDeleteExecutor {
         }
         final List<ParserRuleContext> setValues = new ArrayList<>();
         for (final FrostlakeParser.AssignmentContext assign : assignments) {
-            setValues.add(assign.expression());
+            setValues.add(assign.booleanExpr());
         }
         executor.rejectWindowsAndAggregatesInRewrite(statement instanceof FrostlakeParser.UpdateStatementContext,
             setValues, where, joinedSources ? scopeTable : table, joinedSources ? aliasToTable : null,
@@ -1622,7 +1625,7 @@ final class UpdateDeleteExecutor {
             }
             final Expression parsed;
             try {
-                parsed = ExpressionEvaluator.parse(executor.getOriginalText(assign.expression()));
+                parsed = ExpressionEvaluator.parse(executor.getOriginalText(assign.booleanExpr()));
             } catch (final RuntimeException unparseable) {
                 continue;
             }

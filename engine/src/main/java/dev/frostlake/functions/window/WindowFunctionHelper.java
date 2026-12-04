@@ -19,6 +19,7 @@ package dev.frostlake.functions.window;
 import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.functions.aggregate.AggregateNumerics;
 import dev.frostlake.types.DecimalText;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.ApproximateValues;
 import dev.frostlake.values.Decfloats;
 
@@ -152,7 +153,10 @@ public final class WindowFunctionHelper {
         if (v instanceof Number) return ((Number) v).doubleValue();
         if (v instanceof String) {
             // A text reads as a cast to FLOAT reads it, a hexadecimal number included: RATIO_TO_REPORT('0x10')
-            // is 1.0 (live-verified).
+            // is 1.0, and a finite text past the double's range is no number (both live-verified).
+            if (ApproximateText.overflows((String) v)) {
+                throw new RuntimeException(ApproximateText.unreadable((String) v));
+            }
             return ApproximateValues.written(v).doubleValue();
         }
         try {

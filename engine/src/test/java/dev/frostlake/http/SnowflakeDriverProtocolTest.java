@@ -789,6 +789,22 @@ public class SnowflakeDriverProtocolTest {
     }
 
     @Test
+    public void aSynchronousStatementOnItsOwnIsItsOwnOnlyChild() throws Exception {
+        try (Connection connection = connect("sfp_db");
+             Statement statement = connection.createStatement()) {
+            final SnowflakeConnection snowflake = connection.unwrap(SnowflakeConnection.class);
+            try (ResultSet five = statement.executeQuery("select 5")) {
+                assertEquals(List.of("5"), rows(five));
+            }
+            final String id = statement.unwrap(SnowflakeStatement.class).getQueryID();
+            // The statement is read back by its own ID, and its child query IDs are the statement itself
+            // (live-verified).
+            assertArrayEquals(new String[] {id}, snowflake.getChildQueryIds(id));
+            assertEquals(List.of("5"), rows(snowflake.createResultSet(id)));
+        }
+    }
+
+    @Test
     public void aSynchronousTextOfSeveralStatementsIsTheParentOfItsStatements() throws Exception {
         try (Connection connection = connect("sfp_db");
              Statement statement = connection.createStatement();

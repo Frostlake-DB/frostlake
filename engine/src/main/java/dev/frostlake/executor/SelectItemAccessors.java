@@ -198,6 +198,103 @@ public final class SelectItemAccessors {
     }
 
     /**
+     * Whether a SELECT is an operand of a set operation, directly or inside the parentheses around one.
+     *
+     * @param select the SELECT, or null
+     * @return true for an operand of a set operation
+     */
+    public static boolean standsInSetOperation(final FrostlakeParser.SelectClauseContext select) {
+        ParserRuleContext level = select == null ? null : select.getParent();
+        while (level instanceof FrostlakeParser.SelectOperandContext
+                || level instanceof FrostlakeParser.SelectStatementContext) {
+            if (level instanceof FrostlakeParser.SelectStatementContext
+                    && !((FrostlakeParser.SelectStatementContext) level).setOperator().isEmpty()) {
+                return true;
+            }
+            level = level.getParent();
+        }
+        return false;
+    }
+
+    /**
+     * Whether a SELECT is the first operand of a chain of EXCEPT, MINUS and INTERSECT with no UNION in it, directly or
+     * inside the parentheses around one.
+     *
+     * @param select the SELECT, or null
+     * @return true for the leading operand of such a set operation
+     */
+    public static boolean leadsSubtractiveSetOperation(final FrostlakeParser.SelectClauseContext select) {
+        ParserRuleContext level = select == null ? null : select.getParent();
+        while (level instanceof FrostlakeParser.SelectOperandContext
+                && level.getParent() instanceof FrostlakeParser.SelectStatementContext) {
+            final FrostlakeParser.SelectStatementContext statement =
+                (FrostlakeParser.SelectStatementContext) level.getParent();
+            if (!statement.setOperator().isEmpty()) {
+                if (statement.selectOperand(0) != level) {
+                    return false;
+                }
+                for (final FrostlakeParser.SetOperatorContext operator : statement.setOperator()) {
+                    if (operator.UNION() != null) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if (statement.withClause() != null || statement.orderByClause() != null
+                    || statement.limitClause() != null || statement.fetchClause() != null) {
+                return false;
+            }
+            level = statement.getParent();
+        }
+        return false;
+    }
+
+    /**
+     * Whether a SELECT's constant arithmetic waits for a set operation: the SELECT is an operand of one, which decides
+     * the folding once its columns' types are known (see SetOperandFolds), or is a derived table that an operand
+     * other than the first operand of an EXCEPT, a MINUS or an INTERSECT reads.
+     *
+     * @param select the SELECT, or null
+     * @return true where the set operation decides the folding
+     */
+    public static boolean foldWaitsForSetOperation(final FrostlakeParser.SelectClauseContext select) {
+        if (standsInSetOperation(select)) {
+            return true;
+        }
+        final FrostlakeParser.SelectClauseContext reader = derivedTableReader(select);
+        return reader != null && readerFoldWaits(reader);
+    }
+
+    /** Whether a SELECT reading a derived table leaves that table's folding to a set operation. */
+    private static boolean readerFoldWaits(final FrostlakeParser.SelectClauseContext reader) {
+        if (standsInSetOperation(reader)) {
+            return !leadsSubtractiveSetOperation(reader);
+        }
+        final FrostlakeParser.SelectClauseContext outer = derivedTableReader(reader);
+        return outer != null && readerFoldWaits(outer);
+    }
+
+    /** The SELECT whose FROM reads a SELECT as a derived table, or null where the SELECT is none. */
+    private static FrostlakeParser.SelectClauseContext derivedTableReader(
+            final FrostlakeParser.SelectClauseContext select) {
+        ParserRuleContext level = select == null ? null : select.getParent();
+        while (level instanceof FrostlakeParser.SelectOperandContext
+                || level instanceof FrostlakeParser.SelectStatementContext) {
+            level = level.getParent();
+        }
+        if (!(level instanceof FrostlakeParser.TableSourceContext)) {
+            return null;
+        }
+        level = level.getParent();
+        while (level instanceof FrostlakeParser.TableReferenceContext
+                || level instanceof FrostlakeParser.JoinClauseContext
+                || level instanceof FrostlakeParser.TableExpressionContext) {
+            level = level.getParent();
+        }
+        return level instanceof FrostlakeParser.SelectClauseContext ? (FrostlakeParser.SelectClauseContext) level : null;
+    }
+
+    /**
      * Whether a query is one SELECT that reads no relation and filters nothing, so that it answers one row.
      *
      * @param query the query, or null

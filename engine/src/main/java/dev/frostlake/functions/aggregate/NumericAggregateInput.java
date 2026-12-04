@@ -18,6 +18,7 @@ package dev.frostlake.functions.aggregate;
 
 import dev.frostlake.executor.NumericConversionException;
 import dev.frostlake.types.DecimalText;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.ApproximateValues;
 import dev.frostlake.values.VariantValue;
 
@@ -58,6 +59,12 @@ import tools.jackson.databind.JsonNode;
  * reads it ({@link #asApproximate}): {@code SUM('1d')} is 1.0 and {@code AVG('0x10')} 16.0. STDDEV, VARIANCE
  * and KURTOSIS read it as a decimal number ({@link #asDouble}): {@code STDDEV('1d')} is "Numeric value '1d'
  * is not recognized".
+ *
+ * <p>★ A FINITE TEXT PAST THE DOUBLE'S RANGE IS NO NUMBER HERE (live-verified): {@code SUM(s)}, {@code AVG(s)},
+ * {@code VARIANCE(s)} and {@code CORR(f, s)} over a column holding '5e308' are "Numeric value '5e308' is not
+ * recognized", and a VARIANT holding the string "5e308" "Failed to cast variant value "5e308" to REAL". A constant
+ * argument the plan folds reads as the infinity instead ({@code SUM('2e308')} is inf); the caller hands such a
+ * value in as the double already (see {@code FoldedOverflowText}).
  */
 public final class NumericAggregateInput {
 
@@ -76,11 +83,16 @@ public final class NumericAggregateInput {
         if (!(value instanceof CharSequence)) {
             return asDouble(value);
         }
+        final double read;
         try {
-            return ApproximateValues.written(value).doubleValue();
+            read = ApproximateValues.written(value).doubleValue();
         } catch (final RuntimeException notNumeric) {
             throw new NumericConversionException("Numeric value '" + value + "' is not recognized");
         }
+        if (ApproximateText.overflows(value.toString())) {
+            throw new NumericConversionException("Numeric value '" + value + "' is not recognized");
+        }
+        return read;
     }
 
     /**
@@ -98,12 +110,17 @@ public final class NumericAggregateInput {
         }
         if (value instanceof CharSequence) {
             final String text = value.toString();
+            final double read;
             try {
-                return DecimalText.parse(text.trim()).doubleValue();
+                read = DecimalText.parse(text.trim()).doubleValue();
             } catch (final NumberFormatException notNumeric) {
                 throw new NumericConversionException(
                     "Numeric value '" + text + "' is not recognized");
             }
+            if (Double.isInfinite(read)) {
+                throw new NumericConversionException("Numeric value '" + text + "' is not recognized");
+            }
+            return read;
         }
         // Everything else is a family live refuses before a row is read; left on the old reading so a
         // compile-time refusal is not replaced by a row-time one that live never says.
@@ -139,11 +156,16 @@ public final class NumericAggregateInput {
             return node.booleanValue() ? 1.0 : 0.0;
         }
         if (node.isTextual()) {
+            final double read;
             try {
-                return DecimalText.parse(node.asText().trim()).doubleValue();
+                read = DecimalText.parse(node.asText().trim()).doubleValue();
             } catch (final NumberFormatException notNumeric) {
                 throw failedCast(node);
             }
+            if (Double.isInfinite(read)) {
+                throw failedCast(node);
+            }
+            return read;
         }
         throw failedCast(node);
     }

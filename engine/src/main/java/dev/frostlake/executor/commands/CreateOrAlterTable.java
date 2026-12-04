@@ -83,7 +83,7 @@ final class CreateOrAlterTable {
             requestedNames.add(column.getName());
         }
         rejectReorderingAndMidAdds(current, requested, requestedNames);
-        final long rowCount = storage == null ? 0 : storage.scan().size();
+        final long rowCount = storage == null ? 0 : storage.getRowCount();
         // Every column's TYPE is judged before any column's default or nullability: a statement that
         // changes one column's type and another's default reports the TYPE (live-verified).
         for (final TableColumn column : requested) {

@@ -40,6 +40,7 @@ import dev.frostlake.executor.SubqueryCompilation;
 import dev.frostlake.executor.UnfoldedBody;
 import dev.frostlake.executor.UnreadExistsSubqueries;
 import dev.frostlake.executor.UnreadRowItems;
+import dev.frostlake.executor.ValuesOuterReadRefusal;
 import dev.frostlake.functions.CollationMatching;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.JoinedRelations;
@@ -97,6 +98,10 @@ final class SubqueryEvaluator {
     private final Map<String, SubqueryExpression> countedBodies = new HashMap<>();
     /** The subqueries left unread in each EXISTS body's select items, by the EXISTS's key. */
     private final Map<String, Set<String>> unreadItems = new HashMap<>();
+    /** The query telling each positive EXISTS's NULL, by its key, or null where it answers two-valued. */
+    private final Map<String, String> conditionTexts = new HashMap<>();
+    /** The query counting the rows of each folding EXISTS's relation, by its key. */
+    private final Map<String, String> rowsTexts = new HashMap<>();
     /** Scalar subqueries by key, each as it is run (see {@link #statisticsBody}). */
     private final Map<String, SubqueryExpression> statisticsBodies = new HashMap<>();
     /** Each subquery's columns as the statistics tell their NULLs (see {@link #heldColumns}), null where unread. */
@@ -173,7 +178,7 @@ final class SubqueryEvaluator {
             }
         }
         if (answered != null) {
-            return answered;
+            return keptNull(expr, answered);
         }
         waived = unread != null ? UnreadRowItems.begin(unread) : null;
         waivedItems = unreadItems.isEmpty() ? null : UnreadExistsSubqueries.begin(unreadItems);
@@ -195,7 +200,51 @@ final class SubqueryEvaluator {
             return false;
         }
 
-        return results.get(0).getRowCount() > 0;
+        return keptNull(expr, results.get(0).getRowCount() > 0);
+    }
+
+    /**
+     * An EXISTS's value as it stands: a positive EXISTS that found no row and folds into its filter over the one row of
+     * its relation (see {@link CorrelatedSubqueryRule#existsConditionText}) is NULL where that filter is NULL.
+     */
+    private Object keptNull(final SubqueryExpression expr, final boolean found) {
+        if (found || expr.isNegatedExistence()) {
+            return found;
+        }
+        final String key = memoKey(expr);
+        String text = conditionTexts.get(key);
+        String rows = rowsTexts.get(key);
+        if (text == null && !conditionTexts.containsKey(key)) {
+            final QueryExecutor queryExecutor = visitor.getQueryExecutor();
+            final FrostlakeParser.SelectStatementContext parsed = queryExecutor.subqueryStatement(expr.getSubquery());
+            if (parsed != null) {
+                final Set<String> outerNames = new HashSet<>();
+                for (final String name : buildLateralContext().keySet()) {
+                    outerNames.add(name.toUpperCase(Locale.ROOT));
+                }
+                final CorrelatedSubqueryRule rule =
+                    new CorrelatedSubqueryRule(queryExecutor, outerNames, visitor.scopeRelations());
+                text = rule.existsConditionText(parsed);
+                rows = text == null ? null : rule.existsRowsText(parsed);
+            }
+            conditionTexts.put(key, text);
+            rowsTexts.put(key, rows);
+        }
+        if (text == null || rows == null) {
+            return false;
+        }
+        // The relation's rows are counted before the condition is computed over them, so a row beyond the one
+        // computes nothing.
+        final List<ResultSet> counted = executeSubquery(rows);
+        if (counted.isEmpty() || counted.get(0).getRowCount() != 1) {
+            return false;
+        }
+        final List<ResultSet> results = executeSubquery(text);
+        if (results.isEmpty() || results.get(0).getRowCount() != 1) {
+            return false;
+        }
+        final Row row = results.get(0).getRows().get(0);
+        return !row.getValues().isEmpty() && row.getValues().get(0) == null ? null : Boolean.FALSE;
     }
 
     /**
@@ -2243,6 +2292,8 @@ final class SubqueryEvaluator {
             // A user's function the role may not use is refused as the statement compiles, whether or not a row
             // reaches the subquery: raised once the statement around it has been judged.
             return refused;
+        } catch (final ValuesOuterReadRefusal refused) {
+            throw refused;
         } catch (final RuntimeException refused) {
             if (!SqlCompilationError.isCompilationError(refused.getMessage())) {
                 return null;

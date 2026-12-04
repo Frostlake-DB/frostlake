@@ -19,6 +19,7 @@ package dev.frostlake.executor.commands;
 import dev.frostlake.executor.BlockExpressionTypeError;
 import dev.frostlake.executor.GetDdlMissingObject;
 import dev.frostlake.executor.MissingColumnObject;
+import dev.frostlake.executor.MissingQualifierDatabase;
 import dev.frostlake.executor.MultiStatementFailure;
 import dev.frostlake.executor.StatementCanceledException;
 import dev.frostlake.executor.StatementCountMismatch;
@@ -137,6 +138,9 @@ public final class FailureCode {
         }
         if (failure instanceof MissingColumnObject) {
             return new FailureCode(MissingColumnObject.CODE, MissingColumnObject.STATE);
+        }
+        if (failure instanceof MissingQualifierDatabase) {
+            return new FailureCode(MissingQualifierDatabase.CODE, MissingQualifierDatabase.STATE);
         }
         return null;
     }

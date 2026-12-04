@@ -120,9 +120,12 @@ final class MaskingPolicyApplier {
             String attached = column.hasMaskingPolicy() ? column.getMaskingPolicyName() : null;
             List<String> using = column.getMaskingPolicyArguments();
             RuntimeException tagConflict = null;
-            if (attached == null && byTags) {
-                // A policy attached to the column is its own; else the tags reaching it may give it one of its type.
-                final TableColumn tagged = owner != null && owner != relation && owner.hasColumn(column.getName())
+            // A policy attached to the column is its own; else the tags reaching it may give it one of its type. A
+            // column the relation adds to the table's own, a stream's METADATA$ACTION, METADATA$ISUPDATE and
+            // METADATA$ROW_ID, is no column of the table and no tag reaches it.
+            final boolean ownColumn = owner == null || owner == relation || owner.hasColumn(column.getName());
+            if (attached == null && byTags && ownColumn) {
+                final TableColumn tagged = owner != null && owner != relation
                     ? owner.getColumn(column.getName()) : column;
                 final List<String> tagPolicies = TagMaskingPolicies.of(executor.getCatalog(), owner, tagged);
                 if (tagPolicies.size() > 1) {

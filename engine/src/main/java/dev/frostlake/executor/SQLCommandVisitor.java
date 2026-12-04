@@ -53,8 +53,10 @@ import dev.frostlake.executor.commands.ShareCommandHandler;
 import dev.frostlake.executor.commands.ShowCommandHandler;
 import dev.frostlake.executor.commands.TagValues;
 import dev.frostlake.executor.commands.TaskRunProperties;
+import dev.frostlake.executor.commands.WrittenPropertyRepeats;
 import dev.frostlake.executor.expressions.CaretOperator;
 import dev.frostlake.executor.expressions.DoubledSigns;
+import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.InformationSchemaCalls;
 import dev.frostlake.executor.expressions.IntervalLiteralSyntax;
 import dev.frostlake.executor.expressions.NamedCallRewrite;
@@ -293,6 +295,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             CreateNamespaceHandler.refuseOrAlterSchemaTags(ctx);
             TagValues.requireAll(ctx, queryExecutor);
             rejectUnknownTagReferences(ctx);
+            // A property a CREATE writes twice is refused ahead of a session variable that is not set.
+            WrittenPropertyRepeats.requireInStatement(ctx);
             rejectUnsetSessionVariables(ctx);
             final List<BoundPropertyVariable> boundVariables = PropertyVariables.bind(ctx, queryExecutor);
             try {
@@ -2390,6 +2394,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      */
     private int procedureDepth;
 
+    /** Whether a CALL is being compiled alone, its procedure not run (see {@link #compileCall}). */
+    private boolean compilingCall;
+
     /**
      * Refuse a statement type a stored procedure may not run. Live reports these as
      * "Unsupported statement type '<TYPE>'" and names the family, not the specific statement:
@@ -2574,30 +2581,100 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * @param ctx the CALL as written
      */
     void requireCalledRoutine(final FrostlakeParser.CallStatementContext ctx) {
+        namesAProcedure(ctx);
+    }
+
+    /** {@link #requireCalledRoutine}, answering whether the name reaches a procedure the schema holds. */
+    private boolean namesAProcedure(final FrostlakeParser.CallStatementContext ctx) {
         if (ctx.qualifiedName() == null || ctx.BANG() != null || ctx.anonymousProcedure() != null) {
-            return;
+            return false;
         }
         final String[] parts = qualifiedNameParts(ctx.qualifiedName());
         if (InformationSchemaCalls.builtIn(Arrays.asList(parts)) != null) {
-            return;
+            return false;
         }
         final String procName = parts[parts.length - 1];
         final String builtIn = procName.toUpperCase(Locale.ROOT);
         if (parts.length == 1 && (queryExecutor.getFunctionRegistry().hasFunction(builtIn)
                 || queryExecutor.getFunctionRegistry().hasAggregateFunction(builtIn)
                 || WindowFunctionNames.handles(builtIn))) {
-            return;
+            return false;
         }
         if (calledSchema(parts, procName).getProcedureOverloads(procName).isEmpty()) {
             throw unknownProcedure(parts);
         }
+        return true;
+    }
+
+    /**
+     * Compiles a CALL without running it, as the account compiles one it will not run (live-verified): each argument
+     * first, as the value of a query - a name nothing resolves, a function nobody declared - then the name it calls
+     * (see {@link #requireCalledRoutine}), then the procedure's arity and argument types. A refusal is placed from
+     * the CALL's first word; a bound value is the block's and judged by its type alone. Nothing it calls is run, nor
+     * any of its arguments evaluated.
+     *
+     * @param ctx the CALL as written
+     */
+    void compileCall(final FrostlakeParser.CallStatementContext ctx) {
+        if (ctx.anonymousProcedure() != null || ctx.BANG() != null) {
+            requireCalledRoutine(ctx);
+            return;
+        }
+        if (ctx.callArguments() != null) {
+            for (final FrostlakeParser.CallArgumentContext argument : ctx.callArguments().callArgument()) {
+                compileCallArgument(ctx.getStart(), argument.namedArgument() == null ? argument
+                    : argument.namedArgument().booleanExpr() != null ? argument.namedArgument().booleanExpr()
+                    : argument.namedArgument().expression());
+            }
+        }
+        if (namesAProcedure(ctx)) {
+            compilingCall = true;
+            try {
+                executeCall(ctx);
+            } finally {
+                compilingCall = false;
+            }
+        }
+    }
+
+    /**
+     * Compiles one argument's value as the item of a query of its own, placed where the value stands from the CALL's
+     * first word.
+     */
+    private void compileCallArgument(final Token call, final ParserRuleContext value) {
+        if (value == null || holdsABind(value)) {
+            return;
+        }
+        final Token start = value.getStart();
+        final int line = start.getLine() - call.getLine() + 1;
+        // The value stands after the query's SELECT, so the query begins that far before it.
+        final SourcePosition displaced = ExpressionSource.begin(new SourcePosition(line,
+            (line == 1 ? start.getCharPositionInLine() - call.getCharPositionInLine()
+                : start.getCharPositionInLine()) - AnonymousCallBareNames.QUERY_LEAD));
+        try {
+            queryExecutor.compileQueryOnly("SELECT " + ParseTreeText.getOriginalText(value));
+        } finally {
+            ExpressionSource.end(displaced);
+        }
+    }
+
+    private static boolean holdsABind(final ParseTree node) {
+        if (node instanceof FrostlakeParser.BindVarExprContext) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (holdsABind(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The database a name under INFORMATION_SCHEMA is written with, which is looked up (live-verified). */
     private void requireQualifierDatabase(final List<String> parts) {
         final String database = InformationSchemaCalls.database(parts);
         if (database != null && !catalog.hasDatabaseExact(database)) {
-            throw new RuntimeException(SqlCompilationError.doesNotExistWithoutHint("Object", database));
+            throw new MissingQualifierDatabase(database);
         }
     }
 
@@ -2608,7 +2685,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      */
     private static RuntimeException unknownProcedure(final String[] parts) {
         final String spelled = spelledRoutineName(parts);
+        // A name under INFORMATION_SCHEMA is no user's routine (see InformationSchemaCalls).
         return new RuntimeException(SqlCompilationError.of(parts.length > 1
+                && !InformationSchemaCalls.isUnder(Arrays.asList(parts))
             ? "Unknown user-defined function " + spelled + "."
             : "Unknown function " + spelled + "."));
     }
@@ -2629,9 +2708,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * The schema a CALL's name looks for its procedure in: the one its parts write, else the first along the
      * session's SEARCH_PATH that holds a procedure of the name, else the current one. With no current database a
      * name the session cannot place names no procedure at all, and misses in the same words as one that is simply
-     * absent (live-verified).
+     * absent. No procedure is declared under INFORMATION_SCHEMA, where a database written before it is looked up
+     * first (live-verified).
      */
     private Schema calledSchema(final String[] parts, final String procName) {
+        if (InformationSchemaCalls.isUnder(Arrays.asList(parts))) {
+            // No routine is declared under INFORMATION_SCHEMA; its database is looked up first.
+            requireQualifierDatabase(Arrays.asList(parts));
+            throw unknownProcedure(parts);
+        }
         if (parts.length == 3) {
             return writtenSchema(catalog.hasDatabaseExact(parts[0]) ? catalog.databaseExact(parts[0]) : null,
                 parts[1], parts);
@@ -2963,6 +3048,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             CallArgumentTypes.check(procName, params, written, false,
                 new ExpressionEvaluator(null, queryExecutor.getFunctionRegistry(), queryExecutor.getCatalog(),
                     queryExecutor));
+            if (compilingCall) {
+                return null;
+            }
         }
         if (ctx.callArguments() != null) {
             // A CALL is all-named or all-positional, which its shape was judged for before the procedure was
@@ -2988,6 +3076,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 queryExecutor.getCatalog(), queryExecutor);
             CallArgumentTypes.check(sawNamed ? namedName : procName, params,
                 ctx.callArguments().callArgument(), sawNamed, typer);
+            if (compilingCall) {
+                return null;
+            }
             for (final FrostlakeParser.CallArgumentContext argCtx : ctx.callArguments().callArgument()) {
                 if (argCtx.namedArgument() != null && argCtx.namedArgument().booleanExpr() != null) {
                     // A NOT, AND or OR over values is a named argument too: CALL p(x => NOT TRUE) binds FALSE
@@ -4184,6 +4275,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 proceduralExecutor.recordExpressionFailure(line, position);
             }
             throw new RuntimeException(unknown);
+        }
+        // A bare name among its arguments is no variable (see AnonymousCallBareNames).
+        final FrostlakeParser.QualifiedNameContext bare = AnonymousCallBareNames.firstIn(arguments);
+        if (bare != null) {
+            proceduralExecutor.recordExpressionFailure(line, position);
+            throw new RuntimeException(
+                AnonymousCallBareNames.refusalIn(bare, open, AnonymousCallBareNames.ASSIGNED_LEAD));
         }
         final List<ResultSet> results;
         try {

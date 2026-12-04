@@ -112,6 +112,9 @@ final class StatementKindText {
         if (statement.showStatement() != null && statement.showStatement().GRANTS() != null) {
             return "SHOW GRANTS";
         }
+        if (statement.showStatement() != null && statement.showStatement().MANAGED() != null) {
+            return "SHOW MANAGED ACCOUNTS";
+        }
         final FrostlakeParser.AccessControlStatementContext access = statement.accessControlStatement();
         if (access != null) {
             if (access.GRANTS() != null) {
@@ -119,7 +122,7 @@ final class StatementKindText {
             }
             final String verb = upper(statement.getStart().getText());
             if (access.MANAGED() != null) {
-                return verb + " MANAGED ACCOUNT" + (access.ACCOUNTS() != null ? "S" : "");
+                return verb + " MANAGED ACCOUNT";
             }
             if (access.ACCOUNT() != null) {
                 return verb + " ACCOUNT";

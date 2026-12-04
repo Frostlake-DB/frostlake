@@ -154,7 +154,8 @@ public final class StatementSeparation {
             throw new SqlSyntaxException(SqlCompilationError.of(String.join("\n", lines)), lines, sql);
         }
         if (fault != null && fault.precedes(parseFaultAt) && separatesRealStatements(script, fault, queryOrDml)
-                && (queryOrDml || opensOnlyAStatement(script, fault))) {
+                && (queryOrDml || opensOnlyAStatement(script, fault)
+                    || opensWithPropertyName(script, fault, tokens))) {
             // A bracket after a LIMIT read as an alias is the clause's value to the account (see RowLimitWordLines).
             final List<String> bracketed = sql == null ? null
                 : RowLimitWordLines.bracketedValueLines(sql, tokens, fault.firstLine());
@@ -413,6 +414,38 @@ public final class StatementSeparation {
     }
 
     /**
+     * Whether the second statement of a missing separator opens with a keyword the CREATE before it reads as the
+     * name of a property it goes on to assign: the fault after that name comes first, wherever the statement the
+     * keyword opens here fails - CREATE TABLE t (a INT) CALL p() x is refused at the p, where the '=' belongs, and at
+     * the '(' (live-verified).
+     */
+    private static boolean opensWithPropertyName(final FrostlakeParser.SqlScriptContext script,
+                                                 final MissingSeparator fault, final TokenStream tokens) {
+        final List<FrostlakeParser.FlowChainContext> chains = script.flowChain();
+        if (fault.secondChain() < 1 || fault.secondChain() >= chains.size()) {
+            return false;
+        }
+        final Token word = chains.get(fault.secondChain()).getStart();
+        final FrostlakeParser.FlowChainContext before = chains.get(fault.secondChain() - 1);
+        // The reading as a name must have told its own lines, not the word's.
+        return word != null && before.getStart() != null && before.getStart().getType() == FrostlakeLexer.CREATE
+            && (readsWordAsPropertyName(before, word) || prefixesTableProperty(before, word, tokens))
+            && !SyntaxErrorListener.sentence(word).equals(fault.firstLine());
+    }
+
+    /**
+     * Whether a WITH run on after a chain's last statement opens the statement's next table option with its name. A
+     * WITH that ends the text is left to the parse, which runs out of input after it.
+     */
+    private static boolean prefixesTableProperty(final FrostlakeParser.FlowChainContext chain, final Token word,
+                                                 final TokenStream tokens) {
+        final List<FrostlakeParser.StatementContext> statements = chain.statement();
+        final Token name = nextSpoken(tokens, word.getTokenIndex());
+        return statements != null && !statements.isEmpty() && name != null && name.getType() != Token.EOF
+            && UnseparatedStatementOpener.prefixesTableProperty(tokens, statements.get(statements.size() - 1), word);
+    }
+
+    /**
      * Whether a script's first statement is a query or a DML statement — the scripts whose missing
      * separator competes with the parse's own faults. A failed BLOCK can leave its pieces read as
      * top-level statements, and the block's own report stands there.
@@ -503,7 +536,7 @@ public final class StatementSeparation {
                 final int[] at = SyntaxErrorListener.sentenceCoordinates(told.get(0));
                 return new MissingSeparator(at[0], at[1], told).anchored().between(i + 1);
             }
-            if (readsWordAsPropertyName(chain, word)) {
+            if (readsWordAsPropertyName(chain, word) || prefixesTableProperty(chain, word, tokens)) {
                 // A word live reads as the name of a property the statement goes on to assign: the fault lies after
                 // it, as it does after any name there - CREATE TABLE t (a INT) BEGIN runs out of input (live-verified).
                 final List<String> asProperty = propertyNameLines(sql, word);
@@ -683,8 +716,18 @@ public final class StatementSeparation {
             return null;
         }
         final StringBuilder text = new StringBuilder(sql);
+        // A WITH before a table option's name only opens it: the text is read without it, and a keyword after it as
+        // the name it is there.
+        final boolean prefix = word.getType() == FrostlakeLexer.WITH;
         for (int i = word.getStartIndex(); i <= word.getStopIndex() && i < text.length(); i++) {
-            text.setCharAt(i, 'x');
+            text.setCharAt(i, prefix ? ' ' : 'x');
+        }
+        final Token name = prefix ? spokenAfter(sql, word) : null;
+        if (name != null && name.getType() != FrostlakeLexer.IDENTIFIER
+                && name.getType() != FrostlakeLexer.QUOTED_IDENTIFIER) {
+            for (int i = name.getStartIndex(); i <= name.getStopIndex() && i < text.length(); i++) {
+                text.setCharAt(i, 'x');
+            }
         }
         final List<String> lines = new ArrayList<>(SyntaxErrorListener.linesReportedFor(text.toString(), true));
         final int[] at = lines.isEmpty() ? null : SyntaxErrorListener.sentenceCoordinates(lines.get(0));
@@ -696,6 +739,21 @@ public final class StatementSeparation {
             lines.set(0, SyntaxErrorListener.sentence(word));
         }
         return lines;
+    }
+
+    /** The first token of a text after a token, lexed again; null at the end of the text. */
+    private static Token spokenAfter(final String sql, final Token word) {
+        final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sql));
+        lexer.removeErrorListeners();
+        final CommonTokenStream tokens = new CommonTokenStream(lexer);
+        tokens.fill();
+        for (int i = 0; i < tokens.size(); i++) {
+            final Token token = tokens.get(i);
+            if (token.getChannel() == Token.DEFAULT_CHANNEL && token.getStartIndex() > word.getStopIndex()) {
+                return token.getType() == Token.EOF ? null : token;
+            }
+        }
+        return null;
     }
 
     /**

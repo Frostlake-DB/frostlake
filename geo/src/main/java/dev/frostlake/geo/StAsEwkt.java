@@ -45,4 +45,14 @@ public class StAsEwkt extends BuiltInFunction {
     public int getMaxArgCount() {
         return 1;
     }
+
+    @Override
+    public boolean takesGeoOnly() {
+        return true;
+    }
+
+    @Override
+    public boolean refusesMissingArgumentsByType() {
+        return true;
+    }
 }

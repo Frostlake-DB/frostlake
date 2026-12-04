@@ -88,6 +88,7 @@ import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.VariantBooleans;
 import dev.frostlake.values.VariantJsonNulls;
@@ -3137,6 +3138,12 @@ final class WindowFunctionEvaluator {
         final String colExpr = !windowArgs(funcCtx).isEmpty()
             ? ParseTreeText.getOriginalText(windowArgs(funcCtx).get(0)) : null;
         final Object curVal = extractColumnValue(currentRow, colExpr, table);
+        if (curVal instanceof CharSequence && ApproximateText.overflows(curVal.toString())
+                && argumentFoldsText(colExpr, table)) {
+            // A folded text past the double's range is the infinity on every row, so its share of their total is
+            // NaN: RATIO_TO_REPORT('2e308') OVER () (live-verified). A column's such text is refused as it is read.
+            return Double.NaN;
+        }
         final WindowValueCells cells = valueCellsFor(sortedPartition, colExpr, table);
         if (cells != null) {
             if (ratioScale(funcCtx, table) == DECFLOAT_RATIO) {
@@ -3155,6 +3162,66 @@ final class WindowFunctionEvaluator {
             return WindowFunctionHelper.decfloatRatioToReport(curVal, allVals);
         }
         return ratioAtDeclaredScale(funcCtx, WindowFunctionHelper.ratioToReport(curVal, allVals), table);
+    }
+
+    /**
+     * A SUM or AVG frame's argument values with a text past the double's range read as the infinity of its sign where
+     * the plan folds the argument to a constant: {@code SUM('2e308') OVER ()} is inf, where a column's '5e308' is
+     * "Numeric value '5e308' is not recognized" (live-verified; see NumericAggregateInput). The vector is shared with
+     * the other calls over the same argument, so a converted one is a copy; null stays null but for such a constant.
+     */
+    private Object[] foldedOverflowTexts(final Object[] vector, final List<Row> partition, final String colExpr,
+                                         final Table table) {
+        if (vector == null) {
+            // An argument read row by row: a folded one is one constant, so its first row says whether it is such a
+            // text, and every row then holds the infinity.
+            if (colExpr == null || partition.isEmpty() || !argumentFoldsText(colExpr, table)) {
+                return null;
+            }
+            final Object first = extractColumnValue(partition.get(0), colExpr, table);
+            if (!(first instanceof CharSequence) || !ApproximateText.overflows(first.toString())) {
+                return null;
+            }
+            final Object[] constant = new Object[partition.size()];
+            Arrays.fill(constant, ApproximateText.folded(first.toString()));
+            return constant;
+        }
+        Object[] converted = vector;
+        for (int i = 0; i < vector.length; i++) {
+            final Object value = vector[i];
+            if (!(value instanceof CharSequence) || !ApproximateText.overflows(value.toString())) {
+                continue;
+            }
+            if (converted == vector) {
+                if (!argumentFoldsText(colExpr, table)) {
+                    return vector;
+                }
+                converted = vector.clone();
+            }
+            converted[i] = ApproximateText.folded(value.toString());
+        }
+        return converted;
+    }
+
+    /** Whether the plan folds a window call's argument to a constant text (see FloatConstantFold). */
+    private boolean argumentFoldsText(final String colExpr, final Table table) {
+        if (colExpr == null) {
+            return false;
+        }
+        final Map<String, Boolean> memo = argumentFactMemo.get();
+        final String key = "ft:" + colExpr;
+        final Boolean known = memo.get(key);
+        if (known != null) {
+            return known.booleanValue();
+        }
+        boolean folds;
+        try {
+            folds = evaluatorOver(table).projectsFoldedText(ExpressionEvaluator.parse(colExpr));
+        } catch (final RuntimeException undetermined) {
+            folds = false;
+        }
+        memo.put(key, Boolean.valueOf(folds));
+        return folds;
     }
 
     /** The scale a ratio's call declares, read once per call (see {@link #declaredRatioScale}). */
@@ -3626,7 +3693,9 @@ final class WindowFunctionEvaluator {
                                           final List<Row> allRows, final int position) {
         final String colExpr = !windowArgs(funcCtx).isEmpty()
             ? ParseTreeText.getOriginalText(windowArgs(funcCtx).get(0)) : null;
-        final Object[] vector = frameArgVector(partition, colExpr, table, VECTOR_MODE_ORDER_KEY);
+        final Object[] cached = frameArgVector(partition, colExpr, table, VECTOR_MODE_ORDER_KEY);
+        final Object[] vector = "SUM".equals(functionName) || "AVG".equals(functionName)
+            ? foldedOverflowTexts(cached, partition, colExpr, table) : cached;
         final boolean decfloat = ("SUM".equals(functionName) || "AVG".equals(functionName))
             && NumericType.isDecfloat(declaredArgumentType(colExpr, table));
         if (colExpr != null && funcCtx.DISTINCT() == null && !decfloat) {

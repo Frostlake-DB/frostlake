@@ -57,6 +57,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -199,6 +200,7 @@ public final class CorrelationPlanJudgement {
         return judgement.judgedClauses().isEmpty()
                 && (where == null || judgement.subqueries(where.booleanExpr()).isEmpty())
                 && judgement.antiJoins().isEmpty() && judgement.outerJoinMemberships().isEmpty()
+                && !QualifiedQuantifiedSubqueries.joinHoldsAny(clause)
             ? null : judgement;
     }
 
@@ -462,6 +464,8 @@ public final class CorrelationPlanJudgement {
         RuntimeException lateInSelectList = null;
         RuntimeException lateInOrderBy = null;
         RuntimeException lateElsewhere = null;
+        // The anti-join each refusal of one was raised for, which a later anti-join of a conditional may outrank.
+        final Map<RuntimeException, ParserRuleContext> antiJoinOf = new IdentityHashMap<>();
         int subqueryCount = 0;
         for (final ParseTree judged : judgedClauses()) {
             final boolean selectItem = judged instanceof FrostlakeParser.SelectItemContext;
@@ -479,6 +483,9 @@ public final class CorrelationPlanJudgement {
                 final RuntimeException refused = judge(subquery, outerNames, kept);
                 if (refused == null) {
                     continue;
+                }
+                if (NullableAntiJoins.isAntiJoin(subquery)) {
+                    antiJoinOf.put(refused, (ParserRuleContext) subquery);
                 }
                 if (!judgedForItsAggregate && where && lateInWhere == null) {
                     lateInWhereUnplaced = unplacedAt;
@@ -501,10 +508,10 @@ public final class CorrelationPlanJudgement {
             }
         }
         if (earlyInSelectList != null) {
-            return earlyInSelectList;
+            return laterAntiJoinRefusal(earlyInSelectList, antiJoinOf, outerNames, spared);
         }
         if (earlyElsewhere != null) {
-            return earlyElsewhere;
+            return laterAntiJoinRefusal(earlyElsewhere, antiJoinOf, outerNames, spared);
         }
         if (lateInWhere != null && lateInWhereUnplaced != null && subqueryCount > 1) {
             // Beside another subquery of the statement, refused or not, a WHERE's depth-two one is placed
@@ -513,7 +520,62 @@ public final class CorrelationPlanJudgement {
         }
         final RuntimeException late = lateInWhere != null ? lateInWhere : lateElsewhere != null ? lateElsewhere
             : lateInOrderBy != null ? lateInOrderBy : lateInSelectList;
-        return late != null || spared ? late : conditionalNotInRefusal(outerNames);
+        if (late != null) {
+            return laterAntiJoinRefusal(late, antiJoinOf, outerNames, spared);
+        }
+        if (spared) {
+            return null;
+        }
+        final RuntimeException notIn = conditionalNotInRefusal(outerNames);
+        return notIn != null ? notIn : qualifiedQuantifierRefusal(outerNames);
+    }
+
+    /**
+     * A refusal raised for an anti-join, or the refusal of an anti-join inside a CASE or a conditional call that the
+     * plan reads after it (see {@link #conditionalNotInRefusal}): of several refused anti-joins the last is reported,
+     * so {@code SELECT k NOT IN (…), CASE WHEN k NOT IN (…) THEN 1 END} is placed at the CASE's, and a select list's
+     * CASE beside a WHERE's {@code (k NOT IN (…)) IS NOT NULL} at the select list's (live-verified). Any other
+     * refusal is kept.
+     */
+    private RuntimeException laterAntiJoinRefusal(final RuntimeException refused,
+                                                  final Map<RuntimeException, ParserRuleContext> antiJoinOf,
+                                                  final Set<String> outerNames, final boolean spared) {
+        final ParserRuleContext raisedFor = antiJoinOf.get(refused);
+        if (raisedFor == null || spared) {
+            return refused;
+        }
+        final List<ParserRuleContext> ordered = antiJoins();
+        final int raisedAt = ordered.indexOf(raisedFor);
+        if (raisedAt < 0) {
+            return refused;
+        }
+        final NullableAntiJoins antiJoins = new NullableAntiJoins(executor,
+            new CorrelatedSubqueryRule(executor, outerNames, relations, null), relations).within(this);
+        for (int i = ordered.size() - 1; i > raisedAt; i--) {
+            final ParserRuleContext later = ordered.get(i);
+            if (antiJoins.refuses(later)) {
+                final FrostlakeParser.SelectStatementContext subquery = NullableAntiJoins.queryOf(later);
+                refusedKeys.add(PlannedCorrelations.membershipKey(ParseTreeText.getOriginalText(subquery)));
+                return placedRefusal(NullableAntiJoins.anchor(lastOfItsCase(later)));
+            }
+        }
+        final ParserRuleContext reported = lastOfItsCase(raisedFor);
+        return reported == raisedFor ? refused : placedRefusal(NullableAntiJoins.anchor(reported));
+    }
+
+    /**
+     * The refusal of a membership or quantified comparison over a query filtered by a QUALIFY that live cannot
+     * evaluate (see {@link QualifiedQuantifiedSubqueries}), or null.
+     */
+    private RuntimeException qualifiedQuantifierRefusal(final Set<String> outerNames) {
+        final ParserRuleContext refused = new QualifiedQuantifiedSubqueries(
+            new CorrelatedSubqueryRule(executor, outerNames, relations, null)).refused(clause, statement);
+        if (refused == null) {
+            return null;
+        }
+        refusedKeys.add(PlannedCorrelations.membershipKey(
+            ParseTreeText.getOriginalText(NullableAntiJoins.queryOf(refused))));
+        return placedRefusal(NullableAntiJoins.anchor(refused));
     }
 
     /**
@@ -528,30 +590,54 @@ public final class CorrelationPlanJudgement {
      * The refusal of an anti-join live cannot evaluate (see {@link NullableAntiJoins}) where it stands inside a CASE
      * or a conditional call, whose operands are judged no further, or anywhere else the judgement of the clause's
      * subqueries passed it by: {@code CASE WHEN id NOT IN (SELECT gn.id FROM gn) THEN 1 END} in a select list is
-     * refused as the bare NOT IN is (live-verified). Null for none.
+     * refused as the bare NOT IN is. Of several the LAST is reported, in the order the plan reads them (see
+     * {@link #antiJoins}): {@code CASE WHEN k NOT IN (…) THEN 1 WHEN NOT (k NOT IN (…)) THEN 0 END} is placed at the
+     * second, and one in the select list outranks one in the WHERE (all live-verified). Null for none.
      */
     private RuntimeException conditionalNotInRefusal(final Set<String> outerNames) {
         final NullableAntiJoins antiJoins = new NullableAntiJoins(executor,
             new CorrelatedSubqueryRule(executor, outerNames, relations, null), relations).within(this);
+        ParserRuleContext last = null;
         for (final ParserRuleContext antiJoin : antiJoins()) {
             if (antiJoins.refuses(antiJoin)) {
-                final FrostlakeParser.SelectStatementContext subquery = NullableAntiJoins.queryOf(antiJoin);
-                refusedKeys.add(PlannedCorrelations.membershipKey(ParseTreeText.getOriginalText(subquery)));
-                return placedRefusal(NullableAntiJoins.anchor(antiJoin));
+                last = antiJoin;
             }
         }
-        return null;
+        if (last == null) {
+            return null;
+        }
+        final FrostlakeParser.SelectStatementContext subquery = NullableAntiJoins.queryOf(last);
+        refusedKeys.add(PlannedCorrelations.membershipKey(ParseTreeText.getOriginalText(subquery)));
+        return placedRefusal(NullableAntiJoins.anchor(lastOfItsCase(last)));
     }
 
     /**
-     * The anti-joins over a query (see {@link NullableAntiJoins}) that the select list, the WHERE, the HAVING and the
-     * ORDER BY hold outside any nested select, in the order the plan reads those clauses.
+     * Where the refusal of an anti-join standing in a CASE is placed: at the last anti-join the CASE holds, refused
+     * alone or not. {@code CASE WHEN k NOT IN (SELECT k FROM w3 WHERE p.id > 0) THEN 1 WHEN k NOT IN (SELECT k FROM w3
+     * WHERE p.id > 1) THEN 0 ELSE 9 END} is placed at the second NOT IN, which alone is answered (live-verified).
+     * Any other anti-join is placed where it stands.
+     */
+    private static ParserRuleContext lastOfItsCase(final ParserRuleContext antiJoin) {
+        for (ParseTree at = antiJoin.getParent(); at != null; at = at.getParent()) {
+            if (at instanceof FrostlakeParser.SelectStatementContext) {
+                return antiJoin;
+            }
+            if (at instanceof FrostlakeParser.CaseExprContext) {
+                final List<ParserRuleContext> held = new ArrayList<>();
+                NullableAntiJoins.collect(at, held);
+                return held.isEmpty() ? antiJoin : held.get(held.size() - 1);
+            }
+        }
+        return antiJoin;
+    }
+
+    /**
+     * The anti-joins over a query (see {@link NullableAntiJoins}) that the WHERE, the HAVING, the ORDER BY and the
+     * select list hold outside any nested select, in the order the plan reads those clauses: a WHERE's before an
+     * ORDER BY's, either before a select list's (live-verified).
      */
     private List<ParserRuleContext> antiJoins() {
         final List<ParseTree> parts = new ArrayList<>();
-        for (final FrostlakeParser.SelectItemContext item : clause.selectList().selectItem()) {
-            parts.add(item);
-        }
         final FrostlakeParser.WhereClauseContext where = ParseTreeText.getWhereClause(clause);
         if (where != null) {
             parts.add(where);
@@ -562,11 +648,141 @@ public final class CorrelationPlanJudgement {
         if (statement.orderByClause() != null && statement.selectOperand().size() == 1 && !answersOneRow()) {
             parts.add(statement.orderByClause());
         }
+        for (final FrostlakeParser.SelectItemContext item : clause.selectList().selectItem()) {
+            parts.add(item);
+        }
         final List<ParserRuleContext> found = new ArrayList<>();
         for (final ParseTree part : parts) {
-            NullableAntiJoins.collect(part, found);
+            collectUnsettled(part, found);
         }
         return found;
+    }
+
+    /**
+     * The anti-joins a node holds outside any nested select, but for those in a CASE or a conditional call whose every
+     * result a constant or the statistics settle to one value: the conditional folds to that value before its
+     * conditions are judged. {@code IFF(k NOT IN (SELECT k FROM w3), 1, 1)} is answered wherever it stands, and so
+     * are {@code IFF(…, TRUE, 1 = 1)}, {@code IFF(…, 1, 1.0)}, {@code IFF(…, NULL, NULL)}, {@code IFF(…, id > 0, id
+     * > 0)} over positive ids, {@code NVL2(…, 1, 1)}, {@code CASE WHEN … THEN 1 ELSE 1 END} and a simple CASE alike,
+     * where {@code IFF(…, id, id)}, {@code IFF(…, 'a', 'A')} and a CASE with no ELSE are refused (live-verified).
+     */
+    private void collectUnsettled(final ParseTree node, final List<ParserRuleContext> into) {
+        if (node == null || node instanceof FrostlakeParser.SelectStatementContext) {
+            return;
+        }
+        if (NullableAntiJoins.isAntiJoin(node)) {
+            into.add((ParserRuleContext) node);
+        }
+        if (isConditional(node) && settlesToOneValue(node)) {
+            // One reading the outer row is judged still: IFF(k NOT IN (SELECT k FROM w3 WHERE p.id > 0), 1, 1) is
+            // refused (live-verified).
+            // A simple CASE folds whole: CASE k NOT IN (SELECT k FROM w3 WHERE p.id > 0) WHEN TRUE THEN 1 ELSE 1 END is
+            // answered (live-verified).
+            if (isSimpleCase(node)) {
+                return;
+            }
+            final List<ParserRuleContext> held = new ArrayList<>();
+            NullableAntiJoins.collect(node, held);
+            final CorrelatedSubqueryRule rule = new CorrelatedSubqueryRule(executor, outerNames());
+            for (final ParserRuleContext antiJoin : held) {
+                if (antiJoin != node && rule.readsOuterName(NullableAntiJoins.queryOf(antiJoin))) {
+                    into.add(antiJoin);
+                }
+            }
+            return;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            collectUnsettled(node.getChild(i), into);
+        }
+    }
+
+    /** Whether a node is a CASE testing one subject against its WHEN values. */
+    private static boolean isSimpleCase(final ParseTree node) {
+        return node instanceof FrostlakeParser.CaseExprContext
+            && ((FrostlakeParser.CaseExprContext) node).caseExpression() instanceof FrostlakeParser.SimpleCaseExprContext;
+    }
+
+    /** Whether every result a conditional may give is one constant (see {@link #collectUnsettled}). */
+    private boolean settlesToOneValue(final ParseTree conditional) {
+        final List<ParserRuleContext> results = new ArrayList<>();
+        boolean implicitNull = false;
+        if (conditional instanceof FrostlakeParser.CaseExprContext) {
+            final FrostlakeParser.CaseExpressionContext written =
+                ((FrostlakeParser.CaseExprContext) conditional).caseExpression();
+            if (written instanceof FrostlakeParser.SearchedCaseExprContext) {
+                final FrostlakeParser.SearchedCaseExprContext searched =
+                    (FrostlakeParser.SearchedCaseExprContext) written;
+                boolean taken = false;
+                for (final FrostlakeParser.WhenClauseContext when : searched.whenClause()) {
+                    final Object condition = decided(when.booleanExpr(0));
+                    if (Boolean.FALSE.equals(condition) || condition == null) {
+                        continue;
+                    }
+                    results.add(when.booleanExpr(1));
+                    if (Boolean.TRUE.equals(condition)) {
+                        taken = true;
+                        break;
+                    }
+                }
+                if (!taken) {
+                    if (searched.booleanExpr() != null) {
+                        results.add(searched.booleanExpr());
+                    } else {
+                        implicitNull = true;
+                    }
+                }
+            } else if (written instanceof FrostlakeParser.SimpleCaseExprContext) {
+                final FrostlakeParser.SimpleCaseExprContext simple = (FrostlakeParser.SimpleCaseExprContext) written;
+                for (final FrostlakeParser.WhenClauseContext when : simple.whenClause()) {
+                    results.add(when.booleanExpr(1));
+                }
+                if (simple.booleanExpr() != null) {
+                    results.add(simple.booleanExpr());
+                } else {
+                    implicitNull = true;
+                }
+            } else {
+                return false;
+            }
+        } else {
+            final FrostlakeParser.FunctionCallExprContext call = (FrostlakeParser.FunctionCallExprContext) conditional;
+            final String name = call.functionName().getText().toUpperCase(Locale.ROOT);
+            if (!("IFF".equals(name) || "NVL2".equals(name)) || call.functionArgList() == null
+                    || call.functionArgList().functionArg().size() != 3) {
+                return false;
+            }
+            results.add(call.functionArgList().functionArg(1));
+            results.add(call.functionArgList().functionArg(2));
+        }
+        if (results.isEmpty()) {
+            return false;
+        }
+        Object first = null;
+        boolean seen = implicitNull;
+        for (final ParserRuleContext result : results) {
+            final Object value = decided(result);
+            if (value == NOT_CONSTANT) {
+                return false;
+            }
+            if (!seen) {
+                first = value;
+                seen = true;
+            } else if (!sameConstant(first, value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether two folded constants are one value: both NULL, or of one kind and equal. */
+    private static boolean sameConstant(final Object one, final Object other) {
+        if (one == null || other == null) {
+            return one == null && other == null;
+        }
+        final boolean sameKind = one instanceof Number && other instanceof Number
+            || one instanceof Boolean && other instanceof Boolean
+            || one instanceof String && other instanceof String;
+        return sameKind && ValueComparisons.compareValues(one, other) == 0;
     }
 
     /**
@@ -1150,9 +1366,14 @@ public final class CorrelationPlanJudgement {
             in != null ? !whereConjunct(in) : quantified != null && !whereConjunct(quantified));
         // A DELETE's or an UPDATE's WHERE is planned otherwise: DELETE FROM t WHERE EXISTS (SELECT 1 FROM i WHERE t.k
         // IS NULL) OR id = 99 is answered where the same filter of a query is refused (live-verified).
-        rule.membershipStandsAsValue(!judgingDml && (in != null ? !whereConjunct(in)
+        // In a DELETE's or an UPDATE's WHERE only an EXISTS a searched CASE tests stands as a value: UPDATE tm SET a =
+        // 1 WHERE CASE WHEN EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL) THEN TRUE END is refused at the EXISTS
+        // (live-verified).
+        rule.membershipStandsAsValue(judgingDml
+            ? node instanceof FrostlakeParser.ExistsExprContext && testedByCase((ParserRuleContext) node)
+            : in != null ? !whereConjunct(in)
             : quantified != null ? !whereConjunct(quantified) : rowIn != null ? !whereConjunct(rowIn)
-            : node instanceof FrostlakeParser.ExistsExprContext && !whereExistence((ParserRuleContext) node)));
+            : node instanceof FrostlakeParser.ExistsExprContext && !whereExistence((ParserRuleContext) node));
         if (!(scalar ? rule.refusesScalar(subquery)
                 : rule.refusesMembership(subquery, in != null || rowIn != null || quantified != null, semiJoin,
                     subject, in != null && in.NOT() != null || rowIn != null && rowIn.NOT() != null))
@@ -1255,6 +1476,23 @@ public final class CorrelationPlanJudgement {
         }
         return at instanceof FrostlakeParser.WhereClauseContext || at instanceof FrostlakeParser.HavingClauseContext
             && movesToWhere(((FrostlakeParser.HavingClauseContext) at).booleanExpr());
+    }
+
+    /** Whether a node stands in a WHEN condition of a searched CASE, outside any nested select. */
+    private static boolean testedByCase(final ParserRuleContext node) {
+        ParseTree from = node;
+        for (ParseTree at = node.getParent(); at != null; at = at.getParent()) {
+            if (at instanceof FrostlakeParser.SelectStatementContext) {
+                return false;
+            }
+            if (at instanceof FrostlakeParser.WhenClauseContext
+                    && at.getParent() instanceof FrostlakeParser.SearchedCaseExprContext
+                    && ((FrostlakeParser.WhenClauseContext) at).booleanExpr(0) == from) {
+                return true;
+            }
+            from = at;
+        }
+        return false;
     }
 
     /**
@@ -1411,21 +1649,120 @@ public final class CorrelationPlanJudgement {
         }
         if (isConditional(node)) {
             final List<ParseTree> taken = takenOperands(node);
+            if (settlesToOneValue(node)) {
+                // A conditional whose every result is one constant folds to it before its conditions are judged; only
+                // a subquery reading the outer row, in an operand a constant does not pass over, is judged still:
+                // IFF(k NOT IN (SELECT k FROM w3), TRUE, TRUE) is answered where IFF(EXISTS (SELECT 1 FROM i WHERE
+                // o.k IS NULL), 1, 1) is refused (live-verified). A simple CASE folds whole: CASE EXISTS (…) WHEN TRUE
+                // THEN 1 ELSE 1 END is answered (live-verified).
+                collectLateralHolders(node, into);
+                if (isSimpleCase(node)) {
+                    return;
+                }
+                final List<ParseTree> held = new ArrayList<>();
+                if (taken != null) {
+                    for (final ParseTree operand : taken) {
+                        collectSubqueries(operand, held);
+                    }
+                } else {
+                    for (int i = 0; i < node.getChildCount(); i++) {
+                        collectSubqueries(node.getChild(i), held);
+                    }
+                }
+                final CorrelatedSubqueryRule rule = new CorrelatedSubqueryRule(executor, outerNames());
+                for (final ParseTree subquery : held) {
+                    if (rule.readsOuterName(selectOf(subquery))) {
+                        judgedForLateralOnly.remove(subquery);
+                        if (!into.contains(subquery)) {
+                            into.add(subquery);
+                        }
+                    }
+                }
+                return;
+            }
             if (taken != null) {
                 for (final ParseTree operand : taken) {
                     collectSubqueries(operand, into);
                 }
             } else {
                 collectLateralHolders(node, into);
+                final ParseTree first = firstEvaluated(node);
+                if (first != null) {
+                    // What a conditional reads first is evaluated for every row, whatever no constant decides: CASE
+                    // WHEN EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) THEN TRUE END, CASE EXISTS (…) WHEN TRUE THEN 1
+                    // END and IFF(EXISTS (…), 1, 0) are judged as the EXISTS standing alone is (live-verified).
+                    final List<ParseTree> evaluated = new ArrayList<>();
+                    collectSubqueries(first, evaluated);
+                    judgedForLateralOnly.removeAll(evaluated);
+                }
             }
             return;
         }
         if (foldsToNullBesideAnOperand(node) || foldsToNullOverAnOperand(node)) {
             return;
         }
+        if (node instanceof FrostlakeParser.OrExprContext || node instanceof FrostlakeParser.AndExprContext) {
+            final ParseTree left = node.getChild(0);
+            final ParseTree right = node.getChild(2);
+            final List<ParseTree> leftHeld = new ArrayList<>();
+            final List<ParseTree> rightHeld = new ArrayList<>();
+            collectSubqueries(left, leftHeld);
+            collectSubqueries(right, rightHeld);
+            final Boolean settling = Boolean.valueOf(node instanceof FrostlakeParser.OrExprContext);
+            if (leftHeld.isEmpty() && !rightHeld.isEmpty() && settles(left, settling)) {
+                // A lateral query joined in a subquery's FROM is still refused while the statement compiles.
+                collectLateralHolders(right, into);
+                return;
+            }
+            if (rightHeld.isEmpty() && !leftHeld.isEmpty() && settles(right, settling)) {
+                collectLateralHolders(left, into);
+                return;
+            }
+            into.addAll(leftHeld);
+            into.addAll(rightHeld);
+            return;
+        }
         for (int i = 0; i < node.getChildCount(); i++) {
             collectSubqueries(node.getChild(i), into);
         }
+    }
+
+    /**
+     * Whether a constant or the statistics of the one table it reads settle a side of an OR TRUE for every row
+     * ({@code settling} TRUE), or a side of an AND FALSE. The whole is settled then, and live does not judge a
+     * subquery on the other side: {@code a = 1 OR EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)} over a table whose
+     * every a is 1, {@code a > 1 OR EXISTS (…)} over a's of 2 to 5 and {@code a = 1 AND EXISTS (…)} over a's that are
+     * never 1 are answered, where {@code a = 1 OR EXISTS (…)} over the latter is refused (live-verified).
+     */
+    private boolean settles(final ParseTree side, final Boolean settling) {
+        return side instanceof FrostlakeParser.BooleanExprContext
+            && settling.equals(decided((ParserRuleContext) side));
+    }
+
+    /**
+     * The operand a conditional no constant decides reads first: a searched CASE's first WHEN condition, a simple CASE's
+     * subject, IFF's condition; null for any other node.
+     */
+    private static ParseTree firstEvaluated(final ParseTree node) {
+        if (node instanceof FrostlakeParser.CaseExprContext) {
+            final FrostlakeParser.CaseExpressionContext written = ((FrostlakeParser.CaseExprContext) node).caseExpression();
+            if (written instanceof FrostlakeParser.SimpleCaseExprContext) {
+                return ((FrostlakeParser.SimpleCaseExprContext) written).expression();
+            }
+            if (written instanceof FrostlakeParser.SearchedCaseExprContext
+                    && !((FrostlakeParser.SearchedCaseExprContext) written).whenClause().isEmpty()) {
+                return ((FrostlakeParser.SearchedCaseExprContext) written).whenClause(0).booleanExpr(0);
+            }
+            return null;
+        }
+        if (node instanceof FrostlakeParser.FunctionCallExprContext) {
+            final FrostlakeParser.FunctionCallExprContext call = (FrostlakeParser.FunctionCallExprContext) node;
+            if ("IFF".equals(call.functionName().getText().toUpperCase(Locale.ROOT)) && call.functionArgList() != null
+                    && !call.functionArgList().functionArg().isEmpty()) {
+                return call.functionArgList().functionArg(0);
+            }
+        }
+        return null;
     }
 
     /**
@@ -1564,6 +1901,10 @@ public final class CorrelationPlanJudgement {
             for (final FrostlakeParser.WhenClauseContext when : searched.whenClause()) {
                 final Object condition = decided(when.booleanExpr(0));
                 if (condition == NOT_CONSTANT) {
+                    if (!taken.isEmpty()) {
+                        // Reached past conditions the statistics settle, it is evaluated for every row.
+                        taken.add(when.booleanExpr(0));
+                    }
                     return taken.isEmpty() ? null : taken;
                 }
                 taken.add(when.booleanExpr(0));

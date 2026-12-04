@@ -207,16 +207,20 @@ final class CallShapeRules {
     }
 
     /**
-     * The quantifier's refusal: the call echoed from the plan with the quantifier as written. DIV, the name of an
-     * operator, is echoed as the operator over its operands, with no quantifier: {@code DIV(DISTINCT 1, 2)} is
-     * {@code '1 DIV 2'} (live-verified).
+     * The quantifier's refusal: the call echoed from the plan with the quantifier as written. DIV, LIKE_ALL,
+     * LIKE_ANY and ILIKE_ANY, the names of operators, are echoed as the operator over their operands, with no
+     * quantifier: {@code DIV(DISTINCT 1, 2)} is {@code '1 DIV 2'} and {@code LIKE_ALL(DISTINCT 'abc', 'a%')} is
+     * {@code ''abc' LIKE_ALL 'a%''} (live-verified).
      */
     private RuntimeException quantifierRefusal(final String name, final String quantifier,
                                                final List<Expression> arguments) {
-        if ("DIV".equalsIgnoreCase(name)) {
+        final String upper = name.toUpperCase(Locale.ROOT);
+        if ("DIV".equals(upper) || "LIKE_ALL".equals(upper) || "LIKE_ANY".equals(upper)
+                || "ILIKE_ANY".equals(upper)) {
             final StringBuilder operands = new StringBuilder();
             for (final Expression argument : arguments) {
-                operands.append(operands.length() > 0 ? " DIV " : "").append(context.strictQuantifierText(argument));
+                operands.append(operands.length() > 0 ? " " + upper + " " : "")
+                    .append(context.strictQuantifierText(argument));
             }
             return new RuntimeException(SqlCompilationError.of("invalid use of '"
                 + quantifier.toLowerCase(Locale.ROOT) + "' for function '" + operands + "'"));

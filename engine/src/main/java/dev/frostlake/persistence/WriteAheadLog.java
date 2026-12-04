@@ -844,8 +844,8 @@ public class WriteAheadLog {
     }
 
     private void rewrite(final List<WalRecord> keep) throws IOException {
-        out.close();   // close the current append stream before replacing the file underneath it
         try {
+            out.close();   // close the current append stream before replacing the file underneath it
             final Path tmp = path.resolveSibling(path.getFileName() + ".compact");
             try (FileOutputStream tmpFileOut = new FileOutputStream(tmp.toFile(), false);
                  DataOutputStream tmpOut = new DataOutputStream(new BufferedOutputStream(tmpFileOut))) {
@@ -869,9 +869,21 @@ public class WriteAheadLog {
             Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             // The rename is durable once the directory naming the log is.
             DurableFiles.syncDirectory(path.toAbsolutePath().getParent());
-        } finally {
-            // Reopened whether or not the rewrite went through: a log left closed failed every later append.
+        } catch (final IOException | RuntimeException failed) {
+            // Reopened whether or not the rewrite went through: a log left closed failed every later append. The
+            // rewrite's failure is the one reported; a reopen failing after it rides along as suppressed.
+            reopenAfter(failed);
+            throw failed;
+        }
+        openForAppend();
+    }
+
+    /** Reopens the log after a failed rewrite, a failure to reopen kept as suppressed on the rewrite's own. */
+    private void reopenAfter(final Exception failed) {
+        try {
             openForAppend();
+        } catch (final IOException | RuntimeException reopen) {
+            failed.addSuppressed(reopen);
         }
     }
 

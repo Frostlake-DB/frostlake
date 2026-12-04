@@ -85,9 +85,10 @@ public final class StreamVersion {
         return sequence;
     }
 
-    /** @return the DML_MODE: INSERT, TRUNCATE, or UPDATE for every other change */
+    /** @return the DML_MODE: INSERT, TRUNCATE, INSERT_OVERWRITE, or UPDATE for every other change */
     public String getDmlMode() {
-        return kind == StreamVersionKind.INSERT || kind == StreamVersionKind.TRUNCATE ? kind.name() : "UPDATE";
+        return kind == StreamVersionKind.INSERT || kind == StreamVersionKind.TRUNCATE
+            || kind == StreamVersionKind.INSERT_OVERWRITE ? kind.name() : "UPDATE";
     }
 
     /**
@@ -110,7 +111,8 @@ public final class StreamVersion {
 
     /**
      * The change records the account estimates the version holds for a stream (live-verified): the rows an INSERT
-     * inserted, none for a TRUNCATE, and three in ten of the rows added and removed for any other change, rounded half
+     * inserted, none for a TRUNCATE, the rows an INSERT OVERWRITE added less those it removed - below zero where the
+     * table shrank, for an append-only stream too - and three in ten of the rows added and removed for any other change, rounded half
      * up; an append-only stream reads none of an UPDATE, the rows a DELETE left, and the rows a MERGE left where the
      * table grew, none where it did not.
      *
@@ -123,6 +125,8 @@ public final class StreamVersion {
                 return inserted;
             case TRUNCATE:
                 return 0L;
+            case INSERT_OVERWRITE:
+                return rowsAdded - rowsRemoved;
             default:
                 if (!appendOnly) {
                     return (3L * (rowsAdded + rowsRemoved) + 5L) / 10L;

@@ -56,6 +56,13 @@ public final class TableFunctionArguments {
     private static final String COPY_HISTORY = "COPY_HISTORY";
     private static final String GENERATOR = "GENERATOR";
 
+    /** The database and the schema the SNOWFLAKE.CORE-only functions must be qualified with. */
+    private static final String SNOWFLAKE = "SNOWFLAKE";
+    private static final String CORE = "CORE";
+
+    /** The table functions that exist ONLY as SNOWFLAKE.CORE's. */
+    private static final Set<String> SNOWFLAKE_CORE_ONLY = new HashSet<>(Arrays.asList("GET_CONTACTS"));
+
     /** The schema the INFORMATION_SCHEMA-only functions must be qualified with. */
     private static final String INFORMATION_SCHEMA = "INFORMATION_SCHEMA";
 
@@ -190,6 +197,10 @@ public final class TableFunctionArguments {
      *                     the parse-tree reader), or null for a keyword-named call
      */
     public static void validateQualification(final String functionName, final String[] written) {
+        if (SNOWFLAKE_CORE_ONLY.contains(functionName)) {
+            requireSnowflakeCore(functionName, written);
+            return;
+        }
         if (!INFORMATION_SCHEMA_ONLY.contains(functionName)) {
             return;
         }
@@ -198,6 +209,23 @@ public final class TableFunctionArguments {
             throw new RuntimeException(SqlCompilationError.of("Invalid identifier " + spelledName(functionName,
                 written)));
         }
+    }
+
+    /**
+     * Refuse a function of SNOWFLAKE.CORE called by any other name as a table function no one declared: unqualified
+     * or under INFORMATION_SCHEMA {@code Unknown table function NOSUCH.INFORMATION_SCHEMA.GET_CONTACTS}, under any
+     * other schema {@code Unknown user-defined table function PUBLIC.GET_CONTACTS} (live-verified).
+     */
+    private static void requireSnowflakeCore(final String functionName, final String[] written) {
+        if (written != null && written.length == 3 && SNOWFLAKE.equals(written[0]) && CORE.equals(written[1])) {
+            return;
+        }
+        if (written == null || written.length < 2) {
+            throw new RuntimeException(SqlCompilationError.of("Unknown table function "
+                + SqlIdentifiers.spellCanonical(functionName)));
+        }
+        throw new RuntimeException(SqlCompilationError.of((INFORMATION_SCHEMA.equals(written[written.length - 2])
+            ? "Unknown table function " : "Unknown user-defined table function ") + spelledName(functionName, written)));
     }
 
     /**

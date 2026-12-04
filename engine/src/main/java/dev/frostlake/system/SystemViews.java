@@ -40,6 +40,7 @@ import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.Role;
 import dev.frostlake.metastore.model.RoutineEnvironment;
 import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.SemanticView;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.Table;
@@ -72,6 +73,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -978,6 +980,41 @@ public class SystemViews {
                         String.valueOf(seq.getIncrement()), YES_NO_FALSE,
                         created, lastAltered, seq.isOrder() ? YES_NO_TRUE : YES_NO_FALSE, seq.getComment()
                     ));
+                }
+            }
+        }
+        return inSessionZone(result);
+    }
+
+    // ── SEMANTIC_* ────────────────────────────────────────────────────────────
+
+    /**
+     * One of the INFORMATION_SCHEMA SEMANTIC_* views filled from the database's semantic views (see
+     * SemanticViewRows), each schema's views by name.
+     *
+     * @param viewName     the view's name
+     * @param databaseName the database
+     * @param shape        the view's columns, with no rows
+     * @return the view
+     */
+    public ResultSet querySemanticViews(final String viewName, final String databaseName, final ResultSet shape) {
+        final ResultSet result = new ResultSet(shape.getColumns());
+        for (final Database db : databases(databaseName)) {
+            for (final Schema schema : schemas(db, null)) {
+                final List<SemanticView> views = new ArrayList<>(schema.getSemanticViews());
+                Collections.sort(views, new Comparator<SemanticView>() {
+                    @Override
+                    public int compare(final SemanticView a, final SemanticView b) {
+                        return a.getName().compareTo(b.getName());
+                    }
+                });
+                for (final SemanticView view : views) {
+                    if (!lists("SEMANTIC_VIEW", schema, view.getName(), view.getOwner())) {
+                        continue;
+                    }
+                    for (final Row row : SemanticViewRows.of(viewName, db.getName(), schema.getName(), view)) {
+                        result.addRow(row);
+                    }
                 }
             }
         }

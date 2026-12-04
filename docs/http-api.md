@@ -557,7 +557,10 @@ with it on the class path, a URL alone reaches the direct engine its host names:
 jdbc:snowflake://mydb/?account=frostlake&httpTransport=frostlake&disablePlatformDetection=true
 ```
 
-The host keeps its case, and nothing resolves or connects to it. `disablePlatformDetection=true` stops the driver from
+The host keeps its case, and nothing resolves or connects to it. The transport creates no engine: the engine must be
+registered under the name first - by a `jdbc:frostlake:direct:mydb` connection, `DatabaseDriver.directEngine("mydb")` or
+`DatabaseDriver.registerDirectEngine` - and a host no engine is registered under is refused at login, the message
+naming the engines that are. `disablePlatformDetection=true` stops the driver from
 probing cloud metadata addresses at login, which it does outside the transport. A transport made over one engine,
 `new FrostlakeHttpTransport(engine)` passed in the connection properties under `httpTransport`, answers for that engine
 whatever host the URL names.

@@ -34,6 +34,7 @@ import dev.frostlake.executor.SqlAccessControlError;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
+import dev.frostlake.executor.StageLocation;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StatementErrors;
 import dev.frostlake.executor.TransientRetentionLimit;
@@ -95,6 +96,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.parser.UnmodelledDropKind;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
@@ -217,6 +219,22 @@ public class AlterCommandHandler implements CommandHandler {
             if (ctx.SEMANTIC() != null && ctx.RENAME() != null) {
                 branchHandlesIfExists = true;
                 return new SemanticViewCommandHandler(catalog, queryExecutor).rename(ctx);
+            }
+            if (ctx.applicationPackageRelease() != null || ctx.applicationUpgrade() != null) {
+                // No application package and no application is modelled: the one named is missing, a name of more
+                // than one part being no such object at all, which IF EXISTS forgives for an application.
+                branchHandlesIfExists = true;
+                final String[] parts = queryExecutor.resolveObjectNameParts(ctx.objectName());
+                if (parts.length > 1) {
+                    throw new RuntimeException(SqlCompilationError.objectDoesNotExist());
+                }
+                if (ifExists) {
+                    // A missing application forgiven, the directory it would be upgraded from is still looked up.
+                    requireUpgradeDirectory(ctx.applicationUpgrade());
+                    return null;
+                }
+                throw new RuntimeException(SqlCompilationError.doesNotExist(ctx.applicationUpgrade() != null
+                    ? UnmodelledDropKind.APPLICATION.noun() : UnmodelledDropKind.APPLICATION_PACKAGE.noun(), parts[0]));
             }
             if (ctx.unmodelledCommentKind() != null) {
                 // A missing database or schema is refused, IF EXISTS or not.
@@ -5627,5 +5645,25 @@ public class AlterCommandHandler implements CommandHandler {
             }
         }
         return null;
+    }
+
+    /**
+     * The directory an UPGRADE names, looked up as the account looks it up once a missing application is forgiven
+     * (live-verified): a text that does not start with {@code @} is no location, a user stage is refused for an
+     * application in development mode, and a named or a table stage that is not there is refused naming the missing
+     * database, schema or stage.
+     *
+     * @param upgrade the UPGRADE, or null for another action
+     */
+    private void requireUpgradeDirectory(final FrostlakeParser.ApplicationUpgradeContext upgrade) {
+        if (upgrade == null || upgrade.stageLocation() == null) {
+            return;
+        }
+        final FrostlakeParser.StageRefContext stage = StageLocation.of(upgrade.stageLocation()).stage();
+        if (stage.TILDE() != null) {
+            throw new RuntimeException("Unsupported type of stage to create an application in development mode: "
+                + "USER STAGE.");
+        }
+        queryExecutor.requireStageByName(stage);
     }
 }

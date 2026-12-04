@@ -37,6 +37,7 @@ import dev.frostlake.types.StringType;
 import dev.frostlake.types.StructuredArrayType;
 import dev.frostlake.types.StructuredObjectType;
 import dev.frostlake.types.UuidType;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.ApproximateValues;
 import dev.frostlake.values.CodePointText;
 import dev.frostlake.values.Decfloats;
@@ -337,6 +338,7 @@ public final class SetOperations {
                 }
             }
             final boolean nullable = anyBranchNullable(branchColumns, col);
+            final boolean foldedArm = foldedTextArm(branchColumns, col, arm);
             for (final List<Row> rows : branchRows) {
                 for (int r = 0; r < rows.size(); r++) {
                     final Row row = rows.get(r);
@@ -349,7 +351,9 @@ public final class SetOperations {
                     }
                     Object converted;
                     try {
-                        converted = toUnifiedColumnValue(value, target, nullable);
+                        converted = foldedArm && value instanceof CharSequence && NumericType.isApproximate(target)
+                            && ApproximateText.overflows(value.toString())
+                            ? ApproximateText.folded(value.toString()) : toUnifiedColumnValue(value, target, nullable);
                     } catch (final RuntimeException unconvertible) {
                         if (!DeferredFault.deferrable(unconvertible)) {
                             throw unconvertible;
@@ -367,6 +371,31 @@ public final class SetOperations {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the arm the rows come from projects a text the plan folds to a constant at a column, which read as a
+     * FLOAT makes a text past the double's range the infinity of its sign rather than refused: {@code SELECT 1.5::FLOAT
+     * UNION ALL SELECT '2e308'} answers inf, while a column's '5e308' is "Numeric value '5e308' is not recognized"
+     * (live-verified). Rows of several arms read so where any of the arms folds.
+     *
+     * @param arm the position of the arm the rows are all from, or -1 for rows of several arms
+     */
+    private static boolean foldedTextArm(final List<List<ResultSetColumn>> branchColumns, final int col,
+                                         final int arm) {
+        if (branchColumns == null) {
+            return false;
+        }
+        if (arm >= 0) {
+            return arm < branchColumns.size() && col < branchColumns.get(arm).size()
+                && branchColumns.get(arm).get(col).isFoldedText();
+        }
+        for (final List<ResultSetColumn> columns : branchColumns) {
+            if (col < columns.size() && columns.get(col).isFoldedText()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -588,6 +617,9 @@ public final class SetOperations {
             final NumericType numeric = (NumericType) target;
             if ("FLOAT".equalsIgnoreCase(numeric.getName()) || "DOUBLE".equalsIgnoreCase(numeric.getName())) {
                 if (value instanceof CharSequence) {
+                    if (ApproximateText.overflows(value.toString())) {
+                        throw new RuntimeException(ApproximateText.unreadable(value.toString()));
+                    }
                     try {
                         return Double.valueOf(Double.parseDouble(value.toString().trim()));
                     } catch (final NumberFormatException notANumber) {
@@ -737,6 +769,10 @@ public final class SetOperations {
 
     /** A string beside a FLOAT: a hexadecimal number as the double it spells (see HexDoubleText), else its number. */
     private static Object toApproximateBranchValue(final String text) {
+        // A finite text past the double's range is no number while the statement runs (see ApproximateText).
+        if (ApproximateText.overflows(text)) {
+            throw new RuntimeException(ApproximateText.unreadable(text));
+        }
         final Double hex = HexDoubleText.withoutExponent(text.trim(), true);
         if (hex != null) {
             return hex;

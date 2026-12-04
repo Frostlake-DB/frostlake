@@ -81,6 +81,8 @@ enum ShowListing {
         ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, false, false),
     COMPUTE_POOLS("COMPUTE POOL", "COMPUTE_POOLS", ShowTailGrammar.FULL, false, ShowScopeAnswer.CANNOT_SHOW,
         ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, true, false),
+    MANAGED_ACCOUNTS("MANAGED ACCOUNT", "MANAGED_ACCOUNTS", ShowTailGrammar.FULL, false, ShowScopeAnswer.CANNOT_SHOW,
+        ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, true, false),
     COMPUTE_POOL_INSTANCE_FAMILIES(null, "COMPUTE_POOL_INSTANCE_FAMILIESS", ShowTailGrammar.FULL, false,
         ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, false, false),
     STAGES("STAGE", "STAGES", ShowTailGrammar.FULL, false, ShowScopeAnswer.OBJECT_DOES_NOT_EXIST,
@@ -364,7 +366,8 @@ enum ShowListing {
      * where the others answer that no object does (live-verified).
      */
     boolean namesMissingAccount() {
-        return this == COMPUTE_POOLS || this == SHARES || this == CONNECTIONS || this == REPLICATION_GROUPS
+        return this == COMPUTE_POOLS || this == MANAGED_ACCOUNTS || this == SHARES || this == CONNECTIONS
+            || this == REPLICATION_GROUPS
             || this == FAILOVER_GROUPS;
     }
 
@@ -442,6 +445,9 @@ enum ShowListing {
         }
         if (ctx.COMPUTE() != null) {
             return ctx.FAMILIES() != null ? COMPUTE_POOL_INSTANCE_FAMILIES : COMPUTE_POOLS;
+        }
+        if (ctx.MANAGED() != null) {
+            return MANAGED_ACCOUNTS;
         }
         if (ctx.ICEBERG() != null) {
             return ICEBERG_TABLES;

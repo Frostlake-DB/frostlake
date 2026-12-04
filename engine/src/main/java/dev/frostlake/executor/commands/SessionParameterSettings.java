@@ -106,17 +106,39 @@ final class SessionParameterSettings {
         return settings;
     }
 
+    /**
+     * Refuses an ALTER SESSION SET or UNSET that writes a name twice in the same spelling, as the block holding it
+     * compiles (see {@link BlockCompiledShapes}); its other names and its values are judged when it runs.
+     *
+     * @param action the statement's action
+     */
+    static void requireOnce(final FrostlakeParser.SessionActionContext action) {
+        final List<SessionParameterSetting> settings = new ArrayList<SessionParameterSetting>();
+        for (final FrostlakeParser.SessionAssignmentContext assignment : action.sessionAssignment()) {
+            settings.add(new SessionParameterSetting(assignment.sessionParameter(), assignment.sessionValue()));
+        }
+        for (final FrostlakeParser.SessionParameterContext name : action.sessionParameter()) {
+            settings.add(new SessionParameterSetting(name, null));
+        }
+        rejectRepeats(settings);
+    }
+
     /** Orders the names, then refuses a repeated one and one that is no session parameter's. */
     private static void requireNames(final List<SessionParameterSetting> settings) {
+        rejectRepeats(settings);
+        for (final SessionParameterSetting setting : settings) {
+            if (setting.key() == null) {
+                throw ParameterRegistry.invalidSessionParameter(setting.written());
+            }
+        }
+    }
+
+    /** Orders the names, then refuses the first written twice in the same spelling. */
+    private static void rejectRepeats(final List<SessionParameterSetting> settings) {
         Collections.sort(settings, new SessionParameterSettingOrder());
         for (int i = 1; i < settings.size(); i++) {
             if (settings.get(i).written().equals(settings.get(i - 1).written())) {
                 throw new RuntimeException(SqlCompilationError.duplicateProperty(settings.get(i).written()));
-            }
-        }
-        for (final SessionParameterSetting setting : settings) {
-            if (setting.key() == null) {
-                throw ParameterRegistry.invalidSessionParameter(setting.written());
             }
         }
     }

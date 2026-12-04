@@ -20,6 +20,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.CloneReferences;
 import dev.frostlake.metastore.NameKeys;
+import dev.frostlake.metastore.NameMap;
 import dev.frostlake.metastore.PolicyReferences;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.SystemDatabase;
@@ -30,7 +31,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 public class Database extends SqlObject {
 
@@ -77,7 +77,7 @@ public class Database extends SqlObject {
 
     public Database(final String name) {
         super(name);
-        this.schemas = new ConcurrentHashMap<>();
+        this.schemas = new NameMap<>();
 
         // Create default PUBLIC schema
         registerSchema("PUBLIC", new Schema("PUBLIC"));

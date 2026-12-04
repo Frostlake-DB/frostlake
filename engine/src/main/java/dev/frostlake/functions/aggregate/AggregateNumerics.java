@@ -956,7 +956,10 @@ public final class AggregateNumerics {
      * One text or VARIANT input as the whole number live converts it to: the number the text spells
      * (surrounding whitespace ignored, a sign and an exponent accepted), rounded half away from zero
      * to no decimals, and refused past nine digits with the value's own text — '1234567890' is
-     * "out of range" before it rounds and '999999999.5' after, since it rounds to ten digits.
+     * "out of range" before it rounds and '999999999.5' after, since it rounds to ten digits. A text is
+     * echoed trimmed, and one whose whole number is past a 64-bit integer is "not recognized" instead:
+     * '9223372036854775807' is out of range, '9223372036854775808', '1e100' and '5e308' are not
+     * recognized (live-verified).
      */
     private static BigDecimal wholeNumberOf(final Object v) {
         final String shown;
@@ -988,8 +991,12 @@ public final class AggregateNumerics {
             shown = v.toString();
             number = IntervalCasts.numberOf(v);
         } else {
-            shown = v.toString();
-            number = numberSpelledBy(shown);
+            shown = v.toString().trim();
+            number = numberSpelledBy(v.toString());
+            if (number.setScale(0, RoundingMode.HALF_UP).toBigInteger().bitLength() >= Long.SIZE) {
+                // A text whose whole number no 64-bit integer holds is no number at all.
+                throw new NumericConversionException("Numeric value '" + shown + "' is not recognized");
+            }
         }
         final BigDecimal whole = number.setScale(0, RoundingMode.HALF_UP);
         if (whole.precision() > COERCED_WHOLE_DIGITS) {
@@ -1079,6 +1086,28 @@ public final class AggregateNumerics {
     /** The scale an accumulated input contributes: a decimal's own, zero for an integral value. */
     public static int scaleOfInput(final Object value) {
         return value instanceof BigDecimal ? ((BigDecimal) value).scale() : 0;
+    }
+
+    /**
+     * Whether the sums of the values' powers, from the first up to {@code power}, are all finite. SKEW (the third)
+     * and KURTOSIS (the fourth) are NaN when one is not: an infinity or a NaN among the values, or a value whose
+     * power overflows — KURTOSIS over 1e80, 1, 2 and 3 is NaN while SKEW over them is 2 (live-verified).
+     *
+     * @param values the values
+     * @param power the highest power
+     * @return true when every power sum is finite
+     */
+    static boolean powerSumsFinite(final List<Double> values, final int power) {
+        for (int p = 1; p <= power; p++) {
+            double sum = 0;
+            for (final Double value : values) {
+                sum += Math.pow(value.doubleValue(), p);
+            }
+            if (!Double.isFinite(sum)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

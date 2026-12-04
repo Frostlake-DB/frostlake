@@ -33,6 +33,7 @@ import dev.frostlake.executor.FromlessDual;
 import dev.frostlake.executor.InvalidQualifierException;
 import dev.frostlake.executor.LateralShapeArguments;
 import dev.frostlake.executor.LeftRowNames;
+import dev.frostlake.executor.MissingQualifierDatabase;
 import dev.frostlake.executor.NamedArguments;
 import dev.frostlake.executor.NumericRangeRefusal;
 import dev.frostlake.executor.ParameterReferences;
@@ -100,6 +101,7 @@ import dev.frostlake.functions.scalar.math.BitwisePair;
 import dev.frostlake.functions.scalar.math.DecfloatRounding;
 import dev.frostlake.functions.scalar.math.FloatScaleRounding;
 import dev.frostlake.functions.scalar.math.RoundingModeNames;
+import dev.frostlake.functions.scalar.math.ScaledRoundIntDivide;
 import dev.frostlake.functions.scalar.string.Concat;
 import dev.frostlake.functions.scalar.string.Repeat;
 import dev.frostlake.functions.scalar.string.Search;
@@ -225,6 +227,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private final FunctionRegistry functionRegistry;
     /** The judge of whether a value may be NULL, made on first use (see mayBeNull). */
     private ResultNullability valueNullability;
+    /** Whether each AND or OR is settled by its right side while its left holds a subquery. */
+    private final Map<BinaryOperationExpression, Boolean> rightSettledOperations = new IdentityHashMap<>();
     /** Whether each operation read so far is one the plan folds to NULL beside a subquery (see NullFoldedOperation). */
     private final Map<BinaryOperationExpression, Boolean> nullFoldedOperations =
         new IdentityHashMap<BinaryOperationExpression, Boolean>();
@@ -355,6 +359,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private Map<String, ValueRange> outputAliasRanges;
     /** Whether the strict walk applies the ROW rule at each operation it reaches (see validateStrictArgumentsWithRows). */
     private boolean rowRuleInWalk;
+    /** Whether the strict walk leaves a select item's constant arithmetic to the set operation it stands in. */
+    private boolean foldWaitsForSetOperation;
     /** POSITION's IN test while the strict walk is inside it, exempt from the ROW rule; null elsewhere. */
     private Expression positionTest;
     /** Whether the strict walk is inside an argument a generator needs constant (see rejectNonConstantVariableName). */
@@ -1907,7 +1913,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      */
     MultiColumnScalarSubqueryException multiColumnRefusal(final SubqueryExpression expr) {
         final SourcePosition at = ExpressionSource.resolve(expr.getPosition());
-        final String detail = "Unsupported: Scalar subquery with multi-column SELECT clause.";
+        final String detail = MultiColumnScalarSubqueryException.DETAIL;
         return new MultiColumnScalarSubqueryException(at != null
             ? SqlCompilationError.at(at.getLine(), at.getCharPositionInLine(), detail)
             : SqlCompilationError.of(detail));
@@ -2029,7 +2035,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // A string with no width of its own is spelled bare here, and only here; so is a structured
         // type's leaf a cast wrote with none (StructuredLeafWidths).
         final String typeText = planned instanceof BinaryType ? ((BinaryType) planned).typeofText()
-            : planned instanceof WidthlessStringType ? "VARCHAR"
+            : planned instanceof WidthlessStringType || planned instanceof LengthlessStringType ? "VARCHAR"
             : planned instanceof StringType && ((StringType) planned).isUnsized() ? "VARCHAR"
             : StructuredTypes.isStructured(planned) ? StructuredLeafWidths.typeOfText(planned)
             : isEmptyText(planned) ? "VARCHAR(0)"
@@ -2920,6 +2926,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      */
     private Object logicalOperation(final BinaryOperationExpression expr) {
         final Boolean decisive = expr.getOperator() == BinaryOperator.AND ? Boolean.FALSE : Boolean.TRUE;
+        if (settledOnTheRight(expr, decisive)) {
+            return decisive;
+        }
         Boolean left = null;
         RuntimeException leftFault = null;
         try {
@@ -2946,6 +2955,31 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             throw leftFault;
         }
         return left == null || right == null ? null : !decisive;
+    }
+
+    /**
+     * Whether an AND's right side is settled FALSE, or an OR's TRUE, for every row — by a constant or by what the
+     * statistics prove — while its left side holds a subquery: the plan answers the operation without the subquery,
+     * which is neither run nor judged, as it is where the settled side stands on the left. Over g holding 7 and 8,
+     * {@code g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 100} is FALSE, and so is the inner select's value NULL
+     * (live-verified).
+     */
+    private boolean settledOnTheRight(final BinaryOperationExpression expr, final Boolean decisive) {
+        Boolean settled = rightSettledOperations.get(expr);
+        if (settled == null) {
+            boolean answers = false;
+            if (queryExecutor != null && SubqueryExpression.occursIn(expr.getLeft())
+                    && !SubqueryExpression.occursIn(expr.getRight())) {
+                try {
+                    answers = decisive.equals(settledCondition(expr.getRight()));
+                } catch (final RuntimeException unsettled) {
+                    answers = false;
+                }
+            }
+            settled = Boolean.valueOf(answers);
+            rightSettledOperations.put(expr, settled);
+        }
+        return settled.booleanValue();
     }
 
     /**
@@ -3412,7 +3446,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
             case DIVIDE:
                 return quotientAtDeclaredScale(expr,
-                    divide(arithmeticOperand(expr.getLeft(), left),
+                    divide(wholeDividendValue(expr.getLeft(), expr.getRight(), arithmeticOperand(expr.getLeft(), left)),
                         arithmeticOperand(expr.getRight(), right)));
             case MODULO:
                 return modulo(arithmeticOperand(expr.getLeft(), left),
@@ -3883,10 +3917,17 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * DECODE evaluated the way live plans it: the subject, then each search value in turn until one
      * matches (NULL matching NULL), and ONLY the matched result or the default — live answers
      * {@code DECODE(i, 2, 1/0, n)} and {@code DECODE(i, 1, n, 1/0)} where an eager evaluation divided
-     * by zero. A JSON null read out of a VARIANT compares as SQL NULL, as the eager path compared it.
+     * by zero. Compared as a VARIANT, a JSON null is a value: it matches only a JSON null, and neither a NULL search
+     * value nor a NULL subject matches it — {@code DECODE(PARSE_JSON('null'), NULL, 'hit', 'miss')} is 'miss' where
+     * {@code DECODE(PARSE_JSON('null'), PARSE_JSON('null'), 'hit', 'miss')} is 'hit', and so beside a number, a
+     * BOOLEAN or an ARRAY. Beside a text or a date the comparison is of that type, which reads a JSON null as SQL
+     * NULL: {@code DECODE(PARSE_JSON('null'), 'x', 'a', NULL, 'hit', 'miss')} is 'hit' (live-verified).
      */
     private Object decode(final List<Expression> args) {
-        final Object subject = comparedOperand(args.get(0));
+        final boolean jsonNullIsValue = comparedAsVariant(args);
+        final Object subjectValue = args.get(0).accept(this);
+        final boolean subjectJsonNull = jsonNullIsValue && VariantJsonNulls.isJsonNull(subjectValue);
+        final Object subject = comparedOperand(args.get(0), subjectValue);
         // DECODE short-circuits here rather than through the registry, so its own comparison is the
         // one that has to read the collation the subject and the search values settled on — after the
         // results settle theirs, which live refuses first when both disagree.
@@ -3894,10 +3935,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final CollationSpec rules = decodeCollation(args);
         final int pairs = (args.size() - 1) / 2;
         for (int i = 0; i < pairs; i++) {
-            final Object search = comparedOperand(args.get(1 + i * 2));
+            final Object searchValue = args.get(1 + i * 2).accept(this);
+            final boolean searchJsonNull = jsonNullIsValue && VariantJsonNulls.isJsonNull(searchValue);
+            final Object search = comparedOperand(args.get(1 + i * 2), searchValue);
             final Object subjectRead = typedVariantOperand(args.get(0), subject, args.get(1 + i * 2), search);
             final Object searchRead = typedVariantOperand(args.get(1 + i * 2), search, args.get(0), subject);
-            final boolean matched = subject == null ? search == null
+            final boolean matched = subjectJsonNull || searchJsonNull ? subjectJsonNull && searchJsonNull
+                : subject == null ? search == null
                 : search != null && (rules != null ? CollationMatching.equalUnder(rules, subjectRead, searchRead)
                     : ExpressionArithmetic.equals(subjectRead, searchRead));
             if (matched) {
@@ -3908,13 +3952,37 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /**
+     * Whether DECODE compares its subject and search values as VARIANTs: no operand among them but a NULL literal is a
+     * text or a date, time or timestamp, whose type the comparison would take instead.
+     */
+    private boolean comparedAsVariant(final List<Expression> args) {
+        for (int i = 0; i < args.size(); i++) {
+            if (i > 0 && (i % 2 == 0 || i == args.size() - 1)) {
+                continue;
+            }
+            final Expression operand = args.get(i);
+            if (operand instanceof LiteralExpression && ((LiteralExpression) operand).getValue() == null) {
+                continue;
+            }
+            final DataType type = typeInferencer.infer(operand);
+            if (type instanceof StringType || type instanceof DateTimeType) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * A DECODE operand as the comparison reads it: a JSON null as SQL NULL, and a number read out of a
      * VARIANT kept as the VARIANT it is — a VARIANT compares by its JSON text, so {@code src:score}
      * holding 7.5 is equal to '7.5' and not to '7.50' (the rule {@link #applyVariantComparisonOperands}
      * applies on the eager path).
+     *
+     * @param arg       the operand
+     * @param evaluated its value
      */
-    private Object comparedOperand(final Expression arg) {
-        final Object value = VariantJsonNulls.asScalar(arg.accept(this));
+    private Object comparedOperand(final Expression arg, final Object evaluated) {
+        final Object value = VariantJsonNulls.asScalar(evaluated);
         if (value instanceof Number && typeInferencer.infer(arg) instanceof VariantType) {
             return VariantValue.of(String.valueOf(value));
         }
@@ -4153,9 +4221,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         StatementCancellation.tick();
         if (written.getQualifierDatabase() != null && catalog != null
                 && !catalog.hasDatabaseExact(written.getQualifierDatabase())) {
-            // A built-in named under a database's INFORMATION_SCHEMA looks the database up (live-verified).
-            throw new RuntimeException(SqlCompilationError.doesNotExistWithoutHint("Object",
-                written.getQualifierDatabase()));
+            // A name under a database's INFORMATION_SCHEMA looks the database up (live-verified).
+            throw new MissingQualifierDatabase(written.getQualifierDatabase());
         }
         if (NullFoldedOperation.foldsExtreme(written, this)) {
             // A constant NULL beside a subquery: the plan folds GREATEST or LEAST, and the subquery is not run.
@@ -4906,6 +4973,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 refuseVariantHeldBinary((NumericArgumentFunction) func, expr, argValues);
                 coerceNumericTextArguments(funcName, (NumericArgumentFunction) func, expr, argValues);
                 coerceNumericVariantArguments((NumericArgumentFunction) func, argValues);
+                if (("DIV0".equals(funcName) || "DIV0NULL".equals(funcName)) && argValues.size() == 2
+                        && expr.getArguments().size() == 2) {
+                    readTextLiteralAsPlanned(expr.getArguments().get(0), argValues, 0);
+                    readTextLiteralAsPlanned(expr.getArguments().get(1), argValues, 1);
+                    argValues.set(0, wholeDividendValue(expr.getArguments().get(0), expr.getArguments().get(1),
+                        argValues.get(0)));
+                }
             }
             if (func instanceof TextArgumentFunction && ((TextArgumentFunction) func).readsTemporalsAsText()) {
                 textTemporalArguments(argValues);
@@ -4914,6 +4988,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (ORDERING_CONDITIONALS.contains(funcName)) {
                 try {
                     rejectOrderedTextPastFold(expr, argValues);
+                    foldOrderedTextPastDouble(expr, argValues);
                 } catch (final RuntimeException pastFold) {
                     throw orderingFailure(funcName, pastFold);
                 }
@@ -5025,6 +5100,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 // The product's type is read off the count's declared one, which the call's values cannot say.
                 Repeat.requireProductFits(argValues, declaredPrecision(expr.getArguments().get(1)),
                     mayBeNull(expr.getArguments().get(1)));
+            }
+            if (ScaledRoundIntDivide.NAME.equals(funcName)) {
+                return scaledRoundIntDivide(func, expr, argValues);
             }
             if (DECFLOAT_NARROWING_CALLS.contains(funcName) && !argValues.isEmpty()
                     && argValues.get(0) instanceof BigDecimal && isDecfloatTyped(expr.getArguments().get(0))) {
@@ -5633,7 +5711,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return null;
         }
         requireUsableFunction(call, udf);
-        final DataType declared = udf.getReturnType();
+        final DataType declared = Boolean.TRUE.equals(udf.getReturnSized()) ? udf.getReturnType()
+            : unsizedRoutineReturn(udf.getReturnType());
         final String body = inlinedBodyText(udf);
         if (body == null || !enterUdfTyping()) {
             return declared;
@@ -5650,6 +5729,28 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         } finally {
             leaveUdfTyping();
         }
+    }
+
+    /**
+     * A routine's declared return type as a call of it is typed: a text or a binary declared with no width is one no
+     * plan sizes - SYSTEM$TYPEOF says VARCHAR and BINARY, an argument-type sentence VARCHAR(134217728) and
+     * BINARY(67108864) - for a handler in any language and a Snowflake Scripting body alike (live-verified). Every
+     * other type, and one written with its width ({@code RETURNS VARCHAR(16777216)}), is the declared one.
+     *
+     * @param declared the declared RETURNS type
+     * @return the type a call of the routine carries
+     */
+    private static DataType unsizedRoutineReturn(final DataType declared) {
+        if (declared instanceof StringType && !(declared instanceof UuidType)
+                && !(declared instanceof LengthlessStringType)
+                && ((StringType) declared).getMaxLength() == SqlTypeNames.DESCRIBED_STRING_MAXIMUM) {
+            return WidthlessStringType.WIDTHLESS;
+        }
+        if (declared instanceof BinaryType && ((BinaryType) declared).getMaxLength() == BinaryType.DEFAULT_WIDTH
+                && ((BinaryType) declared).getWidthSpelling() == BinaryWidthSpelling.DECLARED) {
+            return BinaryType.UNSIZED;
+        }
+        return declared;
     }
 
     /**
@@ -6234,7 +6335,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 types.add(null);   // an untyped NULL binds to anything
                 continue;
             }
-            final DataType type = typeInferencer.infer(arg);
+            // A block's own name is typed by its declaration.
+            final DataType inferred = typeInferencer.infer(arg);
+            final DataType type = inferred != null ? inferred : scriptVariableType(arg);
             if (type == null) {
                 return;   // an argument this pass cannot type refuses nothing
             }
@@ -7485,7 +7588,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // The source's nullability travels with the value: an out-of-range number prints it as part of
         // the type it could not fit, and this is the only frame that still holds the source expression.
         final Object converted = ValueCaster.castValue(value, expr.getTargetType(),
-            mayBeNull(expr.getExpression()), recursiveStepPrecision(expr.getExpression()));
+            mayBeNull(expr.getExpression()), recursiveStepPrecision(expr.getExpression()),
+            value instanceof BigDecimal ? exactSourceScale(expr.getExpression()) : -1);
         // A cast to a width-declared BINARY holds the bytes to it as the string cast holds its text:
         // TO_BINARY('ABCDEF', 'HEX')::BINARY(2) is "Binary value 'ABCDEF' is too long and would be truncated", where
         // TO_BINARY('ABCD', 'HEX')::BINARY(2) passes (live-verified). The width was never read.
@@ -8673,8 +8777,47 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             rowRuleInWalk = enclosing;
         }
         rejectRowOperations(expression);
-        if (!enclosing) {
+        if (!enclosing && !foldWaitsForSetOperation) {
             arithmeticFold.judgeRoots(expression);
+        }
+    }
+
+    /**
+     * As {@link #validateStrictSelectItem}, for an item of a set operation's operand whose constant arithmetic waits
+     * for the set operation: the strict walk alone, the folding left to {@link #judgeSelectItemFold}.
+     *
+     * @param expression the select item to walk
+     */
+    public void validateStrictSetOperandItem(final Expression expression) {
+        final boolean enclosing = foldWaitsForSetOperation;
+        foldWaitsForSetOperation = true;
+        try {
+            validateStrictArgumentsWithRows(expression);
+        } finally {
+            foldWaitsForSetOperation = enclosing;
+        }
+    }
+
+    /**
+     * Folds a select item's constant arithmetic, its relation-less scalar subqueries' included, refusing the first
+     * folded root its type cannot hold (see ConstantArithmeticFold).
+     *
+     * @param expression the select item
+     */
+    public void judgeSelectItemFold(final Expression expression) {
+        arithmeticFold.judgeItemRoots(expression);
+    }
+
+    /**
+     * As {@link #validateStrictArgumentsWithRows}, for a select item: the constant arithmetic of a scalar subquery
+     * it holds that reads no relation is folded with the item (see ConstantArithmeticFold).
+     *
+     * @param expression the select item to walk
+     */
+    public void validateStrictSelectItem(final Expression expression) {
+        validateStrictArgumentsWithRows(expression);
+        if (!rowRuleInWalk) {
+            arithmeticFold.judgeItemRoots(expression);
         }
     }
 
@@ -10553,8 +10696,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     private void rejectSearchOptions(final String funcName, final List<Expression> args, final Expression call) {
-        if (!"SEARCH".equals(funcName) || !(call instanceof FunctionCallExpression)
-                || ((FunctionCallExpression) call).getArgumentNames() == null) {
+        if (!"SEARCH".equals(funcName) || !(call instanceof FunctionCallExpression)) {
+            return;
+        }
+        rejectNonConstantSearchString(args, ((FunctionCallExpression) call).getArgumentNames());
+        if (((FunctionCallExpression) call).getArgumentNames() == null) {
             return;
         }
         final List<String> names = ((FunctionCallExpression) call).getArgumentNames();
@@ -10604,6 +10750,52 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (unsupported != null) {
             throw unsupported;
         }
+    }
+
+    /**
+     * SEARCH's search string, its second argument, is a text literal, NULL or a variable bound to a value: anything
+     * else — a column, an outer query's column, a call, even a join of two literals or a subquery — is "argument 1
+     * to function SEARCH needs to be constant, found '<plan text>'", an outer query's column printed as
+     * {@code CORRELATION(O.A)}, and any other literal — a number, signed or not, a BOOLEAN, a binary — is "argument
+     * needs to be a string: '1'" (live-verified). A ROW there is
+     * refused as written beside the other ROW arguments.
+     *
+     * @param args  the call's arguments
+     * @param names the call's argument names, null where every argument is positional
+     */
+    private void rejectNonConstantSearchString(final List<Expression> args, final List<String> names) {
+        if (args.size() < 2 || names != null && names.size() > 1 && names.get(1) != null) {
+            return;
+        }
+        final Expression searched = args.get(1);
+        if (searched instanceof RowExpression || searched instanceof BindVariableExpression
+                || searched instanceof SessionVarExpression || searched instanceof ColumnReferenceExpression
+                    && boundBlockVariable((ColumnReferenceExpression) searched) != null) {
+            return;
+        }
+        if (searched instanceof LiteralExpression) {
+            final LiteralType type = ((LiteralExpression) searched).getType();
+            if (type != LiteralType.STRING && type != LiteralType.NULL) {
+                throw new RuntimeException(SqlCompilationError.of("argument needs to be a string: '1'"));
+            }
+            return;
+        }
+        if (isSignedNumberLiteral(searched)) {
+            throw new RuntimeException(SqlCompilationError.of("argument needs to be a string: '1'"));
+        }
+        throw new RuntimeException(SqlCompilationError.of(
+            "argument 1 to function SEARCH needs to be constant, found '" + strictPlanText(searched) + "'"));
+    }
+
+    /** Whether an expression is a number literal under one or more signs. */
+    private static boolean isSignedNumberLiteral(final Expression expr) {
+        if (expr instanceof UnaryOperationExpression) {
+            final UnaryOperator operator = ((UnaryOperationExpression) expr).getOperator();
+            return (operator == UnaryOperator.NEGATE || operator == UnaryOperator.PLUS)
+                && isSignedNumberLiteral(((UnaryOperationExpression) expr).getOperand());
+        }
+        return expr instanceof LiteralExpression && (((LiteralExpression) expr).getType() == LiteralType.INTEGER
+            || ((LiteralExpression) expr).getType() == LiteralType.DECIMAL);
     }
 
     /** Whether an operator is one of the five arithmetic ones. */
@@ -12707,6 +12899,25 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             ? Integer.valueOf(((NumericType) declared).getScale()) : null;
     }
 
+    /**
+     * A dividend the division reads as the whole number its cast widened (see {@link TypeInferencer#wholeDividend}),
+     * so the quotient is computed at the whole numbers' scale of six; any other dividend as it is.
+     *
+     * @param dividend the dividend expression
+     * @param divisor  the divisor expression
+     * @param value    the dividend's value
+     * @return the value the division reads
+     */
+    private Object wholeDividendValue(final Expression dividend, final Expression divisor, final Object value) {
+        // A bare NULL divisor is a whole NUMBER beside the dividend, as the division's type reads it.
+        final DataType divisorType = isNullLiteral(divisor) ? NumericType.INTEGER : typeInferencer.infer(divisor);
+        if (!(value instanceof BigDecimal) || typeInferencer.wholeDividend(dividend, divisorType) == null) {
+            return value;
+        }
+        final BigDecimal whole = ((BigDecimal) value).stripTrailingZeros();
+        return whole.scale() <= 0 ? whole.setScale(0) : value;
+    }
+
     private Object quotientAtDeclaredScale(final BinaryOperationExpression call, final Object value) {
         if (!(value instanceof BigDecimal)) {
             return value;
@@ -13952,6 +14163,23 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /**
+     * A function reading only a geospatial value refuses an argument declared anything else, a text, a number or a
+     * VARIANT alike, by the call's argument types (live-verified); a bare NULL and an argument of no known type pass.
+     */
+    private void judgeGeoArguments(final String funcName, final FunctionCallExpression call) {
+        for (final Expression argument : call.getArguments()) {
+            if (isNullLiteral(argument)) {
+                continue;
+            }
+            final DataType type = typeInferencer.infer(argument);
+            if (type != null && !(type instanceof GeographyType) && !(type instanceof GeometryType)) {
+                throw arityMismatch("Invalid argument types for function '" + funcName + "': ("
+                    + strictArgTypeList(call.getArguments()) + ")", call);
+            }
+        }
+    }
+
+    /**
      * Refuse a call that falls short of, or mistypes, the signature its argument count selects, for a function of
      * several signatures: the refusal names that signature, not the name written — {@code TIMESTAMP_FROM_PARTS(2024,
      * 3, 15)} is "not enough arguments for function [TIMESTAMP_NTZ_FROM_PARTS(2024, 3, 15)], expected 6, got 3" and
@@ -13960,6 +14188,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      */
     private void judgeSignature(final BuiltInFunction func, final String funcName, final FunctionCallExpression call) {
         final int count = call.getArguments().size();
+        if (func.takesGeoOnly() && count >= func.getMinArgCount()
+                && (func.getMaxArgCount() < 0 || count <= func.getMaxArgCount())) {
+            judgeGeoArguments(funcName, call);
+        }
         if (func.namesStructuredKeysByLiteral() && count > 0) {
             judgeStructuredKeys(funcName, call);
         }
@@ -15652,6 +15884,26 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
     }
 
+    /**
+     * A text argument of GREATEST or LEAST past the double's range, where the call orders its arguments as FLOATs and
+     * the plan folds the argument to a constant: the infinity of its sign, as a folded cast reads it. A column's such
+     * text is left for the ordering to refuse: {@code GREATEST(f, '2e308')} is inf, {@code GREATEST(f, s)} over a
+     * column holding '5e308' "Numeric value '5e308' is not recognized" (live-verified).
+     */
+    private void foldOrderedTextPastDouble(final FunctionCallExpression expr, final List<Object> argValues) {
+        final List<Expression> arguments = expr.getArguments();
+        if (arguments.size() != argValues.size() || !NumericType.isApproximate(inferStaticType(expr))) {
+            return;
+        }
+        for (int i = 0; i < argValues.size(); i++) {
+            final Object value = argValues.get(i);
+            if (value instanceof CharSequence && ApproximateText.overflows(value.toString())
+                    && FloatConstantFold.textFolds(arguments.get(i), this)) {
+                argValues.set(i, ApproximateText.folded(value.toString()));
+            }
+        }
+    }
+
     /** Whether a text is a plain decimal number, the only spelling whose digits can overflow a fold. */
     private static boolean isDecimalText(final String text) {
         try {
@@ -15700,6 +15952,80 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      *
      * @param argValues the call's evaluated arguments, the DECFLOAT first
      */
+    /**
+     * SCALED_ROUND_INT_DIVIDE over its evaluated arguments. A DECFLOAT dividend or divisor is converted to the whole
+     * NUMBER(18,0) it divides, rounded half away from zero and refused as the conversion where it does not fit: a
+     * DECFLOAT 7.5 divides as 8, and 1e20 is {@code Decfloat out of representable range, operation: TO_NUMBER(1e20,
+     * 18, 0)} (live-verified). A text reading as no number is refused in the numeric functions' words.
+     *
+     * @param func      the function
+     * @param expr      the call
+     * @param argValues its evaluated arguments, converted in place
+     * @return the quotient
+     */
+    /**
+     * Refuses a FLOAT, or the double a VARIANT holds, that the whole NUMBER(18,0) SCALED_ROUND_INT_DIVIDE converts
+     * it to cannot hold: a FLOAT as that type with its nullability ({@code type FIXED[SB8](18,0){not null}, value
+     * 1e+300}), a VARIANT's as the bare family ({@code type FIXED, value 1e+20}) (live-verified).
+     */
+    private void requireWholeFloat(final double value, final Expression operand) {
+        if (!(inferStaticType(operand) instanceof VariantType)) {
+            WholeNumberArgument.requireFittingFloat(Double.valueOf(value), WholeNumberArgument.WIDE,
+                mayBeNull(operand));
+            return;
+        }
+        if (Double.isFinite(value) && Math.floor(Math.abs(value) + 0.5) < 1e18) {
+            return;
+        }
+        throw new RuntimeException(NumericRangeRefusal.untypedText(NumericRangeRefusal.variantDoubleText(value)));
+    }
+
+    /**
+     * A text literal argument of a division function read as the plan reads it beside a number: ' 5 ' at
+     * NUMBER(18,5), so SCALED_ROUND_INT_DIVIDE(' 5 ', 1) and DIV0(' 5 ', 1) are 5.00000000000 (live-verified).
+     *
+     * @param argument  the argument expression
+     * @param argValues the evaluated arguments, converted in place
+     * @param position  the argument's position
+     */
+    private static void readTextLiteralAsPlanned(final Expression argument, final List<Object> argValues,
+                                                 final int position) {
+        if (argValues.get(position) == null || !ImpliedTextNumber.isTextLiteral(argument)) {
+            return;
+        }
+        final String written = String.valueOf(((LiteralExpression) argument).getValue());
+        final BigDecimal read = PlanTextNumber.value(written);
+        if (read != null) {
+            argValues.set(position, read.setScale(Math.max(read.scale(), PlanTextNumber.type(written).getScale()),
+                RoundingMode.HALF_UP));
+        }
+    }
+
+    private Object scaledRoundIntDivide(final BuiltInFunction func, final FunctionCallExpression expr,
+                                        final List<Object> argValues) {
+        final List<Expression> arguments = expr.getArguments();
+        for (int i = 0; i < 2 && i < argValues.size() && i < arguments.size(); i++) {
+            if (argValues.get(i) instanceof BigDecimal && isDecfloatTyped(arguments.get(i))) {
+                argValues.set(i, Decfloats.toNumber((BigDecimal) argValues.get(i), 18, 0));
+            } else if (argValues.get(i) instanceof Double) {
+                requireWholeFloat(((Double) argValues.get(i)).doubleValue(), arguments.get(i));
+            } else {
+                readTextLiteralAsPlanned(arguments.get(i), argValues, i);
+            }
+        }
+        final String unreadable = unreadableTextArgument(argValues.subList(0, Math.min(2, argValues.size())));
+        if (unreadable != null) {
+            throw new RuntimeException(unreadable);
+        }
+        try {
+            return func.evaluate(VariantJsonNulls.asScalarArgs(argValues));
+        } catch (final RawRangeOverflow overflow) {
+            // The quotient's refusal spells the operands' nullability: {not null} over two constants.
+            throw new RuntimeException(overflow.messageWith(arguments.size() < 2
+                || mayBeNull(arguments.get(0)) || mayBeNull(arguments.get(1))));
+        }
+    }
+
     private static void narrowDecfloatArgument(final List<Object> argValues) {
         final List<Integer> width = new ArrayList<>();
         for (int i = 1; i < argValues.size() && width.size() < 2; i++) {
@@ -17750,8 +18076,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return "UUID";
         }
         if (inferred instanceof LengthlessStringType) {
-            // FLATTEN's KEY and PATH, SPLIT_TO_TABLE's VALUE: a VARCHAR the plan spells bare.
-            return "VARCHAR";
+            // FLATTEN's KEY and PATH, SPLIT_TO_TABLE's VALUE, a routine's unsized text: a VARCHAR no plan sizes, named
+            // at the widest width (live: TO_JSON(f.key) is "(VARCHAR(134217728))").
+            return "VARCHAR(" + StringResultWidths.UNBOUNDED + ")";
         }
         if (inferred instanceof StringType) {
             final int maxLength = ((StringType) inferred).getMaxLength();
@@ -17866,6 +18193,15 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         final Table owner = resolveDeclaredOwner(ref);
         return owner == null ? null : owner.getColumn(ref.getColumnName());
+    }
+
+    /**
+     * The scale a cast's exact NUMBER source has by its type, which an out-of-range refusal prints the value at, or
+     * -1 for any other source (see {@link ValueCaster#castValue(Object, String, boolean, int, int)}).
+     */
+    private int exactSourceScale(final Expression source) {
+        final DataType type = typeInferencer.infer(source);
+        return NumericType.isExactNumber(type) ? Math.max(0, ((NumericType) type).getScale()) : -1;
     }
 
     /**
@@ -18311,6 +18647,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             range = column.getValueRange();
         } else if (owner.residentSource() == null || queryExecutor == null) {
             return null;
+        } else if (column.isVirtual()) {
+            // A virtual column is no stored value with statistics of its own: it is told by the interval its
+            // expression carries over the table's other columns, so p NUMBER(38,5) AS (s * 2) over a text s is
+            // NUMBER(19,5)[SB16] whatever it computes, as s * 2 is (live-verified).
+            range = virtualColumnRange(owner.residentSource(), column);
         } else {
             range = queryExecutor.columnValueRange(owner.residentSource(), column.getName());
         }
@@ -18321,6 +18662,23 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final boolean mayBeExtended = relations == null || !relations.includes(owner)
             || relations.isNullExtended(owner);
         return range != null && overJoin && mayBeExtended ? range.withNullable(true) : range;
+    }
+
+    /**
+     * The interval a virtual column's read expression carries over its stored table, or null where none can be
+     * known or the expression cannot be read.
+     */
+    private ValueRange virtualColumnRange(final Table source, final TableColumn column) {
+        final Expression read;
+        try {
+            read = ExpressionEvaluator.parse(column.getVirtualRead());
+        } catch (final RuntimeException unreadable) {
+            return null;
+        }
+        final ExpressionEvaluatorVisitor scoped = new ExpressionEvaluatorVisitor(source, null, functionRegistry,
+            catalog);
+        scoped.setQueryExecutor(queryExecutor);
+        return scoped.inferStaticRange(read);
     }
 
     /**
@@ -19813,6 +20171,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         boolean anyUnknown = false;
         for (final Row subRow : answered.getRows()) {
+            if (!correlated && !leftNull) {
+                convertMixedPlaces(left, subRow, rules);
+            }
             final List<Object> other = new ArrayList<>();
             boolean mismatched = false;
             for (int i = 0; i < left.size() && i < answered.getColumnCount(); i++) {
@@ -19844,6 +20205,24 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return Boolean.valueOf(!anyUnknown && !leftNull);
         }
         return anyUnknown ? null : Boolean.TRUE;
+    }
+
+    /**
+     * Compares, for its conversion alone, every place of a row of the set where a text meets a value of another
+     * family: an uncorrelated row NOT IN with no NULL in its own row converts each such pair of every row of the set,
+     * whatever its other places hold — {@code (5, 2) NOT IN (SELECT k, s FROM t)} over a row {@code (2, 'y')} or
+     * {@code (NULL, 'y')}, and beside a place the plan settles, is "Numeric value 'y' is not recognized", where the
+     * positive IN stops at the first place that differs (live-verified).
+     */
+    private void convertMixedPlaces(final List<Object> left, final Row subRow, final List<CollationSpec> rules) {
+        for (int i = 0; i < left.size() && i < subRow.size(); i++) {
+            final Object mine = left.get(i);
+            final Object theirs = DeferredFault.read(subRow.getValue(i));
+            if (mine != null && theirs != null
+                    && (mine instanceof CharSequence) != (theirs instanceof CharSequence)) {
+                equalUnder(i < rules.size() ? rules.get(i) : null, mine, theirs);
+            }
+        }
     }
 
     /** Whether a row of values holds a NULL at a place its expression is no NULL literal. */
@@ -21968,6 +22347,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (otherType instanceof VariantType || NumericType.isApproximate(otherType)) {
             return value;
         }
+        if (typeInferencer.derivedTextLiteral(expr) != null) {
+            // A derived relation's column projecting a text literal is read as the literal is.
+            final BigDecimal literal = PlanTextNumber.value(value.toString());
+            if (literal != null) {
+                return literal;
+            }
+        }
         final BigDecimal read = ImpliedTextNumber.read((CharSequence) value);
         final NumericType settled = PlanTextNumber.typeOfSettled(expr);
         return settled != null && settled.getScale() < read.scale()
@@ -22245,7 +22631,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
             if (readsTextAtImpliedScale(funcName, i, argValues.size()) && arguments != null
                     && arguments.size() == argValues.size() && !ImpliedTextNumber.isTextLiteral(arguments.get(i))
-                    && typeInferencer.infer(arguments.get(i)) instanceof StringType) {
+                    && typeInferencer.infer(arguments.get(i)) instanceof StringType
+                    && typeInferencer.derivedTextLiteral(arguments.get(i)) == null) {
                 // The function forms of the operators, and the rounding family given a scale, read a
                 // text column as the operators do — NUMBER(18,5): MOD(t, 2) is 1.00000, DIV0(t, 2)
                 // 2.50000000000 and ROUND(t, 7) 5.00000 on the account, where a one-argument
@@ -22325,7 +22712,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     /** Whether a text at an argument position reads as NUMBER(18,5) rather than at its own digits. */
     private static boolean readsTextAtImpliedScale(final String funcName, final int position, final int arity) {
-        if (funcName.equals("MOD") || funcName.equals("DIV0") || funcName.equals("DIV0NULL")) {
+        if (funcName.equals("MOD") || funcName.equals("DIV0") || funcName.equals("DIV0NULL")
+                || funcName.equals(ScaledRoundIntDivide.NAME)) {
             return true;
         }
         return position == 0 && arity >= 2 && isRoundingFamily(funcName);

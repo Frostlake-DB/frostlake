@@ -159,6 +159,9 @@ final class RoutineBodyCompiler {
     /** The refusal of a QUALIFY no window function stands beside, which a query body earns only when it is called. */
     private static final String WINDOWLESS_QUALIFY = "found QUALIFY clause but no window function.";
 
+    /** The refusal of a frame a window function does not take, placed outside the body's frame. */
+    private static final String UNSUPPORTED_WINDOW_FRAME = " window frame unsupported for function ";
+
     private static final Pattern INVALID_IDENTIFIER = Pattern.compile("invalid identifier '([^']*)'");
 
     /** How a refusal for a relation that cannot be found ends. */
@@ -969,9 +972,12 @@ final class RoutineBodyCompiler {
      * count from the body's first line, a place on the line the statement begins on moves by what stands before
      * the statement there, and the first line of the body is the frame's (see {@link #inBodyFrame}) —
      * {@code $$⏎SELECT nosuch FROM t$$} is line 2 at position 7, {@code '  SELECT nosuch FROM t'} line 1 at
-     * position 10 (live-verified).
+     * position 10 (live-verified). A query body's window frame refusal is the exception: it is placed where the
+     * body writes the frame, with no frame character before the first line — {@code ' SELECT MEDIAN(y) OVER (ORDER
+     * BY y)'} at position 18, the OVER's own place (live-verified).
      */
     private static String inWrittenBody(final String message, final String body) {
+        final int frame = message.contains(UNSUPPORTED_WINDOW_FRAME) ? 0 : 1;
         int begins = 0;
         while (begins < body.length() && Character.isWhitespace(body.charAt(begins))) {
             begins++;
@@ -991,7 +997,7 @@ final class RoutineBodyCompiler {
             final int line = Integer.parseInt(placed.group(2));
             final int position = Integer.parseInt(placed.group(3));
             final int writtenLine = line + lines;
-            final int writtenPosition = (line == 1 ? position + indent : position) + (writtenLine == 1 ? 1 : 0);
+            final int writtenPosition = (line == 1 ? position + indent : position) + (writtenLine == 1 ? frame : 0);
             placed.appendReplacement(moved, Matcher.quoteReplacement(
                 placed.group(1) + writtenLine + " at position " + writtenPosition));
         }

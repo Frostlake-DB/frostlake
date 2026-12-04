@@ -40,6 +40,12 @@ import org.antlr.v4.runtime.tree.ParseTree;
  *   ARRAY_AGG(y) WITHIN GROUP (ORDER BY y)
  *       OVER (ORDER BY y)                            10059 WITHIN GROUP clause is not supported when …
  *   CREATE TABLE d (x INT) COMMENT = 'a' COMMENT = 'b'   1424 duplicate property 'COMMENT';
+ *   CREATE TABLE d (x INT) DATA_RETENTION_TIME_IN_DAYS = 1
+ *       DATA_RETENTION_TIME_IN_DAYS = 2                  1424 duplicate property 'DATA_RETENTION_TIME_IN_DAYS';
+ *   CREATE VIEW v COMMENT = 'a' COMMENT = 'b' AS …       1424 duplicate property 'COMMENT';
+ *   CREATE SCHEMA s COMMENT = 'a' COMMENT = 'b'          1424 duplicate property 'COMMENT';
+ *   CREATE SEQUENCE q ORDER NOORDER                      1424 duplicate property 'SEQUENCE_ORDER';
+ *   ALTER SESSION SET TIMEZONE = 'UTC' TIMEZONE = 'UTC'  1424 duplicate property 'TIMEZONE';
  * </pre>
  *
  * <p>They outrank every name the block reads, and of several the first the walk meets is refused: a call after
@@ -85,7 +91,16 @@ public final class BlockCompiledShapes {
             queryExecutor.rejectWindowShapes(node);
         }
         if (node instanceof FrostlakeParser.CreateStatementContext) {
-            CreateTableHandler.requireOneComment((FrostlakeParser.CreateStatementContext) node);
+            final FrostlakeParser.CreateStatementContext create = (FrostlakeParser.CreateStatementContext) node;
+            WrittenPropertyRepeats.require(create);
+            CreatedObjectProperties.rejectRepeatedProperties(create);
+            CreateTableHandler.requireOneComment(create);
+        }
+        if (node instanceof FrostlakeParser.AlterStatementContext) {
+            final FrostlakeParser.AlterStatementContext alter = (FrostlakeParser.AlterStatementContext) node;
+            if (alter.SESSION() != null && alter.ACCOUNT() == null && alter.sessionAction() != null) {
+                SessionParameterSettings.requireOnce(alter.sessionAction());
+            }
         }
     }
 }

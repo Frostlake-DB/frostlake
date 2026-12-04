@@ -134,6 +134,35 @@ public class NestedOuterAggregateTest extends MeasuredCellsTestSupport {
     }
 
     @Test
+    public void aSideSettledOnTheRightSparesTheLeft() {
+        engine.execute("CREATE OR REPLACE TABLE e (i INT)");
+        engine.execute("CREATE OR REPLACE TABLE o (i INT)");
+        engine.execute("INSERT INTO o VALUES (1)");
+        engine.execute("CREATE OR REPLACE TABLE g (v INT)");
+        engine.execute("INSERT INTO g VALUES (7), (8)");
+        assertCells(new String[][] {
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 100) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v > 100 AND g.v = (SELECT MAX(o.i) FROM g g2)) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND g.v < 0 AND g.v > 0) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE (g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 100) AND g.v < 50) "
+                + "FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(e.i) FROM g g2) AND g.v > 100) FROM e",
+                ""},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) OR TRUE LIMIT 1) FROM o",
+                "7"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND FALSE) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 7) FROM o",
+                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
+                + "position 8"},
+        });
+    }
+
+    @Test
     public void guardsTheStatisticsSettle() {
         engine.execute("CREATE OR REPLACE TABLE e (i INT)");
         engine.execute("CREATE OR REPLACE TABLE o (i INT)");

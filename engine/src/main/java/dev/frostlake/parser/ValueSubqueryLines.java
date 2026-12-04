@@ -495,7 +495,8 @@ final class ValueSubqueryLines {
             final boolean named = StatementWordInFromLines.opensStatement(at)
                 && inside.get(0).equals(SyntaxErrorListener.sentence(at))
                 || at.getType() == FrostlakeLexer.LIST
-                    && inside.get(0).equals(SyntaxErrorListener.sentence(spoken.get(i + 1)));
+                    && inside.get(0).equals(SyntaxErrorListener.sentence(spoken.get(i + 1)))
+                || StatementWordInFromLines.isStageWord(at) && inside.get(0).equals(SyntaxErrorListener.sentence(at));
             int before = i - 1;
             while (before > i - 3 && spoken.get(before).getType() == FrostlakeLexer.LPAREN) {
                 before--;

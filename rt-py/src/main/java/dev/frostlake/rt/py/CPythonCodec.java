@@ -294,6 +294,8 @@ final class CPythonCodec {
             payload.set("message", outcome.message() != null ? NODES.textNode(outcome.message()) : NODES.nullNode());
             payload.set("rawMessage",
                 outcome.rawMessage() != null ? NODES.textNode(outcome.rawMessage()) : NODES.nullNode());
+            payload.set("sqlState",
+                outcome.sqlState() != null ? NODES.textNode(outcome.sqlState()) : NODES.nullNode());
             payload.set("result", outcome.refused() ? NODES.nullNode() : encode(outcome.result()));
             final ObjectNode object = NODES.objectNode();
             object.set("$outcome", payload);

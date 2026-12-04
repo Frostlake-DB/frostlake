@@ -291,6 +291,11 @@ public class JavaFunctionCompiler {
         }
         final InMemoryJavaFileManager fileManager = new InMemoryJavaFileManager(
             compiler.getStandardFileManager(null, null, null), snowpark);
+        // A class of a jar compiled for a later Java than the routine's is one its compiler cannot read.
+        final JarClassLevels levels = release > 0 && !jars.isEmpty() ? new JarClassLevels(jars, release) : null;
+        if (levels != null) {
+            fileManager.readJarsAt(levels);
+        }
         // The compiler's report is KEPT rather than left to go to stderr: a real account puts it in the error
         // it raises ("Error while compiling source: …"), and a body rejected at CREATE is useless to the caller
         // without knowing which line broke it.
@@ -304,6 +309,9 @@ public class JavaFunctionCompiler {
             Arrays.asList(new InMemoryJavaFile(sourceCode)));
         if (!task.call()) {
             String printed = JavaRuntimeLevel.reworded(report.toString(), release);
+            if (levels != null) {
+                printed = levels.reworded(printed);
+            }
             for (int i = 0; i < jars.size(); i++) {
                 printed = printed.replace(jars.get(i).getAbsolutePath(),
                     "/home/udf/" + i + "/" + jars.get(i).getName());
@@ -312,12 +320,6 @@ public class JavaFunctionCompiler {
                 + (printed.endsWith("\n") || where.isEmpty() ? "" : "\n") + where);
         }
         final Map<String, byte[]> classes = Collections.unmodifiableMap(fileManager.getAllClassBytes());
-        // A class of a jar compiled for a later Java than the routine's is one its compiler cannot read.
-        final String unreadable = release > 0 && !jars.isEmpty()
-            ? JarClassLevels.refusal(compiler, sourceCode, classes, jars, release) : null;
-        if (unreadable != null) {
-            throw new RuntimeException("Error while compiling source: " + unreadable + where);
-        }
         JavaCompiledSources.put(key, classes);
         return classes;
     }

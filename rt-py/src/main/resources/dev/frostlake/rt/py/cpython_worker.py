@@ -122,11 +122,13 @@ del sqlNullWrapper.__slots__
 
 def _owned(value):
     # What the runtime's sources define: they run as modules named __frostlake_..., and so does this worker; the
-    # snowpark emulation's classes carry Snowpark's own module names, snowflake.snowpark.*.
+    # snowpark emulation's classes carry Snowpark's own module names, snowflake.snowpark.*, and the connector errors
+    # it raises theirs, snowflake.connector.*.
     if value is sqlNullWrapper:
         return True
     module = str(getattr(value, "__module__", ""))
-    return module.startswith("__frostlake") or module.startswith("snowflake.snowpark")
+    return module.startswith("__frostlake") or module.startswith("snowflake.snowpark") \
+        or module.startswith("snowflake.connector")
 
 
 def _guard(holder):
@@ -427,6 +429,7 @@ class _Outcome(object):
         self._sql_error_code = payload.get("sqlErrorCode")
         self._message = payload.get("message")
         self._raw_message = payload.get("rawMessage")
+        self._sql_state = payload.get("sqlState")
         result = payload.get("result")
         self._result = _decode(result) if result is not None else None
 
@@ -447,6 +450,9 @@ class _Outcome(object):
 
     def rawMessage(self):
         return self._raw_message
+
+    def sqlState(self):
+        return self._sql_state
 
     def result(self):
         return self._result
