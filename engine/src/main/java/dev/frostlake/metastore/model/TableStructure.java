@@ -16,7 +16,7 @@
 
 package dev.frostlake.metastore.model;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -27,8 +27,10 @@ import java.util.Objects;
  * "the name and structure of the source object current at the time the statement runs, or at a specified
  * time/point in the past"), while a time-travel SELECT reads every point through the table's CURRENT columns.
  *
- * <p>The columns are copies, never handed out: a structure is shared by every snapshot taken while it stood, and
- * nothing that alters the live table reaches it.
+ * <p>A structure is shared by every snapshot taken while it stood, and nothing that alters the live table reaches it.
+ * The newest structure holds the table's own column objects while they stand as it has them, and each takes a copy of
+ * one just before anything changes it (see {@link TableColumn}), as most tables never change shape; an older one
+ * holds copies.
  */
 public final class TableStructure {
 
@@ -36,20 +38,79 @@ public final class TableStructure {
     private final long fromMillis;
     /** Where it took effect in the order snapshots are taken in (see {@code SnapshotSequence}). */
     private final long fromSequence;
-    private final List<TableColumn> columns;
+    private final TableColumn[] columns;
+    private final List<TableColumn> columnList;
     /** The highest position the table had handed out by then, so the next column a clone adds follows it. */
     private final int highestOrdinal;
 
-    TableStructure(final long fromMillis, final long fromSequence, final List<TableColumn> live,
-                   final int highestOrdinal) {
+    private TableStructure(final long fromMillis, final long fromSequence, final List<TableColumn> live,
+                           final int highestOrdinal, final boolean sharing) {
         this.fromMillis = fromMillis;
         this.fromSequence = fromSequence;
         this.highestOrdinal = highestOrdinal;
-        final List<TableColumn> copies = new ArrayList<>(live.size());
-        for (final TableColumn column : live) {
-            copies.add(column.copy());
+        this.columns = new TableColumn[live.size()];
+        for (int i = 0; i < columns.length; i++) {
+            final TableColumn column = live.get(i);
+            if (sharing) {
+                columns[i] = column;
+                column.shareWith(this);
+            } else {
+                columns[i] = column.copy();
+            }
         }
-        this.columns = Collections.unmodifiableList(copies);
+        this.columnList = Collections.unmodifiableList(Arrays.asList(columns));
+    }
+
+    /**
+     * The shape the table's columns have now, holding the column objects themselves until one is about to change.
+     *
+     * @param fromMillis     when it took effect, in epoch milliseconds
+     * @param fromSequence   where it took effect in the order snapshots are taken in
+     * @param live           the table's columns
+     * @param highestOrdinal the highest position the table had handed out by then
+     * @return the shape
+     */
+    static TableStructure sharing(final long fromMillis, final long fromSequence, final List<TableColumn> live,
+                                  final int highestOrdinal) {
+        return new TableStructure(fromMillis, fromSequence, live, highestOrdinal, true);
+    }
+
+    /**
+     * Takes a copy of a column this structure holds the table's own object of, as it stands, before it changes.
+     *
+     * @param column the column, about to change
+     */
+    synchronized void keepAsWas(final TableColumn column) {
+        TableColumn copy = null;
+        for (int i = 0; i < columns.length; i++) {
+            if (columns[i] == column) {
+                if (copy == null) {
+                    copy = column.copy();
+                }
+                columns[i] = copy;
+            }
+        }
+    }
+
+    /**
+     * Whether every column here is still the table's own object: the shape is the table's as it stands.
+     *
+     * @return whether it is; false for a shape of no columns
+     */
+    public synchronized boolean holdsTableColumns() {
+        for (final TableColumn column : columns) {
+            if (!column.isSharedWith(this)) {
+                return false;
+            }
+        }
+        return columns.length > 0;
+    }
+
+    /** Takes a copy of every column this structure still holds the table's own object of: a newer shape follows. */
+    synchronized void keepAllAsAre() {
+        for (final TableColumn column : columns) {
+            column.unshareFrom(this);
+        }
     }
 
     /**
@@ -63,7 +124,7 @@ public final class TableStructure {
      */
     public static TableStructure restored(final long fromMillis, final long fromSequence,
                                           final List<TableColumn> columns, final int highestOrdinal) {
-        return new TableStructure(fromMillis, fromSequence, columns, highestOrdinal);
+        return new TableStructure(fromMillis, fromSequence, columns, highestOrdinal, false);
     }
 
     public long getFromMillis() {
@@ -74,9 +135,9 @@ public final class TableStructure {
         return fromSequence;
     }
 
-    /** The columns, in their order then. Each is the structure's own: copy one before changing it. */
+    /** The columns, in their order then. Read them only: one may be the table's own while it stands so. */
     public List<TableColumn> getColumns() {
-        return columns;
+        return columnList;
     }
 
     /** The highest position the table had given a column by then, a dropped column's included. */
@@ -93,11 +154,11 @@ public final class TableStructure {
      * @return whether nothing about them changed
      */
     public boolean describes(final List<TableColumn> live) {
-        if (live.size() != columns.size()) {
+        if (live.size() != columns.length) {
             return false;
         }
-        for (int i = 0; i < columns.size(); i++) {
-            if (!sameShape(columns.get(i), live.get(i))) {
+        for (int i = 0; i < columns.length; i++) {
+            if (!sameShape(columns[i], live.get(i))) {
                 return false;
             }
         }

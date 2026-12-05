@@ -24,6 +24,7 @@ import dev.frostlake.metastore.StatementSession;
 import dev.frostlake.types.DataType;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,7 +42,8 @@ import java.util.Objects;
  */
 public final class OverloadStore<R extends SqlObject & Routine> {
 
-    private final Map<String, List<R>> byName = new NameMap<>();
+    /** The objects by name, made with the first one held: a kind a schema never holds costs it no map. */
+    private volatile Map<String, List<R>> byName;
     private final Schema home;
     private final String kind;
 
@@ -54,6 +56,27 @@ public final class OverloadStore<R extends SqlObject & Routine> {
     OverloadStore(final Schema home, final String kind) {
         this.home = home;
         this.kind = kind;
+    }
+
+    /** The names held, to read: none while nothing was ever held. */
+    private Map<String, List<R>> held() {
+        final Map<String, List<R>> map = byName;
+        return map != null ? map : Collections.<String, List<R>>emptyMap();
+    }
+
+    /** The names held, to write to. */
+    private Map<String, List<R>> holding() {
+        Map<String, List<R>> map = byName;
+        if (map == null) {
+            synchronized (this) {
+                map = byName;
+                if (map == null) {
+                    map = new NameMap<>();
+                    byName = map;
+                }
+            }
+        }
+        return map;
     }
 
     /**
@@ -86,7 +109,7 @@ public final class OverloadStore<R extends SqlObject & Routine> {
      * @param routine the new routine
      */
     public void requireLifetimeFree(final R routine) {
-        final List<R> overloads = byName.get(routine.getName());
+        final List<R> overloads = held().get(routine.getName());
         if (overloads == null) {
             return;
         }
@@ -111,10 +134,10 @@ public final class OverloadStore<R extends SqlObject & Routine> {
     private List<R> overloadsOf(final String name) {
         // putIfAbsent rather than get/put: the map is concurrent, and losing a race here would drop an overload
         // registered by another thread.
-        List<R> overloads = byName.get(name);
+        List<R> overloads = held().get(name);
         if (overloads == null) {
             overloads = new ArrayList<>();
-            final List<R> raced = byName.putIfAbsent(name, overloads);
+            final List<R> raced = holding().putIfAbsent(name, overloads);
             if (raced != null) {
                 overloads = raced;
             }
@@ -129,7 +152,7 @@ public final class OverloadStore<R extends SqlObject & Routine> {
      * @return whether it was held here
      */
     public boolean remove(final R routine) {
-        final List<R> overloads = byName.get(routine.getName());
+        final List<R> overloads = held().get(routine.getName());
         if (overloads == null) {
             return false;
         }
@@ -143,7 +166,7 @@ public final class OverloadStore<R extends SqlObject & Routine> {
             }
         }
         if (overloads.isEmpty()) {
-            byName.remove(routine.getName());
+            held().remove(routine.getName());
         }
         return removed;
     }
@@ -156,7 +179,7 @@ public final class OverloadStore<R extends SqlObject & Routine> {
      * @return the overload
      */
     public R get(final String name) {
-        final List<R> overloads = overloads(NameKeys.keyFor(byName, name));
+        final List<R> overloads = overloads(NameKeys.keyFor(held(), name));
         if (overloads.isEmpty()) {
             throw new RuntimeException(SqlCompilationError.doesNotExist(kind, home.qualifiedName(name)));
         }
@@ -209,7 +232,7 @@ public final class OverloadStore<R extends SqlObject & Routine> {
      */
     public List<R> values() {
         final List<R> all = new ArrayList<>();
-        for (final List<R> overloads : byName.values()) {
+        for (final List<R> overloads : held().values()) {
             all.addAll(reached(new ArrayList<>(overloads)));
         }
         return all;
@@ -222,7 +245,7 @@ public final class OverloadStore<R extends SqlObject & Routine> {
      */
     public List<R> all() {
         final List<R> all = new ArrayList<>();
-        for (final List<R> overloads : byName.values()) {
+        for (final List<R> overloads : held().values()) {
             all.addAll(overloads);
         }
         return all;
@@ -235,7 +258,7 @@ public final class OverloadStore<R extends SqlObject & Routine> {
      * @return the overloads; none when the name carries none
      */
     public List<R> overloads(final String name) {
-        final List<R> overloads = name == null ? null : byName.get(name);
+        final List<R> overloads = name == null ? null : held().get(name);
         return overloads != null ? reached(new ArrayList<>(overloads)) : new ArrayList<>();
     }
 

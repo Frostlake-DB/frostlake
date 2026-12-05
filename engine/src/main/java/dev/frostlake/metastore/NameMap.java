@@ -35,12 +35,13 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
 
     private static final long serialVersionUID = 1L;
 
-    /** Folded spelling to the stored keys that fold to it; guarded by {@link #lock}. */
-    private final transient Map<String, Set<String>> folded = new HashMap<>();
+    /**
+     * Folded spelling to the stored keys that fold to it, made with the first key so that a map nothing was ever
+     * put in stays as small as a plain concurrent map; guarded by this map's monitor.
+     */
+    private transient Map<String, Set<String>> folded;
 
-    private final transient Object lock = new Object();
-
-    /** How many keys {@link #folded} holds; guarded by {@link #lock}. */
+    /** How many keys {@link #folded} holds; guarded by this map's monitor. */
     private transient int indexed;
 
     public NameMap() {
@@ -49,7 +50,7 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
 
     @Override
     public V put(final String key, final V value) {
-        synchronized (lock) {
+        synchronized (this) {
             final V previous = super.put(key, value);
             if (previous == null) {
                 index(key);
@@ -60,7 +61,7 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
 
     @Override
     public V putIfAbsent(final String key, final V value) {
-        synchronized (lock) {
+        synchronized (this) {
             final V previous = super.putIfAbsent(key, value);
             if (previous == null) {
                 index(key);
@@ -78,7 +79,7 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
 
     @Override
     public V remove(final Object key) {
-        synchronized (lock) {
+        synchronized (this) {
             final V previous = super.remove(key);
             if (previous != null) {
                 unindex((String) key);
@@ -89,7 +90,7 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
 
     @Override
     public boolean remove(final Object key, final Object value) {
-        synchronized (lock) {
+        synchronized (this) {
             final boolean removed = super.remove(key, value);
             if (removed) {
                 unindex((String) key);
@@ -100,9 +101,9 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
 
     @Override
     public void clear() {
-        synchronized (lock) {
+        synchronized (this) {
             super.clear();
-            folded.clear();
+            folded = null;
             indexed = 0;
         }
     }
@@ -114,11 +115,11 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
      * @return the stored key, or the name itself
      */
     String storedKeyFor(final String name) {
-        synchronized (lock) {
+        synchronized (this) {
             if (indexed != size()) {
                 rebuild();
             }
-            final Set<String> candidates = folded.get(fold(name));
+            final Set<String> candidates = folded == null ? null : folded.get(fold(name));
             if (candidates == null) {
                 return name;
             }
@@ -136,6 +137,9 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
     }
 
     private void index(final String key) {
+        if (folded == null) {
+            folded = new HashMap<>();
+        }
         final String fold = fold(key);
         Set<String> keys = folded.get(fold);
         if (keys == null) {
@@ -148,6 +152,9 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
     }
 
     private void unindex(final String key) {
+        if (folded == null) {
+            return;
+        }
         final String fold = fold(key);
         final Set<String> keys = folded.get(fold);
         if (keys != null && keys.remove(key)) {
@@ -159,7 +166,7 @@ public final class NameMap<V> extends ConcurrentHashMap<String, V> {
     }
 
     private void rebuild() {
-        folded.clear();
+        folded = null;
         indexed = 0;
         for (final String key : keySet()) {
             index(key);

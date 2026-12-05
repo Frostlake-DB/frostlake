@@ -290,6 +290,7 @@ import dev.frostlake.parser.WindowedOperand;
 import dev.frostlake.persistence.CheckpointDebt;
 import dev.frostlake.persistence.PurgedFileHold;
 import dev.frostlake.persistence.WalStatementKinds;
+import dev.frostlake.security.ListingRights;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionDirectory;
@@ -584,6 +585,11 @@ public class QueryExecutor implements ImportLocalizer {
     // The statistics bound of the SELECT clause executing on this thread (see CountStatisticsBound),
     // per thread like the stacks above; executeSingleSelect scopes it to its own clause.
     private final ThreadLocal<CountStatisticsBound> statisticsBound = new ThreadLocal<>();
+    /**
+     * The column statistics already drawn while a statement computes its rows over tables it does not write until
+     * every row is computed, by table and column; null outside such a stretch (see {@link #holdColumnStatistics}).
+     */
+    private final ThreadLocal<Map<String, ValueRange[]>> heldColumnStatistics = new ThreadLocal<>();
     /** The relations of the clause being judged, which a call's arguments are typed over (see callChoosesAggregate). */
     private final ThreadLocal<CallTypingScope> callTypingScope = new ThreadLocal<>();
     // PIVOT / UNPIVOT query stage (row<->column transforms).
@@ -619,6 +625,11 @@ public class QueryExecutor implements ImportLocalizer {
     // LARGE_TEXT_BUDGET characters of their own, so the several consumers of one large request (the read-only
     // check, the abort and cancel scans, the run) parse it once. See BoundedParseCache.
     private static final BoundedParseCache<FrostlakeParser.SqlScriptContext> SCRIPT_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
+    // The texts a speculative parse found no script in (see speculativeScript): a refused parse is the costly one,
+    // read a second time on a prediction cache of its own to place its fault, and the questions a CREATE asks of one
+    // body in turn would otherwise each pay for it.
+    private static final BoundedParseCache<Boolean> UNPARSEABLE_SCRIPTS =
         new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
     // Caches whether a SQL-UDF body parses as a query statement (vs a bare scalar expression), so the
     // classifying parse — and its throw for expression bodies — happens once per distinct body, not per row.
@@ -1983,13 +1994,8 @@ public class QueryExecutor implements ImportLocalizer {
      * A subquery's text is a statement of its own, so its shape can be read without running it.
      */
     public FrostlakeParser.SelectStatementContext subqueryStatement(final String sql) {
-        final FrostlakeParser.SqlScriptContext tree;
-        try {
-            tree = parseScript(sql, true);
-        } catch (final RuntimeException unparseable) {
-            return null;
-        }
-        if (tree.flowChain().isEmpty() || tree.flowChain().get(0).statement().isEmpty()) {
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null || tree.flowChain().isEmpty() || tree.flowChain().get(0).statement().isEmpty()) {
             return null;
         }
         final FrostlakeParser.QueryStatementContext query =
@@ -2219,8 +2225,11 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null) {
             return null;
         }
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null) {
+            return null;
+        }
         try {
-            final FrostlakeParser.SqlScriptContext tree = parseScript(sql, true);
             final boolean isQuery = !tree.flowChain().isEmpty()
                 && tree.flowChain().get(0).statement().get(0).queryStatement() != null;
             return isQuery ? tree : null;
@@ -2327,9 +2336,28 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null) {
             return null;
         }
+        return speculativeScript(sql);
+    }
+
+    /**
+     * {@code sql} parsed as a script for a question that wants only the tree - does the text parse, and as what - or
+     * null when it does not parse. A text that does not parse is remembered and not parsed again: whether a text
+     * parses is a matter of the text alone, as the cache of parsed scripts already holds (see parseScriptAsWritten).
+     * A statement canceled while the text was being read says nothing about the text and is not remembered.
+     *
+     * @param sql the text
+     * @return the parse tree, or null
+     */
+    private static FrostlakeParser.SqlScriptContext speculativeScript(final String sql) {
+        if (UNPARSEABLE_SCRIPTS.get(sql) != null) {
+            return null;
+        }
         try {
             return parseScript(sql, true);
+        } catch (final StatementCanceledException canceled) {
+            return null;
         } catch (final RuntimeException notAScript) {
+            UNPARSEABLE_SCRIPTS.put(sql, Boolean.TRUE);
             return null;
         }
     }
@@ -2413,15 +2441,15 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null) {
             return 0;
         }
-        try {
-            int count = 0;
-            for (final FrostlakeParser.FlowChainContext chain : parseScript(sql, true).flowChain()) {
-                count += chain.statement().size();
-            }
-            return count;
-        } catch (final RuntimeException doesNotParse) {
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null) {
             return 0;
         }
+        int count = 0;
+        for (final FrostlakeParser.FlowChainContext chain : tree.flowChain()) {
+            count += chain.statement().size();
+        }
+        return count;
     }
 
     /**
@@ -2551,8 +2579,11 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null || sql.trim().isEmpty()) {
             return null;
         }
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null) {
+            return null;   // does not even parse → certainly not a block
+        }
         try {
-            final FrostlakeParser.SqlScriptContext tree = parseScript(sql, true);
             if (tree.flowChain().size() != 1) {
                 return null;
             }
@@ -2582,12 +2613,7 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null || sql.trim().isEmpty()) {
             return false;
         }
-        try {
-            parseScript(sql, true);
-            return true;
-        } catch (final RuntimeException doesNotParse) {
-            return false;
-        }
+        return speculativeScript(sql) != null;
     }
 
     /**
@@ -11951,7 +11977,7 @@ public class QueryExecutor implements ImportLocalizer {
     TableData resolveViewTableData(final String name, final String alias) {
         final View view;
         try {
-            view = resolveView(name);
+            view = findView(name);
         } catch (final RuntimeException notAView) {
             return null;
         }
@@ -11984,7 +12010,7 @@ public class QueryExecutor implements ImportLocalizer {
     void expandTargetView(final String name) {
         final View view;
         try {
-            view = resolveView(name);
+            view = findView(name);
         } catch (final RuntimeException notAView) {
             return;
         }
@@ -12452,21 +12478,21 @@ public class QueryExecutor implements ImportLocalizer {
      */
     public String storedRelationKind(final String name) {
         try {
-            if (resolveView(name) != null) {
+            if (findView(name) != null) {
                 return "VIEW";
             }
         } catch (final RuntimeException notAView) {
             // not a view
         }
         try {
-            if (resolveMaterializedView(name) != null) {
+            if (findMaterializedView(name) != null) {
                 return "MATERIALIZED_VIEW";
             }
         } catch (final RuntimeException notAMaterializedView) {
             // not a materialized view
         }
         try {
-            if (resolveDynamicTable(name) != null) {
+            if (findDynamicTable(name) != null) {
                 return "DYNAMIC_TABLE";
             }
         } catch (final RuntimeException notADynamicTable) {
@@ -12541,6 +12567,40 @@ public class QueryExecutor implements ImportLocalizer {
         // A TEMPORARY table of the name shadows the view for the session that made it, so the read
         // reaches the table - and uncovers the view again when the table is dropped (live-verified).
         return schema.hasTemporaryTable(actualViewName) ? null : schema.getViewExact(actualViewName);
+    }
+
+    /**
+     * {@link #resolveView} for a name that may be no view: null when its schema holds no view of the name, where
+     * resolveView refuses it. A schema that is not there is refused all the same.
+     */
+    private View findView(final String viewName) {
+        final String[] parts = catalog.withoutAccount(QualifiedName.parse(viewName).parts(), 3);
+        final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final String actualViewName = parts[parts.length - 1];
+        return schema.hasTemporaryTable(actualViewName) || !schema.hasViewExact(actualViewName)
+            ? null : schema.getViewExact(actualViewName);
+    }
+
+    /**
+     * {@link #resolveMaterializedView} for a name that may be no materialized view: null when its schema holds none
+     * of the name, where resolveMaterializedView refuses it. A schema that is not there is refused all the same.
+     */
+    private MaterializedView findMaterializedView(final String name) {
+        final String[] parts = QualifiedName.parse(name).parts();
+        final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final String own = parts[parts.length - 1];
+        return schema.hasTemporaryTable(own) || !schema.hasMaterializedView(own) ? null : schema.getMaterializedView(own);
+    }
+
+    /**
+     * {@link #resolveDynamicTable} for a name that may be no dynamic table: null when its schema holds none of the
+     * name, where resolveDynamicTable refuses it. A schema that is not there is refused all the same.
+     */
+    private DynamicTable findDynamicTable(final String name) {
+        final String[] parts = QualifiedName.parse(name).parts();
+        final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final String own = parts[parts.length - 1];
+        return schema.hasTemporaryTable(own) || !schema.hasDynamicTable(own) ? null : schema.getDynamicTable(own);
     }
 
     /** Resolve a MATERIALIZED VIEW by (optionally qualified) name, its schema as every object's is resolved. */
@@ -12821,14 +12881,14 @@ public class QueryExecutor implements ImportLocalizer {
         final String written = QualifiedName.join(parts);
         MaterializedView materialized = null;
         try {
-            materialized = resolveMaterializedView(written);
+            materialized = findMaterializedView(written);
         } catch (final RuntimeException notAMaterializedView) {
             // Looked for as a dynamic table next.
         }
         DynamicTable dynamic = null;
         if (materialized == null) {
             try {
-                dynamic = resolveDynamicTable(written);
+                dynamic = findDynamicTable(written);
             } catch (final RuntimeException notADynamicTable) {
                 return null;
             }
@@ -12937,7 +12997,7 @@ public class QueryExecutor implements ImportLocalizer {
             case "VIEW": {
                 final String written = QualifiedName.join(parts);
                 try {
-                    if (resolveMaterializedView(written) != null) {
+                    if (findMaterializedView(written) != null) {
                         return null;
                     }
                 } catch (final RuntimeException notAMaterializedView) {
@@ -12946,7 +13006,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
                 View view = null;
                 try {
-                    view = resolveView(written);
+                    view = findView(written);
                 } catch (final RuntimeException notAView) {
                     // not a view
                 }
@@ -13159,7 +13219,7 @@ public class QueryExecutor implements ImportLocalizer {
             case "VIEW": {
                 final String written = QualifiedName.join(parts);
                 try {
-                    if (resolveMaterializedView(written) != null) {
+                    if (findMaterializedView(written) != null) {
                         return false;
                     }
                 } catch (final RuntimeException notAMaterializedView) {
@@ -13167,7 +13227,7 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 View view = null;
                 try {
-                    view = resolveView(written);
+                    view = findView(written);
                 } catch (final RuntimeException notAView) {
                     // not a view
                 }
@@ -13413,7 +13473,7 @@ public class QueryExecutor implements ImportLocalizer {
         final String[] parts = QualifiedName.parse(name).parts();
         GrantedObject granted = null;
         try {
-            final MaterializedView materialized = resolveMaterializedView(name);
+            final MaterializedView materialized = findMaterializedView(name);
             if (materialized != null) {
                 final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
                 granted = new GrantedObject("MATERIALIZED_VIEW", schema.qualifiedName(materialized.getName()),
@@ -13880,21 +13940,21 @@ public class QueryExecutor implements ImportLocalizer {
     /** A table, view or materialized view by that name, or the named kind's refusal. */
     private void requireNamedRelation(final String name, final String kind) {
         try {
-            if (resolveView(name) != null) {
+            if (findView(name) != null) {
                 return;
             }
         } catch (final RuntimeException notAView) {
             // not a view
         }
         try {
-            if (resolveMaterializedView(name) != null) {
+            if (findMaterializedView(name) != null) {
                 return;
             }
         } catch (final RuntimeException notAMaterializedView) {
             // not a materialized view
         }
         try {
-            if (resolveDynamicTable(name) != null) {
+            if (findDynamicTable(name) != null) {
                 return;
             }
         } catch (final RuntimeException notADynamicTable) {
@@ -14133,21 +14193,21 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final String tableName = searchPathQualified(writtenName);
         try {
-            if (resolveView(tableName) != null) {
+            if (findView(tableName) != null) {
                 return;
             }
         } catch (final RuntimeException notAView) {
             // not a view
         }
         try {
-            if (resolveMaterializedView(tableName) != null) {
+            if (findMaterializedView(tableName) != null) {
                 return;
             }
         } catch (final RuntimeException notAMaterializedView) {
             // not a materialized view
         }
         try {
-            if (resolveDynamicTable(tableName) != null) {
+            if (findDynamicTable(tableName) != null) {
                 return;
             }
         } catch (final RuntimeException notADynamicTable) {
@@ -14218,7 +14278,23 @@ public class QueryExecutor implements ImportLocalizer {
             throw NoCurrentDatabaseRefusal.naming("SELECT");
         }
 
-        // Route to appropriate system view method
+        // The rights that decide which objects a view lists are the same for every row it lists: they are worked out
+        // once for the view (see SecurityManager#beginListing).
+        final ListingRights outer = securityManager == null ? null : securityManager.beginListing();
+        try {
+            return systemViewRows(viewName, database);
+        } finally {
+            if (securityManager != null) {
+                securityManager.endListing(outer);
+            }
+        }
+    }
+
+    /**
+     * The rows of the INFORMATION_SCHEMA view {@code viewName} of {@code database}, or null when the name is no view
+     * there.
+     */
+    private ResultSet systemViewRows(final String viewName, final String database) {
         switch (viewName) {
             case "DATABASES":
                 return systemViews.queryDatabases();
@@ -22143,7 +22219,7 @@ public class QueryExecutor implements ImportLocalizer {
         // Check if it's a view
         View view = null;
         try {
-            view = resolveView(tableName);
+            view = findView(tableName);
         } catch (final Exception e) {
             // Not a view
         }
@@ -22217,7 +22293,7 @@ public class QueryExecutor implements ImportLocalizer {
         // plan the defining query and expose its result as a virtual table (correct results, not
         // an incrementally-refreshed cache).
         MaterializedView materializedView = null;
-        try { materializedView = resolveMaterializedView(tableName); } catch (final Exception e) { /* not an MV */ }
+        try { materializedView = findMaterializedView(tableName); } catch (final Exception e) { /* not an MV */ }
         if (materializedView != null) {
             if (judgedRead) {
                 requireSelect(tableName);
@@ -22232,7 +22308,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
 
         DynamicTable dynamicTable = null;
-        try { dynamicTable = resolveDynamicTable(tableName); } catch (final Exception e) { /* not a dynamic table */ }
+        try { dynamicTable = findDynamicTable(tableName); } catch (final Exception e) { /* not a dynamic table */ }
         if (dynamicTable != null) {
             return source.timeTravelClause() != null
                 ? dynamicTableAsOf(dynamicTable, tableName, alias, source.timeTravelClause())
@@ -22836,6 +22912,14 @@ public class QueryExecutor implements ImportLocalizer {
         if (index < 0) {
             return null;
         }
+        // A version read at a point is its own rows; only the table's current rows are held.
+        final Map<String, ValueRange[]> held =
+            TimeTravelReads.statisticsRows(qualifiedName) == null ? heldColumnStatistics.get() : null;
+        final String key = held == null ? null : qualifiedName + '\u0000' + index;
+        final ValueRange[] drawn = held == null ? null : held.get(key);
+        if (drawn != null) {
+            return drawn[0];
+        }
         ValueRange range = ValueRange.EMPTY;
         boolean holdsNull = false;
         for (final Row row : statisticsRowsFor(qualifiedName)) {
@@ -22843,7 +22927,36 @@ public class QueryExecutor implements ImportLocalizer {
             holdsNull |= value == null;
             range = range.including(ValueRange.exactOf(value));
         }
-        return range.withNullable(holdsNull);
+        final ValueRange answer = range.withNullable(holdsNull);
+        if (held != null) {
+            held.put(key, new ValueRange[] {answer});
+        }
+        return answer;
+    }
+
+    /**
+     * Begins a stretch in which the tables' rows stand still - a statement computing every row's new image before
+     * it writes any - so a column's statistics are drawn once in it, not once per row computed.
+     *
+     * @return what to hand {@link #releaseColumnStatistics} when the stretch ends
+     */
+    Map<String, ValueRange[]> holdColumnStatistics() {
+        final Map<String, ValueRange[]> outer = heldColumnStatistics.get();
+        heldColumnStatistics.set(new HashMap<String, ValueRange[]>());
+        return outer;
+    }
+
+    /**
+     * Ends the stretch {@link #holdColumnStatistics} began.
+     *
+     * @param outer what it answered
+     */
+    void releaseColumnStatistics(final Map<String, ValueRange[]> outer) {
+        if (outer == null) {
+            heldColumnStatistics.remove();
+        } else {
+            heldColumnStatistics.set(outer);
+        }
     }
 
     /**
@@ -23041,9 +23154,12 @@ public class QueryExecutor implements ImportLocalizer {
         }
         try {
             final Schema home = catalog.getDatabase(db).getSchema(sc);
-            return exact ? home.getStreamExact(streamName) : home.getStream(streamName);
+            if (exact) {
+                return home.hasStreamExact(streamName) ? home.getStreamExact(streamName) : null;
+            }
+            return home.hasStream(streamName) ? home.getStream(streamName) : null;
         } catch (final Exception e) {
-            return null;   // getStream throws when the name is not a stream
+            return null;   // the database or schema is not there
         }
     }
 
@@ -23159,7 +23275,7 @@ public class QueryExecutor implements ImportLocalizer {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", parts[0]));
         }
         View view = null;
-        try { view = resolveView(name); } catch (final Exception e) { /* not a view */ }
+        try { view = findView(name); } catch (final Exception e) { /* not a view */ }
         if (view != null) {
             if (travel.changesClause() != null) {
                 requireSelect(name);
@@ -23182,14 +23298,14 @@ public class QueryExecutor implements ImportLocalizer {
             return atViewPoint(viewSource, point);
         }
         MaterializedView materializedView = null;
-        try { materializedView = resolveMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
+        try { materializedView = findMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
         if (materializedView != null) {
             requireSelect(name);
             throw new ViewExpansionException("SQL compilation error: Time travel is not supported for "
                 + "materialized views.").within(materializedView.getName());
         }
         DynamicTable dynamicTable = null;
-        try { dynamicTable = resolveDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
+        try { dynamicTable = findDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
         if (dynamicTable != null) {
             return dynamicTableAsOf(dynamicTable, name, alias, travel);
         }
@@ -23221,20 +23337,20 @@ public class QueryExecutor implements ImportLocalizer {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", parts[0]));
         }
         View view = null;
-        try { view = resolveView(name); } catch (final Exception e) { /* not a view */ }
+        try { view = findView(name); } catch (final Exception e) { /* not a view */ }
         if (view != null) {
             final TableData planned = plannedView(view, name, view.getDefinition(), alias);
             requireSelect(name);
             return planned;
         }
         MaterializedView mv = null;
-        try { mv = resolveMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
+        try { mv = findMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
         if (mv != null) {
             requireSelect(name);
             return plannedMaterializedView(mv, name, alias);
         }
         DynamicTable dt = null;
-        try { dt = resolveDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
+        try { dt = findDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
         if (dt != null) {
             return plannedDynamicTable(dt, name, alias);
         }
@@ -23956,7 +24072,7 @@ public class QueryExecutor implements ImportLocalizer {
     private void requireInitializedRelation(final String tableName, final Set<String> entered) {
         DynamicTable dynamicTable = null;
         try {
-            dynamicTable = resolveDynamicTable(tableName);
+            dynamicTable = findDynamicTable(tableName);
         } catch (final RuntimeException notADynamicTable) {
             // Each kind is tried in turn below.
         }
@@ -23967,7 +24083,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
         View view = null;
         try {
-            view = resolveView(tableName);
+            view = findView(tableName);
         } catch (final RuntimeException notAView) {
             return;
         }

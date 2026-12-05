@@ -61,9 +61,9 @@ final class TableStageOptions {
             }
             final String key = tail.propertyName().getText().toUpperCase(Locale.ROOT);
             if ("STAGE_FILE_FORMAT".equals(key) && tail.parenOptionList() != null) {
-                keepFormat(tail.parenOptionList(), table.getStageFileFormat(), catalog);
+                keepFormat(tail.parenOptionList(), table.stageFileFormatToWrite(), catalog);
             } else if ("STAGE_COPY_OPTIONS".equals(key) && tail.stageCopyOptionList() != null) {
-                table.getStageCopyOptions().putAll(StageCopyOptions.read(tail.stageCopyOptionList()));
+                table.stageCopyOptionsToWrite().putAll(StageCopyOptions.read(tail.stageCopyOptionList()));
             }
         }
     }

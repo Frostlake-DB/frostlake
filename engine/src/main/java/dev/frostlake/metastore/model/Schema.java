@@ -30,6 +30,7 @@ import dev.frostlake.metastore.Taggable;
 import dev.frostlake.types.DataType;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -57,22 +58,22 @@ public class Schema extends SqlObject {
      * The PERMANENT tables a TEMPORARY table of the same name hides, by that name. A name is here only
      * while {@link #tables} holds a temporary table under it (see {@link #swapShadow}).
      */
-    private final Map<String, Table> shadowedTables;
+    private volatile Map<String, Table> shadowedTables = Collections.emptyMap();
     /**
      * Each session's own temporary tables, by session and then by name (see Table.isSessionTemporary). A session's
      * temporary table is its own: two sessions may each hold one of a name, and one above a permanent table of its
      * name leaves every other session reading the permanent one (live-verified). The current session's own tables
      * answer to a name before the tables every session shares.
      */
-    private final Map<Long, Map<String, Table>> sessionTables = new ConcurrentHashMap<>();
+    private volatile Map<Long, Map<String, Table>> sessionTables = Collections.emptyMap();
     /** A session's own temporary table, set aside while the session creates a permanent table of its name. */
-    private final Map<Long, Map<String, Table>> sessionTablesAside = new ConcurrentHashMap<>();
+    private volatile Map<Long, Map<String, Table>> sessionTablesAside = Collections.emptyMap();
     /** Each session's own temporary views, by session and then by name, as {@link #sessionTables} holds tables. */
-    private final Map<Long, Map<String, View>> sessionViews = new ConcurrentHashMap<>();
+    private volatile Map<Long, Map<String, View>> sessionViews = Collections.emptyMap();
     /** Each session's own temporary stages, by session and then by name, as {@link #sessionTables} holds tables. */
-    private final Map<Long, Map<String, Stage>> sessionStages = new ConcurrentHashMap<>();
+    private volatile Map<Long, Map<String, Stage>> sessionStages = Collections.emptyMap();
     /** Each session's own temporary file formats, by session and then by name, as {@link #sessionStages} holds. */
-    private final Map<Long, Map<String, FileFormat>> sessionFileFormats = new ConcurrentHashMap<>();
+    private volatile Map<Long, Map<String, FileFormat>> sessionFileFormats = Collections.emptyMap();
     private final Map<String, View> views;
     private final NamedObjects<MaterializedView> materializedViews = new NamedObjects<>(this, "Materialized view");
     private final NamedObjects<DynamicTable> dynamicTables = new NamedObjects<>(this, "Dynamic table");
@@ -174,7 +175,6 @@ public class Schema extends SqlObject {
     public Schema(final String name) {
         super(name);
         this.tables = new NameMap<>();
-        this.shadowedTables = new ConcurrentHashMap<>();
         this.views = new NameMap<>();
     }
 
@@ -210,7 +210,7 @@ public class Schema extends SqlObject {
         rejectNameHeldByOtherKind(table.getName(), RelationKind.TABLE, table.isTemporary());
         final String upperName = table.getName();
         if (table.isSessionTemporary()) {
-            final Map<String, Table> own = sessionMap(sessionTables, table.getCreatedInSession());
+            final Map<String, Table> own = sessionMap(writableSessionTables(), table.getCreatedInSession());
             if (own.containsKey(upperName)) {
                 throw new NameTakenException(SqlCompilationError.of(
                     "Object '" + SqlIdentifiers.spellCanonical(table.getName()) + "' already exists."));
@@ -394,7 +394,7 @@ public class Schema extends SqlObject {
         final Map<String, Table> own = ownTables();
         final Table table = own == null ? null : own.remove(name);
         if (table != null) {
-            sessionMap(sessionTablesAside, StatementSession.current()).put(name, table);
+            sessionMap(writableSessionTablesAside(), StatementSession.current()).put(name, table);
         }
     }
 
@@ -409,7 +409,7 @@ public class Schema extends SqlObject {
         final Map<String, Table> aside = session == null ? null : sessionTablesAside.get(session);
         final Table table = aside == null ? null : aside.remove(name);
         if (table != null) {
-            sessionMap(sessionTables, session).put(name, table);
+            sessionMap(writableSessionTables(), session).put(name, table);
         }
         return table != null;
     }
@@ -454,6 +454,54 @@ public class Schema extends SqlObject {
             }
         }
         return held;
+    }
+
+    /** {@link #sessionTables} to write to, made on the first write: a schema no session keeps such objects in holds no map. */
+    private synchronized Map<Long, Map<String, Table>> writableSessionTables() {
+        if (!(sessionTables instanceof ConcurrentHashMap)) {
+            sessionTables = new ConcurrentHashMap<>();
+        }
+        return sessionTables;
+    }
+
+    /** {@link #sessionTablesAside} to write to, made on the first write: a schema no session keeps such objects in holds no map. */
+    private synchronized Map<Long, Map<String, Table>> writableSessionTablesAside() {
+        if (!(sessionTablesAside instanceof ConcurrentHashMap)) {
+            sessionTablesAside = new ConcurrentHashMap<>();
+        }
+        return sessionTablesAside;
+    }
+
+    /** {@link #sessionViews} to write to, made on the first write: a schema no session keeps such objects in holds no map. */
+    private synchronized Map<Long, Map<String, View>> writableSessionViews() {
+        if (!(sessionViews instanceof ConcurrentHashMap)) {
+            sessionViews = new ConcurrentHashMap<>();
+        }
+        return sessionViews;
+    }
+
+    /** {@link #sessionStages} to write to, made on the first write: a schema no session keeps such objects in holds no map. */
+    private synchronized Map<Long, Map<String, Stage>> writableSessionStages() {
+        if (!(sessionStages instanceof ConcurrentHashMap)) {
+            sessionStages = new ConcurrentHashMap<>();
+        }
+        return sessionStages;
+    }
+
+    /** {@link #sessionFileFormats} to write to, made on the first write: a schema no session keeps such objects in holds no map. */
+    private synchronized Map<Long, Map<String, FileFormat>> writableSessionFileFormats() {
+        if (!(sessionFileFormats instanceof ConcurrentHashMap)) {
+            sessionFileFormats = new ConcurrentHashMap<>();
+        }
+        return sessionFileFormats;
+    }
+
+    /** {@link #shadowedTables} to write to, made on the first write. */
+    private synchronized Map<String, Table> writableShadowedTables() {
+        if (!(shadowedTables instanceof ConcurrentHashMap)) {
+            shadowedTables = new ConcurrentHashMap<>();
+        }
+        return shadowedTables;
     }
 
     /**
@@ -501,7 +549,7 @@ public class Schema extends SqlObject {
     /** Put a permanent table beneath the temporary table of its name, as a restored snapshot recorded it. */
     public void addShadowedTable(final Table table) {
         table.markCatalogResident();
-        shadowedTables.put(table.getName(), table);
+        writableShadowedTables().put(table.getName(), table);
     }
 
     /**
@@ -516,7 +564,7 @@ public class Schema extends SqlObject {
             tables.put(name, hidden);
         }
         if (visible != null) {
-            shadowedTables.put(name, visible);
+            writableShadowedTables().put(name, visible);
         }
     }
 
@@ -526,7 +574,7 @@ public class Schema extends SqlObject {
         rejectNameHeldByOtherKind(view.getName(), RelationKind.VIEW, view.isTemporary());
         final String upperName = view.getName();
         final Map<String, View> own = view.isTemporary() && view.getCreatedInSession() != null
-            ? sessionMap(sessionViews, view.getCreatedInSession()) : null;
+            ? sessionMap(writableSessionViews(), view.getCreatedInSession()) : null;
         if (views.containsKey(upperName) || own != null && own.containsKey(upperName)) {
             throw new NameTakenException(SqlCompilationError.of(
                 "Object '" + SqlIdentifiers.spellCanonical(view.getName()) + "' already exists."));
@@ -1380,7 +1428,7 @@ public class Schema extends SqlObject {
      */
     public void addFileFormat(final FileFormat fileFormat) {
         if (isSessionFormat(fileFormat)) {
-            sessionMap(sessionFileFormats, fileFormat.getCreatedInSession()).put(fileFormat.getName(), fileFormat);
+            sessionMap(writableSessionFileFormats(), fileFormat.getCreatedInSession()).put(fileFormat.getName(), fileFormat);
             return;
         }
         fileFormats.put(fileFormat);
@@ -1945,7 +1993,7 @@ public class Schema extends SqlObject {
     // session alone (live-verified). The current session's own stages answer to a name before the shared ones.
     public void addStage(final Stage stage) {
         if (isSessionStage(stage)) {
-            final Map<String, Stage> own = sessionMap(sessionStages, stage.getCreatedInSession());
+            final Map<String, Stage> own = sessionMap(writableSessionStages(), stage.getCreatedInSession());
             if (own.putIfAbsent(stage.getName(), stage) != null) {
                 throw new NameTakenException(SqlCompilationError.of(
                     "Object '" + SqlIdentifiers.spellCanonical(stage.getName()) + "' already exists."));

@@ -50,6 +50,8 @@ public class SecurityManager {
 
     /** The view owner whose rights stand in for the session's while a view's own query is planned and run. */
     private final ThreadLocal<String> ownerRights = new ThreadLocal<>();
+    /** The listing of objects the statement on this thread builds, while one is built (see {@link #beginListing}). */
+    private final ThreadLocal<ListingRights> listing = new ThreadLocal<>();
 
     public SecurityManager(final Catalog catalog, final SessionContext sessionContext) {
         this.catalog = catalog;
@@ -355,10 +357,18 @@ public class SecurityManager {
      * one of them, or to a database role granted to one, however far down.
      */
     private boolean holdsOwningDatabaseRole(final Set<String> roles, final String owner) {
+        return holdsOwningDatabaseRole(roles, null, owner);
+    }
+
+    /**
+     * As {@link #holdsOwningDatabaseRole(Set, String)}, with the roles a privilege is held through for {@code roles}
+     * when they are worked out already, or null.
+     */
+    private boolean holdsOwningDatabaseRole(final Set<String> roles, final List<Role> holders, final String owner) {
         if (owner.indexOf('.') < 0) {
             return false;
         }
-        for (final Role holder : holdersUnder(roles)) {
+        for (final Role holder : holders != null ? holders : holdersUnder(roles)) {
             if (holder instanceof DatabaseRole && owner.equals(((DatabaseRole) holder).getQualifiedName())) {
                 return true;
             }
@@ -527,9 +537,58 @@ public class SecurityManager {
         if (!sessionContext.isSecurityEnabled() || owner == null) {
             return true;
         }
-        final Set<String> roles = reachingRoles();
+        final ListingRights rights = currentListing();
+        if (rights == null) {
+            final Set<String> roles = reachingRoles();
+            return roles.contains("ACCOUNTADMIN")
+                || holdAny(roles, objectType, objectName, owner) && usesContainers(roles, objectType, objectName);
+        }
+        final Set<String> roles = rights.roles();
         return roles.contains("ACCOUNTADMIN")
-            || holdAny(roles, objectType, objectName, owner) && usesContainers(roles, objectType, objectName);
+            || holdAny(roles, rights.holders(), objectType, objectName, owner)
+                && usesContainers(roles, rights, objectType, objectName);
+    }
+
+    /**
+     * Begins a listing of objects on this thread, an INFORMATION_SCHEMA view's or a SHOW's: until {@link #endListing},
+     * whether it lists an object is judged by rights worked out once for all of them (see {@link ListingRights}), as
+     * nothing a listing does changes a role or a grant.
+     *
+     * @return the listing this one stands inside, to hand back to {@link #endListing}, or null
+     */
+    public ListingRights beginListing() {
+        final ListingRights outer = listing.get();
+        listing.set(new ListingRights(sessionContext.getExecutableOwner(), restricted(), ownerRights.get()));
+        return outer;
+    }
+
+    /**
+     * Ends the listing {@link #beginListing} began.
+     *
+     * @param outer what {@link #beginListing} answered
+     */
+    public void endListing(final ListingRights outer) {
+        if (outer == null) {
+            listing.remove();
+        } else {
+            listing.set(outer);
+        }
+    }
+
+    /**
+     * The listing begun on this thread, its roles and the roles a privilege is held through worked out, when the
+     * statement still runs with the rights it began with, or null.
+     */
+    private ListingRights currentListing() {
+        final ListingRights rights = listing.get();
+        if (rights == null || !rights.standFor(sessionContext.getExecutableOwner(), restricted(), ownerRights.get())) {
+            return null;
+        }
+        if (rights.roles() == null) {
+            rights.keepRoles(reachingRoles());
+            rights.keepHolders(holdersUnder(rights.roles()));
+        }
+        return rights;
     }
 
     /**
@@ -546,9 +605,21 @@ public class SecurityManager {
         if (!sessionContext.isSecurityEnabled() || owner == null) {
             return true;
         }
-        final Set<String> roles = reachingRoles();
-        return holdAny(roles, objectType, objectName, owner) && usesContainers(roles, objectType, objectName)
-            || managesGrants(roles);
+        final ListingRights rights = currentListing();
+        if (rights == null) {
+            final Set<String> roles = reachingRoles();
+            return holdAny(roles, objectType, objectName, owner) && usesContainers(roles, objectType, objectName)
+                || managesGrants(roles);
+        }
+        final Set<String> roles = rights.roles();
+        if (holdAny(roles, rights.holders(), objectType, objectName, owner)
+                && usesContainers(roles, rights, objectType, objectName)) {
+            return true;
+        }
+        if (rights.managesGrants() == null) {
+            rights.keepManagesGrants(managesGrants(roles, rights.holders()));
+        }
+        return rights.managesGrants().booleanValue();
     }
 
     /**
@@ -670,11 +741,32 @@ public class SecurityManager {
      * and OWNERSHIP grants count as USAGE.
      */
     private boolean usesContainers(final Set<String> roles, final String objectType, final String objectName) {
+        return usesContainers(roles, null, objectType, objectName);
+    }
+
+    /** As {@link #usesContainers(Set, String, String)}, each container judged once for a listing's rights if any. */
+    private boolean usesContainers(final Set<String> roles, final ListingRights rights, final String objectType,
+                                   final String objectName) {
         final String[] containers = GrantNames.containers(objectType, objectName);
-        if (containers.length > 0 && !uses(roles, "DATABASE", containers[0])) {
+        if (containers.length > 0 && !usesFor(roles, rights, "DATABASE", containers[0])) {
             return false;
         }
-        return containers.length < 2 || uses(roles, "SCHEMA", containers[0] + "." + containers[1]);
+        return containers.length < 2 || usesFor(roles, rights, "SCHEMA", containers[0] + "." + containers[1]);
+    }
+
+    /** Whether the roles use a container (see {@link #uses}), kept with a listing's rights when there are some. */
+    private boolean usesFor(final Set<String> roles, final ListingRights rights, final String containerType,
+                            final String containerName) {
+        if (rights == null) {
+            return uses(roles, null, containerType, containerName);
+        }
+        final Boolean known = rights.containerUse(containerType, containerName);
+        if (known != null) {
+            return known.booleanValue();
+        }
+        final boolean used = uses(roles, rights.holders(), containerType, containerName);
+        rights.keepContainerUse(containerType, containerName, used);
+        return used;
     }
 
     /**
@@ -705,10 +797,18 @@ public class SecurityManager {
 
     /** Whether one of the roles holds MANAGE GRANTS: ACCOUNTADMIN and SECURITYADMIN, or a role it was granted to. */
     private boolean managesGrants(final Set<String> roles) {
+        return managesGrants(roles, null);
+    }
+
+    /**
+     * As {@link #managesGrants(Set)}, with the roles a privilege is held through for {@code roles} when they are
+     * worked out already, or null.
+     */
+    private boolean managesGrants(final Set<String> roles, final List<Role> holders) {
         if (roles.contains("ACCOUNTADMIN") || roles.contains("SECURITYADMIN")) {
             return true;
         }
-        for (final Role holder : holdersUnder(roles)) {
+        for (final Role holder : holders != null ? holders : holdersUnder(roles)) {
             if (holder.hasPrivilege("ACCOUNT", "ACCOUNT", Privilege.MANAGE_GRANTS)) {
                 return true;
             }
@@ -722,11 +822,20 @@ public class SecurityManager {
      */
     private boolean holdAny(final Set<String> roles, final String objectType, final String objectName,
                             final String owner) {
-        if (roles.contains(catalog.resolveRoleName(owner)) || holdsOwningDatabaseRole(roles, owner)) {
+        return holdAny(roles, null, objectType, objectName, owner);
+    }
+
+    /**
+     * As {@link #holdAny(Set, String, String, String)}, with the roles a privilege is held through for {@code roles}
+     * when they are worked out already, or null.
+     */
+    private boolean holdAny(final Set<String> roles, final List<Role> holders, final String objectType,
+                            final String objectName, final String owner) {
+        if (roles.contains(catalog.resolveRoleName(owner)) || holdsOwningDatabaseRole(roles, holders, owner)) {
             return true;
         }
         final String recorded = GrantNames.of(catalog, objectType, objectName);
-        for (final Role holder : holdersUnder(roles)) {
+        for (final Role holder : holders != null ? holders : holdersUnder(roles)) {
             if (!holder.getPrivileges(objectType, recorded).isEmpty()) {
                 return true;
             }
@@ -1009,12 +1118,21 @@ public class SecurityManager {
     }
 
     private boolean uses(final Set<String> roles, final String containerType, final String containerName) {
+        return uses(roles, null, containerType, containerName);
+    }
+
+    /**
+     * As {@link #uses(Set, String, String)}, with the roles a privilege is held through for {@code roles} when they
+     * are worked out already, or null.
+     */
+    private boolean uses(final Set<String> roles, final List<Role> holders, final String containerType,
+                         final String containerName) {
         final String owner = catalog.getObjectOwnerRole(containerType, containerName);
         if (owner == null || roles.contains(catalog.resolveRoleName(owner))) {
             return true;
         }
-        return holds(holdersUnder(roles), containerType, GrantNames.of(catalog, containerType, containerName),
-            Privilege.USAGE);
+        return holds(holders != null ? holders : holdersUnder(roles), containerType,
+            GrantNames.of(catalog, containerType, containerName), Privilege.USAGE);
     }
 
     /** Whether one of {@code holders} holds a privilege on an object: the privilege itself, ALL or OWNERSHIP. */

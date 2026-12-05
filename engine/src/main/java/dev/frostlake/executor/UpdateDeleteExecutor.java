@@ -41,6 +41,7 @@ import dev.frostlake.storage.Row;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.transaction.TransactionWriteSet;
 import dev.frostlake.types.DataType;
+import dev.frostlake.values.ValueRange;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -606,17 +607,23 @@ final class UpdateDeleteExecutor {
                     final List<Row> images = new ArrayList<>();
                     final List<Integer> pendingAt = new ArrayList<>();
                     final List<Long> idsAt = new ArrayList<>();
-                    for (final Row row : matching) {
-                        final boolean pending = pendingRows.contains(row);
-                        final Integer idx = pending ? pendingPositions.take(row) : effectivePositions.take(row);
-                        if (idx != null) {
-                            images.add(buildUpdatedRow(row, table, assignments, assignmentOrigins, setIndexes,
-                                jsonColumns, decfloatColumns, nullableSources, foldedSources, writtenName,
-                                targetAlias));
-                            pendingAt.add(pending ? idx : null);
-                            idsAt.add(pending ? null : effectiveIds.get(idx.intValue()));
-                            written.add(row);
+                    // No row is written until every image is computed, so a column's statistics stand still here.
+                    final Map<String, ValueRange[]> outerStatistics = executor.holdColumnStatistics();
+                    try {
+                        for (final Row row : matching) {
+                            final boolean pending = pendingRows.contains(row);
+                            final Integer idx = pending ? pendingPositions.take(row) : effectivePositions.take(row);
+                            if (idx != null) {
+                                images.add(buildUpdatedRow(row, table, assignments, assignmentOrigins, setIndexes,
+                                    jsonColumns, decfloatColumns, nullableSources, foldedSources, writtenName,
+                                    targetAlias));
+                                pendingAt.add(pending ? idx : null);
+                                idsAt.add(pending ? null : effectiveIds.get(idx.intValue()));
+                                written.add(row);
+                            }
                         }
+                    } finally {
+                        executor.releaseColumnStatistics(outerStatistics);
                     }
                     guards.requireUpdate(table, fullyQualifiedName, targetRows, written, images);
                     for (int i = 0; i < images.size(); i++) {

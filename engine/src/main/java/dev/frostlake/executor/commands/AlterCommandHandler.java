@@ -1563,7 +1563,7 @@ public class AlterCommandHandler implements CommandHandler {
                                 if (StageCopyOptions.clearsSizeLimit(property.stageCopyOptionList())) {
                                     table.getStageCopyOptions().remove("SIZE_LIMIT");
                                 }
-                                table.getStageCopyOptions().putAll(written);
+                                table.stageCopyOptionsToWrite().putAll(written);
                             } else if ("STAGE_FILE_FORMAT".equalsIgnoreCase(rawKey)
                                     && property.parenOptionList() != null) {
                                 // The list REPLACES the table's stage format: an option it leaves out is back at
@@ -1572,7 +1572,7 @@ public class AlterCommandHandler implements CommandHandler {
                                 final Map<String, String> replaced = new LinkedHashMap<String, String>();
                                 TableStageOptions.keepFormat(property.parenOptionList(), replaced, catalog);
                                 table.getStageFileFormat().clear();
-                                table.getStageFileFormat().putAll(replaced);
+                                table.stageFileFormatToWrite().putAll(replaced);
                             } else if (!ParameterRegistry.isTableParameter(ParameterRegistry.canonical(rawKey))) {
                                 // A known parameter is accepted and inert; an unknown one refuses (live-verified).
                                 throw ParameterRegistry.invalidProperty(ParameterRegistry.spell(rawKey), "TABLE");

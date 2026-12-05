@@ -1256,6 +1256,7 @@ final class CatalogSnapshotWriter {
         for (final TableColumn column : shape.getColumns()) {
             saved.columns.add(columnSnapshot(null, column));
         }
+        saved.live = shape.holdsTableColumns();
         return saved;
     }
 }

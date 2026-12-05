@@ -16,55 +16,60 @@
 
 package dev.frostlake.storage;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 
+/**
+ * One row's values, by position. The values are held in a plain array, as a stored row is kept for as long as its
+ * table holds it and a table may hold many: {@link #getValues()} is a fixed-size view of it, through which a value
+ * may be replaced but none added or removed.
+ */
 public class Row {
 
-    private final List<Object> values;
+    private final Object[] values;
 
     public Row(final List<Object> values) {
-        this.values = new ArrayList<>(values);
+        this.values = values.toArray();
     }
 
     public Row(final Object... values) {
-        this.values = new ArrayList<>(Arrays.asList(values));
+        this.values = values.clone();
     }
 
-    private Row(final List<Object> values, final boolean adopt) {
-        this.values = adopt ? values : new ArrayList<>(values);
+    private Row(final Object[] values, final boolean adopt) {
+        this.values = adopt ? values : values.clone();
     }
 
     /**
-     * Create a Row backed directly by the given list, WITHOUT a defensive copy. Use only when the
-     * caller has freshly built the list and will not mutate or reuse it (e.g. join/projection output)
-     * — avoids a redundant per-row copy on the hot path.
+     * A row of these values. The list is left to the row: the caller changes it no more.
+     *
+     * @param values the values
+     * @return the row
      */
     public static Row of(final List<Object> values) {
-        return new Row(values, true);
+        return new Row(values.toArray(), true);
     }
 
+    /** The values, as a fixed-size view: a value may be replaced through it, none added or removed. */
     public List<Object> getValues() {
-        return values;
+        return Arrays.asList(values);
     }
 
     public Object getValue(final int index) {
-        return values.get(index);
+        return values[index];
     }
 
     public void setValue(final int index, final Object value) {
-        values.set(index, value);
+        values[index] = value;
     }
 
     public int size() {
-        return values.size();
+        return values.length;
     }
 
     @Override
     public String toString() {
-        return values.toString();
+        return Arrays.toString(values);
     }
 
     @Override
@@ -72,15 +77,16 @@ public class Row {
         if (this == obj) return true;
         if (obj == null || getClass() != obj.getClass()) return false;
         final Row row = (Row) obj;
-        return Objects.equals(values, row.values);
+        return Arrays.equals(values, row.values);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(values);
+        // As the hash of the one-element array holding the value list, so rows hash as they always have.
+        return 31 + Arrays.hashCode(values);
     }
 
     public Row copy() {
-        return new Row(new ArrayList<>(values));
+        return new Row(values, false);
     }
 }

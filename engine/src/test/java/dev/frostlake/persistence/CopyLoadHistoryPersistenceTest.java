@@ -40,15 +40,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 public class CopyLoadHistoryPersistenceTest {
 
     private Path dir;
+    // The files PUT from, in a directory of their own: a file in the WAL's directory before the engine first starts
+    // would read as a former version's data, whose start adopts every shared stage into it.
+    private Path inputs;
 
     @BeforeEach
     public void setUp() throws IOException {
         dir = Files.createTempDirectory("copy_load_history_");
+        inputs = Files.createTempDirectory("copy_load_history_inputs_");
     }
 
     @AfterEach
     public void tearDown() {
         deleteRecursively(dir.toFile());
+        deleteRecursively(inputs.toFile());
     }
 
     /** Remove a test's data directory whole: the engine keeps its stages in a directory inside it. */
@@ -88,7 +93,7 @@ public class CopyLoadHistoryPersistenceTest {
 
     @Test
     public void aLoadedFileStaysLoadedAcrossARestartAndInAClone() throws Exception {
-        final Path csv = dir.resolve("f3.csv");
+        final Path csv = inputs.resolve("f3.csv");
         Files.write(csv, "x,1\n".getBytes(StandardCharsets.UTF_8));
         final DatabaseEngine engine = new DatabaseEngine(walConfig());
         try {

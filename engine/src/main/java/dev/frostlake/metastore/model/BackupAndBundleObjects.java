@@ -17,6 +17,7 @@
 package dev.frostlake.metastore.model;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -26,8 +27,8 @@ import java.util.TreeMap;
  */
 public final class BackupAndBundleObjects {
 
-    private final Map<String, BackupPolicy> backupPolicies = new TreeMap<>();
-    private final Map<String, CodeBundle> codeBundles = new TreeMap<>();
+    private Map<String, BackupPolicy> backupPolicies = Collections.emptyMap();
+    private Map<String, CodeBundle> codeBundles = Collections.emptyMap();
 
     /** The backup policy of that name, or null. */
     public synchronized BackupPolicy getBackupPolicy(final String name) {
@@ -36,6 +37,9 @@ public final class BackupAndBundleObjects {
 
     /** Adds or replaces a backup policy. */
     public synchronized void putBackupPolicy(final BackupPolicy policy) {
+        if (backupPolicies.isEmpty()) {
+            backupPolicies = new TreeMap<>();
+        }
         backupPolicies.put(policy.getName(), policy);
     }
 
@@ -56,6 +60,9 @@ public final class BackupAndBundleObjects {
 
     /** Adds or replaces a code bundle. */
     public synchronized void putCodeBundle(final CodeBundle bundle) {
+        if (codeBundles.isEmpty()) {
+            codeBundles = new TreeMap<>();
+        }
         codeBundles.put(bundle.getName(), bundle);
     }
 

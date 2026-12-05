@@ -25,6 +25,7 @@ import dev.frostlake.metastore.Named;
 import dev.frostlake.metastore.SqlObject;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -41,7 +42,8 @@ import java.util.Map;
  */
 public final class NamedObjects<T extends Named> {
 
-    private final Map<String, T> byName = new NameMap<>();
+    /** The objects by name, made with the first one held: a kind a schema never holds costs it no map. */
+    private volatile Map<String, T> byName;
     private final Schema home;
     private final String kind;
 
@@ -56,13 +58,34 @@ public final class NamedObjects<T extends Named> {
         this.kind = kind;
     }
 
+    /** The names held, to read: none while nothing was ever held. */
+    private Map<String, T> held() {
+        final Map<String, T> map = byName;
+        return map != null ? map : Collections.<String, T>emptyMap();
+    }
+
+    /** The names held, to write to. */
+    private Map<String, T> holding() {
+        Map<String, T> map = byName;
+        if (map == null) {
+            synchronized (this) {
+                map = byName;
+                if (map == null) {
+                    map = new NameMap<>();
+                    byName = map;
+                }
+            }
+        }
+        return map;
+    }
+
     /**
      * Holds a new object; a name the kind already holds is refused: {@code Object 'S1' already exists.}
      *
      * @param object the object
      */
     public void add(final T object) {
-        if (byName.putIfAbsent(object.getName(), object) != null) {
+        if (holding().putIfAbsent(object.getName(), object) != null) {
             throw taken(object.getName());
         }
     }
@@ -74,11 +97,11 @@ public final class NamedObjects<T extends Named> {
      * @param object the object
      */
     public void put(final T object) {
-        final T held = byName.get(object.getName());
+        final T held = held().get(object.getName());
         if (held != null && !reached(held)) {
             throw taken(object.getName());
         }
-        byName.put(object.getName(), object);
+        holding().put(object.getName(), object);
     }
 
     /**
@@ -88,7 +111,7 @@ public final class NamedObjects<T extends Named> {
      * @return the object, or null
      */
     public T find(final String name) {
-        final T object = name == null ? null : byName.get(NameKeys.keyFor(byName, name));
+        final T object = name == null ? null : held().get(NameKeys.keyFor(held(), name));
         return object != null && reached(object) ? object : null;
     }
 
@@ -125,7 +148,7 @@ public final class NamedObjects<T extends Named> {
      * @return the object, or null
      */
     public T findExact(final String name) {
-        final T object = name == null ? null : byName.get(name);
+        final T object = name == null ? null : held().get(name);
         return object != null && reached(object) ? object : null;
     }
 
@@ -160,7 +183,7 @@ public final class NamedObjects<T extends Named> {
      * @return the object removed, or null when the name reaches none
      */
     public T remove(final String name) {
-        return name == null ? null : byName.remove(NameKeys.keyFor(byName, name));
+        return name == null ? null : held().remove(NameKeys.keyFor(held(), name));
     }
 
     /**
@@ -186,7 +209,7 @@ public final class NamedObjects<T extends Named> {
      */
     public T dropExact(final String name) {
         final T dropped = getExact(name);
-        byName.remove(name, dropped);
+        held().remove(name, dropped);
         return dropped;
     }
 
@@ -202,14 +225,14 @@ public final class NamedObjects<T extends Named> {
     public static <S extends SqlObject> void rename(final NamedObjects<S> store, final String oldName,
                                                     final String newName) {
         final S object = store.get(oldName);
-        final S holder = store.byName.get(newName);
+        final S holder = store.held().get(newName);
         if (holder != null && holder != object) {
             throw new RuntimeException(SqlCompilationError.of(
                 "Object '" + SqlIdentifiers.spellCanonical(newName) + "' already exists."));
         }
-        store.byName.remove(NameKeys.keyFor(store.byName, oldName));
+        store.held().remove(NameKeys.keyFor(store.held(), oldName));
         object.rename(newName);
-        store.byName.put(newName, object);
+        store.holding().put(newName, object);
     }
 
     /**
@@ -219,7 +242,7 @@ public final class NamedObjects<T extends Named> {
      */
     public List<T> values() {
         final List<T> reached = new ArrayList<>();
-        for (final T object : byName.values()) {
+        for (final T object : held().values()) {
             if (reached(object)) {
                 reached.add(object);
             }
@@ -233,7 +256,7 @@ public final class NamedObjects<T extends Named> {
      * @return the objects
      */
     public List<T> all() {
-        return new ArrayList<>(byName.values());
+        return new ArrayList<>(held().values());
     }
 
     /** Whether the current session reaches an object: any but another session's temporary one. */

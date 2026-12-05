@@ -48,10 +48,10 @@ public class TableStorage {
     /** The rows' own list under {@link #rows}' lock, which knows where it was changed since the last snapshot. */
     private final TrackedList<Row> trackedRows = new TrackedList<Row>();
     /** The row identities' own list, as {@link #trackedRows} is the rows'. */
-    private final TrackedList<Long> trackedIds = new TrackedList<Long>();
+    private final TrackedIds trackedIds = new TrackedIds();
     /** The lists the last snapshot took, which the next shares what has not changed since with. */
     private ChunkedList<Row> lastTakenRows;
-    private ChunkedList<Long> lastTakenIds;
+    private ChunkedIds lastTakenIds;
     private final Map<Object, Integer> primaryKeyIndex;
 
     // Stable, monotonic per-row identity, index-aligned with `rows`, drawn from the engine's one sequence
@@ -156,7 +156,7 @@ public class TableStorage {
         synchronized (rows) {
             synchronized (rowIds) {
                 lastTakenRows = ChunkedList.of(trackedRows, lastTakenRows, trackedRows.takeChangedFrom());
-                lastTakenIds = ChunkedList.of(trackedIds, lastTakenIds, trackedIds.takeChangedFrom());
+                lastTakenIds = ChunkedIds.of(trackedIds, lastTakenIds, trackedIds.takeChangedFrom());
                 taken = lastTakenRows;
                 takenIds = lastTakenIds;
             }
@@ -328,13 +328,16 @@ public class TableStorage {
      * stream on its source reports for the rows that stood when the clone was made (documented). Rows whose identities
      * are not known take new ones.
      *
+     * <p>The clone holds the source's row objects themselves: a stored row is never changed in place (see
+     * {@link #replaceRow}), so the two tables share each row until one of them writes it.
+     *
      * @param copied the rows
      * @param ids    their identities in the source, index-aligned, or null
      */
     public void insertCloned(final List<Row> copied, final List<Long> ids) {
         final boolean identified = ids != null && ids.size() == copied.size();
         for (int i = 0; i < copied.size(); i++) {
-            final Row copy = new Row(new ArrayList<>(copied.get(i).getValues()));
+            final Row copy = copied.get(i);
             if (identified) {
                 insertRestored(copy, ids.get(i).longValue());
             } else {
@@ -420,7 +423,9 @@ public class TableStorage {
         }
 
         rows.add(row);
-        rowIds.add(id >= 0 ? id : engine.nextRowId());
+        synchronized (rowIds) {
+            trackedIds.addLong(id >= 0 ? id : engine.nextRowId());
+        }
         written();
     }
 
@@ -758,7 +763,9 @@ public class TableStorage {
 
     /** Stable identity of the row currently at {@code index} (index-aligned with {@link #scan()}). */
     public long getRowId(final int index) {
-        return rowIds.get(index);
+        synchronized (rowIds) {
+            return trackedIds.getLong(index);
+        }
     }
 
     /** TableSnapshot of the stable row ids, index-aligned with {@link #scan()}. */

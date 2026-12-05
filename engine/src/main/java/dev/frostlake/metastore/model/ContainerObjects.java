@@ -17,6 +17,7 @@
 package dev.frostlake.metastore.model;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -27,9 +28,9 @@ import java.util.TreeMap;
  */
 public final class ContainerObjects {
 
-    private final Map<String, ImageRepository> imageRepositories = new TreeMap<>();
-    private final Map<String, ContainerService> services = new TreeMap<>();
-    private final Map<String, ArtifactRepository> artifactRepositories = new TreeMap<>();
+    private Map<String, ImageRepository> imageRepositories = Collections.emptyMap();
+    private Map<String, ContainerService> services = Collections.emptyMap();
+    private Map<String, ArtifactRepository> artifactRepositories = Collections.emptyMap();
 
     /** The image repository of that name, or null. */
     public synchronized ImageRepository getImageRepository(final String name) {
@@ -38,6 +39,9 @@ public final class ContainerObjects {
 
     /** Adds or replaces an image repository. */
     public synchronized void putImageRepository(final ImageRepository repository) {
+        if (imageRepositories.isEmpty()) {
+            imageRepositories = new TreeMap<>();
+        }
         imageRepositories.put(repository.getName(), repository);
     }
 
@@ -58,6 +62,9 @@ public final class ContainerObjects {
 
     /** Adds or replaces a service. */
     public synchronized void putService(final ContainerService service) {
+        if (services.isEmpty()) {
+            services = new TreeMap<>();
+        }
         services.put(service.getName(), service);
     }
 
@@ -78,6 +85,9 @@ public final class ContainerObjects {
 
     /** Adds or replaces an artifact repository. */
     public synchronized void putArtifactRepository(final ArtifactRepository repository) {
+        if (artifactRepositories.isEmpty()) {
+            artifactRepositories = new TreeMap<>();
+        }
         artifactRepositories.put(repository.getName(), repository);
     }
 

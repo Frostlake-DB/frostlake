@@ -88,8 +88,8 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     private final List<TableColumn> columns;
     // The highest position ever given to a column of this table; a dropped column's number stays spent.
     private int highestOrdinal;
-    private final List<String> primaryKeys;
-    private final List<ForeignKeyConstraint> foreignKeys;
+    private List<String> primaryKeys = Collections.emptyList();
+    private List<ForeignKeyConstraint> foreignKeys = Collections.emptyList();
     // Two indexes over one column list. A column is found by its EXACT name first — "x" and "X" are two
     // columns, and a name that spells one of them exactly must reach that one — and only then by its
     // upper-cased fold, which keeps this internal Java API lenient for callers that pass a name in
@@ -121,55 +121,55 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     // The clustering key as its statement wrote it after CLUSTER BY; null when the keys alone are known.
     private String clusterByText;
     // CHECK constraints, in declaration order — the order GET_DDL renders them in.
-    private final List<CheckConstraint> checkConstraints = new ArrayList<>();
+    private List<CheckConstraint> checkConstraints = Collections.emptyList();
     private String rowAccessPolicyName;  // qualified name of attached row access policy, or null
     private String aggregationPolicyName;  // qualified name of attached aggregation policy, or null
     private String joinPolicyName;  // qualified name of attached join policy, or null
     private String privacyPolicyName;  // qualified name of the attached privacy policy, or null
-    private List<String> privacyEntityKey = new ArrayList<>();
+    private List<String> privacyEntityKey = Collections.emptyList();
     private String storageLifecyclePolicyName;  // qualified name of the attached storage lifecycle policy, or null
-    private List<String> storageLifecycleColumns = new ArrayList<>();
+    private List<String> storageLifecycleColumns = Collections.emptyList();
     // SEARCH OPTIMIZATION: the configured expressions, and the next number to hand out. Numbers are
     // never reused, so dropping one leaves the others as they were (live-verified).
-    private final List<SearchOptimizationExpression> searchOptimization = new ArrayList<>();
+    private List<SearchOptimizationExpression> searchOptimization = Collections.emptyList();
     private int nextSearchOptimizationId = 1;
     // DATA METRIC FUNCTIONS attached to this table and their DATA_METRIC_SCHEDULE, recorded and never evaluated.
     private final DataMetricAttachments dataMetrics = new DataMetricAttachments();
     // The columns whose DISTINCT values count as one entity for the policy's minimum group size.
-    private List<String> aggregationEntityKey = new ArrayList<>();
+    private List<String> aggregationEntityKey = Collections.emptyList();
     // Contacts attached for a purpose — ALTER TABLE … SET CONTACT support = c. Purpose (upper) to the
     // contact's fully qualified name. Ordered so the attachments read back in the order they were made.
-    private final Map<String, String> contacts = new LinkedHashMap<>();
+    private Map<String, String> contacts = Collections.emptyMap();
 
     /** The table's own stage file format, as written at CREATE TABLE ({@code STAGE_FILE_FORMAT = (...)}). */
-    private final Map<String, String> stageFileFormat = new LinkedHashMap<>();
+    private Map<String, String> stageFileFormat = Collections.emptyMap();
 
     /** The table's own stage copy options, as written at CREATE TABLE ({@code STAGE_COPY_OPTIONS = (...)}). */
-    private final Map<String, String> stageCopyOptions = new LinkedHashMap<>();
-    private List<String> rowAccessPolicyColumns = new ArrayList<>();  // columns passed to policy
+    private Map<String, String> stageCopyOptions = Collections.emptyMap();
+    private List<String> rowAccessPolicyColumns = Collections.emptyList();  // columns passed to policy
     // Names for the constraints this table carries as column flags rather than as constraint objects: the
     // PRIMARY KEY (one constraint spanning every PK column) and the per-column UNIQUE / inline-REFERENCES
     // constraints. Either the name an explicit CONSTRAINT <name> clause gave, or an auto-generated
     // SYS_CONSTRAINT_<uuid> (see ConstraintNames) produced on first request and kept until the constraint
     // is dropped, so every metadata surface reports the same name.
     private String primaryKeyConstraintName;
-    private final Map<String, String> uniqueConstraintNames = new HashMap<>();
-    private final Map<String, String> columnForeignKeyConstraintNames = new HashMap<>();
+    private Map<String, String> uniqueConstraintNames = Collections.emptyMap();
+    private Map<String, String> columnForeignKeyConstraintNames = Collections.emptyMap();
     // UNIQUE constraints declared at TABLE level — the only ones whose name or multi-column span the
     // per-column flags cannot express. A bare column-level UNIQUE has no entry here; getUniqueConstraints()
     // synthesizes its single-column constraint from the flag.
-    private final List<UniqueConstraint> uniqueConstraints = new ArrayList<>();
+    private List<UniqueConstraint> uniqueConstraints = Collections.emptyList();
     // The PRIMARY KEY's own RELY, null when unspecified: a key keeps its own, apart from any other key over its
     // columns (live-verified).
     private Boolean primaryKeyRely;
     // The columns, upper-cased, whose own definition declared UNIQUE: each is a key of its own beside any
     // table-level UNIQUE that spans it too (live-verified).
-    private final Set<String> ownUniqueColumns = new LinkedHashSet<>();
+    private Set<String> ownUniqueColumns = Collections.emptySet();
     // When a constraint an ALTER TABLE added was created, and when an ALTER last changed one, by upper-cased
     // constraint name. A constraint with no entry was made with the table and never altered since.
     // In the order the constraints were created, the latest last (see constraintCreationOrder).
-    private final Map<String, Instant> constraintCreated = new LinkedHashMap<>();
-    private final Map<String, Instant> constraintAltered = new HashMap<>();
+    private Map<String, Instant> constraintCreated = Collections.emptyMap();
+    private Map<String, Instant> constraintAltered = Collections.emptyMap();
     // Whether this instance is the CATALOG's own object for its name — see isCatalogResident().
     private boolean catalogResident;
     // Set only on a self-join's second instance of a table: the catalog table it was copied from.
@@ -376,19 +376,17 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     public Table(final String name, final List<TableColumn> columns, final boolean isTemporary, final boolean isTransient) {
         super(name);
         this.columns = new ArrayList<>(columns);
-        this.primaryKeys = new ArrayList<>();
-        this.foreignKeys = new ArrayList<>();
         this.columnIndex = new HashMap<>();
         this.exactColumnIndex = new HashMap<>();
         this.isTemporary = isTemporary;
         this.isTransient = isTransient;
-        this.clusterKeys = new ArrayList<>();
+        this.clusterKeys = Collections.emptyList();
 
         numberColumns();
         reindexColumns();
         for (int i = 0; i < columns.size(); i++) {
             if (columns.get(i).isPrimaryKey()) {
-                primaryKeys.add(columns.get(i).getName());
+                writablePrimaryKeys().add(columns.get(i).getName());
             }
         }
     }
@@ -447,7 +445,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         // A clone is a table of its own, in its source's clone line.
         copy.cloneGroupId = getCloneGroupId();
         copyConstraintsInto(copy);
-        copy.clusterKeys = getClusterKeys();
+        copy.clusterKeys = clusterKeys == null || clusterKeys.isEmpty() ? Collections.<String>emptyList() : getClusterKeys();
         copy.clusterByText = clusterByText;
         copy.dataRetentionTimeInDays = dataRetentionTimeInDays;
         copy.maxDataExtensionTimeInDays = maxDataExtensionTimeInDays;
@@ -456,22 +454,28 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         copy.eventTable = eventTable;
         copy.icebergMetadata = icebergMetadata != null ? icebergMetadata.copy() : null;
         copy.rowAccessPolicyName = rowAccessPolicyName;
-        copy.rowAccessPolicyColumns = new ArrayList<>(rowAccessPolicyColumns);
+        copy.rowAccessPolicyColumns = rowAccessPolicyColumns.isEmpty() ? rowAccessPolicyColumns : new ArrayList<>(rowAccessPolicyColumns);
         copy.aggregationPolicyName = aggregationPolicyName;
-        copy.aggregationEntityKey = new ArrayList<>(aggregationEntityKey);
+        copy.aggregationEntityKey = aggregationEntityKey.isEmpty() ? aggregationEntityKey : new ArrayList<>(aggregationEntityKey);
         copy.joinPolicyName = joinPolicyName;
         copy.privacyPolicyName = privacyPolicyName;
-        copy.privacyEntityKey = new ArrayList<>(privacyEntityKey);
+        copy.privacyEntityKey = privacyEntityKey.isEmpty() ? privacyEntityKey : new ArrayList<>(privacyEntityKey);
         copy.storageLifecyclePolicyName = storageLifecyclePolicyName;
-        copy.storageLifecycleColumns = new ArrayList<>(storageLifecycleColumns);
+        copy.storageLifecycleColumns = storageLifecycleColumns.isEmpty() ? storageLifecycleColumns : new ArrayList<>(storageLifecycleColumns);
         for (final SearchOptimizationExpression expression : searchOptimization) {
             copy.restoreSearchOptimization(expression);
         }
         copy.nextSearchOptimizationId = Math.max(copy.nextSearchOptimizationId, nextSearchOptimizationId);
         dataMetrics.copyInto(copy.dataMetrics);
-        copy.contacts.putAll(contacts);
-        copy.stageFileFormat.putAll(stageFileFormat);
-        copy.stageCopyOptions.putAll(stageCopyOptions);
+        if (!contacts.isEmpty()) {
+            copy.writableContacts().putAll(contacts);
+        }
+        if (!stageFileFormat.isEmpty()) {
+            copy.writableStageFileFormat().putAll(stageFileFormat);
+        }
+        if (!stageCopyOptions.isEmpty()) {
+            copy.writableStageCopyOptions().putAll(stageCopyOptions);
+        }
         // Change tracking on the copy starts with the copy: it holds no change from before it existed.
         copy.setChangeTracking(changeTracking);
         copy.schemaEvolution = schemaEvolution;
@@ -508,7 +512,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         }
         final Table copy = new Table(newName, likeColumns, temporary, transientTable);
         copyConstraintsInto(copy);
-        copy.clusterKeys = getClusterKeys();
+        copy.clusterKeys = clusterKeys == null || clusterKeys.isEmpty() ? Collections.<String>emptyList() : getClusterKeys();
         copy.clusterByText = clusterByText;
         copyTagsInto(copy);
         return copy;
@@ -517,21 +521,29 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     /** Copies the foreign keys, CHECK constraints, UNIQUE constraints and every constraint name into a copy. */
     private void copyConstraintsInto(final Table copy) {
         for (final ForeignKeyConstraint fk : foreignKeys) {
-            copy.foreignKeys.add(new ForeignKeyConstraint(fk.getConstraintName(), new ArrayList<>(fk.getColumnNames()),
+            copy.writableForeignKeys().add(new ForeignKeyConstraint(fk.getConstraintName(), new ArrayList<>(fk.getColumnNames()),
                 fk.getReferencedTable(), new ArrayList<>(fk.getReferencedColumns()), fk.getOnDelete(),
                 fk.getOnUpdate(), fk.getRely()));
         }
-        copy.checkConstraints.addAll(checkConstraints);
-        for (final UniqueConstraint constraint : uniqueConstraints) {
-            copy.uniqueConstraints.add(constraint.withColumns(new ArrayList<>(constraint.getColumnNames())));
+        if (!checkConstraints.isEmpty()) {
+            copy.writableCheckConstraints().addAll(checkConstraints);
         }
-        copy.ownUniqueColumns.addAll(ownUniqueColumns);
+        for (final UniqueConstraint constraint : uniqueConstraints) {
+            copy.writableUniqueConstraints().add(constraint.withColumns(new ArrayList<>(constraint.getColumnNames())));
+        }
+        if (!ownUniqueColumns.isEmpty()) {
+            copy.writableOwnUniqueColumns().addAll(ownUniqueColumns);
+        }
         // The key in the order it was declared, which the copy's columns alone would not tell (live-verified).
         copy.orderPrimaryKey(primaryKeys);
         copy.primaryKeyRely = primaryKeyRely;
         copy.primaryKeyConstraintName = primaryKeyConstraintName;
-        copy.uniqueConstraintNames.putAll(uniqueConstraintNames);
-        copy.columnForeignKeyConstraintNames.putAll(columnForeignKeyConstraintNames);
+        if (!uniqueConstraintNames.isEmpty()) {
+            copy.writableUniqueConstraintNames().putAll(uniqueConstraintNames);
+        }
+        if (!columnForeignKeyConstraintNames.isEmpty()) {
+            copy.writableColumnForeignKeyConstraintNames().putAll(columnForeignKeyConstraintNames);
+        }
     }
 
     /** Copies the table-level tag assignments into a copy; the columns carry their own. */
@@ -595,7 +607,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         primaryKeys.clear();
         for (final TableColumn column : columns) {
             if (column.isPrimaryKey()) {
-                primaryKeys.add(column.getName());
+                writablePrimaryKeys().add(column.getName());
             }
         }
         if (primaryKeys.isEmpty()) {
@@ -610,7 +622,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
             }
         }
         ownUniqueColumns.clear();
-        ownUniqueColumns.addAll(ownThen);
+        writableOwnUniqueColumns().addAll(ownThen);
         if (primaryKeys.isEmpty()) {
             primaryKeyRely = null;
         }
@@ -917,9 +929,9 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
                 }
             }
         }
-        if (ordered.size() == primaryKeys.size()) {
+        if (ordered.size() == primaryKeys.size() && !ordered.isEmpty()) {
             primaryKeys.clear();
-            primaryKeys.addAll(ordered);
+            writablePrimaryKeys().addAll(ordered);
         }
     }
 
@@ -957,7 +969,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
      * {@link #getUniqueConstraints()}.
      */
     public String uniqueConstraintName(final String columnName) {
-        return memoizedConstraintName(uniqueConstraintNames, columnName);
+        return memoizedConstraintName(writableUniqueConstraintNames(), columnName);
     }
 
     /**
@@ -985,7 +997,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     /** Restore a persisted name for the single-column UNIQUE constraint on one column. */
     public void setUniqueConstraintName(final String columnName, final String name) {
         if (name != null && !name.isEmpty()) {
-            uniqueConstraintNames.put(columnName.toUpperCase(Locale.ROOT), name);
+            writableUniqueConstraintNames().put(columnName.toUpperCase(Locale.ROOT), name);
         }
     }
 
@@ -1091,7 +1103,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     /** Restore a persisted name for the FOREIGN KEY constraint an inline {@code REFERENCES} declares. */
     public void setColumnForeignKeyConstraintName(final String columnName, final String name) {
         if (name != null && !name.isEmpty()) {
-            columnForeignKeyConstraintNames.put(columnName.toUpperCase(Locale.ROOT), name);
+            writableColumnForeignKeyConstraintNames().put(columnName.toUpperCase(Locale.ROOT), name);
         }
     }
 
@@ -1149,7 +1161,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
 
     /** The name of the FOREIGN KEY constraint an inline {@code REFERENCES} on one column declares. */
     public String columnForeignKeyConstraintName(final String columnName) {
-        return memoizedConstraintName(columnForeignKeyConstraintNames, columnName);
+        return memoizedConstraintName(writableColumnForeignKeyConstraintNames(), columnName);
     }
 
     private String memoizedConstraintName(final Map<String, String> names, final String columnName) {
@@ -1180,7 +1192,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     }
 
     public void addForeignKey(final ForeignKeyConstraint foreignKey) {
-        foreignKeys.add(foreignKey);
+        writableForeignKeys().add(foreignKey);
     }
 
     /**
@@ -1515,7 +1527,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     public void markConstraintCreated(final String constraintName) {
         final String key = constraintName.toUpperCase(Locale.ROOT);
         constraintCreated.remove(key);
-        constraintCreated.put(key, StatementClock.instant());
+        writableConstraintCreated().put(key, StatementClock.instant());
         constraintAltered.remove(key);
     }
 
@@ -1536,7 +1548,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
      * @param constraintName the constraint's name
      */
     public void markConstraintAltered(final String constraintName) {
-        constraintAltered.put(constraintName.toUpperCase(Locale.ROOT), StatementClock.instant());
+        writableConstraintAltered().put(constraintName.toUpperCase(Locale.ROOT), StatementClock.instant());
     }
 
     /**
@@ -1550,7 +1562,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         final Instant created = constraintCreated.remove(oldName.toUpperCase(Locale.ROOT));
         constraintAltered.remove(oldName.toUpperCase(Locale.ROOT));
         if (created != null) {
-            constraintCreated.put(newName.toUpperCase(Locale.ROOT), created);
+            writableConstraintCreated().put(newName.toUpperCase(Locale.ROOT), created);
         }
         markConstraintAltered(newName);
     }
@@ -1625,11 +1637,11 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
                 }
             });
             for (final Map.Entry<String, Instant> entry : byTime) {
-                constraintCreated.put(entry.getKey(), entry.getValue());
+                writableConstraintCreated().put(entry.getKey(), entry.getValue());
             }
         }
         if (altered != null) {
-            constraintAltered.putAll(altered);
+            writableConstraintAltered().putAll(altered);
         }
     }
 
@@ -1650,7 +1662,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     public void seedStructure(final long millis, final long sequence) {
         synchronized (structureHistory) {
             if (structureHistory.isEmpty()) {
-                structureHistory.add(new TableStructure(millis, sequence, columns, highestOrdinal));
+                structureHistory.add(TableStructure.sharing(millis, sequence, columns, highestOrdinal));
             }
         }
     }
@@ -1664,7 +1676,9 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         synchronized (structureHistory) {
             if (!structureHistory.isEmpty()
                     && !structureHistory.get(structureHistory.size() - 1).describes(columns)) {
-                structureHistory.add(new TableStructure(StatementClock.instant().toEpochMilli(),
+                // The shape giving way keeps its columns as they stood; the new one holds the table's own.
+                structureHistory.get(structureHistory.size() - 1).keepAllAsAre();
+                structureHistory.add(TableStructure.sharing(StatementClock.instant().toEpochMilli(),
                     SnapshotSequence.mark(), columns, highestOrdinal));
             }
         }
@@ -1736,6 +1750,20 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     }
 
     /**
+     * The shape this table has now, for a snapshot of the engine's state to put back as the newest of the shapes it
+     * kept: it holds the table's own columns, as the shape it replaces did before the state was saved.
+     *
+     * @param fromMillis     when it took effect, in epoch milliseconds
+     * @param fromSequence   where it took effect in the order snapshots are taken in
+     * @param highestOrdinal the highest position the table had handed out by then
+     * @return the shape
+     */
+    public TableStructure restoredStandingStructure(final long fromMillis, final long fromSequence,
+                                                    final int highestOrdinal) {
+        return TableStructure.sharing(fromMillis, fromSequence, columns, highestOrdinal);
+    }
+
+    /**
      * Puts back the shapes a snapshot of the engine's state kept, in place of the one the restore seeded: a clone as
      * of a point before a column change takes the shape of the point, as on the engine the snapshot copies.
      *
@@ -1746,6 +1774,9 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
             return;
         }
         synchronized (structureHistory) {
+            if (!structureHistory.isEmpty()) {
+                structureHistory.get(structureHistory.size() - 1).keepAllAsAre();
+            }
             structureHistory.clear();
             structureHistory.addAll(shapes);
         }
@@ -1820,7 +1851,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         numberColumns();
         reindexColumns();
         if (column.isPrimaryKey()) {
-            primaryKeys.add(column.getName());
+            writablePrimaryKeys().add(column.getName());
         }
     }
 
@@ -1909,7 +1940,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         moveConstraintName(uniqueConstraintNames, was, newName);
         moveConstraintName(columnForeignKeyConstraintNames, was, newName);
         if (ownUniqueColumns.remove(was.toUpperCase(Locale.ROOT))) {
-            ownUniqueColumns.add(newName.toUpperCase(Locale.ROOT));
+            writableOwnUniqueColumns().add(newName.toUpperCase(Locale.ROOT));
         }
         for (final UniqueConstraint declared : uniqueConstraints) {
             declared.renameColumn(was, newName);
@@ -1985,7 +2016,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
             final TableColumn oldColumn = columns.get(index);
             if (!oldColumn.isPrimaryKey()) {
                 columns.set(index, copyColumnWithConstraintFlags(oldColumn, true, oldColumn.isUnique()));
-                primaryKeys.add(colName);
+                writablePrimaryKeys().add(colName);
             }
         }
     }
@@ -2104,7 +2135,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
                 columns.set(index, copyColumnWithConstraintFlags(oldColumn, oldColumn.isPrimaryKey(), true));
             }
         }
-        uniqueConstraints.add(constraint);
+        writableUniqueConstraints().add(constraint);
     }
 
     /** The PRIMARY KEY's own RELY: true for RELY, false for NORELY, null when unspecified. */
@@ -2123,7 +2154,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
      * @param columnName the column
      */
     public void markOwnUnique(final String columnName) {
-        ownUniqueColumns.add(columnName.toUpperCase(Locale.ROOT));
+        writableOwnUniqueColumns().add(columnName.toUpperCase(Locale.ROOT));
     }
 
     /** Whether the column's own definition declared UNIQUE. */
@@ -2296,13 +2327,13 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         final SearchOptimizationExpression added = new SearchOptimizationExpression(
             nextSearchOptimizationId, method, target, targetDataType);
         nextSearchOptimizationId++;
-        searchOptimization.add(added);
+        writableSearchOptimization().add(added);
         return added;
     }
 
     /** Restore one expression with the number it already had (snapshot / clone). */
     public void restoreSearchOptimization(final SearchOptimizationExpression expression) {
-        searchOptimization.add(expression);
+        writableSearchOptimization().add(expression);
         if (expression.getExpressionId() >= nextSearchOptimizationId) {
             nextSearchOptimizationId = expression.getExpressionId() + 1;
         }
@@ -2372,7 +2403,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     /** The CHECK constraints, in declaration order. */
     public List<CheckConstraint> getCheckConstraints() { return new ArrayList<>(checkConstraints); }
 
-    public void addCheckConstraint(final CheckConstraint check) { checkConstraints.add(check); }
+    public void addCheckConstraint(final CheckConstraint check) { writableCheckConstraints().add(check); }
 
     /** Remove the check of that name; answers whether there was one. */
     public boolean dropCheckConstraint(final String name) {
@@ -2407,10 +2438,121 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         return stageCopyOptions;
     }
 
+    /**
+     * The stage file format to write options into; {@link #getStageFileFormat} is to read.
+     *
+     * @return the options, made when the table had none
+     */
+    public Map<String, String> stageFileFormatToWrite() {
+        return writableStageFileFormat();
+    }
+
+    /**
+     * The stage copy options to write options into; {@link #getStageCopyOptions} is to read.
+     *
+     * @return the options, made when the table had none
+     */
+    public Map<String, String> stageCopyOptionsToWrite() {
+        return writableStageCopyOptions();
+    }
+
+    // Each rarely used container is made with its first entry, so a table that has none keeps none.
+
+    private List<CheckConstraint> writableCheckConstraints() {
+        if (checkConstraints.isEmpty()) {
+            checkConstraints = new ArrayList<>();
+        }
+        return checkConstraints;
+    }
+
+    private List<SearchOptimizationExpression> writableSearchOptimization() {
+        if (searchOptimization.isEmpty()) {
+            searchOptimization = new ArrayList<>();
+        }
+        return searchOptimization;
+    }
+
+    private List<UniqueConstraint> writableUniqueConstraints() {
+        if (uniqueConstraints.isEmpty()) {
+            uniqueConstraints = new ArrayList<>();
+        }
+        return uniqueConstraints;
+    }
+
+    private List<String> writablePrimaryKeys() {
+        if (primaryKeys.isEmpty()) {
+            primaryKeys = new ArrayList<>();
+        }
+        return primaryKeys;
+    }
+
+    private List<ForeignKeyConstraint> writableForeignKeys() {
+        if (foreignKeys.isEmpty()) {
+            foreignKeys = new ArrayList<>();
+        }
+        return foreignKeys;
+    }
+
+    private Map<String, String> writableContacts() {
+        if (contacts.isEmpty()) {
+            contacts = new LinkedHashMap<>();
+        }
+        return contacts;
+    }
+
+    private Map<String, String> writableStageFileFormat() {
+        if (stageFileFormat.isEmpty()) {
+            stageFileFormat = new LinkedHashMap<>();
+        }
+        return stageFileFormat;
+    }
+
+    private Map<String, String> writableStageCopyOptions() {
+        if (stageCopyOptions.isEmpty()) {
+            stageCopyOptions = new LinkedHashMap<>();
+        }
+        return stageCopyOptions;
+    }
+
+    private Map<String, String> writableUniqueConstraintNames() {
+        if (uniqueConstraintNames.isEmpty()) {
+            uniqueConstraintNames = new HashMap<>();
+        }
+        return uniqueConstraintNames;
+    }
+
+    private Map<String, String> writableColumnForeignKeyConstraintNames() {
+        if (columnForeignKeyConstraintNames.isEmpty()) {
+            columnForeignKeyConstraintNames = new HashMap<>();
+        }
+        return columnForeignKeyConstraintNames;
+    }
+
+    private Map<String, Instant> writableConstraintCreated() {
+        if (constraintCreated.isEmpty()) {
+            constraintCreated = new LinkedHashMap<>();
+        }
+        return constraintCreated;
+    }
+
+    private Map<String, Instant> writableConstraintAltered() {
+        if (constraintAltered.isEmpty()) {
+            constraintAltered = new HashMap<>();
+        }
+        return constraintAltered;
+    }
+
+    private Set<String> writableOwnUniqueColumns() {
+        if (ownUniqueColumns.isEmpty()) {
+            ownUniqueColumns = new LinkedHashSet<>();
+        }
+        return ownUniqueColumns;
+    }
+
     /** Attach a contact for a purpose, replacing whatever that purpose held. */
     @Override
     public void setContact(final String purpose, final String contactName) {
-        contacts.put(purpose.toUpperCase(Locale.ROOT), contactName);
+        writableContacts().put(purpose.toUpperCase(Locale.ROOT), contactName);
     }
 
     /** Detach the contact held for a purpose, if any — live does not mind that there was none. */

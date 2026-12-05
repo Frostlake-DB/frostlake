@@ -1521,7 +1521,7 @@ final class CatalogSnapshotReader {
             past.add(new Row(new ArrayList<>(history.pastRows.get(p))));
             pastIds.add(id);
         }
-        final List<TableStructure> shapes = restoredStructures(history);
+        final List<TableStructure> shapes = restoredStructures(history, table);
         table.restoreStructureHistory(shapes);
         final TableStructure layout = table.currentStructure();
         final List<Row> taken = new ArrayList<>();
@@ -1558,20 +1558,42 @@ final class CatalogSnapshotReader {
     }
 
     /** The table's shapes a history saved, oldest first; none for a history written before shapes were kept. */
-    private static List<TableStructure> restoredStructures(final TableHistorySnapshot history) {
+    private static List<TableStructure> restoredStructures(final TableHistorySnapshot history, final Table table) {
         final List<TableStructure> shapes = new ArrayList<>();
         if (history.structures == null) {
             return shapes;
         }
-        for (final TableStructureSnapshot saved : history.structures) {
-            final List<TableColumn> columns = new ArrayList<>(saved.columns.size());
-            for (final ColumnSnapshot column : saved.columns) {
-                columns.add(restoredColumn(column));
+        for (int i = 0; i < history.structures.size(); i++) {
+            final TableStructureSnapshot saved = history.structures.get(i);
+            if (i == history.structures.size() - 1 && saved.live && namesTheColumnsOf(saved, table)) {
+                // The newest shape held the table's own columns when it was saved, and holds the restored ones.
+                shapes.add(table.restoredStandingStructure(saved.fromMillis, saved.fromSequence,
+                    saved.highestOrdinal));
+            } else {
+                final List<TableColumn> columns = new ArrayList<>(saved.columns.size());
+                for (final ColumnSnapshot column : saved.columns) {
+                    columns.add(restoredColumn(column));
+                }
+                shapes.add(TableStructure.restored(saved.fromMillis, saved.fromSequence, columns,
+                    saved.highestOrdinal));
             }
-            shapes.add(TableStructure.restored(saved.fromMillis, saved.fromSequence, columns, saved.highestOrdinal));
             SnapshotSequence.advancePast(saved.fromSequence);
         }
         return shapes;
+    }
+
+    /** Whether a saved shape's columns are the table's, name by name in order. */
+    private static boolean namesTheColumnsOf(final TableStructureSnapshot saved, final Table table) {
+        final List<TableColumn> standing = table.getColumns();
+        if (standing.size() != saved.columns.size()) {
+            return false;
+        }
+        for (int i = 0; i < standing.size(); i++) {
+            if (!standing.get(i).getName().equals(saved.columns.get(i).name)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

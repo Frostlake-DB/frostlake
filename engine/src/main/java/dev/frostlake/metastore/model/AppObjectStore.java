@@ -21,6 +21,7 @@ import dev.frostlake.executor.StatementClock;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,8 +32,10 @@ import java.util.Map;
  */
 public class AppObjectStore {
 
-    private final Map<String, AppObject> live = new LinkedHashMap<>();
-    private final List<AppObject> dropped = new ArrayList<>();
+    /** The live objects, none until the first is added. */
+    private Map<String, AppObject> live = Collections.emptyMap();
+    /** The dropped objects, none until the first is dropped. */
+    private List<AppObject> dropped = Collections.emptyList();
 
     private static String key(final AppObjectKind kind, final String name) {
         return kind.name() + "/" + name;
@@ -45,6 +48,9 @@ public class AppObjectStore {
 
     /** Adds an object, replacing any live one of the same kind and name. */
     public synchronized void put(final AppObject object) {
+        if (live.isEmpty()) {
+            live = new LinkedHashMap<>();
+        }
         live.put(key(object.getKind(), object.getName()), object);
     }
 
@@ -57,6 +63,9 @@ public class AppObjectStore {
     public synchronized void drop(final AppObject object) {
         live.remove(key(object.getKind(), object.getName()));
         object.setDroppedOn(LocalDateTime.ofInstant(StatementClock.instant(), ZoneId.systemDefault()));
+        if (dropped.isEmpty()) {
+            dropped = new ArrayList<>();
+        }
         dropped.add(0, object);
     }
 
@@ -74,6 +83,9 @@ public class AppObjectStore {
     public synchronized void undrop(final AppObject object) {
         dropped.remove(object);
         object.setDroppedOn(null);
+        if (live.isEmpty()) {
+            live = new LinkedHashMap<>();
+        }
         live.put(key(object.getKind(), object.getName()), object);
     }
 
@@ -84,6 +96,9 @@ public class AppObjectStore {
 
     /** Puts back a dropped object a restored snapshot recorded, behind the more recent drops already back. */
     public synchronized void restoreDropped(final AppObject object) {
+        if (dropped.isEmpty()) {
+            dropped = new ArrayList<>();
+        }
         dropped.add(object);
     }
 

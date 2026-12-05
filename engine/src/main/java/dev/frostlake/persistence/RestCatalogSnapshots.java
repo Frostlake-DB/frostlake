@@ -510,10 +510,10 @@ final class RestCatalogSnapshots {
         }
         DataMetricSnapshots.restore(snapshot.dataMetrics, snapshot.dataMetricSchedule, table.dataMetricAttachments());
         if (snapshot.stageFileFormat != null) {
-            table.getStageFileFormat().putAll(snapshot.stageFileFormat);
+            table.stageFileFormatToWrite().putAll(snapshot.stageFileFormat);
         }
         if (snapshot.stageCopyOptions != null) {
-            table.getStageCopyOptions().putAll(snapshot.stageCopyOptions);
+            table.stageCopyOptionsToWrite().putAll(snapshot.stageCopyOptions);
         }
     }
 

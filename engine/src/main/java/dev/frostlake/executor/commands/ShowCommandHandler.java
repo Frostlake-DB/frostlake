@@ -50,6 +50,7 @@ import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.UnmodelledDropKind;
 import dev.frostlake.parser.UnmodelledKindWords;
+import dev.frostlake.security.ListingRights;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.storage.ResultSet;
@@ -205,6 +206,20 @@ public class ShowCommandHandler implements CommandHandler {
      * only then the lookups — an account's identifier of too many parts, a model, a schema's path, the scope.
      */
     public ResultSet handleShowStatement(final FrostlakeParser.ShowStatementContext ctx) {
+        // The rights that decide which objects a SHOW lists are the same for every row: they are worked out once for
+        // the listing (see SecurityManager#beginListing).
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        final ListingRights outer = security == null ? null : security.beginListing();
+        try {
+            return showStatement(ctx);
+        } finally {
+            if (security != null) {
+                security.endListing(outer);
+            }
+        }
+    }
+
+    private ResultSet showStatement(final FrostlakeParser.ShowStatementContext ctx) {
         requireShape(ctx);
         if (ctx.VERSIONS() != null) {
             return new AppObjectListing(catalog).showVersions(ctx);

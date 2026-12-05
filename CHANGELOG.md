@@ -463,6 +463,25 @@ for exactly that reason.
 
 ### Changed
 
+- **CREATE FUNCTION with an expression body is about five times faster**: a body that is no script is parsed as one
+  once, not once per check, so `CREATE FUNCTION f(x INT) RETURNS INT AS 'x + 1'` allocates ~4 MB instead of ~40 MB.
+- **Tables and their rows take less memory**: a table no longer keeps a second copy of its columns for time travel
+  while its shape stands, a row holds its values in a plain array, and a CLONE shares its source's rows until either
+  table writes them. 2,000 tables of 100 rows ~10% less; each database clone of them ~29% less.
+- **An empty schema takes about a third of the memory** (~2.6 KB instead of ~7.2 KB): the container of each kind of
+  object, its name index and the per-session maps are made with the first object they hold.
+- **A table and its row identities take less memory**: a table makes its constraint, contact, stage-option and
+  search-optimization containers with their first entry (~5.3 KB instead of ~6.0 KB for a plain table), and row
+  identities are stored as numbers, four bytes each where they lie close together. 2,000 tables of 100 rows ~9% less;
+  each database clone ~20% less.
+- **An UPDATE of many rows no longer takes time quadratic in the table's size**: a column's statistics are drawn once
+  per statement, not once per updated row. `UPDATE t SET n = n + 1` over a third of 200,000 rows: ~170 s to ~0.3 s.
+- **A restored table keeps its columns once**: after a restart, a checkpoint restore or an engine clone, a table's
+  newest shape holds the table's own columns again, and its restored history holds row identities as numbers.
+- **SHOW listings judge the session's rights once per statement** as the INFORMATION_SCHEMA views do, and resolving a
+  relation's name no longer builds a refusal for every kind it is not: `SHOW PROCEDURES` over 300 procedures ~36% less.
+- **INFORMATION_SCHEMA views judge the session's rights once per view**, not once per listed object:
+  `SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES` over 2,000 tables allocates ~3 MB instead of ~7 MB, in half the time.
 - **A VALUES item that fails to compute is refused as the statement compiles** (live-verified): `INSERT INTO t (f)
   VALUES (1e308::NUMBER(38,0))` is `Invalid expression [CAST(1.0E308 AS NUMBER(38,0))] in VALUES clause` (2014 / 22000)
   and `SELECT $1 FROM VALUES ('abc'::INT)` `Invalid expression [TO_NUMBER('abc')] in VALUES clause`, where they were

@@ -134,6 +134,9 @@ public class TableColumn implements Taggable {
     // wrote where the column reads at another (see getDefinedType); null for every other column.
     private String virtualRead;
     private DataType virtualDefinedType;
+    // The table shape that holds this very column rather than a copy while the column stands as it has it: it takes
+    // a copy just before the column changes (see TableStructure). Null when none does.
+    private TableStructure sharedBy;
 
     public TableColumn(final String name, final DataType dataType, final boolean nullable,
                  final Object defaultValue, final boolean primaryKey, final boolean unique,
@@ -174,6 +177,7 @@ public class TableColumn implements Taggable {
 
     /** Give this column its position; the table does this as the column joins it. */
     public void setOrdinalPosition(final int ordinalPosition) {
+        beforeChange();
         this.ordinalPosition = ordinalPosition;
     }
 
@@ -188,6 +192,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setStaticallyTyped(final boolean staticallyTyped) {
+        beforeChange();
         this.staticallyTyped = staticallyTyped;
     }
 
@@ -207,6 +212,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setHeldToDeclaredWidth(final boolean heldToDeclaredWidth) {
+        beforeChange();
         this.heldToDeclaredWidth = heldToDeclaredWidth;
     }
 
@@ -222,6 +228,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setDescribedType(final String describedType) {
+        beforeChange();
         this.describedType = describedType;
     }
 
@@ -237,6 +244,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setWithoutStatistics(final boolean withoutStatistics) {
+        beforeChange();
         this.withoutStatistics = withoutStatistics;
     }
 
@@ -252,10 +260,12 @@ public class TableColumn implements Taggable {
     }
 
     public void setVolatileDraw(final boolean volatileDraw) {
+        beforeChange();
         this.volatileDraw = volatileDraw;
     }
 
     public void setValueRange(final ValueRange valueRange) {
+        beforeChange();
         this.valueRange = valueRange;
     }
 
@@ -278,6 +288,7 @@ public class TableColumn implements Taggable {
      * @param formatType the format's type, or null for none
      */
     public void setFormatType(final DataType formatType) {
+        beforeChange();
         this.formatType = formatType;
     }
 
@@ -316,6 +327,7 @@ public class TableColumn implements Taggable {
      * @param text       the expression as the account tells it back
      */
     public void setVirtualExpression(final String expression, final String text) {
+        beforeChange();
         this.virtualExpression = expression;
         this.virtualText = text;
     }
@@ -340,6 +352,7 @@ public class TableColumn implements Taggable {
      * @param readType the type it reads at, or null to keep the defined type
      */
     public void readVirtualAs(final String read, final DataType readType) {
+        beforeChange();
         if (virtualDefinedType == null) {
             virtualDefinedType = dataType;
         }
@@ -355,6 +368,7 @@ public class TableColumn implements Taggable {
      * @param defined the type the definition wrote, or null where it is the type the column reads at
      */
     public void restoreVirtualRead(final String read, final DataType defined) {
+        beforeChange();
         this.virtualRead = read;
         this.virtualDefinedType = defined;
     }
@@ -392,6 +406,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setSpelledNumber(final DataType spelledNumber) {
+        beforeChange();
         this.spelledNumber = spelledNumber;
     }
 
@@ -408,6 +423,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setUncheckedConstant(final boolean uncheckedConstant) {
+        beforeChange();
         this.uncheckedConstant = uncheckedConstant;
     }
 
@@ -432,6 +448,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setUntypedNull(final boolean untypedNull) {
+        beforeChange();
         this.untypedNull = untypedNull;
     }
 
@@ -447,6 +464,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setNullText(final boolean nullText) {
+        beforeChange();
         this.nullText = nullText;
     }
 
@@ -462,6 +480,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setStoredRead(final StoredRead storedRead) {
+        beforeChange();
         this.storedRead = storedRead;
     }
 
@@ -476,6 +495,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setValuesNullable(final Boolean valuesNullable) {
+        beforeChange();
         this.valuesNullable = valuesNullable;
     }
 
@@ -490,6 +510,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setHeldNull(final Boolean heldNull) {
+        beforeChange();
         this.heldNull = heldNull;
     }
 
@@ -498,6 +519,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setFoldedDouble(final boolean foldedDouble) {
+        beforeChange();
         this.foldedDouble = foldedDouble;
     }
 
@@ -506,6 +528,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setFoldedText(final boolean foldedText) {
+        beforeChange();
         this.foldedText = foldedText;
     }
 
@@ -523,6 +546,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setLiteralConstant(final boolean literalConstant) {
+        beforeChange();
         this.literalConstant = literalConstant;
     }
 
@@ -540,6 +564,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setCollationExplicit(final boolean collationExplicit) {
+        beforeChange();
         this.collationExplicit = collationExplicit;
     }
 
@@ -610,6 +635,40 @@ public class TableColumn implements Taggable {
         copy.virtualRead = virtualRead;
         copy.virtualDefinedType = virtualDefinedType;
         return copy;
+    }
+
+    /**
+     * Lets a table shape hold this column itself until it changes (see TableStructure). A shape that held it before,
+     * another table's when two share the column object, takes its copy first: one column follows one shape.
+     */
+    void shareWith(final TableStructure shape) {
+        final TableStructure before = sharedBy;
+        if (before != null && before != shape) {
+            before.keepAsWas(this);
+        }
+        sharedBy = shape;
+    }
+
+    /** Whether a shape holds this very column, unchanged since it took it. */
+    boolean isSharedWith(final TableStructure shape) {
+        return sharedBy == shape;
+    }
+
+    /** Ends a shape's hold on this column, which takes a copy of it as it stands. */
+    void unshareFrom(final TableStructure shape) {
+        if (sharedBy == shape) {
+            sharedBy = null;
+            shape.keepAsWas(this);
+        }
+    }
+
+    /** Called first by everything that changes this column: a shape holding it takes its copy as it stands. */
+    private void beforeChange() {
+        final TableStructure shape = sharedBy;
+        if (shape != null) {
+            sharedBy = null;
+            shape.keepAsWas(this);
+        }
     }
 
     /** A copy of this column with every attribute it has, as a clone of its table carries it. */
@@ -686,11 +745,13 @@ public class TableColumn implements Taggable {
 
     @Override
     public void setTag(final String tagName, final String value) {
+        beforeChange();
         tags.put(tagName.toUpperCase(Locale.ROOT), value);
     }
 
     @Override
     public void unsetTag(final String tagName) {
+        beforeChange();
         tags.remove(tagName.toUpperCase(Locale.ROOT));
     }
 
@@ -741,14 +802,17 @@ public class TableColumn implements Taggable {
     }
 
     public void setComment(final String comment) {
+        beforeChange();
         this.comment = comment;
     }
 
     public void setNullable(final boolean nullable) {
+        beforeChange();
         this.nullable = nullable;
     }
 
     public void setDefaultValue(final Object defaultValue) {
+        beforeChange();
         this.defaultValue = defaultValue;
     }
 
@@ -757,6 +821,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setCollation(final String collation) {
+        beforeChange();
         this.collation = collation;
     }
 
@@ -766,6 +831,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setReferencedTable(final String referencedTable) {
+        beforeChange();
         this.referencedTable = referencedTable;
     }
 
@@ -774,6 +840,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setReferencedColumn(final String referencedColumn) {
+        beforeChange();
         this.referencedColumn = referencedColumn;
     }
 
@@ -782,6 +849,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setOnDelete(final String onDelete) {
+        beforeChange();
         this.onDelete = ReferentialAction.fromString(onDelete);
     }
 
@@ -790,6 +858,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setOnUpdate(final String onUpdate) {
+        beforeChange();
         this.onUpdate = ReferentialAction.fromString(onUpdate);
     }
 
@@ -807,22 +876,30 @@ public class TableColumn implements Taggable {
     }
 
     public void setIdentityOrdered(final boolean identityOrdered) {
+        beforeChange();
         this.identityOrdered = identityOrdered;
     }
 
     public void setRely(final Boolean rely) {
+        beforeChange();
         this.rely = rely;
     }
 
     /** The projection policy attached to this column, fully qualified, or null. */
     public String getProjectionPolicyName() { return projectionPolicyName; }
-    public void setProjectionPolicyName(final String name) { this.projectionPolicyName = name; }
+    public void setProjectionPolicyName(final String name) {
+        beforeChange();
+        this.projectionPolicyName = name;
+    }
     public boolean hasProjectionPolicy() {
         return projectionPolicyName != null && !projectionPolicyName.isEmpty();
     }
 
     public String getMaskingPolicyName() { return maskingPolicyName; }
-    public void setMaskingPolicyName(final String name) { this.maskingPolicyName = name; }
+    public void setMaskingPolicyName(final String name) {
+        beforeChange();
+        this.maskingPolicyName = name;
+    }
 
     /**
      * The columns a conditional masking policy reads, as its USING clause names them: the masked column first, then
@@ -835,6 +912,7 @@ public class TableColumn implements Taggable {
     }
 
     public void setMaskingPolicyArguments(final List<String> columns) {
+        beforeChange();
         this.maskingPolicyArguments = columns != null ? new ArrayList<>(columns) : new ArrayList<String>();
     }
     public boolean hasMaskingPolicy() { return maskingPolicyName != null && !maskingPolicyName.isEmpty(); }
