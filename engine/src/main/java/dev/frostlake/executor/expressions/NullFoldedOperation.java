@@ -26,6 +26,9 @@ import java.util.Set;
  * run: {@code CASE WHEN FALSE THEN 1 END + (SELECT v FROM g WHERE g.id = t.id)} answers NULL for every row, where
  * the subquery alone is refused (live-verified). The constants that fold are NULL itself, a cast of it, and a
  * searched CASE, an IFF, a NULLIF, a COALESCE, an NVL, an ABS or a TO_NUMBER over constants.
+ *
+ * <p>An arithmetic operation or a {@code ||} beside the word NULL itself, or a cast or a sign over it, is folded so
+ * whatever the other operand holds: {@code NULL + 'abc'::INT} answers NULL, its cast never run (live-verified).
  */
 final class NullFoldedOperation {
 
@@ -36,6 +39,11 @@ final class NullFoldedOperation {
 
     private static final Set<String> DECIDING_CALLS = Set.of(
         "IFF", "NULLIF", "COALESCE", "NVL", "IFNULL", "ABS", "TO_NUMBER");
+
+    /** The operations the word NULL folds whatever stands beside it. */
+    private static final Set<BinaryOperator> NULL_WORD_FOLDED = EnumSet.of(BinaryOperator.ADD,
+        BinaryOperator.SUBTRACT, BinaryOperator.MULTIPLY, BinaryOperator.DIVIDE, BinaryOperator.MODULO,
+        BinaryOperator.CONCAT);
 
     private NullFoldedOperation() {
     }
@@ -50,6 +58,10 @@ final class NullFoldedOperation {
     static boolean folds(final BinaryOperationExpression operation, final ExpressionEvaluatorVisitor visitor) {
         if (!FOLDED.contains(operation.getOperator())) {
             return false;
+        }
+        if (NULL_WORD_FOLDED.contains(operation.getOperator())
+                && (isNullWord(operation.getLeft()) || isNullWord(operation.getRight()))) {
+            return true;
         }
         final boolean rightQuery = SubqueryExpression.occursIn(operation.getRight());
         final boolean leftQuery = SubqueryExpression.occursIn(operation.getLeft());
@@ -109,6 +121,22 @@ final class NullFoldedOperation {
         } catch (final RuntimeException faulted) {
             return false;
         }
+    }
+
+    /** Whether an operand is the word NULL, or a cast or a sign over it. */
+    private static boolean isNullWord(final Expression expr) {
+        if (expr instanceof LiteralExpression) {
+            return ((LiteralExpression) expr).getValue() == null;
+        }
+        if (expr instanceof CastExpression) {
+            return isNullWord(((CastExpression) expr).getExpression());
+        }
+        if (expr instanceof UnaryOperationExpression) {
+            final UnaryOperationExpression unary = (UnaryOperationExpression) expr;
+            return (unary.getOperator() == UnaryOperator.NEGATE || unary.getOperator() == UnaryOperator.PLUS)
+                && isNullWord(unary.getOperand());
+        }
+        return false;
     }
 
     private static boolean isConstant(final Expression expr) {

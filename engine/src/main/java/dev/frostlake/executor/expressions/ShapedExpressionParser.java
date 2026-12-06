@@ -44,7 +44,8 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  */
 public final class ShapedExpressionParser {
 
-    private static final BoundedParseCache<ShapedTree> SHAPES = new BoundedParseCache<>(512, 4096);
+    /** The shapes kept: 512 of up to 4,096 characters, and longer ones up to 512K characters together. */
+    private static final BoundedParseCache<ShapedTree> SHAPES = new BoundedParseCache<>(512, 4096, 1L << 19);
 
     private static final char LITERAL_MARK = '\u0000';
 

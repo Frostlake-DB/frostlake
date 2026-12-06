@@ -72,6 +72,29 @@ account.id=ABC12345
 
 # Storage Configuration
 storage.inMemory=true
+# Time travel (AT / BEFORE, CLONE at a point, UNDROP): each table keeps a snapshot per write, at most 200. Each
+# snapshot holds a copy of the rows the write changed, so the oldest snapshots are also dropped once one table's
+# snapshots hold more row copies than timeTravel.maxRetainedRows (the last two are always kept). A point older
+# than the oldest snapshot kept is refused as being outside the table's history.
+timeTravel.enabled=true
+timeTravel.maxRetainedRows=1000000
+
+# Concurrency (HTTP server / shared engine)
+# Off: every statement that may write runs alone. On: an autocommit INSERT, UPDATE, DELETE or MERGE that reaches
+# nothing but tables' rows computes its changes beside other sessions' statements and holds the engine's data alone
+# only to apply them; where a table it read was written meanwhile, it runs again. A CALL of a SQL procedure, or a
+# block, runs its statements the same way, each taking what it needs as it begins: its queries read beside other
+# sessions', its DML computes beside theirs, and its DDL takes the engine alone for that statement only (without a
+# write-ahead log; an engine that logs runs a procedure alone, as the log keeps it as its CALL). There too, a CREATE
+# TABLE ... AS SELECT runs its query as a query and takes the engine alone only to create the table and store its
+# rows. A query sent on its own reads without holding the data either, so no other session's statement waits for it
+# to apply its changes: it checks, once it has its rows, that no table it read was written meanwhile, and runs again
+# holding the data where one was. A DML statement of an open transaction (BEGIN, or AUTOCOMMIT off) computes beside
+# the others too, and a COMMIT or ROLLBACK of a transaction that holds nothing but rows applies or drops them holding
+# the data alone. Everything else - other DDL, COPY, a procedure written in another language, statements that read a
+# stream, a query inside an open transaction - still runs alone or holds the data. A statement that draws from a
+# sequence or an identity column computes beside the others; one that runs again leaves a gap in the values.
+concurrency.parallelWrites=false
 
 # Persistence Configuration
 persistence.enabled=false

@@ -90,6 +90,19 @@ final class TrackedList<T> extends AbstractList<T> implements RandomAccess {
         }
     }
 
+    /**
+     * Drops every element from a position on, leaving the ones before it unchanged.
+     *
+     * @param newSize the position, the list's size afterwards
+     */
+    void truncate(final int newSize) {
+        if (newSize < held.size()) {
+            held.subList(newSize, held.size()).clear();
+            touch(newSize);
+            modCount++;
+        }
+    }
+
     @Override
     public Object[] toArray() {
         return held.toArray();

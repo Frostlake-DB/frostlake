@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -43,8 +44,8 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 /**
- * Per-transaction buffer of pending changes — the foundation of the deferred-apply / READ COMMITTED model
- * (see {@code docs/acid-snowflake-plan.md}). Instead of mutating live storage, DML records changes here:
+ * Per-transaction buffer of pending changes — the foundation of the deferred-apply / READ COMMITTED model.
+ * Instead of mutating live storage, DML records changes here:
  *
  * <ul>
  *   <li>{@link #overlayRows} gives the transaction its OWN view — committed base rows with this write
@@ -58,9 +59,8 @@ import java.util.UUID;
  * Existing base rows are referenced by their STABLE id ({@link TableStorage#getRowId}), never by position,
  * so an interleaving mutation can't make the buffer target the wrong row.
  *
- * <p>Not yet wired into the executor — this is the tested foundation the Phase-1 DML wiring will build on.
- * Known follow-up: modifying a row this same transaction just inserted (its id is not a base id) is handled
- * by the executor mutating the pending insert directly, not here.
+ * <p>The DML executors write here under deferred apply, the default. Modifying a row this same transaction just
+ * inserted (its id is not a base id) is handled by the executor mutating the pending insert directly, not here.
  */
 public class TransactionWriteSet {
 
@@ -645,105 +645,123 @@ public class TransactionWriteSet {
             tables.add(change.getTable());
         }
 
+        // A table dropped (or replaced) after these writes were buffered has no storage to flush to —
+        // its buffered changes are void. forgetTable() normally purges them at drop time; this is the
+        // safety net so a commit can never crash with "Table storage does not exist".
+        final Map<String, TableStorage> bases = new LinkedHashMap<>();
         for (final String table : tables) {
-            // A table dropped (or replaced) after these writes were buffered has no storage to flush to —
-            // its buffered changes are void. forgetTable() normally purges them at drop time; this is the
-            // safety net so a commit can never crash with "Table storage does not exist".
-            if (!storage.hasTable(table)) {
-                continue;
+            if (storage.hasTable(table)) {
+                bases.put(table, storage.getTableStorage(table));
             }
-            final TableStorage base = storage.getTableStorage(table);
-
-            // Resolve stable ids to positions in ONE pass (O(n)) instead of an O(n) scan per changed row,
-            // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2). Built only when there are updates or
-            // deletes to apply (inserts just append). Updates set-in-place, so the map stays valid for the
-            // delete pass; deletes are collected then applied high-to-low so positions don't shift.
-            final Map<Long, Row> upd = updates.get(table);
-            final Set<Long> del = deletes.get(table);
-            final Map<Long, Integer> idToIndex;
-            if ((upd != null && !upd.isEmpty()) || (del != null && !del.isEmpty())) {
-                final List<Long> ids = base.getRowIds();
-                idToIndex = new HashMap<>(ids.size() * 2);
-                for (int i = 0; i < ids.size(); i++) {
-                    idToIndex.put(ids.get(i), i);
-                }
-            } else {
-                idToIndex = null;
+        }
+        // Readers that do not hold the engine's data see the tables part-way meanwhile (see TableStorage): every
+        // table is marked before the first is written and until the last is, so that none of them is read as the
+        // commit left it beside another it has yet to reach.
+        for (final TableStorage base : bases.values()) {
+            base.beginApply();
+        }
+        try {
+            for (final Map.Entry<String, TableStorage> base : bases.entrySet()) {
+                applyTo(base.getValue(), base.getKey(), streamManager);
             }
-
-            // Which streams (if any) capture this table is constant for the whole apply —
-            // resolved once, and with NO capturing stream the old-image copies and record
-            // construction are skipped entirely.
-            final List<Stream> capturing = streamManager != null
-                ? streamManager.capturingStreams(table) : Collections.emptyList();
-            final boolean captured = !capturing.isEmpty();
-            final long rowsBefore = base.getRowCount();
-
-            // 1. Updates first.
-            if (upd != null) {
-                for (final Map.Entry<Long, Row> entry : upd.entrySet()) {
-                    final Integer idx = idToIndex.get(entry.getKey());
-                    if (idx != null) {
-                        final Row oldRow = captured ? base.getRow(idx).copy() : null;
-                        base.update(idx, entry.getValue());
-                        if (captured) {
-                            streamManager.trackUpdate(capturing, table, oldRow, entry.getValue(),
-                                entry.getKey().longValue());
-                        }
-                    }
-                }
+        } finally {
+            for (final TableStorage base : bases.values()) {
+                base.endApply();
             }
+        }
+    }
 
-            // 2. Deletes.
-            if (del != null && !del.isEmpty()) {
-                final List<Integer> indices = new ArrayList<>(del.size());
-                for (final Long id : del) {
-                    final Integer idx = idToIndex.get(id);
-                    if (idx != null) {
-                        indices.add(idx);
-                    }
-                }
-                Collections.sort(indices, Collections.reverseOrder());
-                // Capture the old images and their identities first, then delete ALL rows in one compaction pass.
-                final List<Row> oldRows = new ArrayList<>(indices.size());
-                final List<Long> oldIds = new ArrayList<>(indices.size());
-                for (final Integer idx : indices) {
-                    oldRows.add(captured ? base.getRow(idx).copy() : null);
-                    oldIds.add(captured ? Long.valueOf(base.getRowId(idx)) : null);
-                }
-                base.deleteAll(indices);
-                if (captured) {
-                    for (int i = 0; i < oldRows.size(); i++) {
-                        streamManager.trackDelete(capturing, table, oldRows.get(i), oldIds.get(i).longValue());
-                    }
-                }
+    /** Applies the changes buffered for one table to its rows: updates, then deletes, then inserts. */
+    private void applyTo(final TableStorage base, final String table, final StreamManager streamManager) {
+        // Resolve stable ids to positions in ONE pass (O(n)) instead of an O(n) scan per changed row,
+        // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2). Built only when there are updates or
+        // deletes to apply (inserts just append). Updates set-in-place, so the map stays valid for the
+        // delete pass; deletes are collected then applied high-to-low so positions don't shift.
+        final Map<Long, Row> upd = updates.get(table);
+        final Set<Long> del = deletes.get(table);
+        final Map<Long, Integer> idToIndex;
+        if ((upd != null && !upd.isEmpty()) || (del != null && !del.isEmpty())) {
+            final List<Long> ids = base.getRowIds();
+            idToIndex = new HashMap<>(ids.size() * 2);
+            for (int i = 0; i < ids.size(); i++) {
+                idToIndex.put(ids.get(i), i);
             }
+        } else {
+            idToIndex = null;
+        }
 
-            // 3. Inserts appended last.
-            final List<Row> ins = inserts.get(table);
-            if (ins != null) {
-                for (final Row row : ins) {
-                    base.insert(row);
+        // Which streams (if any) capture this table is constant for the whole apply —
+        // resolved once, and with NO capturing stream the old-image copies and record
+        // construction are skipped entirely.
+        final List<Stream> capturing = streamManager != null
+            ? streamManager.capturingStreams(table) : Collections.emptyList();
+        final boolean captured = !capturing.isEmpty();
+        final long rowsBefore = base.getRowCount();
+
+        // 1. Updates first.
+        if (upd != null) {
+            for (final Map.Entry<Long, Row> entry : upd.entrySet()) {
+                final Integer idx = idToIndex.get(entry.getKey());
+                if (idx != null) {
+                    final Row oldRow = captured ? base.getRow(idx).copy() : null;
+                    base.update(idx, entry.getValue());
                     if (captured) {
-                        streamManager.trackInsert(capturing, table, row, base.getRowId(base.getRowCount() - 1));
+                        streamManager.trackUpdate(capturing, table, oldRow, entry.getValue(),
+                            entry.getKey().longValue());
                     }
                 }
             }
+        }
+
+        // 2. Deletes.
+        if (del != null && !del.isEmpty()) {
+            final List<Integer> indices = new ArrayList<>(del.size());
+            for (final Long id : del) {
+                final Integer idx = idToIndex.get(id);
+                if (idx != null) {
+                    indices.add(idx);
+                }
+            }
+            Collections.sort(indices, Collections.reverseOrder());
+            // Capture the old images and their identities first, then delete ALL rows in one compaction pass.
+            final List<Row> oldRows = new ArrayList<>(indices.size());
+            final List<Long> oldIds = new ArrayList<>(indices.size());
+            for (final Integer idx : indices) {
+                oldRows.add(captured ? base.getRow(idx).copy() : null);
+                oldIds.add(captured ? Long.valueOf(base.getRowId(idx)) : null);
+            }
+            base.deleteAll(indices);
             if (captured) {
-                // One version for each statement that wrote the table, in the order they ran (StatementTableChange).
-                long rows = rowsBefore;
-                for (final StatementTableChange change : statementChanges.values()) {
-                    if (!change.getTable().equals(table)) {
-                        continue;
-                    }
-                    final StreamVersion version = change.version(rows, SnapshotSequence.mark());
-                    rows = change.rowsAfter(rows);
-                    if (version == null) {
-                        continue;
-                    }
-                    for (final Stream stream : capturing) {
-                        stream.addVersion(version);
-                    }
+                for (int i = 0; i < oldRows.size(); i++) {
+                    streamManager.trackDelete(capturing, table, oldRows.get(i), oldIds.get(i).longValue());
+                }
+            }
+        }
+
+        // 3. Inserts appended last.
+        final List<Row> ins = inserts.get(table);
+        if (ins != null) {
+            for (final Row row : ins) {
+                base.insert(row);
+                if (captured) {
+                    streamManager.trackInsert(capturing, table, row, base.getRowId(base.getRowCount() - 1));
+                }
+            }
+        }
+        if (captured) {
+            // One version for each statement that wrote the table, in the order they ran (StatementTableChange).
+            long rows = rowsBefore;
+            for (final StatementTableChange change : statementChanges.values()) {
+                if (!change.getTable().equals(table)) {
+                    continue;
+                }
+                final StreamVersion version = change.version(rows, SnapshotSequence.mark());
+                rows = change.rowsAfter(rows);
+                if (version == null) {
+                    continue;
+                }
+                for (final Stream stream : capturing) {
+                    stream.addVersion(version);
                 }
             }
         }
@@ -814,6 +832,33 @@ public class TransactionWriteSet {
      */
     public void noteWrittenTables(final Set<String> tables) {
         writtenTables.addAll(tables);
+    }
+
+    /**
+     * Forgets the tables that hold no buffered change any more: a statement that was undone leaves its table listed
+     * with nothing under it, which still counts as written (see {@link #changedTables}). That is right for a
+     * statement that failed, whose lock stays; a statement that only lost its turn to another session's and runs
+     * again holds nothing meanwhile.
+     */
+    public void forgetEmptyTables() {
+        final Iterator<Map.Entry<String, List<Row>>> inserted = inserts.entrySet().iterator();
+        while (inserted.hasNext()) {
+            if (inserted.next().getValue().isEmpty()) {
+                inserted.remove();
+            }
+        }
+        final Iterator<Map.Entry<String, Map<Long, Row>>> updated = updates.entrySet().iterator();
+        while (updated.hasNext()) {
+            if (updated.next().getValue().isEmpty()) {
+                updated.remove();
+            }
+        }
+        final Iterator<Map.Entry<String, Set<Long>>> deleted = deletes.entrySet().iterator();
+        while (deleted.hasNext()) {
+            if (deleted.next().getValue().isEmpty()) {
+                deleted.remove();
+            }
+        }
     }
 
     /** The fully-qualified names of every table this write set holds a buffered insert, update, or delete for. */

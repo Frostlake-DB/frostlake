@@ -73,11 +73,14 @@ public class GeoPredicatesTest extends BaseDatabaseTest {
     @Test
     public void centroidOfSimpleShapes() {
         // Live: the square's centroid is (~1.0, ~1.00005) — the planar approximation here lands
-        // within 1e-3 of it; the linestring midpoint is exact.
+        // within 1e-3 of it.
         final String squareCentroid = String.valueOf(scalar("SELECT ST_ASTEXT(ST_CENTROID(" + SQUARE + "))"));
         assertTrue(squareCentroid.startsWith("POINT(1 1") || squareCentroid.startsWith("POINT(0.999"),
             squareCentroid);
-        assertEquals("POINT(1 0)", String.valueOf(scalar(
-            "SELECT ST_ASTEXT(ST_CENTROID(TO_GEOGRAPHY('LINESTRING(0 0, 2 0)')))")));
+        // The line's centroid is computed on the sphere, longitude 0.9999999999999998 (see GeographyLineCentroidTest).
+        final String lineCentroid = String.valueOf(scalar(
+            "SELECT ST_ASTEXT(ST_CENTROID(TO_GEOGRAPHY('LINESTRING(0 0, 2 0)')))"));
+        assertTrue(lineCentroid.startsWith("POINT(0.9999999999999998 0") || lineCentroid.equals("POINT(1 0)"),
+            lineCentroid);
     }
 }

@@ -134,7 +134,7 @@ final class KindComments {
      * IF EXISTS forgives. A connection is an account's object: a qualified name finds nothing, IF EXISTS or not,
      * and one that is there takes the comment, or loses it, or the new name of a RENAME. A semantic view is modelled: one that is there takes the comment, or loses it, or takes the tags the ALTER sets
      * or unsets, and a relation of another kind holding the name is refused as that kind; an application package's
-     * ALTER IF EXISTS still looks for the tags it names (live-verified).
+     * or a model's ALTER IF EXISTS still looks for the tags it names (live-verified).
      *
      * @param kind     the kind's words
      * @param parts    the object's name, its canonical parts
@@ -185,6 +185,10 @@ final class KindComments {
             return;
         }
         if (ifExists) {
+            if (unmodelled == UnmodelledDropKind.MODEL && action != null) {
+                // The tags a model's guarded ALTER names are looked for before the model is (live-verified).
+                new AlteredTags(queryExecutor, visitor).requireNamed(action.tagSet(), action.tagUnset());
+            }
             return;
         }
         throw new RuntimeException(SqlCompilationError.doesNotExist(unmodelled.noun(),

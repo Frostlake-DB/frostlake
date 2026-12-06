@@ -16,6 +16,7 @@
 
 package dev.frostlake.storage;
 
+import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StatementSession;
@@ -23,6 +24,7 @@ import dev.frostlake.metastore.model.Table;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -109,20 +111,58 @@ public class StorageEngine {
     // DML O(N) instead of O(N^2) (every insert used to deep-copy the whole table) while keeping
     // statement-level time-travel granularity. Set timeTravel.enabled=false to skip snapshots entirely.
     private boolean timeTravelEnabled = true;
-    private final Set<TableStorage> dirtyTables = ConcurrentHashMap.newKeySet();
+    /**
+     * The tables each thread's statement has written and not yet snapshotted. A statement snapshots what it wrote
+     * itself: another session's statement that ends meanwhile - a query that reads beside it - must not take a
+     * snapshot of a table this one is part-way through writing.
+     */
+    private final ThreadLocal<Set<TableStorage>> dirtyTables = new ThreadLocal<Set<TableStorage>>() {
+        @Override
+        protected Set<TableStorage> initialValue() {
+            return new LinkedHashSet<TableStorage>();
+        }
+    };
 
     public void setTimeTravelEnabled(final boolean enabled) { this.timeTravelEnabled = enabled; }
     public boolean isTimeTravelEnabled() { return timeTravelEnabled; }
 
-    /** The tables written since {@link #takeWrittenRows} last asked, whatever the time-travel snapshots took. */
-    private final Set<TableStorage> writtenTables = ConcurrentHashMap.newKeySet();
+    private volatile int maxRetainedRows = EngineConfig.DEFAULT_TIME_TRAVEL_MAX_RETAINED_ROWS;
+
+    /**
+     * Bounds the row copies one table's time-travel window holds.
+     *
+     * @param rows the bound
+     */
+    public void setMaxRetainedRows(final int rows) {
+        this.maxRetainedRows = rows;
+    }
+
+    /**
+     * How many row copies one table's time-travel window holds at most before its oldest snapshots are dropped.
+     *
+     * @return the bound
+     */
+    public int getMaxRetainedRows() {
+        return maxRetainedRows;
+    }
+
+    /**
+     * The tables each thread wrote since {@link #takeWrittenRows} last asked on it, whatever the time-travel snapshots
+     * took: a statement counts what it wrote itself, whichever other statements begin and end beside it.
+     */
+    private final ThreadLocal<Set<TableStorage>> writtenTables = new ThreadLocal<Set<TableStorage>>() {
+        @Override
+        protected Set<TableStorage> initialValue() {
+            return new HashSet<TableStorage>();
+        }
+    };
 
     /** Record that a table was mutated by the current statement; it is snapshotted at statement end. */
     void markDirty(final TableStorage table) {
         if (timeTravelEnabled) {
-            dirtyTables.add(table);
+            dirtyTables.get().add(table);
         }
-        writtenTables.add(table);
+        writtenTables.get().add(table);
     }
 
     /**
@@ -134,11 +174,16 @@ public class StorageEngine {
      */
     public long takeWrittenRows() {
         long total = 0;
-        for (final TableStorage table : writtenTables) {
+        for (final TableStorage table : writtenTables.get()) {
             total += table.getRowCount();
         }
-        writtenTables.clear();
+        writtenTables.get().clear();
         return total;
+    }
+
+    /** Starts the record {@link #takeWrittenRows} reads again, as a statement begins, without reading a table. */
+    public void forgetWrittenTables() {
+        writtenTables.get().clear();
     }
 
     /**
@@ -148,8 +193,8 @@ public class StorageEngine {
      * @return the tables
      */
     public Set<TableStorage> takeWrittenTables() {
-        final Set<TableStorage> taken = new HashSet<>(writtenTables);
-        writtenTables.clear();
+        final Set<TableStorage> taken = new HashSet<>(writtenTables.get());
+        writtenTables.get().clear();
         return taken;
     }
 
@@ -159,18 +204,19 @@ public class StorageEngine {
      * @param tables the tables
      */
     public void noteWrittenTables(final Set<TableStorage> tables) {
-        writtenTables.addAll(tables);
+        writtenTables.get().addAll(tables);
     }
 
-    /** Take one time-travel snapshot of every table mutated since the last call, then reset. */
+    /** Take one time-travel snapshot of every table this thread mutated since its last call, then reset. */
     public void snapshotDirtyTables() {
-        if (dirtyTables.isEmpty()) {
+        final Set<TableStorage> dirty = dirtyTables.get();
+        if (dirty.isEmpty()) {
             return;
         }
-        for (final TableStorage table : dirtyTables) {
+        for (final TableStorage table : dirty) {
             table.takeSnapshot();
         }
-        dirtyTables.clear();
+        dirty.clear();
     }
 
     public void createTable(final String qualifiedName, final Table tableMetadata) {
@@ -587,7 +633,8 @@ public class StorageEngine {
      * @return the rows, or null when no shared table holds the key
      */
     public TableStorage getSharedTableStorage(final String qualifiedName) {
-        return tables.get(qualifiedName);
+        final TableStorage storage = tables.get(qualifiedName);
+        return storage;
     }
 
     public void truncateTable(final String qualifiedName) {

@@ -36,10 +36,12 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
 
     private final Object[][] chunks;
     private final int size;
+    private final int copied;
 
-    private ChunkedList(final Object[][] chunks, final int size) {
+    private ChunkedList(final Object[][] chunks, final int size, final int copied) {
         this.chunks = chunks;
         this.size = size;
+        this.copied = copied;
     }
 
     /**
@@ -66,7 +68,16 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
             final int from = chunk << SHIFT;
             chunks[chunk] = live.copyOf(from, Math.min(size, from + CHUNK));
         }
-        return new ChunkedList<T>(chunks, size);
+        return new ChunkedList<T>(chunks, size, Math.max(0, size - (shared << SHIFT)));
+    }
+
+    /**
+     * How many elements this list copied rather than shared with the list taken before it.
+     *
+     * @return the count
+     */
+    int copied() {
+        return copied;
     }
 
     @Override

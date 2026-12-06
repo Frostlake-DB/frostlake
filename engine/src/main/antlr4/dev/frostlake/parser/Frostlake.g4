@@ -1542,8 +1542,9 @@ import java.util.List;
 
     /**
      * Refuses a CREATE SCHEMA clause written where the account reads none (live-verified): WITH MANAGED ACCESS after
-     * any other clause, itself included, at its MANAGED; and anything after the tag clause - at the comma before it,
-     * at the word after a WITH, else at its first word.
+     * any other clause, itself included, at its MANAGED, or at its WITH and then its ACCESS where a comma stands before
+     * it; anything after the tag clause - at the comma before it, at the word after a WITH, else at its first word; and
+     * a comma after the last clause, at the comma after the tag clause, else at the word after it.
      */
     private void refuseSchemaClauseRepeats(final CreateStatementContext statement) {
         boolean written = false;
@@ -1554,6 +1555,18 @@ import java.util.List;
             }
             final Token word;
             if (property.MANAGED() != null) {
+                final int index = statement.children.indexOf(property);
+                final Object before = index > 0 ? statement.children.get(index - 1) : null;
+                if (written && before instanceof TerminalNode
+                        && ((TerminalNode) before).getSymbol().getType() == COMMA) {
+                    final Token with = property.WITH().getSymbol();
+                    notifyErrorListeners(with, "unexpected '" + with.getText() + "'",
+                        new RefusedWordFault(this, statement, false));
+                    final Token access = property.ACCESS().getSymbol();
+                    notifyErrorListeners(access, "unexpected '" + access.getText() + "'",
+                        new RefusedWordFault(this, statement, true));
+                    return;
+                }
                 word = written ? property.MANAGED().getSymbol() : null;
             } else if (tagged) {
                 final int index = statement.children.indexOf(property);
@@ -1573,6 +1586,11 @@ import java.util.List;
             }
             written = true;
             tagged = tagged || property.databaseProperty() != null && property.databaseProperty().tagList() != null;
+        }
+        if (statement.schemaTrailingComma != null) {
+            final Token word = tagged ? statement.schemaTrailingComma : _input.LT(1);
+            notifyErrorListeners(word, "unexpected '" + (word.getType() == EOF ? "<EOF>" : word.getText()) + "'",
+                new RefusedWordFault(this, statement, true));
         }
     }
 
@@ -2347,13 +2365,14 @@ createStatement
     // '<WORD> SCHEMA'." — a message that can only exist if the word was read. LOCAL and GLOBAL are the
     // boundary: `CREATE LOCAL TEMPORARY SCHEMA` IS a syntax error, so the pair below is deliberately
     // not the (LOCAL | GLOBAL)? group the TABLE alternative uses.
-    // A comma may stand between two properties, but not after WITH MANAGED ACCESS (refused in Java, at the comma).
+    // A comma may stand between two properties, but not after WITH MANAGED ACCESS (refused in Java, at the comma), nor
+    // after the last one (refused in Java: at the comma after the tag clause, else at the word after it).
     // OR ALTER is read whatever follows: IF NOT EXISTS, a CLONE and a tag are refused in Java (live-verified). It
     // reads the name as the kinds below do (see createdName), where a plain CREATE reads it as a database's.
     | CREATE (or_replace? (TRANSIENT | TEMPORARY | TEMP | VOLATILE)? SCHEMA if_not_exists? containerName
         | or_alter (TRANSIENT | TEMPORARY | TEMP | VOLATILE)? SCHEMA if_not_exists? createdName)
         (CLONE sourceObjectName (timeTravelClause cloneTimedOption* | cloneContentOption*))?
-        (schemaProperty (COMMA? schemaProperty)*)? {refuseSchemaClauseRepeats($ctx);} SEMI?
+        (schemaProperty (COMMA? schemaProperty)* schemaTrailingComma=COMMA?)? {refuseSchemaClauseRepeats($ctx);} SEMI?
     // A table must say what its columns ARE: an explicit column list, CLONE, LIKE, or CTAS. A body-less
     // `CREATE TABLE t`, `CREATE TABLE t TAG (…)` or `CREATE TABLE t CLUSTER BY (…)` is a syntax error in
     // Snowflake (live-verified), so the shape group below is NOT optional.

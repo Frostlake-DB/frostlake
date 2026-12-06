@@ -1004,6 +1004,55 @@ public final class GeoShapes {
     }
 
     /** Vertex-averaged centroid (length-weighted for lines, ring-average for polygons). */
+    /**
+     * The centroid of a GEOGRAPHY's line or lines on the sphere: each great-circle edge weighs its midpoint direction by
+     * its chord, and the sum's direction is the centroid, as the account computes it (so LINESTRING(0 0, 2 0) is
+     * longitude 0.9999999999999998, not 1). Null for any other shape, or for lines of no length.
+     *
+     * @param model the shape
+     * @return longitude and latitude in degrees, or null
+     */
+    public static double[] sphericalLineCentroid(final JsonNode model) {
+        final String type = model.get("type").asText();
+        if (!"LineString".equals(type) && !"MultiLineString".equals(type)) {
+            return null;
+        }
+        final List<double[][]> segments = new ArrayList<double[][]>();
+        collectSegments(model, segments);
+        double x = 0;
+        double y = 0;
+        double z = 0;
+        for (final double[][] seg : segments) {
+            final double[] a = unitVector(seg[0][0], seg[0][1]);
+            final double[] b = unitVector(seg[1][0], seg[1][1]);
+            final double sx = a[0] + b[0];
+            final double sy = a[1] + b[1];
+            final double sz = a[2] + b[2];
+            final double sum = Math.sqrt(sx * sx + sy * sy + sz * sz);
+            final double dx = a[0] - b[0];
+            final double dy = a[1] - b[1];
+            final double dz = a[2] - b[2];
+            final double chord = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (sum == 0 || chord == 0) {
+                continue;
+            }
+            x += sx / sum * chord;
+            y += sy / sum * chord;
+            z += sz / sum * chord;
+        }
+        if (x == 0 && y == 0 && z == 0) {
+            return null;
+        }
+        return new double[] {Math.toDegrees(Math.atan2(y, x)), Math.toDegrees(Math.atan2(z, Math.hypot(x, y)))};
+    }
+
+    /** The point on the unit sphere at a longitude and a latitude in degrees. */
+    private static double[] unitVector(final double longitude, final double latitude) {
+        final double lon = Math.toRadians(longitude);
+        final double lat = Math.toRadians(latitude);
+        return new double[] {Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)};
+    }
+
     public static double[] centroid(final JsonNode model) {
         final String type = model.get("type").asText();
         if ("Point".equals(type)) {

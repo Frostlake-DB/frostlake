@@ -18,11 +18,15 @@ package dev.frostlake;
 
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.AccountParameters;
+import dev.frostlake.executor.CatalogReadings;
+import dev.frostlake.executor.ParallelDmlRequest;
+import dev.frostlake.executor.ParallelReadRequest;
 import dev.frostlake.executor.ReadOnlyBodies;
 import dev.frostlake.executor.ReadOnlyRequest;
 import dev.frostlake.executor.RelationShapeOnly;
 import dev.frostlake.executor.RequestQueryCancels;
 import dev.frostlake.executor.RequestSessionAborts;
+import dev.frostlake.executor.ScriptedStatements;
 import dev.frostlake.functions.scalar.file.NamedStage;
 import dev.frostlake.http.ExpiredSessionListener;
 import dev.frostlake.http.SessionContext;
@@ -33,6 +37,12 @@ import dev.frostlake.security.PasswordSignIn;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.transaction.EngineLockRelease;
+import dev.frostlake.transaction.OptimisticRead;
+import dev.frostlake.transaction.OptimisticReadGate;
+import dev.frostlake.transaction.OptimisticWrite;
+import dev.frostlake.transaction.OptimisticWriteGate;
+import dev.frostlake.transaction.ScriptedLocks;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.transaction.TableLockGate;
 import dev.frostlake.transaction.Transaction;
 
@@ -62,10 +72,20 @@ public class ConcurrentDatabaseEngine {
     private final DatabaseEngine engine;
     private final SessionManager sessionManager;
     private final ReentrantReadWriteLock engineLock;
+    /** What requests have read of the catalog to judge statements, kept while no request runs alone. */
+    private final CatalogReadings catalogReadings;
     /** Whether a session over HTTP starts only for a user who gives their password. */
     private final boolean signInRequired;
     /** Whether the engine is shared with in-process connections, which run their statements on its monitor. */
     private final boolean sharesMonitor;
+    /** Whether sessions compute their DML statements beside each other (see {@link OptimisticWrite}). */
+    private final boolean parallelWrites;
+    /**
+     * Holds the engine's data still: a request that only reads shares it for as long as it runs, and a statement
+     * that computed its changes beside others takes it alone to apply them (see {@link OptimisticWrite}). Taken
+     * after the engine's lock, never before it, and by nothing that holds the engine alone, which needs no more.
+     */
+    private final ReentrantReadWriteLock dataLock = new ReentrantReadWriteLock();
 
     // Track per-session state
     private final ConcurrentHashMap<String, SessionState> sessionStates;
@@ -91,6 +111,7 @@ public class ConcurrentDatabaseEngine {
     private ConcurrentDatabaseEngine(final DatabaseEngine engine, final boolean sharesMonitor) {
         this.engine = engine;
         this.sharesMonitor = sharesMonitor;
+        this.parallelWrites = !sharesMonitor && engine.getConfig().isParallelWrites();
         // New sessions start where the engine's configuration points, exactly like the engine's
         // own bootstrap session, and idle out after http.session.idleTimeoutMinutes (Snowflake's four hours
         // unless set; 0 keeps them until they are released).
@@ -103,6 +124,7 @@ public class ConcurrentDatabaseEngine {
         // Non-fair: higher read throughput for this read-heavy engine. The JDK's non-fair RRWL still
         // blocks barging readers when a writer is queued, so writers are not badly starved.
         this.engineLock = new ReentrantReadWriteLock();
+        this.catalogReadings = new CatalogReadings(engineLock);
         this.signInRequired = engine.getConfig().isHttpPasswordAuthentication();
         this.sessionStates = new ConcurrentHashMap<>();
         if (!sharesMonitor) {
@@ -117,6 +139,7 @@ public class ConcurrentDatabaseEngine {
                         return false;
                     }
                     lock.writeLock().lock();
+                    catalogReadings.dropped();
                     return true;
                 }
 
@@ -234,6 +257,11 @@ public class ConcurrentDatabaseEngine {
         session.touch();
         final SessionState state = stateOf(session);
         synchronized (state) {
+            if (!sharesMonitor) {
+                // What requests read of the catalog is kept between them; on an engine shared with in-process
+                // connections the catalog changes outside this wrapper's lock, so nothing is kept there.
+                CatalogReadings.bind(catalogReadings);
+            }
             // Under the session's lock, so the mode applied below is the one this request declared.
             session.followClientAutoCommit(clientAutoCommit);
             try {
@@ -242,6 +270,31 @@ public class ConcurrentDatabaseEngine {
                 // mirror the decision).
                 boolean readOnly = isReadOnlyQuery(sql);
                 final boolean carriesOut = !readOnly;
+                // A DML statement of an autocommit session may compute its changes under the shared lock and take
+                // the engine alone only to apply them (see OptimisticWrite).
+                final boolean beside = !readOnly && parallelWrites && session.isAutoCommit()
+                    && !session.isInTransaction();
+                // A query may read without holding the data, so that no other session's statement waits for it to
+                // apply its changes (see OptimisticRead).
+                OptimisticReadGate reading = readOnly && parallelWrites && !session.isInTransaction()
+                    && ParallelReadRequest.candidate(sql) ? readingGate() : null;
+                // So may a DML statement of an open transaction: its changes stay in the transaction's write set, and
+                // it holds the data alone only to settle which tables the transaction holds from then on.
+                OptimisticWriteGate computing = !readOnly && parallelWrites && ParallelDmlRequest.candidate(sql)
+                    ? computingGate() : null;
+                // A COMMIT or a ROLLBACK of a transaction that holds nothing but rows applies or drops them holding
+                // the data alone, as a statement that computed its changes does.
+                final boolean endsRows = !readOnly && parallelWrites && computing == null
+                    && session.isInTransaction() && ParallelDmlRequest.endsTransaction(sql);
+                if (endsRows) {
+                    computing = computingGate();
+                }
+                // A block or a procedure may run its statements beside other sessions' requests, each taking what
+                // it needs as it begins (see ScriptedRequest). The write-ahead log keeps a procedure as its CALL,
+                // which a replay could not run between the statements other sessions committed meanwhile, so an
+                // engine that logs runs them alone.
+                final ScriptedLocks scripted = beside && computing == null && !engine.getConfig().isWalEnabled()
+                    && ScriptedStatements.request(sql) ? scriptedLocks() : null;
                 Set<String> canceledBefore = null;
                 if (carriesOut) {
                     // An abort of another session is carried out as the request is read, before it waits for the
@@ -256,7 +309,7 @@ public class ConcurrentDatabaseEngine {
                         // On an engine shared with in-process connections every request runs alone on its monitor.
                         synchronized (engine) {
                             try {
-                                return runLocked(sql, session, false, ending);
+                                return runLocked(sql, session, false, ending, null, null, null);
                             } finally {
                                 // A direct statement waiting for a lock this request may have let go looks again
                                 // at once.
@@ -264,8 +317,18 @@ public class ConcurrentDatabaseEngine {
                             }
                         }
                     }
-                    if (readOnly) {
+                    if (reading != null) {
                         engineLock.readLock().lock();
+                        // Judged under the shared lock, which holds the catalog still.
+                        if (!ParallelReadRequest.reachesRowsOnly(engine.getCatalog(), sql, session.getSettings(),
+                                session.getCurrentDatabase(), session.getCurrentSchema())) {
+                            dataLock.readLock().lock();
+                            reading = null;
+                        }
+                    } else if (readOnly) {
+                        lockShared();
+                    }
+                    if (readOnly) {
                         // Judged under the shared lock, which holds the catalog still: a body one of the request's
                         // names stands for may write, and then the request runs alone, before anything of it has
                         // run. So does a read of a stream inside an open transaction, which may wait for another
@@ -273,17 +336,54 @@ public class ConcurrentDatabaseEngine {
                         if (ReadOnlyBodies.reachWrite(engine.getCatalog(), sql, session.getSettings())
                                 || session.isInTransaction()
                                     && ReadOnlyBodies.namesStream(engine.getCatalog(), sql, session.getSettings())) {
-                            engineLock.readLock().unlock();
-                            engineLock.writeLock().lock();
+                            if (reading != null) {
+                                engineLock.readLock().unlock();
+                                reading = null;
+                            } else {
+                                unlockShared();
+                            }
+                            lockAlone();
                             readOnly = false;
                         }
+                    } else if (computing != null) {
+                        engineLock.readLock().lock();
+                        // Judged under the shared lock, which holds the catalog still: a statement that reaches more
+                        // than tables' rows runs alone, before anything of it has run.
+                        if (endsRows) {
+                            if (engine.getTransactionManager().endsOverRowsOnly(session.getTransactionId())) {
+                                computing.takeExclusive();
+                            } else {
+                                engineLock.readLock().unlock();
+                                lockAlone();
+                                computing = null;
+                            }
+                        } else if (!ParallelDmlRequest.reachesRowsOnly(engine.getCatalog(), sql,
+                                session.getSettings())) {
+                            engineLock.readLock().unlock();
+                            lockAlone();
+                            computing = null;
+                        }
+                    } else if (scripted != null) {
+                        lockShared();
                     } else {
-                        engineLock.writeLock().lock();
+                        lockAlone();
                     }
                     try {
-                        return runLocked(sql, session, readOnly, ending);
+                        return runLocked(sql, session, readOnly, ending, computing, scripted, reading);
                     } finally {
-                        if (readOnly) {
+                        if (reading != null) {
+                            if (reading.holdsData()) {
+                                dataLock.readLock().unlock();
+                            }
+                            engineLock.readLock().unlock();
+                        } else if (readOnly) {
+                            unlockShared();
+                        } else if (scripted != null) {
+                            scripted.release();
+                        } else if (computing != null) {
+                            if (computing.isExclusive()) {
+                                dataLock.writeLock().unlock();
+                            }
                             engineLock.readLock().unlock();
                         } else {
                             engineLock.writeLock().unlock();
@@ -298,6 +398,8 @@ public class ConcurrentDatabaseEngine {
                 logger.error("Error executing SQL in session {}: {}",
                     session.getSessionId(), e.getMessage(), e);
                 throw e;
+            } finally {
+                CatalogReadings.unbind();
             }
         }
     }
@@ -308,13 +410,27 @@ public class ConcurrentDatabaseEngine {
      *
      * @param sql      the statement text
      * @param session  the session to run in
-     * @param readOnly whether the request holds the shared lock only
-     * @param ending   whether the request is the rollback that ends the session
+     * @param readOnly  whether the request holds the shared lock only
+     * @param ending    whether the request is the rollback that ends the session
+     * @param computing how a statement that computes its changes under the shared lock takes the engine alone, or
+     *                  null for a request that does not
+     * @param scripted  the holds of a request that runs its statements beside other sessions' requests, or null
+     * @param reading   how a query that reads without holding the engine's data comes to hold it, or null
      * @return the statement's result
      */
     private ExecutionResult runLocked(final String sql, final SessionContext session, final boolean readOnly,
-                                      final boolean ending) {
+                                      final boolean ending, final OptimisticWriteGate computing,
+                                      final ScriptedLocks scripted, final OptimisticReadGate reading) {
         try {
+            if (reading != null) {
+                OptimisticRead.begin(reading);
+            }
+            if (computing != null) {
+                OptimisticWrite.begin(computing);
+            }
+            if (scripted != null) {
+                ScriptedRequest.begin(scripted);
+            }
             if (!ending) {
                 // Judged again under the engine's lock: an abort that another request carried out while this
                 // one waited for the engine must still stop it before it runs.
@@ -332,9 +448,18 @@ public class ConcurrentDatabaseEngine {
                 // session's context is bound to this thread, so nothing of it moves while it waits.
                 TableLockGate.register(new EngineLockRelease() {
                     private int held;
+                    private boolean heldData;
 
                     @Override
                     public void release() {
+                        // A statement that computed beside others holds the data alone and the engine shared by the
+                        // time it waits; any other holds the engine alone, or reads and gives nothing up.
+                        heldData = dataLock.isWriteLockedByCurrentThread();
+                        if (heldData) {
+                            dataLock.writeLock().unlock();
+                            engineLock.readLock().unlock();
+                            return;
+                        }
                         held = engineLock.getWriteHoldCount();
                         for (int i = 0; i < held; i++) {
                             engineLock.writeLock().unlock();
@@ -348,17 +473,27 @@ public class ConcurrentDatabaseEngine {
 
                     @Override
                     public void reacquire() {
+                        if (heldData) {
+                            engineLock.readLock().lock();
+                            dataLock.writeLock().lock();
+                            return;
+                        }
                         for (int i = 0; i < held; i++) {
-                            engineLock.writeLock().lock();
+                            lockAlone();
                         }
                     }
                 });
             }
 
             final long startTime = System.currentTimeMillis();
-            final ExecutionResult result;
+            ExecutionResult result;
             try {
                 result = engine.execute(sql);
+                if (reading != null && !OptimisticRead.holds()) {
+                    // A table was written while the answer was put together, after the query had its rows: the
+                    // request runs again, holding the data.
+                    result = engine.execute(sql);
+                }
             } catch (final RuntimeException failed) {
                 // A request that fails part-way keeps what its earlier statements did, so the
                 // session must take it back: a transaction a BEGIN opened stays open in the session
@@ -381,9 +516,93 @@ public class ConcurrentDatabaseEngine {
             return result;
 
         } finally {
+            if (reading != null) {
+                OptimisticRead.end();
+            }
+            if (scripted != null) {
+                ScriptedRequest.end();
+            }
+            if (computing != null) {
+                OptimisticWrite.end();
+            }
             TableLockGate.unregister();
             clearScopes();
         }
+    }
+
+    /** Takes the engine alone for a request that may change anything, the catalog included. */
+    private void lockAlone() {
+        engineLock.writeLock().lock();
+        catalogReadings.dropped();
+    }
+
+    /** Shares the engine and its data with the other requests that only read. */
+    private void lockShared() {
+        engineLock.readLock().lock();
+        dataLock.readLock().lock();
+    }
+
+    /** How a query that holds the engine shared and its data not at all comes to share the data. */
+    private OptimisticReadGate readingGate() {
+        return new OptimisticReadGate() {
+            private boolean held;
+
+            @Override
+            public void holdData() {
+                dataLock.readLock().lock();
+                held = true;
+            }
+
+            @Override
+            public boolean holdsData() {
+                return held;
+            }
+        };
+    }
+
+    /**
+     * The holds of a request that runs its statements beside other sessions' requests, which begins holding what
+     * {@link #lockShared} took.
+     */
+    private ScriptedLocks scriptedLocks() {
+        return new EngineScriptedLocks(engineLock, dataLock, catalogReadings);
+    }
+
+    /** Lets go of what {@link #lockShared} took. */
+    private void unlockShared() {
+        dataLock.readLock().unlock();
+        engineLock.readLock().unlock();
+    }
+
+    /**
+     * How a statement that computes its changes holding the engine shared, and its data not at all, comes to hold the
+     * data alone: no request that reads runs from then on, and no other statement applies what it computed.
+     */
+    private OptimisticWriteGate computingGate() {
+        return new OptimisticWriteGate() {
+            private volatile boolean exclusive;
+
+            @Override
+            public void holdDataShared() {
+                dataLock.readLock().lock();
+            }
+
+            @Override
+            public void releaseDataShared() {
+                dataLock.readLock().unlock();
+            }
+
+            @Override
+            public void takeExclusive() {
+                dataLock.writeLock().lock();
+                exclusive = true;
+            }
+
+            @Override
+            public boolean isExclusive() {
+                return exclusive;
+            }
+        };
     }
 
     /**
@@ -479,7 +698,7 @@ public class ConcurrentDatabaseEngine {
         requireLiveSession(session);
         session.touch();
         synchronized (stateOf(session)) {
-            engineLock.writeLock().lock();
+            lockAlone();
             try {
                 if (sharesMonitor) {
                     synchronized (engine) {
@@ -695,7 +914,7 @@ public class ConcurrentDatabaseEngine {
      * @return false where the name and the password stand for no user who may sign in, and the session is as it was
      */
     public boolean signIn(final SessionContext session, final String loginName, final String password) {
-        engineLock.readLock().lock();
+        lockShared();
         try {
             final Catalog catalog = engine.getCatalog();
             final User user = PasswordSignIn.userFor(catalog, loginName, password);
@@ -724,7 +943,7 @@ public class ConcurrentDatabaseEngine {
             }
             return true;
         } finally {
-            engineLock.readLock().unlock();
+            unlockShared();
         }
     }
 
@@ -735,11 +954,11 @@ public class ConcurrentDatabaseEngine {
      * @return whether a disabled user answers to it
      */
     public boolean isDisabledLogin(final String loginName) {
-        engineLock.readLock().lock();
+        lockShared();
         try {
             return PasswordSignIn.isDisabled(engine.getCatalog(), loginName);
         } finally {
-            engineLock.readLock().unlock();
+            unlockShared();
         }
     }
 
@@ -857,7 +1076,7 @@ public class ConcurrentDatabaseEngine {
             }
         }
         // What the session created TEMPORARY ends with it: under the engine's write lock, like the DROP it is.
-        engineLock.writeLock().lock();
+        lockAlone();
         try {
             if (sharesMonitor) {
                 synchronized (engine) {
@@ -914,7 +1133,7 @@ public class ConcurrentDatabaseEngine {
      */
     public Path stageFileUrlTarget(final String database, final String schema, final String stage,
                                    final String relative) {
-        engineLock.readLock().lock();
+        lockShared();
         try {
             if (sharesMonitor) {
                 synchronized (engine) {
@@ -923,7 +1142,7 @@ public class ConcurrentDatabaseEngine {
             }
             return stageFile(database, schema, stage, relative);
         } finally {
-            engineLock.readLock().unlock();
+            unlockShared();
         }
     }
 

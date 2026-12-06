@@ -377,6 +377,12 @@ final class MergeExecutor {
                 }
             }
             final List<Long> mergeTargetRowIds = targetRowIds;
+            // A target row is judged only against the source rows its key equals, and a source row against the target
+            // rows its key equals, as a hash join pairs them: the ON condition's equalities between a target column and
+            // a source column key both sides.
+            final int[][] onKeys = onKeyColumns(onCondition, targetTable, mergeSourceTable, mergeTargetAlias,
+                mergeSourceAlias);
+            final KeyBuckets sourceBuckets = onKeys == null ? null : KeyBuckets.of(valuesOf(mergeSourceRows), onKeys[1]);
             final List<Integer> mergeTargetPendingIdx = targetPendingIdx;
             // The plan over the target's rows; the source is the relation every stage reads beside them.
             final SelectPlan plan = new SelectPlan(executor, executor.getFunctionRegistry());
@@ -389,10 +395,12 @@ final class MergeExecutor {
             plan.add(new StageOperator("MERGE MATCH[" + onCondition + "]{" + mergeSourceDescription + "}") {
                 @Override
                 protected List<Row> apply(final List<Row> targets) {
+                    final KeyBuckets targetBuckets = onKeys == null ? null : KeyBuckets.of(valuesOf(targets), onKeys[0]);
                     for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
                         final Row sourceRow = mergeSourceRows.get(sourceIdx);
-                        for (int targetIdx = 0; targetIdx < targets.size(); targetIdx++) {
-                            if (evaluateMergeCondition(onCondition, targets.get(targetIdx), sourceRow,
+                        for (final Integer targetIdx : targetBuckets == null ? everyPosition(targets.size())
+                                : targetBuckets.candidates(sourceRow.getValues(), onKeys[1])) {
+                            if (evaluateMergeCondition(onCondition, targets.get(targetIdx.intValue()), sourceRow,
                                     targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias)) {
                                 matchedSourceIndices.add(sourceIdx);
                                 break;
@@ -416,8 +424,10 @@ final class MergeExecutor {
                             final Row targetRow = targets.get(targetIdx);
                             int changingSources = 0;
                             boolean updated = false;
-                            for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
-                                final Row sourceRow = mergeSourceRows.get(sourceIdx);
+                            for (final Integer sourceIdx : sourceBuckets == null
+                                    ? everyPosition(mergeSourceRows.size())
+                                    : sourceBuckets.candidates(targetRow.getValues(), onKeys[0])) {
+                                final Row sourceRow = mergeSourceRows.get(sourceIdx.intValue());
                                 if (!evaluateMergeCondition(onCondition, targetRow, sourceRow, targetTable,
                                         mergeSourceTable, mergeTargetAlias, mergeSourceAlias)) {
                                     continue;
@@ -457,8 +467,9 @@ final class MergeExecutor {
                     final List<Integer> deletedAt = new ArrayList<>();
                     for (final Row targetRow : targets) {
                         // Check if this target row matches any source row
-                        for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
-                            final Row sourceRow = mergeSourceRows.get(sourceIdx);
+                        for (final Integer sourceIdx : sourceBuckets == null ? everyPosition(mergeSourceRows.size())
+                                : sourceBuckets.candidates(targetRow.getValues(), onKeys[0])) {
+                            final Row sourceRow = mergeSourceRows.get(sourceIdx.intValue());
                             if (evaluateMergeCondition(onCondition, targetRow, sourceRow, targetTable, mergeSourceTable,
                                     mergeTargetAlias, mergeSourceAlias)) {
                                 matchedSourceIndices.add(sourceIdx);
@@ -870,6 +881,54 @@ final class MergeExecutor {
             return clause;
         }
         return null;
+    }
+
+    /**
+     * The columns the ON condition keys the target and the source by (see QueryExecutor#dmlJoinKeyColumns), or null.
+     * The names are the ones the condition reads the two relations by; a source that is the target itself keys
+     * nothing.
+     */
+    private int[][] onKeyColumns(final String onCondition, final Table targetTable, final Table sourceTable,
+                                 final String targetAlias, final String sourceAlias) {
+        if (onCondition == null || sourceTable == null || sourceTable == targetTable) {
+            return null;
+        }
+        final Map<String, Table> aliasToTable = new HashMap<>();
+        aliasToTable.put(targetTable.getName().toUpperCase(Locale.ROOT), targetTable);
+        aliasToTable.put(sourceTable.getName().toUpperCase(Locale.ROOT), sourceTable);
+        if (targetAlias != null) {
+            aliasToTable.put(targetAlias.toUpperCase(Locale.ROOT), targetTable);
+        }
+        if (sourceAlias != null) {
+            aliasToTable.put(sourceAlias.toUpperCase(Locale.ROOT), sourceTable);
+        }
+        final List<Table> tables = new ArrayList<>();
+        tables.add(targetTable);
+        tables.add(sourceTable);
+        try {
+            return executor.dmlJoinKeyColumns(ExpressionEvaluator.parse(onCondition), targetTable, sourceTable,
+                aliasToTable, tables);
+        } catch (final RuntimeException notKeyed) {
+            return null;
+        }
+    }
+
+    /** Each row's values. */
+    private static List<List<Object>> valuesOf(final List<Row> rows) {
+        final List<List<Object>> values = new ArrayList<>(rows.size());
+        for (final Row row : rows) {
+            values.add(row.getValues());
+        }
+        return values;
+    }
+
+    /** The positions 0 to {@code size - 1}, in order. */
+    private static List<Integer> everyPosition(final int size) {
+        final List<Integer> every = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            every.add(Integer.valueOf(i));
+        }
+        return every;
     }
 
     private boolean evaluateMergeCondition(final String condition, final Row targetRow, final Row sourceRow,

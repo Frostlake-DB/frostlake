@@ -872,7 +872,9 @@ final class ShowSessionExecutor {
         columns.add(new ResultSetColumn("query_id", StringType.VARCHAR));
         final List<Row> rows = new ArrayList<>();
         for (final Transaction txn : transactionManager.getActiveTransactions()) {
-            if (txn.getState() != TransactionState.ACTIVE) {
+            // A statement of another session that computes beside this one writes its transaction as this reads.
+            if (txn.getState() != TransactionState.ACTIVE
+                    || txn.isComputedBeside() && txn != transactionManager.getCurrentTransaction()) {
                 continue;
             }
             final String waitingFor = txn.getWaitingFor();
@@ -946,7 +948,9 @@ final class ShowSessionExecutor {
         );
         final List<Row> rows = new ArrayList<>();
         for (final Transaction txn : transactionManager.getActiveTransactions()) {
-            if (txn.getState() != TransactionState.ACTIVE) {
+            // A statement of another session that computes beside this one writes its transaction as this reads.
+            if (txn.getState() != TransactionState.ACTIVE
+                    || txn.isComputedBeside() && txn != transactionManager.getCurrentTransaction()) {
                 continue;
             }
             if (likePattern != null && !ShowResultHelpers.matchesLike(txn.getName(), likePattern)) {

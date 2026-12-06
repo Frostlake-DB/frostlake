@@ -959,6 +959,8 @@ final class UpdateDeleteExecutor {
         final Expression wherePred = whereExpr != null
             ? ev.withNarrowingCastEqualitiesAnswered(ExpressionEvaluator.parse(whereExpr)) : null;
         rejectMistypedJoinedAssignments(target, assignments, assignmentOrigins, ev);
+        // A source row is judged only against the target rows its key equals, as a hash join pairs them.
+        final int[][] keys = sourceKeyColumns(wherePred, outerJoin, allTables, aliasToTable);
         final Map<Integer, Expression> setByColumn = new LinkedHashMap<>();
         final Map<Integer, SourcePosition> setOrigins = new HashMap<>();
         boolean[] jsonColumns = null;
@@ -1016,20 +1018,23 @@ final class UpdateDeleteExecutor {
             @Override
             protected List<Row> apply(final List<Row> input) {
                 final List<List<Object>> sourceCombos = combosOf(sources.rows());
+                final KeyBuckets buckets = keys == null ? null : KeyBuckets.of(sourceCombos, keys[1]);
                 final List<Row> joined = new ArrayList<>();
                 // A refusal the WHERE raises as a row reaches it is placed where the predicate stands.
                 final SourcePosition displaced = ExpressionSource.beginNested(whereOrigin);
                 try {
-                    matchEach(input, sourceCombos, joined);
+                    matchEach(input, sourceCombos, buckets, joined);
                 } finally {
                     ExpressionSource.end(displaced);
                 }
                 return joined;
             }
 
-            private void matchEach(final List<Row> input, final List<List<Object>> sourceCombos,
-                                   final List<Row> joined) {
+            private void matchEach(final List<Row> input, final List<List<Object>> allCombos,
+                                   final KeyBuckets buckets, final List<Row> joined) {
                 for (final Row targetRow : input) {
+                    final List<List<Object>> sourceCombos = buckets == null ? allCombos
+                        : buckets.select(allCombos, targetRow.getValues(), keys[0]);
                     final Row combinedRow =
                         firstJoinedRow(targetRow, sourceCombos, ev, wherePred, outerJoin, sourceWidth);
                     if (combinedRow != null) {
@@ -1115,6 +1120,7 @@ final class UpdateDeleteExecutor {
         ev.setMultiTableContext(aliasToTable, allTables);
         final Expression wherePred = whereExpr != null
             ? ev.withNarrowingCastEqualitiesAnswered(ExpressionEvaluator.parse(whereExpr)) : null;
+        final int[][] keys = sourceKeyColumns(wherePred, false, allTables, aliasToTable);
         final TransactionWriteSet writeSet = executor.isDeferredApply()
             ? executor.getTransactionManager().getCurrentTransaction().getWriteSet() : null;
         final TableStorage tableStorage = executor.getStorageEngine().getTableStorage(targetFqn);
@@ -1149,12 +1155,14 @@ final class UpdateDeleteExecutor {
             @Override
             protected List<Row> apply(final List<Row> input) {
                 final List<List<Object>> sourceCombos = combosOf(sources.rows());
+                final KeyBuckets buckets = keys == null ? null : KeyBuckets.of(sourceCombos, keys[1]);
                 final List<Row> joined = new ArrayList<>();
                 // A refusal the WHERE raises as a row reaches it is placed where the predicate stands.
                 final SourcePosition displaced = ExpressionSource.beginNested(whereOrigin);
                 try {
                     for (final Row targetRow : input) {
-                        if (joinMatches(targetRow, sourceCombos, ev, wherePred)) {
+                        if (joinMatches(targetRow, buckets == null ? sourceCombos
+                                : buckets.select(sourceCombos, targetRow.getValues(), keys[0]), ev, wherePred)) {
                             joined.add(targetRow);
                         }
                     }
@@ -1327,6 +1335,22 @@ final class UpdateDeleteExecutor {
     }
 
     /** Each source row's values, to be concatenated after a target row. */
+    /**
+     * The columns a DML join's WHERE keys the target and its sources by (see QueryExecutor#dmlJoinKeyColumns): the
+     * target's, then the sources' as one row; null when it keys none, or reads the sources through an outer join.
+     */
+    private int[][] sourceKeyColumns(final Expression wherePred, final boolean outerJoin, final List<Table> allTables,
+                                     final Map<String, Table> aliasToTable) {
+        if (wherePred == null || outerJoin || allTables.size() < 2) {
+            return null;
+        }
+        Table sources = allTables.get(1);
+        for (int i = 2; i < allTables.size(); i++) {
+            sources = executor.mergeTableMetadata(sources, allTables.get(i));
+        }
+        return executor.dmlJoinKeyColumns(wherePred, allTables.get(0), sources, aliasToTable, allTables);
+    }
+
     private static List<List<Object>> combosOf(final List<Row> sourceRows) {
         final List<List<Object>> combos = new ArrayList<>(sourceRows.size());
         for (final Row r : sourceRows) {

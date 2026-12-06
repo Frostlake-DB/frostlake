@@ -94,8 +94,17 @@ public class EngineConfig {
     public static final String PROP_CONSTRAINTS_ENFORCE_UNIQUE_KEY = "constraints.enforce.uniqueKey";
     public static final String PROP_CONSTRAINTS_ENFORCE_TYPES = "constraints.enforce.types";
     public static final String PROP_TIME_TRAVEL_ENABLED = "timeTravel.enabled";
+    /** How many replaced row versions one table's time-travel window keeps before its oldest points go. */
+    public static final String PROP_TIME_TRAVEL_MAX_RETAINED_ROWS = "timeTravel.maxRetainedRows";
+    /** The row copies a table's time-travel window holds unless {@link #PROP_TIME_TRAVEL_MAX_RETAINED_ROWS} says. */
+    public static final int DEFAULT_TIME_TRAVEL_MAX_RETAINED_ROWS = 1_000_000;
     public static final String PROP_EXECUTION_WINDOW_FRAME_VECTORS = "execution.window.frameVectors";
     public static final String PROP_TRANSACTION_DEFERRED_APPLY = "transaction.deferredApply";
+    /**
+     * Whether the sessions of a shared engine compute their DML statements beside each other, each taking the engine
+     * alone only to apply what it computed; off, every statement that may write runs alone.
+     */
+    public static final String PROP_CONCURRENCY_PARALLEL_WRITES = "concurrency.parallelWrites";
     public static final String PROP_TRANSACTION_DEADLOCK_DETECTION_SECONDS = "transaction.deadlockDetectionSeconds";
     /** How long a wait that closes a deadlock lasts before its statement is refused, as an account takes. */
     public static final int DEFAULT_DEADLOCK_DETECTION_SECONDS = 300;
@@ -474,6 +483,16 @@ public class EngineConfig {
     }
 
     /**
+     * How many row copies one table's time-travel window holds at most: every statement's snapshot keeps the rows it
+     * changed, and once the window's snapshots hold more than this the oldest are dropped, the last two always kept.
+     *
+     * @return the bound, 1,000,000 by default
+     */
+    public int getTimeTravelMaxRetainedRows() {
+        return getIntProperty(PROP_TIME_TRAVEL_MAX_RETAINED_ROWS, DEFAULT_TIME_TRAVEL_MAX_RETAINED_ROWS);
+    }
+
+    /**
      * When true (the default), window functions evaluate their argument once per partition row into
      * a per-batch vector and every output row's frame reads that vector — instead of re-evaluating
      * the argument for each frame row, which makes a running frame quadratic in expression walks.
@@ -491,6 +510,15 @@ public class EngineConfig {
      */
     public boolean isDeferredApply() {
         return getBooleanProperty(PROP_TRANSACTION_DEFERRED_APPLY, true);
+    }
+
+    /**
+     * Whether the sessions of a shared engine compute their DML statements beside each other (see
+     * {@link #PROP_CONCURRENCY_PARALLEL_WRITES}); it takes deferred apply, which keeps a statement's changes its own
+     * until it commits. Off unless set.
+     */
+    public boolean isParallelWrites() {
+        return getBooleanProperty(PROP_CONCURRENCY_PARALLEL_WRITES, false) && isDeferredApply();
     }
 
     /**

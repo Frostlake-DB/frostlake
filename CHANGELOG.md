@@ -12,6 +12,11 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **SQL function bodies refused at CREATE as the account refuses them** (live-verified): a query body with a FROM
+  right after its FROM (`'SELECT y FROM FROM'`) is 90203 at its first word; an expression body's window the function
+  takes no frame for (`'MEDIAN(y) OVER (ORDER BY y)'`) is 90203 at position 11. Both were created.
+- **CREATE SCHEMA refuses a comma after its last clause** (live-verified): after the tag clause at the comma, as is a
+  comma before WITH MANAGED ACCESS, at the WITH and again at the ACCESS.
 - **A correlated EXISTS read first by a CASE or an IFF is judged as the EXISTS alone** (live-verified): `SELECT CASE
   WHEN EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL) THEN TRUE END FROM tm` is refused with 2031 at the EXISTS, was
   answered; also a simple CASE subject, IFF's condition, a SET value, and a query's or an UPDATE's WHERE.
@@ -93,6 +98,25 @@ for exactly that reason.
 
 ### Added
 
+- **Sessions of one engine compute their DML statements side by side** (`concurrency.parallelWrites=true`, off by
+  default): an autocommit INSERT, UPDATE, DELETE or MERGE that reaches nothing but tables' rows runs beside other
+  sessions' statements and holds the engine's data alone only to apply its changes; where a table it read was written
+  meanwhile, it runs again. A CALL of a SQL procedure, or a block, runs its statements the same way where the engine
+  keeps no write-ahead log: its queries and DML run beside other sessions', and a statement that needs the engine
+  alone - DDL, a statement of an open transaction - takes it for that statement only, so other sessions' statements
+  run between a procedure's. There too, a CREATE TABLE … AS SELECT runs its query as a query does and takes the
+  engine alone only to create the table and store its rows. A query sent on its own reads without holding the
+  engine's data, so a long SELECT no longer makes other sessions' statements wait to apply their changes: once it
+  has its rows it checks that no table it read was written meanwhile, and runs again holding the data where one was.
+  A procedure's queries read the same way.
+  Sessions that insert into one shared table do not wait for each other: an INSERT that reads nothing of its target
+  is never computed again. Eight sessions writing their own tables finish in about a third of the time, through
+  procedures too. A DML statement of an open transaction (BEGIN, or AUTOCOMMIT off) computes beside the others as
+  well: which transaction holds a table is settled as the statement takes the data, so of two that computed side
+  by side one waits for the other; and a COMMIT or ROLLBACK of a transaction that holds nothing but rows runs
+  holding the data alone. Everything else - other DDL, COPY, a procedure written in another language, a statement
+  that reads a stream - runs alone, as before. A statement that draws from a sequence or an identity column
+  computes beside the others; where it runs again, the values its dropped rows drew are a gap.
 - **CREATE OR ALTER STAGE** (live-verified): creates the stage, or makes the existing one the stage written
   (properties not written reset, tags kept); refuses a storage-provider change, an unset URL or CREDENTIALS, and on an
   internal stage credentials, private link or another encryption; was a syntax error.
@@ -118,6 +142,37 @@ for exactly that reason.
 
 ### Fixed
 
+- **A table's time-travel snapshots are taken by the statement that wrote it**: the record of tables due a snapshot
+  was the engine's, so a statement of another session ending meanwhile could take one of a table part-way through a
+  write.
+- **A statement's ROWS_PRODUCED counts the tables it wrote itself**: the record was the engine's, so a statement
+  another session began meanwhile could empty it.
+- **A VALUES item rounding a whole number is taken** (live-verified): `CEIL(2)`, `ROUND(7)`, `CEIL(2.0)` fold to the
+  number; `CEIL(1.5)` is still refused.
+- **ST_CENTROID of a GEOGRAPHY line is the spherical centroid** (live-verified): each edge weighed by its arc, as the
+  account answers, was the planar mean; a GEOMETRY line keeps the planar one. ST_MAKEPOINT's echo in a refusal casts
+  an exact argument with TO_DOUBLE, as the account prints it.
+- **CREATE SCHEMA … COMMENT=TRUE is an invalid value of the parameter** (1008, live-verified), was 1420 invalid
+  property.
+- **SHOW FUNCTIONS lists COUNT_INTERNAL** with the account's row, although only the planner may call it.
+- **A recovery replays a purged load from the copy it held even when a file of the same name was staged since**: the
+  replay reads what the load read, and the file staged since is put back once the load purged the held one, was read
+  in its place.
+- **A SQL function's ordered DISTINCT window refusal carries `Compilation of SQL UDF failed: `** (90203,
+  live-verified), was 2336; a view's window refusals are placed in the CREATE statement, was in its query.
+- **An arithmetic operation or `||` beside the word NULL is NULL whatever the other operand holds**
+  (live-verified): `SELECT NULL + 'abc'::INT` answers NULL, was 100038.
+- **Refusal order** (live-verified): a FROM-less query's unknown function outranks an earlier item's argument count
+  (`SELECT LOG(1), NOSUCHFN(1)`); the session's own CALL refuses an argument's undeclared name (904) before the
+  procedure's name or arity.
+- **An inline Java body that does not compile carries the handler's code** (live-verified): the CREATE's `Error while
+  compiling source: …` refusal is 100315 / P0000 to a driver and to a block's SQLCODE / SQLSTATE, was 0 / null.
+- **UNDROP SCHEMA of a name a schema holds is refused as an existing object** (live-verified): `Object 'S3' already
+  exists.` (2002), was `Schema S3 did not exist or was purged.`; the dropped version stays for a later UNDROP.
+- **A guarded ALTER MODEL looks for the tags it sets** (live-verified): `ALTER MODEL IF EXISTS m SET TAG t = 'v'` with
+  no tag t is refused with `Tag 'T' does not exist or not authorized.`, was taken.
+- **A CREATE TABLE virtual column of the wrong type is refused for its type before its calls** (live-verified): `b
+  FLOAT AS (RANDOM())` is 1482 at the column's name, was 11201; ALTER TABLE … ADD COLUMN still refuses the call first.
 - **An EXISTS keeps its filter's NULL past a disjunct that reads nothing of the outer row** (live-verified): `SELECT
   EXISTS (SELECT 1 WHERE x.n > 2 OR FALSE) FROM t x` over a NULL n is NULL, was FALSE; `x.n > 2 OR x.n > 5` stays FALSE.
 - **An EXISTS comparing an outer column the comparison casts stays two-valued** (live-verified): `EXISTS (SELECT 1
@@ -463,6 +518,9 @@ for exactly that reason.
 
 ### Changed
 
+- **A SQL function with a long body is called faster**: the parsed shapes of long bodies are cached under a size
+  budget instead of being parsed again per call, so 2,000 calls of a 14.6K-character CASE body take ~5.6 s instead
+  of ~9.4 s.
 - **CREATE FUNCTION with an expression body is about five times faster**: a body that is no script is parsed as one
   once, not once per check, so `CREATE FUNCTION f(x INT) RETURNS INT AS 'x + 1'` allocates ~4 MB instead of ~40 MB.
 - **Tables and their rows take less memory**: a table no longer keeps a second copy of its columns for time travel
@@ -476,6 +534,16 @@ for exactly that reason.
   each database clone ~20% less.
 - **An UPDATE of many rows no longer takes time quadratic in the table's size**: a column's statistics are drawn once
   per statement, not once per updated row. `UPDATE t SET n = n + 1` over a third of 200,000 rows: ~170 s to ~0.3 s.
+- **UPDATE ... FROM, DELETE ... USING and MERGE pair rows by their key**: an equality between a target column and a
+  source column buckets the rows once, so each row is judged only against the rows its key equals, not against every
+  row. UPDATE ... FROM over 100,000 x 100,000 rows: ~0.2 s (10,000 x 10,000 took ~13 s); MERGE WHEN MATCHED over
+  100,000 rows: ~0.5 s (10,000 took ~50 s). Which source wins, and the refusal of a row two sources would update, are
+  unchanged.
+- **A table's time-travel window is bounded by the rows it holds**: besides the 200-snapshot limit, the oldest
+  snapshots are dropped once one table's snapshots hold more than `timeTravel.maxRetainedRows` row copies (1,000,000
+  by default; the last two snapshots always stay). 50 full UPDATEs of 100,000 rows keep ~38 MB instead of ~213 MB; a
+  point before the window is refused as one past the table's history. A DELETE leaves the rows before the first one
+  it removes shared with the snapshot before it.
 - **A restored table keeps its columns once**: after a restart, a checkpoint restore or an engine clone, a table's
   newest shape holds the table's own columns again, and its restored history holds row identities as numbers.
 - **SHOW listings judge the session's rights once per statement** as the INFORMATION_SCHEMA views do, and resolving a

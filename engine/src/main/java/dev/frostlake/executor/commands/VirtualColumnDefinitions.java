@@ -125,7 +125,7 @@ final class VirtualColumnDefinitions {
                     scope.add(columns.get(c));
                 }
             }
-            judgeOne(scope, columns.get(v), definitions.get(v), executor);
+            judgeOne(scope, columns.get(v), definitions.get(v), executor, true);
         }
     }
 
@@ -140,11 +140,54 @@ final class VirtualColumnDefinitions {
      */
     static void judgeAdded(final List<TableColumn> readable, final TableColumn column,
                            final FrostlakeParser.ColumnDefContext definition, final QueryExecutor executor) {
-        judgeOne(readable, column, definition, executor);
+        judgeOne(readable, column, definition, executor, false);
     }
 
+    /**
+     * Refuses a virtual column whose expression's type, where it can be told, is not its declared type: a CREATE
+     * TABLE's judgement ahead of the calls the column may not make. An expression whose type cannot be told yet is
+     * left to the judgements that follow.
+     */
+    private static void refuseMismatchedType(final Expression parsed, final ExpressionEvaluator evaluator,
+                                             final Token start, final TableColumn column,
+                                             final FrostlakeParser.ColumnDefContext definition) {
+        final SourcePosition displaced = ExpressionSource.beginNested(new SourcePosition(start.getLine(),
+            start.getCharPositionInLine()));
+        DataType found = null;
+        try {
+            evaluator.validateColumnScope(parsed);
+            evaluator.validateFunctionNames(parsed);
+            found = evaluator.inferStaticType(parsed);
+        } catch (final RuntimeException notTold) {
+            // Another fault of the expression: judged in its own order below.
+        } finally {
+            ExpressionSource.end(displaced);
+        }
+        refuseMismatch(found, column, definition);
+    }
+
+    /** Refuses a column whose expression's type, if known, is not the column's declared type, at the column's name. */
+    private static void refuseMismatch(final DataType found, final TableColumn column,
+                                       final FrostlakeParser.ColumnDefContext definition) {
+        if (found != null && !VirtualColumnTypes.matches(column.getDataType(), found,
+                definition.typeParameters() != null)) {
+            final Token name = definition.columnDefName().getStart();
+            final SourcePosition named = ExpressionSource.place(name.getLine(), name.getCharPositionInLine());
+            throw new RuntimeException(SqlCompilationError.at(named.getLine(), named.getCharPositionInLine(),
+                mismatch(column.getName(), column.getDataType(), found)));
+        }
+    }
+
+    /**
+     * Judges one virtual column over the columns it may read, and records how its expression is told back.
+     *
+     * @param typeFirst whether a type the expression does not match is refused before a call the column may not
+     *                  make, as a CREATE TABLE judges it; an ALTER TABLE ... ADD COLUMN judges the call first
+     *                  (live-verified)
+     */
     private static void judgeOne(final List<TableColumn> readable, final TableColumn column,
-                                 final FrostlakeParser.ColumnDefContext definition, final QueryExecutor executor) {
+                                 final FrostlakeParser.ColumnDefContext definition, final QueryExecutor executor,
+                                 final boolean typeFirst) {
         final FrostlakeParser.BooleanExprContext body = definition.virtualColumnClause().booleanExpr();
         final Token start = body.getStart();
         final SourcePosition at = ExpressionSource.place(start.getLine(), start.getCharPositionInLine());
@@ -180,6 +223,9 @@ final class VirtualColumnDefinitions {
         functionSpellings(body, spellings);
         final String refused = VirtualColumnUsage.refused(parsed, executor.getFunctionRegistry(), evaluator,
             spellings);
+        if (refused != null && typeFirst) {
+            refuseMismatchedType(parsed, evaluator, start, column, definition);
+        }
         if (refused != null) {
             final SourcePosition within = VirtualColumnUsage.refusedAt(parsed, executor.getFunctionRegistry(),
                 evaluator, spellings);
@@ -195,13 +241,7 @@ final class VirtualColumnDefinitions {
         } finally {
             ExpressionSource.end(displaced);
         }
-        if (found != null && !VirtualColumnTypes.matches(column.getDataType(), found,
-                definition.typeParameters() != null)) {
-            final Token name = definition.columnDefName().getStart();
-            final SourcePosition named = ExpressionSource.place(name.getLine(), name.getCharPositionInLine());
-            throw new RuntimeException(SqlCompilationError.at(named.getLine(), named.getCharPositionInLine(),
-                mismatch(column.getName(), column.getDataType(), found)));
-        }
+        refuseMismatch(found, column, definition);
         final String told = told(parsed, written, relation, executor);
         column.setVirtualExpression(written, told);
         readAs(column, written, found, told, relation, executor);

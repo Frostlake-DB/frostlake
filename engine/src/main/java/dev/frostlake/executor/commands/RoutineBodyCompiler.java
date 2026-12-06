@@ -161,6 +161,7 @@ final class RoutineBodyCompiler {
 
     /** The refusal of a frame a window function does not take, placed outside the body's frame. */
     private static final String UNSUPPORTED_WINDOW_FRAME = " window frame unsupported for function ";
+    private static final String ORDERED_DISTINCT = "distinct cannot be used with a window frame or an order.";
 
     private static final Pattern INVALID_IDENTIFIER = Pattern.compile("invalid identifier '([^']*)'");
 
@@ -849,6 +850,16 @@ final class RoutineBodyCompiler {
             // A table function's body is a query; an expression is told so once its names and calls are found.
             throw new RuntimeException("Table function definition expected a subquery, found '" + body + "'.");
         }
+        // A window the expression compiles no plan for is the function's compilation failing, placed in the body's
+        // frame of parentheses: MEDIAN(y) OVER (ORDER BY y) at position 11 (live-verified).
+        try {
+            queryExecutor.rejectWindowShapes(AntlrExpressionParser.parseTree("(" + body + ")"));
+        } catch (final RuntimeException unplanned) {
+            if (SqlCompilationError.isCompilationError(unplanned.getMessage())) {
+                throw new RuntimeException("Compilation of SQL UDF failed: " + unplanned.getMessage(), unplanned);
+            }
+            throw unplanned;
+        }
         // A SQL function the body calls is expanded into it: a relation that function reads that is gone refuses
         // the CREATE. The body's own parameters are the values a call passes, read from no row here.
         final Set<String> parameterNames = new HashSet<String>();
@@ -937,10 +948,10 @@ final class RoutineBodyCompiler {
                 resolveWithParameters(queryExecutor, body, trimmed, parameters, scopeDatabase, scopeSchema);
                 return;
             }
-            // A syntax refusal of the body is the function's compilation failing; a name's or a type's speaks
-            // for itself (live-verified).
-            throw new RuntimeException((SYNTAX_LINE.matcher(message).find() ? "Compilation of SQL UDF failed: " : "")
-                + inWrittenBody(message, body));
+            // A syntax refusal of the body is the function's compilation failing, as is a DISTINCT a window orders;
+            // a name's or a type's speaks for itself (live-verified).
+            throw new RuntimeException((SYNTAX_LINE.matcher(message).find() || message.endsWith(ORDERED_DISTINCT)
+                ? "Compilation of SQL UDF failed: " : "") + inWrittenBody(message, body));
         }
     }
 

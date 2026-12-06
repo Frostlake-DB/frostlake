@@ -110,6 +110,7 @@ public class TransactionManager {
             txn.setSessionNumber(sessionContext.getSessionNumber());
         }
         txn.setStatementScoped(isAutoCommit());
+        txn.setComputing(OptimisticWrite.gate());
         if (!txn.isStatementScoped()) {
             // Under AUTOCOMMIT = FALSE the transaction a statement opens is its scope's, as one a BEGIN opens is: a
             // block or a procedure that leaves it open is refused for it (live-verified).
@@ -299,6 +300,15 @@ public class TransactionManager {
         }
     };
 
+    /**
+     * Whether this thread runs inside a section whose statements do not commit by themselves.
+     *
+     * @return true inside an atomic section
+     */
+    public boolean inAtomicSection() {
+        return atomicSectionDepth.get() > 0;
+    }
+
     /** Enter a section whose statements must not autocommit the enclosing statement's transaction. */
     public void beginAtomicSection() {
         atomicSectionDepth.set(atomicSectionDepth.get() + 1);
@@ -323,6 +333,7 @@ public class TransactionManager {
         }
         for (final Transaction txn : getActiveTransactions()) {
             txn.getWriteSet().retarget(moved);
+            txn.retargetClaims(moved);
             txn.retargetTableLocks(moved);
             txn.retargetLogs(moved);
         }
@@ -416,6 +427,7 @@ public class TransactionManager {
         final Transaction txn = currentTransaction.get();
         if (txn != null) {
             txn.getWriteSet().forgetTable(fullyQualifiedTableName);
+            txn.dropClaim(fullyQualifiedTableName);
         }
     }
 
@@ -598,6 +610,7 @@ public class TransactionManager {
             ended(txn);
             currentTransaction.remove();
             resumeOuter(txn);
+            ScriptedRequest.transactionEnded();
         }
     }
 
@@ -618,6 +631,7 @@ public class TransactionManager {
             ended(txn);
             currentTransaction.remove();
             resumeOuter(txn);
+            ScriptedRequest.transactionEnded();
         }
     }
 
@@ -773,6 +787,19 @@ public class TransactionManager {
             abortedCurrent.remove();
             abortedTransactions.remove(aborted.getId());
         }
+    }
+
+    /**
+     * Whether ending a session's transaction touches nothing but tables' rows (see
+     * {@link Transaction#holdsRowsOnly}), and no storage set aside for open transactions waits to be let go, which
+     * the end of one would read the others for.
+     *
+     * @param transactionId the session's transaction, or null
+     * @return true when its COMMIT or ROLLBACK may run beside the statements other sessions compute
+     */
+    public boolean endsOverRowsOnly(final Long transactionId) {
+        final Transaction txn = transactionId == null ? null : activeTransactions.get(transactionId);
+        return txn != null && txn.holdsRowsOnly() && heldSetAside.isEmpty();
     }
 
     public Collection<Transaction> getActiveTransactions() {

@@ -63,6 +63,7 @@ import java.util.Set;
  *   1 / (SELECT NULL), MIN over no rows      NULL too
  *   4 / 2, 2.5 / 2.5, 3 / -3, 4 / (SELECT 2) a whole quotient folds; 0 / 2 and 1 / 2 do not
  *   2::FLOAT / 2::FLOAT, '2' / '2'           a FLOAT division never folds: [2.0 / 2.0]
+ *   CEIL(2), ROUND(7), CEIL(2.0)              a CEIL or a ROUND of a whole value folds; CEIL(1.5) does not
  * </pre>
  *
  * <p>The echo is live's rewritten expression, not the text as written:
@@ -117,6 +118,9 @@ final class ValuesFoldRule {
     private static final Set<String> EXACT_FUNCTIONS = Set.of(
         "ROUND", "CEIL", "TRUNC", "TRUNCATE", "SIGN", "FACTORIAL", "BITAND", "BITXOR", "BITNOT",
         "BITSHIFTLEFT", "HASH", "WIDTH_BUCKET");
+
+    /** The rounding functions a whole argument folds: their call is that argument's value. */
+    private static final Set<String> WHOLE_FOLDING = Set.of("CEIL", "ROUND");
 
     /** The operators a NULL operand folds to NULL. */
     private static final Set<BinaryOperator> ARITHMETIC = Set.of(
@@ -232,7 +236,8 @@ final class ValuesFoldRule {
         }
         if (node instanceof FunctionCallExpression) {
             final FunctionCallExpression call = (FunctionCallExpression) node;
-            if (call.getFunctionName() != null && refused(call.getFunctionName())) {
+            if (call.getFunctionName() != null && refused(call.getFunctionName())
+                    && !(folding && roundsWhole(call))) {
                 return true;
             }
             for (final Expression argument : call.getArguments()) {
@@ -305,6 +310,20 @@ final class ValuesFoldRule {
             return item != null ? foldsToNull(item) : foldsToValue(subquery) && values.get(subquery) == null;
         }
         return false;
+    }
+
+    /**
+     * Whether a call is a CEIL or a ROUND of one constant argument whose value is already whole, which live folds:
+     * CEIL(2), ROUND(7), CEIL(2.0) and CEIL(1.5::NUMBER(10,0)) are taken, CEIL(1.5) is refused (live-verified).
+     */
+    private boolean roundsWhole(final FunctionCallExpression call) {
+        final String name = call.getFunctionName().toUpperCase(Locale.ROOT);
+        if (!WHOLE_FOLDING.contains(name) || call.getArguments().size() != 1) {
+            return false;
+        }
+        final Expression argument = call.getArguments().get(0);
+        final BigDecimal value = argument instanceof CastExpression ? fittedCast(argument) : valueOf(argument);
+        return value != null && (value.signum() == 0 || value.stripTrailingZeros().scale() <= 0);
     }
 
     /** The whole quotient a division folds to, or null where it does not fold: a zero, a fraction or a FLOAT. */

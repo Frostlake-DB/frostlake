@@ -19,6 +19,7 @@ package dev.frostlake.executor;
 import dev.frostlake.functions.BuiltinFunctionRows;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.functions.UnlistedFunctionNames;
+import dev.frostlake.functions.scalar.CountInternal;
 import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.Named;
@@ -381,12 +382,14 @@ final class ShowRoutineExecutor {
      * included, with the account's flags, counts of arguments, signatures and description, one row or several as
      * the account has them. A name the account itself leaves out of the listing stays out although the engine runs
      * it — the table functions (FLATTEN, RESULT_SCAN, ...), CURRENT_ACCOUNT, GROUPING and the
-     * {@link UnlistedFunctionNames}.
+     * {@link UnlistedFunctionNames}. A name the engine knows outside the dispatch table, COUNT_INTERNAL, which only the
+     * planner may call, is listed as the account lists it.
      */
     private void appendBuiltinFunctionRows(final List<Row> rows) {
         final Set<String> dispatchable = functionRegistry.allDispatchableNames();
         for (final String[] cells : BuiltinFunctionRows.rows()) {
-            if (dispatchable.contains(cells[0]) && !UnlistedFunctionNames.contains(cells[0])) {
+            if ((dispatchable.contains(cells[0]) || CountInternal.NAME.equals(cells[0]))
+                    && !UnlistedFunctionNames.contains(cells[0])) {
                 rows.add(builtinRow(cells));
             }
         }

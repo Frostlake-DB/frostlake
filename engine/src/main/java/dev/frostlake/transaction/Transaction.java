@@ -29,12 +29,15 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -86,6 +89,13 @@ public class Transaction {
      *  tracks the tables it writes in {@link TransactionWriteSet}. One {@code PARTITIONS} lock per
      *  table, released with the transaction (see {@link TableLock}). */
     private final Map<String, TableLock> tableLocks = new LinkedHashMap<>();
+    /** How the statement running in it takes the engine's data alone, where it computes beside other sessions'. */
+    private volatile OptimisticWriteGate computing;
+    /**
+     * The tables this transaction holds against other sessions' writers, for other sessions' threads to read while a
+     * statement of this one computes and its write set moves (see {@link #claim}).
+     */
+    private final Set<String> claims = ConcurrentHashMap.newKeySet();
     /** Whether this transaction's IMMEDIATE-apply INSERTs into a table take its lock, by table upper-cased: decided
      *  at its first INSERT there, by whether the table held rows then. */
     private final Map<String, Boolean> insertLocks = new HashMap<>();
@@ -307,6 +317,116 @@ public class Transaction {
 
     public void setExplicit(final boolean explicit) {
         this.explicit = explicit;
+    }
+
+    /**
+     * Whether the statement that began this transaction computes its changes beside other sessions' statements (see
+     * {@link OptimisticWrite}): its thread writes what the transaction holds while those statements run, so none of
+     * them reads it. Once the statement holds the engine's data alone - to commit, or to wait for a lock - it is
+     * read as any other.
+     *
+     * @return whether another session's statement must leave the transaction unread
+     */
+    public boolean isComputedBeside() {
+        final OptimisticWriteGate gate = computing;
+        return gate != null && !gate.isExclusive();
+    }
+
+    void setComputing(final OptimisticWriteGate gate) {
+        this.computing = gate;
+    }
+
+    /**
+     * Whether ending this transaction touches nothing but tables' rows: it holds buffered changes and no more - no
+     * stream to consume, nothing a statement left to do at its end (a load's files, a TRUNCATE's history), no
+     * operation applied at once. Such a transaction commits holding the engine's data alone, beside the statements
+     * other sessions compute; any other is ended by a request that holds the engine alone.
+     *
+     * @return whether a COMMIT or a ROLLBACK only applies or drops rows
+     */
+    public boolean holdsRowsOnly() {
+        return outcomes.isEmpty() && streamsToConsume.isEmpty() && logs.isEmpty() && outer == null;
+    }
+
+    /**
+     * Whether another session's statement finds a table held by this transaction, read from a thread that does not
+     * hold the engine alone. While a statement of this transaction computes beside other sessions' its write set is
+     * its own thread's, so only what it has claimed counts: every table an earlier statement wrote (see
+     * {@link #claimWritten}) and every table a statement claimed once it held the engine's data (see {@link #claim}).
+     * Otherwise what it has written counts too, read while the caller holds the engine's data alone and so no
+     * statement of this transaction begins to compute.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @param settled            whether the caller holds the engine's data alone
+     * @return whether the transaction holds the table
+     */
+    public boolean holds(final String fullyQualifiedName, final boolean settled) {
+        if (claims.contains(fullyQualifiedName.toUpperCase(Locale.ROOT))) {
+            return true;
+        }
+        return settled && !isComputedBeside() && hasWritten(fullyQualifiedName);
+    }
+
+    /**
+     * Claims every table the transaction has written so far, as a statement of it begins to compute beside other
+     * sessions': from here on those sessions read the claims, not the write set. Called by the transaction's own
+     * thread while it shares the engine's data, so at no moment another statement settles.
+     *
+     * @param gate how the statement takes the engine's data alone
+     */
+    public void claimWritten(final OptimisticWriteGate gate) {
+        for (final String written : writeSet.changedTables()) {
+            claims.add(written.toUpperCase(Locale.ROOT));
+        }
+        computing = gate;
+    }
+
+    /**
+     * Claims a table a statement of this transaction has changed, once the statement holds the engine's data alone
+     * and has found the table held by no other transaction.
+     *
+     * @param fullyQualifiedName the table's storage name
+     */
+    public void claim(final String fullyQualifiedName) {
+        claims.add(fullyQualifiedName.toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Moves the claims on tables whose storage moved to another key, as the write set's changes move (see
+     * {@link TransactionManager#tablesMoved}): the transaction holds the table it wrote, never one that took its
+     * name since. Called by a request that holds the engine alone.
+     *
+     * @param moved the old storage name of each moved table, mapped to its new one
+     */
+    void retargetClaims(final Map<String, String> moved) {
+        for (final Map.Entry<String, String> entry : moved.entrySet()) {
+            if (claims.remove(entry.getKey().toUpperCase(Locale.ROOT))) {
+                claims.add(entry.getValue().toUpperCase(Locale.ROOT));
+            }
+        }
+    }
+
+    /**
+     * Lets go of the claim on a table whose buffered changes the transaction dropped with the table itself.
+     *
+     * @param fullyQualifiedName the table's storage name
+     */
+    void dropClaim(final String fullyQualifiedName) {
+        claims.remove(fullyQualifiedName.toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Lets go of the tables the transaction no longer holds a change for, in its write set and in its claims: a
+     * statement that found one of them held by another session, or computed over rows that moved, was undone and
+     * runs again. Called by the transaction's own thread.
+     */
+    public void dropUnwrittenClaims() {
+        writeSet.forgetEmptyTables();
+        final Set<String> written = new HashSet<String>();
+        for (final String table : writeSet.changedTables()) {
+            written.add(table.toUpperCase(Locale.ROOT));
+        }
+        claims.retainAll(written);
     }
 
     /**

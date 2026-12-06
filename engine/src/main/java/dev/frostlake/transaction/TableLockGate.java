@@ -126,10 +126,16 @@ public final class TableLockGate {
             return;
         }
         final Transaction own = transactions.getCurrentTransaction();
+        // A statement that holds the engine alone reads what the others have written, none of them running. One that
+        // shares the engine reads their claims, and what they have written only once it holds the engine's data
+        // alone: while it computes, a miss here is caught when it settles (see OptimisticWrite).
+        final OptimisticWriteGate gate = OptimisticWrite.gate();
         for (final Transaction other : transactions.getActiveTransactions()) {
             if (other != own && other.isLasting() && other.getSessionNumber() != null
                     && !ownSession.equals(other.getSessionNumber())
-                    && !temporaryHolders.contains(other.getSessionNumber()) && other.hasWritten(fullyQualifiedName)) {
+                    && !temporaryHolders.contains(other.getSessionNumber())
+                    && (gate == null ? other.hasWritten(fullyQualifiedName)
+                        : other.holds(fullyQualifiedName, gate.isExclusive()))) {
                 throw new TableLockWait(other, fullyQualifiedName, tableName);
             }
         }

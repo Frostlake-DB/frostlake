@@ -92,6 +92,8 @@ final class NamespaceProperties {
     }
 
     /** Whether a CREATE of the kind takes a property no parameter list holds. */
+    private static final String COMMENT = "COMMENT";
+
     private static boolean createOnly(final String key, final String kind) {
         return ("SCHEMA".equals(kind) ? SCHEMA_CREATE_ONLY : DATABASE_CREATE_ONLY).contains(key);
     }
@@ -110,7 +112,7 @@ final class NamespaceProperties {
                 ? ParameterRegistry.isSchemaParameter(key) || ContainerParameterCatalog.isSchemaParameter(key)
                 : ParameterRegistry.isDatabaseParameter(key) || ContainerParameterCatalog.isDatabaseParameter(key);
             taken.add(Boolean.valueOf("DATA_RETENTION_TIME_IN_DAYS".equals(key) || createOnly(key, kind)
-                || levelParameter));
+                || levelParameter || "SCHEMA".equals(kind) && COMMENT.equals(key)));
         }
         ParameterLevels.judgeCreate(names, taken, kind);
     }
@@ -129,7 +131,8 @@ final class NamespaceProperties {
         } else if (property.optionKey() != null) {
             final String raw = property.optionKey().getText();
             final String key = ParameterRegistry.canonical(raw);
-            if ("DATA_RETENTION_TIME_IN_DAYS".equals(key)) {
+            // A schema's COMMENT of no text is a value the parameter does not take: COMMENT=TRUE (live-verified).
+            if ("DATA_RETENTION_TIME_IN_DAYS".equals(key) || "SCHEMA".equals(kind) && COMMENT.equals(key)) {
                 throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
                     property.copyOptionValue().getText(), key));
             }

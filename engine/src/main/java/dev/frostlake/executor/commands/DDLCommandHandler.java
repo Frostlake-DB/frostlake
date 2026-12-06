@@ -1924,6 +1924,12 @@ public class DDLCommandHandler implements CommandHandler {
                 throw NoCurrentDatabaseRefusal.forStatement();
             }
             final Database database = catalog.databaseExact(databaseName);
+            if (database != null && database.hasSchemaExact(schemaName)) {
+                // A schema of the name exists, and the restored one would replace it: refused before any dropped
+                // version is looked for, as for a database (live-verified).
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Object '" + SqlIdentifiers.spellCanonical(schemaName) + "' already exists."));
+            }
             final String key = "SCHEMA:" + QualifiedName.key(databaseName, schemaName);
             final DroppedObject dropped = catalog.takeDropped(key);
             if (dropped == null || dropped.getObject() == null) {

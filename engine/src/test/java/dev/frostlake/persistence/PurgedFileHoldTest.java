@@ -76,14 +76,41 @@ public class PurgedFileHoldTest {
     }
 
     @Test
-    public void aFileStagedSinceUnderTheSameNameStays() throws IOException {
+    public void theReplayReadsTheHeldFileInPlaceOfOneStagedSince() throws IOException {
         final PurgedFileHold hold = new PurgedFileHold(dir.resolve("hold"));
         final Path file = staged("rows.csv", "old");
         hold.hold(file);
         staged("rows.csv", "new");
-        assertEquals(0, hold.restore(0));
+        assertEquals(1, hold.restore(0));
+        assertEquals("old", read(file), "the replayed load reads what it loaded");
         hold.purgedOnReplay(file);
         assertTrue(Files.exists(file));
+        assertEquals("new", read(file), "the file staged since is back once the load purged the held one");
+    }
+
+    @Test
+    public void aFileStagedSinceComesBackWhenTheReplayDoesNotPurge() throws IOException {
+        final PurgedFileHold hold = new PurgedFileHold(dir.resolve("hold"));
+        final Path file = staged("rows.csv", "old");
+        hold.hold(file);
+        staged("rows.csv", "new");
+        assertEquals(1, hold.restore(0));
+        hold.replayEnded();
+        assertEquals("new", read(file));
+    }
+
+    @Test
+    public void aRecoveryThatDidNotEndPutsTheFileStagedSinceBackFirst() throws IOException {
+        final PurgedFileHold hold = new PurgedFileHold(dir.resolve("hold"));
+        final Path file = staged("rows.csv", "old");
+        hold.hold(file);
+        staged("rows.csv", "new");
+        assertEquals(1, hold.restore(0));
+        // The process dies during the replay: a new recovery starts from the files as they lie.
+        final PurgedFileHold again = new PurgedFileHold(dir.resolve("hold"));
+        assertEquals(1, again.restore(0));
+        assertEquals("old", read(file));
+        again.purgedOnReplay(file);
         assertEquals("new", read(file));
     }
 }

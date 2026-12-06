@@ -104,6 +104,7 @@ final class HandlerErrorCode {
 
     /** How the report of an exception a Java or a Scala handler raised starts. */
     private static final String USER_ERROR_REPORT = "User Error Report: ";
+    private static final String JAVA_COMPILE_REFUSAL = "Error while compiling source: ";
 
     /** How the refusal of a value a Python handler returned that its procedure's RETURNS does not take starts. */
     private static final String PYTHON_RETURN_REFUSAL = "Return value should be a ";
@@ -950,7 +951,8 @@ final class HandlerErrorCode {
         if (semanticView != null) {
             return semanticView;
         }
-        if (message.startsWith(USER_ERROR_REPORT)) {
+        if (message.startsWith(USER_ERROR_REPORT) || message.startsWith(JAVA_COMPILE_REFUSAL)) {
+            // An inline Java handler that does not compile is refused at CREATE with the code its run-time faults carry.
             return new HandlerErrorCode(100315, "P0000");
         }
         if (message.startsWith(PYTHON_REPORT) || message.startsWith(PYTHON_INTERPRETER_ERROR)

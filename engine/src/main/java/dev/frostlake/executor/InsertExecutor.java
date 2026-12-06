@@ -1058,7 +1058,7 @@ final class InsertExecutor {
                     executor.getStorageEngine().isEnforceUniqueKey());
             rowGuard.validate(row);
             // An INSERT takes the table's lock where the table holds committed rows, and none on an empty one.
-            writeSet.recordInsert(fullyQualifiedName, row, base != null && base.getRowCount() > 0);
+            writeSet.recordInsert(fullyQualifiedName, row, base != null && base.holdsRowsNow());
         } else {
             final int insertIndex = executor.getStorageEngine().getTableStorage(fullyQualifiedName).getRowCount();
             executor.getStorageEngine().getTableStorage(fullyQualifiedName).insert(row);

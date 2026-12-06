@@ -3019,6 +3019,20 @@ final class StrictMessagePrinter extends AstPrinterVisitor {
         if (mode == StrictPrintMode.WRITTEN) {
             return super.visitFunctionCall(expr);
         }
+        if (expr.getNameExpression() == null && "ST_MAKEPOINT".equalsIgnoreCase(expr.getFunctionName())
+                && expr.getArguments().size() == 2) {
+            // Its parameters are DOUBLEs, so the plan converts an argument of another type: ST_MAKEPOINT(TO_DOUBLE(1),
+            // TO_DOUBLE(2)) (live-verified).
+            final StringBuilder point = new StringBuilder("ST_MAKEPOINT(");
+            for (int i = 0; i < 2; i++) {
+                final Expression argument = expr.getArguments().get(i);
+                final DataType type = argumentType(argument);
+                final String printed = argument.accept(this);
+                point.append(i > 0 ? ", " : "").append(type instanceof NumericType && NumericType.isApproximate(type)
+                    ? printed : "TO_DOUBLE(" + printed + ")");
+            }
+            return point.append(')').toString();
+        }
         if (isDivCall(expr)) {
             return divOperands(expr);
         }

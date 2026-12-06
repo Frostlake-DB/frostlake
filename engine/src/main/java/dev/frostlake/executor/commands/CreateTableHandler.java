@@ -62,6 +62,7 @@ import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.storage.TableVersion;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.BinaryWidthSpelling;
 import dev.frostlake.types.BooleanType;
@@ -258,6 +259,10 @@ public class CreateTableHandler implements CommandHandler {
                     rejectIncompatibleCtasColumns(ctx, ctasSnapshot);
                 }
             }
+
+            // Nothing has changed yet: a CTAS that read its source beside other sessions' statements takes the
+            // engine alone from here on (see ScriptedRequest).
+            ScriptedRequest.publish();
 
             // CLONE and LIKE read their source before anything changes, so a temporary table that takes
             // its source's name copies the permanent table it is about to hide (live-verified).

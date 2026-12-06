@@ -514,6 +514,16 @@ public class JoinOperator implements Operator {
     }
 
     /**
+     * The bucket a key value falls in: values {@code =} finds equal always share one (see {@link #normalizeKey}).
+     *
+     * @param value the value
+     * @return the bucket
+     */
+    public static Object bucketValue(final Object value) {
+        return normalizeKey(value);
+    }
+
+    /**
      * Normalize a key value so values the condition treats as equal share a bucket (case-insensitive
      * strings, cross-type numerics). False collisions are harmless — the full condition is re-checked.
      */

@@ -313,6 +313,8 @@ import dev.frostlake.system.SystemViews;
 import dev.frostlake.system.UnmodeledSystemViews;
 import dev.frostlake.task.TaskScheduler;
 import dev.frostlake.transaction.LockWaitStop;
+import dev.frostlake.transaction.OptimisticWrite;
+import dev.frostlake.transaction.OptimisticWriteGate;
 import dev.frostlake.transaction.SetAsideTransaction;
 import dev.frostlake.transaction.StreamReadScope;
 import dev.frostlake.transaction.TableLockGate;
@@ -430,8 +432,6 @@ public class QueryExecutor implements ImportLocalizer {
 
     private final Catalog catalog;
 
-    /** True while CREATE VIEW compiles its body in the view's own schema. */
-    private boolean compilingViewBody;
 
     /**
      * The last decision on a derived table's or a CTE's body per body as written: its blanked text, or "" where it
@@ -441,21 +441,24 @@ public class QueryExecutor implements ImportLocalizer {
         Collections.synchronizedMap(new WeakHashMap<ParserRuleContext, String>());
     /** The derived tables' bodies planned for a select counting their rows (see GeneratorRowReads#countsThrough). */
     private final Set<FrostlakeParser.SelectStatementContext> countedThroughBodies =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>());
+        Collections.synchronizedSet(Collections.newSetFromMap(
+            new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>()));
     /** The relation bodies planned for a reader that cannot tell duplicate rows apart (see DuplicateBlindReading). */
     private final Set<FrostlakeParser.SelectStatementContext> duplicateBlindBodies =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>());
+        Collections.synchronizedSet(Collections.newSetFromMap(
+            new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>()));
     /** The SELECT DISTINCT blocks planned without their DISTINCT for such a reader (see DuplicateBlindReading). */
     private final Set<FrostlakeParser.SelectClauseContext> redundantDistincts =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
+        Collections.synchronizedSet(Collections.newSetFromMap(
+            new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>()));
     /** The grouped blocks planned without their grouping for such a reader (see DuplicateBlindReading). */
     private final Set<FrostlakeParser.SelectClauseContext> redundantGroupings =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
+        Collections.synchronizedSet(Collections.newSetFromMap(
+            new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>()));
     /** The blocks passing their rows through to such a reader, readers of the same kind (see DuplicateBlindReading). */
     private final Set<FrostlakeParser.SelectClauseContext> blindReaders =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
-    /** Whether the view body planned next is read so (see DuplicateBlindReading); taken by planRelationBody. */
-    private boolean duplicateBlindView;
+        Collections.synchronizedSet(Collections.newSetFromMap(
+            new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>()));
     private final StorageEngine storageEngine;
     /** The point a view read AT or BEFORE one reads its tables as of, while its body is planned (see ViewTimePoint). */
     private final ThreadLocal<ViewTimePoint> viewTimePoint = new ThreadLocal<ViewTimePoint>();
@@ -496,18 +499,21 @@ public class QueryExecutor implements ImportLocalizer {
     private final ThreadLocal<Map<DynamicTable, Schema>> plannedDynamicTables = new ThreadLocal<>();
     // Stream consumption (Snowflake CDC): a stream read inside a consuming DML is registered on the current
     // transaction and its offset advances when that txn COMMITS (discarded on ROLLBACK); a plain SELECT reads
-    // it non-destructively. consumingStreamContext marks the DML window during which reads register; the
-    // window opens in SQLCommandVisitor.visitDmlStatement so EVERY execution path (top-level statement,
+    // it non-destructively. The thread's consumingStreamContext marks the DML window during which reads register;
+    // the window opens in SQLCommandVisitor.visitDmlStatement so EVERY execution path (top-level statement,
     // procedural block body, task body) marks it — not just the string entry point.
-    private boolean consumingStreamContext = false;
-    // Streams read by a CTAS source SELECT (atomic DDL — no transaction to register on); consumed once the
-    // CTAS table is created + populated (consumeCtasStreams), so a failed CTAS does not consume.
-    private final List<Stream> ctasStreamsRead = new ArrayList<>();
-    // Where the transaction a statement ended had begun, while that statement runs: a CTAS reads and consumes its
-    // streams up to there, as a read inside the transaction would (see beginEndedTransactionWindow); null otherwise.
-    private Long endedTransactionStart;
-    // The cut each stream a CTAS read under such a window ends at, consumed to it once the CTAS succeeds.
-    private final Map<Stream, StreamReadScope> ctasStreamScopes = new IdentityHashMap<>();
+    /** What each thread's running statement keeps (see {@link ExecutorThreadState}). */
+    private final ThreadLocal<ExecutorThreadState> threadStates = new ThreadLocal<ExecutorThreadState>() {
+        @Override
+        protected ExecutorThreadState initialValue() {
+            return new ExecutorThreadState();
+        }
+    };
+
+    private ExecutorThreadState threadState() {
+        return threadStates.get();
+    }
+
     private TaskScheduler taskScheduler;
     private SecurityManager securityManager;
     private DatabaseEngine databaseEngine;
@@ -537,10 +543,6 @@ public class QueryExecutor implements ImportLocalizer {
     private final ThreadLocal<StatementBoundaries> statementBoundaries = new ThreadLocal<StatementBoundaries>();
     /** The plan of the last SELECT operand this thread planned, as text — see {@link #describeLastSelectPlan()}. */
     private final ThreadLocal<String> lastSelectPlan = new ThreadLocal<String>();
-    /** Set by WAL replay only; see {@link #setNextStatementInstant}. */
-    private Instant pendingStatementInstant;
-    /** What the last outermost statement called "now"; see {@link #currentStatementInstant}. */
-    private Instant lastStatementInstant;
     /** Guards {@link #ownSetAsideRoot}, {@link #ownStageRoot} and {@link #setAsideCleanup}. */
     private final Object setAsideLock = new Object();
     /** The engine's own directory its dropped objects' stages wait in, or null before one is set aside. */
@@ -1166,7 +1168,7 @@ public class QueryExecutor implements ImportLocalizer {
         // Read the clock ONCE for this statement, and only for the outermost one: Snowflake's
         // CURRENT_TIMESTAMP is statement-stable, so every row and every nested call inside a procedural
         // block sees the same instant. See StatementClock.
-        final Instant displacedInstant = outermost ? StatementClock.pin(pendingStatementInstant) : null;
+        final Instant displacedInstant = outermost ? StatementClock.pin(threadState().pendingStatementInstant) : null;
         if (outermost) {
             // Its tokens are drawn from its start alone, the first draw first (see StatementTokens.restart).
             StatementTokens.restart();
@@ -1206,9 +1208,9 @@ public class QueryExecutor implements ImportLocalizer {
             // which point the pin has been released, and reading the clock again there would log the
             // commit time instead of the statement's. What is logged is the statement's START, which carries
             // its place in its millisecond, so the replay derives the same tokens (see StatementClock).
-            lastStatementInstant = StatementClock.statementStart();
+            threadState().lastStatementInstant = StatementClock.statementStart();
         }
-        pendingStatementInstant = null;
+        threadState().pendingStatementInstant = null;
         // A statement a block or a procedure runs records apart from the one running it, so one that commits work in
         // a session of its own can go to the write-ahead log by itself (see ApartRecording).
         final ApartRecording apart = outermost ? null : beginApartRecording(sql);
@@ -1228,7 +1230,7 @@ public class QueryExecutor implements ImportLocalizer {
             }
             if (outermost) {
                 // Read again before the pin goes: a statement that read the time may have moved past a commit.
-                lastStatementInstant = StatementClock.statementStart();
+                threadState().lastStatementInstant = StatementClock.statementStart();
                 StatementClock.restore(displacedInstant);
                 SessionZone.restore(displacedZone);
                 SessionTimestampMapping.restore(displacedMapping);
@@ -1549,7 +1551,7 @@ public class QueryExecutor implements ImportLocalizer {
      * Consumed by the next {@link #execute}; null means read the wall clock, which is every normal call.
      */
     public void setNextStatementInstant(final Instant instant) {
-        this.pendingStatementInstant = instant;
+        threadState().pendingStatementInstant = instant;
     }
 
     /**
@@ -1557,7 +1559,7 @@ public class QueryExecutor implements ImportLocalizer {
      * Read after execution — at commit — so it is the remembered value, not a fresh clock reading.
      */
     public Instant currentStatementInstant() {
-        return lastStatementInstant != null ? lastStatementInstant : StatementClock.instant();
+        return threadState().lastStatementInstant != null ? threadState().lastStatementInstant : StatementClock.instant();
     }
 
     public boolean isDurableStatement(final String sql) {
@@ -2653,13 +2655,10 @@ public class QueryExecutor implements ImportLocalizer {
     /**
      * Execute SQL with lateral context support (for correlated subqueries)
      */
-    /** Depth of correlated / lateral re-execution — non-zero while a subquery runs with an OUTER
-     *  context, whose names a plan-time scope walk cannot see (they resolve per row). */
-    private int lateralExecutionDepth;
 
     /** Whether a correlated / lateral re-execution is on the stack. */
     public boolean isInLateralExecution() {
-        return lateralExecutionDepth > 0;
+        return threadState().lateralExecutionDepth > 0;
     }
 
     /**
@@ -2770,6 +2769,76 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * Empties the transaction the running statement began of what the statement computed: the statement runs again
+     * in it (see OptimisticWrite), and waits in it where it waits for a lock. A statement inside a transaction that
+     * was open before it undoes itself through its savepoint instead.
+     *
+     * @param hadTransaction whether a transaction was open as the statement began
+     */
+    void dropComputedChanges(final boolean hadTransaction) {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        if (!hadTransaction && own != null) {
+            own.rollback();
+        }
+    }
+
+    /**
+     * A statement of a transaction that outlives it begins to compute beside other sessions' statements: from here
+     * on those sessions find what the transaction holds in its claims, since its write set moves (see
+     * Transaction#claimWritten).
+     */
+    void beginComputingInTransaction() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        final OptimisticWriteGate gate = OptimisticWrite.gate();
+        if (own == null || gate == null || gate.isExclusive()) {
+            return;
+        }
+        gate.holdDataShared();
+        try {
+            own.claimWritten(gate);
+        } finally {
+            gate.releaseDataShared();
+        }
+    }
+
+    /** Lets go of the claims of the running transaction on tables a statement that was undone had changed. */
+    void dropUnwrittenClaims() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        if (own != null && OptimisticWrite.gate() != null) {
+            own.dropUnwrittenClaims();
+        }
+    }
+
+    /**
+     * A statement that shares the engine holds the engine's data alone and has changes computed: each table it
+     * asked to find free before it wrote it is looked for again in the other sessions' open transactions, at a moment
+     * no other statement settles - two statements that computed beside each other both found the table free then.
+     * One of them finds it held here, and waits for the other and runs again (see TableLockGate). What the statement
+     * changed is its transaction's from here on, where the transaction outlives it. A table the statement never
+     * asked about - a plain INSERT's - is not looked for, as before.
+     */
+    void claimWrittenTables() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        final OptimisticWriteGate gate = OptimisticWrite.gate();
+        if (own == null || gate == null || !gate.isExclusive()) {
+            return;
+        }
+        for (final String[] required : threadState().requiredUnlocked) {
+            requireTableFree(required[0], required[1]);
+        }
+        if (own.isLasting()) {
+            for (final String written : own.getWriteSet().changedTables()) {
+                own.claim(written);
+            }
+        }
+    }
+
+    /** A DML statement begins, or begins again: it has asked for no table yet. */
+    void forgetRequiredTables() {
+        threadState().requiredUnlocked.clear();
+    }
+
+    /**
      * Refuses to let the running statement write rows of a table another session's open transaction holds: the
      * statement is to wait for the holder and run again (see {@link TableLockGate}). A statement calls this only
      * once it knows it changes a row, and before it writes any.
@@ -2782,6 +2851,13 @@ public class QueryExecutor implements ImportLocalizer {
         if (storageEngine.isOwnSessionTable(fullyQualifiedName)) {
             return;
         }
+        if (OptimisticWrite.gate() != null) {
+            threadState().requiredUnlocked.add(new String[] {fullyQualifiedName, tableName});
+        }
+        requireTableFree(fullyQualifiedName, tableName);
+    }
+
+    private void requireTableFree(final String fullyQualifiedName, final String tableName) {
         final Long session = securityManager != null && securityManager.getSessionContext() != null
             ? Long.valueOf(securityManager.getSessionContext().getSessionNumber()) : null;
         TableLockGate.requireFree(transactionManager, session, fullyQualifiedName, tableName,
@@ -2816,13 +2892,13 @@ public class QueryExecutor implements ImportLocalizer {
         // waiting request's block or procedure and its statement's start are set aside, so that those statements run
         // as their own and the request finds its own again when it holds the engine once more.
         final SuspendedProceduralState procedural = visitor.suspendProceduralState();
-        final Instant statementStart = lastStatementInstant;
+        final Instant statementStart = threadState().lastStatementInstant;
         final long began = System.nanoTime();
         try {
             awaitHolder(held, waitingSince);
         } finally {
             visitor.resumeProceduralState(procedural);
-            lastStatementInstant = statementStart;
+            threadState().lastStatementInstant = statementStart;
             // The wait is the running statement's blocked time, which QUERY_HISTORY lists apart from its execution
             // time: the innermost statement this thread runs that is listed under an ID of its own.
             final QueryHistory waiting = runningRows.get().peek();
@@ -3411,11 +3487,11 @@ public class QueryExecutor implements ImportLocalizer {
         // Any other lateral run inside a subquery's compilation runs as it runs anywhere else.
         final boolean suspends = SubqueryCompilation.outerNames() != null && !SubqueryCompilation.compiles(lateralContext);
         final Map<String, Object> compiling = suspends ? SubqueryCompilation.begin(null) : null;
-        lateralExecutionDepth++;
+        threadState().lateralExecutionDepth++;
         try {
             return executeWithLateralContextInner(sql, lateralContext);
         } finally {
-            lateralExecutionDepth--;
+            threadState().lateralExecutionDepth--;
             if (suspends) {
                 SubqueryCompilation.end(compiling);
             }
@@ -3455,7 +3531,7 @@ public class QueryExecutor implements ImportLocalizer {
         // The statement the row is listed under; the tables it writes are counted from here.
         FrostlakeParser.StatementContext recordedStatement = null;
         if (queryHistory != null) {
-            storageEngine.takeWrittenRows();
+            storageEngine.forgetWrittenTables();
         }
         // A statement is listed in the query history while it runs, under the ID it ends with: the ID is
         // reserved here and taken by the request's statement - or, when it is several statements, by the request
@@ -3530,7 +3606,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final List<FrostlakeParser.StatementContext> stages = chainCtx.statement();
                 // The statement actually run, kept for the status row built after the try below.
                 FrostlakeParser.StatementContext executedStatement = null;
-                final List<ResultSet> priorFlowResults = flowChainResults;
+                final List<ResultSet> priorFlowResults = threadState().flowChainResults;
                 // The row of one statement of a request of several, which it is listed under while it runs.
                 final String childText = ownsId
                     ? BlockStatementText.of(chainCtx, visitor.getOriginalText(chainCtx)) : null;
@@ -3589,7 +3665,7 @@ public class QueryExecutor implements ImportLocalizer {
                     }
                     stagesRunning = true;
                     if (stages.size() > 1) {
-                        flowChainResults = new ArrayList<>();
+                        threadState().flowChainResults = new ArrayList<>();
                         for (int stage = 0; stage < stages.size() - 1; stage++) {
                             failingStage = stages.get(stage);
                             final SourcePosition stageOrigin = chained
@@ -3615,7 +3691,7 @@ public class QueryExecutor implements ImportLocalizer {
                                 : statusAnswer(stages.get(stage));
                             completeChildStatement(stageRow, stageText(stageRow), stageAnswer);
                             stageRow = null;
-                            flowChainResults.add(stageAnswer);
+                            threadState().flowChainResults.add(stageAnswer);
                             // Time-travel snapshots per stage, mirroring the per-statement behavior below.
                             if (lateralContext == null) {
                                 storageEngine.snapshotDirtyTables();
@@ -3693,7 +3769,7 @@ public class QueryExecutor implements ImportLocalizer {
                     throw MultiStatementFailure.wrappingInRequest(tree, failingStage, statementFailure,
                         lateralContext == null, laterStatement != null);
                 } finally {
-                    flowChainResults = priorFlowResults;
+                    threadState().flowChainResults = priorFlowResults;
                     StatementHandlerStates.end(handlerStates);
                 }
                 // An anonymous block run as a statement answers one row even when it finished without a
@@ -4041,8 +4117,8 @@ public class QueryExecutor implements ImportLocalizer {
         // A projection policy restricts the select list the USER sees; an inner select may project a
         // restricted column freely as long as the outermost one does not (live-verified), so the
         // statement's own select is remembered here and nowhere else.
-        final FrostlakeParser.SelectStatementContext outerSelect = outermostSelect;
-        outermostSelect = ctx;
+        final FrostlakeParser.SelectStatementContext outerSelect = threadState().outermostSelect;
+        threadState().outermostSelect = ctx;
         LateConstantRefusal.begin();
         try {
             final ResultSet selected = executeSelectFromContext(ctx, null);
@@ -4053,7 +4129,7 @@ public class QueryExecutor implements ImportLocalizer {
             throw sourceFaultAhead(ctx, LateConstantRefusal.ahead(refused));
         } finally {
             LateConstantRefusal.end();
-            outermostSelect = outerSelect;
+            threadState().outermostSelect = outerSelect;
         }
     }
 
@@ -4066,28 +4142,28 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the planned statement
      */
     PlannedQuery planSelectStatement(final FrostlakeParser.SelectStatementContext ctx) {
-        final FrostlakeParser.SelectStatementContext outerSelect = outermostSelect;
-        outermostSelect = ctx;
+        final FrostlakeParser.SelectStatementContext outerSelect = threadState().outermostSelect;
+        threadState().outermostSelect = ctx;
         try {
             final PlannedQuery planned = planSelectFromContext(ctx, null, null);
             return new PlannedQuery(planned.shape, planned.description) {
                 @Override
                 ResultSet run() {
-                    final FrostlakeParser.SelectStatementContext outer = outermostSelect;
-                    outermostSelect = ctx;
+                    final FrostlakeParser.SelectStatementContext outer = threadState().outermostSelect;
+                    threadState().outermostSelect = ctx;
                     try {
                         return planned.run();
                     } catch (final RuntimeException refused) {
                         throw sourceFaultAhead(ctx, refused);
                     } finally {
-                        outermostSelect = outer;
+                        threadState().outermostSelect = outer;
                     }
                 }
             };
         } catch (final RuntimeException refused) {
             throw sourceFaultAhead(ctx, refused);
         } finally {
-            outermostSelect = outerSelect;
+            threadState().outermostSelect = outerSelect;
         }
     }
 
@@ -4114,8 +4190,6 @@ public class QueryExecutor implements ImportLocalizer {
         return refused;
     }
 
-    /** The SELECT whose projection list is the statement's result — see the entry point above. */
-    private FrostlakeParser.SelectStatementContext outermostSelect;
 
     /**
      * Execute SELECT with pre-computed CTE results (for use in DML statements)
@@ -4137,12 +4211,12 @@ public class QueryExecutor implements ImportLocalizer {
      */
     ResultSet executeExportedSelect(final FrostlakeParser.SelectStatementContext ctx,
                                     final Map<String, ResultSet> cteResults) {
-        final FrostlakeParser.SelectStatementContext outerSelect = outermostSelect;
-        outermostSelect = ctx;
+        final FrostlakeParser.SelectStatementContext outerSelect = threadState().outermostSelect;
+        threadState().outermostSelect = ctx;
         try {
             return executeSelectFromContextWithCTEs(ctx, null, cteResults);
         } finally {
-            outermostSelect = outerSelect;
+            threadState().outermostSelect = outerSelect;
         }
     }
 
@@ -4161,11 +4235,11 @@ public class QueryExecutor implements ImportLocalizer {
         if (lateralContext == null) {
             return planSelectFromContextInner(ctx, null, cteResults);
         }
-        lateralExecutionDepth++;
+        threadState().lateralExecutionDepth++;
         try {
             return planSelectFromContextInner(ctx, lateralContext, cteResults);
         } finally {
-            lateralExecutionDepth--;
+            threadState().lateralExecutionDepth--;
         }
     }
 
@@ -4214,7 +4288,7 @@ public class QueryExecutor implements ImportLocalizer {
                 @Override
                 ResultSet run() {
                     if (lateralContext != null) {
-                        lateralExecutionDepth++;
+                        threadState().lateralExecutionDepth++;
                     }
                     try {
                         final Map<String, ResultSet> saved = getCurrentCteContext();
@@ -4235,7 +4309,7 @@ public class QueryExecutor implements ImportLocalizer {
                         throw StatementErrors.propagate(e);
                     } finally {
                         if (lateralContext != null) {
-                            lateralExecutionDepth--;
+                            threadState().lateralExecutionDepth--;
                         }
                     }
                 }
@@ -12092,8 +12166,8 @@ public class QueryExecutor implements ImportLocalizer {
      * scope, its items waiting for the reading statement, which is in force again when the planned body runs.
      */
     private PlannedQuery planRelationBody(final String body) {
-        final boolean blind = duplicateBlindView;
-        duplicateBlindView = false;
+        final boolean blind = threadState().duplicateBlindView;
+        threadState().duplicateBlindView = false;
         final boolean outerBody = RelationBody.begin();
         try {
             return underRelationBody(planStatementText(body, blind), true);
@@ -12287,9 +12361,9 @@ public class QueryExecutor implements ImportLocalizer {
                                                      final List<String> columnNames, final String recursiveViewName) {
         final String savedDatabase = catalog.heldDatabaseName();
         final String savedSchema = catalog.heldSchemaName();
-        final boolean savedCompiling = compilingViewBody;
+        final boolean savedCompiling = threadState().compilingViewBody;
         catalog.restoreContext(database, schema);
-        compilingViewBody = true;
+        threadState().compilingViewBody = true;
         final boolean definition = DefinitionCompile.begin();
         final String outerRecursive = RecursiveViewBody.begin(recursiveViewName);
         try {
@@ -12297,7 +12371,7 @@ public class QueryExecutor implements ImportLocalizer {
         } finally {
             RecursiveViewBody.end(outerRecursive);
             DefinitionCompile.end(definition);
-            compilingViewBody = savedCompiling;
+            threadState().compilingViewBody = savedCompiling;
             catalog.restoreContext(savedDatabase, savedSchema);
         }
     }
@@ -12315,9 +12389,9 @@ public class QueryExecutor implements ImportLocalizer {
                                                               final String body) {
         final String savedDatabase = catalog.heldDatabaseName();
         final String savedSchema = catalog.heldSchemaName();
-        final boolean savedCompiling = compilingViewBody;
+        final boolean savedCompiling = threadState().compilingViewBody;
         catalog.restoreContext(database, schema);
-        compilingViewBody = true;
+        threadState().compilingViewBody = true;
         final boolean previous = RelationShapeOnly.begin();
         try {
             // Compiling the routine's body is the CREATE's own work: it takes no query ID and no history row.
@@ -12328,7 +12402,7 @@ public class QueryExecutor implements ImportLocalizer {
             return resultSetToTable(results.get(0), RESOLVED_SHAPE_NAME).getColumns();
         } finally {
             RelationShapeOnly.end(previous);
-            compilingViewBody = savedCompiling;
+            threadState().compilingViewBody = savedCompiling;
             catalog.restoreContext(savedDatabase, savedSchema);
         }
     }
@@ -12379,15 +12453,15 @@ public class QueryExecutor implements ImportLocalizer {
         final String callerDatabase = catalog.heldDatabaseName();
         final String callerSchema = catalog.heldSchemaName();
         final boolean elsewhere = !home.getDatabaseName().equals(callerDatabase) || !home.getName().equals(callerSchema);
-        final boolean savedCompiling = compilingViewBody;
+        final boolean savedCompiling = threadState().compilingViewBody;
         if (elsewhere) {
             catalog.restoreContext(home.getDatabaseName(), home.getName());
         }
-        compilingViewBody = true;
+        threadState().compilingViewBody = true;
         try {
             return body.run();
         } finally {
-            compilingViewBody = savedCompiling;
+            threadState().compilingViewBody = savedCompiling;
             if (elsewhere) {
                 catalog.restoreContext(callerDatabase, callerSchema);
             }
@@ -12424,7 +12498,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the name to resolve
      */
     public String searchPathQualified(final String written) {
-        if (compilingViewBody || written == null || catalog.getCurrentDatabase() == null
+        if (threadState().compilingViewBody || written == null || catalog.getCurrentDatabase() == null
                 || catalog.getCurrentSchema() == null) {
             return written;
         }
@@ -12528,7 +12602,7 @@ public class QueryExecutor implements ImportLocalizer {
      * completed to its full path in the view's schema, so that a miss names what live names.
      */
     private String viewScopeQualified(final String tableName) {
-        if (!compilingViewBody) {
+        if (!threadState().compilingViewBody) {
             return tableName;
         }
         return scopeQualified(tableName);
@@ -14512,7 +14586,7 @@ public class QueryExecutor implements ImportLocalizer {
     private void rejectRestrictedProjections(final FrostlakeParser.SelectClauseContext ctx,
                                              final List<String> checked, final List<String> shown,
                                              final Table table, final Map<String, Table> aliasToTable) {
-        if (outermostSelect == null || !isOutermostSelectClause(ctx) || ShapeReadPolicies.describing()) {
+        if (threadState().outermostSelect == null || !isOutermostSelectClause(ctx) || ShapeReadPolicies.describing()) {
             return;
         }
         final StringBuilder restricted = new StringBuilder();
@@ -14758,11 +14832,11 @@ public class QueryExecutor implements ImportLocalizer {
     /** Whether this select clause belongs to the statement the user submitted. */
     private boolean isOutermostSelectClause(final FrostlakeParser.SelectClauseContext ctx) {
         for (ParseTree node = ctx; node != null; node = node.getParent()) {
-            if (node == outermostSelect) {
+            if (node == threadState().outermostSelect) {
                 return true;
             }
             if (node instanceof FrostlakeParser.SelectStatementContext) {
-                return node == outermostSelect;
+                return node == threadState().outermostSelect;
             }
         }
         return false;
@@ -21514,9 +21588,6 @@ public class QueryExecutor implements ImportLocalizer {
         return kept;
     }
 
-    /** The results of the current ->> flow chain's already-executed stages (in order), or null when
-     *  no chain is executing. A stage's $n table reference counts n statements BACK from itself. */
-    private List<ResultSet> flowChainResults;
 
     /**
      * The results of the flow chain stages the statement now running reads as {@code $n}, or null outside a chain.
@@ -21524,7 +21595,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the stages' results, in order
      */
     public List<ResultSet> getFlowChainResults() {
-        return flowChainResults;
+        return threadState().flowChainResults;
     }
 
     /**
@@ -21533,7 +21604,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @param stages the stages' results, in order, or null outside a chain
      */
     public void setFlowChainResults(final List<ResultSet> stages) {
-        flowChainResults = stages;
+        threadState().flowChainResults = stages;
     }
 
     /**
@@ -22080,7 +22151,7 @@ public class QueryExecutor implements ImportLocalizer {
         // $n — a prior flow-chain stage's result (n statements back from the current stage).
         if (source.POSITIONAL_PARAMETER() != null) {
             final int back = Integer.parseInt(source.POSITIONAL_PARAMETER().getText().substring(1));
-            if (flowChainResults == null) {
+            if (threadState().flowChainResults == null) {
                 // Live's own message embeds a dump of its internal AST node here
                 // ("invalid pipe reference 'SqlNamedExpression{ aliasName=<null>, expression=1}'"),
                 // which is a leak of Snowflake's internals rather than a shape worth reproducing.
@@ -22097,18 +22168,18 @@ public class QueryExecutor implements ImportLocalizer {
                     source.POSITIONAL_PARAMETER().getSymbol().getCharPositionInLine(),
                     "invalid pipe reference '$" + back + "'"));
             }
-            if (back == flowChainResults.size() + 1) {
+            if (back == threadState().flowChainResults.size() + 1) {
                 // One stage back from the chain's first is refused as the stage runs (live-verified).
                 throw new RuntimeException("Statement null not found");
             }
-            if (back > flowChainResults.size()) {
+            if (back > threadState().flowChainResults.size()) {
                 // Further back than that, the reference is a name the chain does not have, refused as it compiles at
                 // a position it does not have: "error line 0 at position -1", because the reference was rewritten
                 // into a generated table name before anything knew where it came from (live-verified).
                 throw new FlowChainRefusal(
                     SqlCompilationError.at(0, -1, "invalid identifier 'SQL_PIPE_" + back + "'"));
             }
-            final ResultSet stageResult = flowChainResults.get(flowChainResults.size() - back);
+            final ResultSet stageResult = threadState().flowChainResults.get(threadState().flowChainResults.size() - back);
             if (stageResult == null) {
                 throw new RuntimeException("$" + back
                     + " references a flow-chain statement that produced no result set");
@@ -22272,7 +22343,7 @@ public class QueryExecutor implements ImportLocalizer {
                 // The body is expanded first, so a relation it may not read is reported ahead of the view's own
                 // SELECT (live-verified). A reader that cannot tell duplicate rows apart has it planned without its
                 // top UNION's check (see DuplicateBlindReading).
-                duplicateBlindView = !keepsNoRow && blindReader(ctx);
+                threadState().duplicateBlindView = !keepsNoRow && blindReader(ctx);
                 viewSource = keepsNoRow ? emptyView(view, alias != null ? alias : tableName, alias, compiledBody)
                     : plannedView(view, tableName, definition, alias);
             } finally {
@@ -24683,7 +24754,7 @@ public class QueryExecutor implements ImportLocalizer {
         if (stream == null) {
             return null;
         }
-        final boolean consuming = consumingStreamContext;
+        final boolean consuming = threadState().consumingStreamContext;
         holdStream(stream, name, consuming);
         if (stream.getSourceType() == StreamSourceType.VIEW) {
             final TableData data = buildViewStreamTableData(stream, alias);
@@ -24793,14 +24864,14 @@ public class QueryExecutor implements ImportLocalizer {
             final Transaction transaction = transactionManager.getCurrentTransaction();
             transaction.registerStreamConsumption(stream,
                 new StreamReadScope(streamCut(stream), transaction.getStartSequence()));
-        } else if (!ctasStreamsRead.contains(stream)) {
+        } else if (!threadState().ctasStreamsRead.contains(stream)) {
             // Once a statement: a stream registered when the statement resolves it and again when it reads its
             // rows is consumed once, or a SHOW_INITIAL_ROWS stream's second consumption would move it past changes
             // made after its start.
-            ctasStreamsRead.add(stream);
-            if (endedTransactionStart != null) {
-                ctasStreamScopes.put(stream, new StreamReadScope(streamCut(stream),
-                    endedTransactionStart.longValue()));
+            threadState().ctasStreamsRead.add(stream);
+            if (threadState().endedTransactionStart != null) {
+                threadState().ctasStreamScopes.put(stream, new StreamReadScope(streamCut(stream),
+                    threadState().endedTransactionStart.longValue()));
             }
         }
     }
@@ -24813,13 +24884,13 @@ public class QueryExecutor implements ImportLocalizer {
      * @param transactionStart the ended transaction's start, in the order stream offsets are kept
      */
     public void beginEndedTransactionWindow(final long transactionStart) {
-        endedTransactionStart = Long.valueOf(transactionStart);
+        threadState().endedTransactionStart = Long.valueOf(transactionStart);
     }
 
     /** Ends the window {@link #beginEndedTransactionWindow} kept. */
     public void endEndedTransactionWindow() {
-        endedTransactionStart = null;
-        ctasStreamScopes.clear();
+        threadState().endedTransactionStart = null;
+        threadState().ctasStreamScopes.clear();
     }
 
     /**
@@ -24830,7 +24901,7 @@ public class QueryExecutor implements ImportLocalizer {
         if (transactionManager.hasActiveTransaction()) {
             return stream.recordsBefore(transactionManager.getCurrentTransaction().getStartSequence());
         }
-        return endedTransactionStart != null ? stream.recordsBefore(endedTransactionStart.longValue())
+        return threadState().endedTransactionStart != null ? stream.recordsBefore(threadState().endedTransactionStart.longValue())
             : stream.recordCount();
     }
 
@@ -27135,14 +27206,14 @@ public class QueryExecutor implements ImportLocalizer {
      * around every DML dispatch (top-level, procedural body, task body). Returns the previous window state.
      */
     boolean enterDmlStreamWindow() {
-        final boolean prev = consumingStreamContext;
-        consumingStreamContext = true;
+        final boolean prev = threadState().consumingStreamContext;
+        threadState().consumingStreamContext = true;
         return prev;
     }
 
     /** Close the stream-consuming DML window, restoring the state {@link #enterDmlStreamWindow} returned. */
     void restoreDmlStreamWindow(final boolean prev) {
-        consumingStreamContext = prev;
+        threadState().consumingStreamContext = prev;
     }
 
     /**
@@ -27150,16 +27221,16 @@ public class QueryExecutor implements ImportLocalizer {
      * no transaction to register on) and consumed by {@link #consumeCtasStreams()} once the table is created.
      */
     public ResultSet executeCtasSourceSelect(final FrostlakeParser.SelectStatementContext ctx) {
-        final boolean prev = consumingStreamContext;
-        final boolean declaring = declaresTableColumns;
-        consumingStreamContext = true;
-        declaresTableColumns = true;
-        ctasStreamsRead.clear();
+        final boolean prev = threadState().consumingStreamContext;
+        final boolean declaring = threadState().declaresTableColumns;
+        threadState().consumingStreamContext = true;
+        threadState().declaresTableColumns = true;
+        threadState().ctasStreamsRead.clear();
         try {
             return executeSelectFromContext(ctx);
         } finally {
-            consumingStreamContext = prev;
-            declaresTableColumns = declaring;
+            threadState().consumingStreamContext = prev;
+            threadState().declaresTableColumns = declaring;
         }
     }
 
@@ -27172,34 +27243,29 @@ public class QueryExecutor implements ImportLocalizer {
      * @return its rows
      */
     public ResultSet executeConsumingSelect(final FrostlakeParser.SelectStatementContext ctx) {
-        final boolean prev = consumingStreamContext;
-        consumingStreamContext = true;
-        ctasStreamsRead.clear();
+        final boolean prev = threadState().consumingStreamContext;
+        threadState().consumingStreamContext = true;
+        threadState().ctasStreamsRead.clear();
         try {
             return executeSelectFromContext(ctx);
         } finally {
-            consumingStreamContext = prev;
+            threadState().consumingStreamContext = prev;
         }
     }
 
-    /**
-     * Whether the query executing declares a table's columns — a CTAS's source — so that each item keeps its declared
-     * type where the plan would report another width for it.
-     */
-    private boolean declaresTableColumns;
 
     /** Advance the offset of streams read by the last CTAS source SELECT. Call only after the CTAS succeeds. */
     public void consumeCtasStreams() {
-        for (final Stream stream : ctasStreamsRead) {
-            final StreamReadScope scope = ctasStreamScopes.get(stream);
+        for (final Stream stream : threadState().ctasStreamsRead) {
+            final StreamReadScope scope = threadState().ctasStreamScopes.get(stream);
             if (scope != null) {
                 stream.consumeTo(scope.getCut(), scope.getSequence());
             } else {
                 stream.consume();
             }
         }
-        ctasStreamsRead.clear();
-        ctasStreamScopes.clear();
+        threadState().ctasStreamsRead.clear();
+        threadState().ctasStreamScopes.clear();
     }
 
     /**
@@ -32500,7 +32566,7 @@ public class QueryExecutor implements ImportLocalizer {
         // The result's own column carries the width the plan computes the item at; what a CTAS, a view or an
         // enclosing query declares from it stays the item's declared type.
         final DataType plannedType = staticType == null || projectionTypes == null || expressionText == null
-            || declaresTableColumns ? staticType
+            || threadState().declaresTableColumns ? staticType
             : planReportedProjectionType(expressionText, projectionTypes, staticType);
         final ResultSetColumn column = new ResultSetColumn(name,
             staticType == null && (isBareNullLiteral(expressionText)
@@ -33007,6 +33073,51 @@ public class QueryExecutor implements ImportLocalizer {
             rightReaders[i] = sideKeyReader(keyEval, rightExpr.get(i), leftTable.columnCount(), 0);
         }
         return new EquiJoinKeys(l, r, leftReaders, rightReaders);
+    }
+
+    /**
+     * The columns a DML join's condition keys its two sides by, for bucketing one side (see KeyBuckets): per
+     * position a column of {@code leftTable} and one of {@code rightTable}, which an equality between them compares
+     * by value. Null when the condition keys no column pair, or keys one only through a computed expression.
+     *
+     * @param condition    the condition
+     * @param leftTable    the first relation of the combined row
+     * @param rightTable   the rest of the combined row, as one relation
+     * @param aliasToTable the names the condition reads the relations by
+     * @param tables       the relations of the combined row, in its order
+     * @return the left columns and the right columns, or null
+     */
+    int[][] dmlJoinKeyColumns(final Expression condition, final Table leftTable, final Table rightTable,
+                              final Map<String, Table> aliasToTable, final List<Table> tables) {
+        final List<Integer> leftIdx = new ArrayList<>();
+        final List<Integer> rightIdx = new ArrayList<>();
+        final List<Expression> leftExpr = new ArrayList<>();
+        final List<Expression> rightExpr = new ArrayList<>();
+        try {
+            if (!collectEquiKeys(condition, leftTable, rightTable, aliasToTable, tables, leftIdx, rightIdx,
+                    leftExpr, rightExpr)) {
+                return null;
+            }
+        } catch (final RuntimeException notKeyed) {
+            return null;
+        }
+        final List<Integer> left = new ArrayList<>();
+        final List<Integer> right = new ArrayList<>();
+        for (int i = 0; i < leftIdx.size(); i++) {
+            if (leftExpr.get(i) == null && rightExpr.get(i) == null && leftIdx.get(i) >= 0 && rightIdx.get(i) >= 0) {
+                left.add(leftIdx.get(i));
+                right.add(rightIdx.get(i));
+            }
+        }
+        if (left.isEmpty()) {
+            return null;
+        }
+        final int[][] keys = new int[2][left.size()];
+        for (int i = 0; i < left.size(); i++) {
+            keys[0][i] = left.get(i).intValue();
+            keys[1][i] = right.get(i).intValue();
+        }
+        return keys;
     }
 
     /**
@@ -33747,11 +33858,29 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
-    /** Whether a call is an operator's sign, as {@code 1 & 2} calls one: its name opens with no letter. */
-    private static boolean namesASign(final FunctionCallExpression call) {
-        final String name = call.getFunctionName();
-        return name != null && !name.isEmpty() && !Character.isLetter(name.charAt(0)) && name.charAt(0) != '_'
-            && name.charAt(0) != '"';
+    /**
+     * Whether the statement this thread runs is the session's own, outermost one: not one a block, a procedure or an
+     * EXECUTE IMMEDIATE runs.
+     *
+     * @return whether the running statement is outermost
+     */
+    public boolean runsOutermostStatement() {
+        return executeReentryDepth.get()[0] == 1 && !visitor.getProceduralExecutor().isExecutingBlockOnThisThread();
+    }
+
+    /** Whether a clause holds a call that writes ALL or DISTINCT before its arguments. */
+    private static boolean writesAQuantifier(final ParseTree node) {
+        if (node instanceof FrostlakeParser.FunctionCallExprContext
+                && (((FrostlakeParser.FunctionCallExprContext) node).ALL() != null
+                    || ((FrostlakeParser.FunctionCallExprContext) node).DISTINCT() != null)) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (writesAQuantifier(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether a clause reads a name that may be a column's, or a bind, outside the queries nested in it. */
@@ -33785,17 +33914,17 @@ public class QueryExecutor implements ImportLocalizer {
      * The unknown-name sentence for a FROM-less projection, which returns before the walk that raises it
      * for every other query. Live names EVERY unresolvable call in one sentence there too - {@code
      * SELECT r1(), r2(), r3()} is {@code Unknown functions R2, R3.} - where evaluating the items one by
-     * one stops at the first name it cannot resolve. A single name reports itself that way, in the same
-     * words, when the items are evaluated, so it is raised here only for an operator's sign, whose call a known
-     * call's argument count would otherwise be judged before, and where no column name or bind read anywhere could
-     * outrank it: {@code SELECT 1 & ABS(1, 2)} is {@code Unknown function "&".} (live-verified). With no FROM there
+     * one stops at the first name it cannot resolve. A single name is raised here too, before any item's call is
+     * judged for its arguments, where no column name or bind read anywhere could outrank it: {@code SELECT 1 & ABS(1,
+     * 2)} is {@code Unknown function "&".} and {@code SELECT LOG(1), NOSUCHFN(1)} is {@code Unknown function
+     * NOSUCHFN.} (live-verified). A call that writes ALL or DISTINCT leaves a single name to the items, where
+     * {@code NOSUCHFN(ALL)} is the invalid function it is first. With no FROM there
      * are no columns to scope, which is what the fuller walk spends its time on.
      */
     private void rejectUnresolvableNamesWithoutFrom(final FrostlakeParser.SelectStatementContext stmtCtx,
                                                     final FrostlakeParser.SelectClauseContext ctx) {
         final List<FunctionCallExpression> unresolvable = collectUnresolvableCalls(stmtCtx, ctx);
-        if (unresolvable.isEmpty() || unresolvable.size() < 2 && (!namesASign(unresolvable.get(0))
-                || readsAColumnName(ctx))) {
+        if (unresolvable.isEmpty() || unresolvable.size() < 2 && (readsAColumnName(ctx) || writesAQuantifier(ctx))) {
             return;
         }
         if (unresolvable.size() < 2 && ctx.selectList() != null) {

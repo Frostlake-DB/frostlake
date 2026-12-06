@@ -92,8 +92,8 @@ final class SqlUdfQueryBodyRefusal {
      * Whether the framed body's parse stopped on a fault every grammar has: a word right after a name that is already
      * an alias or a relation's — {@code SELECT a a a FROM t}, {@code SELECT a b c}, {@code FROM t x y},
      * {@code FROM t t2 t3} — a name after OVER, a window named where only a bracketed one is read,
-     * {@code SUM(a) OVER w}, a WINDOW clause, {@code … WHERE a > 0 WINDOW w AS (ORDER BY a)}, or a text after TOP,
-     * {@code SELECT TOP 'x' a FROM t}. The account refuses such a body at its first word as it refuses one that runs
+     * {@code SUM(a) OVER w}, a WINDOW clause, {@code … WHERE a > 0 WINDOW w AS (ORDER BY a)}, a text after TOP,
+     * {@code SELECT TOP 'x' a FROM t}, or a FROM right after a FROM, {@code SELECT y FROM FROM}. The account refuses such a body at its first word as it refuses one that runs
      * out (live-verified).
      *
      * @param tokens  the framed body's spoken tokens
@@ -120,7 +120,8 @@ final class SqlUdfQueryBodyRefusal {
         final boolean nameAfterOver = stopped.getType() == FrostlakeLexer.OVER && after != null && isName(after);
         final boolean textAfterTop = stopped.getType() == FrostlakeLexer.STRING_LITERAL
             && before.getType() == FrostlakeLexer.TOP;
-        return wordAfterName || nameAfterOver || textAfterTop || opensWindowClause(tokens, stopped);
+        final boolean fromAfterFrom = stopped.getType() == FrostlakeLexer.FROM && before.getType() == FrostlakeLexer.FROM;
+        return wordAfterName || nameAfterOver || textAfterTop || fromAfterFrom || opensWindowClause(tokens, stopped);
     }
 
     /**

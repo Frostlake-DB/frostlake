@@ -118,7 +118,8 @@ public class UndropMatchesExactNamesTest {
         engine.execute("CREATE SCHEMA \"sc\"");
         engine.execute("CREATE SCHEMA SC");
         engine.execute("DROP SCHEMA \"sc\"");
-        assertEquals("Schema SC did not exist or was purged.", refusal(engine, "UNDROP SCHEMA SC"));
+        // SC exists, so the UNDROP is refused before the dropped "sc" could be mistaken for it.
+        assertEquals("SQL compilation error:\nObject 'SC' already exists.", refusal(engine, "UNDROP SCHEMA SC"));
         engine.execute("UNDROP SCHEMA \"sc\"");
 
         engine.execute("CREATE DATABASE \"dd\"");

@@ -239,7 +239,9 @@ public class ShowFunctionsTest extends BaseDatabaseTest {
             expected += listable ? 1 : 0;
             assertEquals(listable, listed.contains(name), "dispatchable, listed as the account lists it: " + name);
         }
-        assertEquals(expected, listed.size(), "SHOW FUNCTIONS should list the dispatchable names the account lists");
+        // COUNT_INTERNAL, known outside the dispatch table, is listed too (see ShowFunctionsKnownNamesTest).
+        assertEquals(expected + 1, listed.size(),
+            "SHOW FUNCTIONS should list the dispatchable names the account lists, and COUNT_INTERNAL");
     }
 
     /** The functions whose first argument names a stage are called by name, and neither side lists them. */

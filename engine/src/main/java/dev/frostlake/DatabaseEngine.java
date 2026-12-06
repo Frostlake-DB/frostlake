@@ -22,7 +22,6 @@ import dev.frostlake.executor.ApartRecording;
 import dev.frostlake.executor.CallDepth;
 import dev.frostlake.executor.InheritedSessionParameters;
 import dev.frostlake.executor.OwnSessionStatementSink;
-import dev.frostlake.executor.ProceduralExecutor;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.QueryResultCache;
 import dev.frostlake.executor.SqlCompilationError;
@@ -77,6 +76,8 @@ import dev.frostlake.stream.StreamManager;
 import dev.frostlake.system.SystemViews;
 import dev.frostlake.task.TaskExecutor;
 import dev.frostlake.task.TaskScheduler;
+import dev.frostlake.transaction.OptimisticWrite;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.transaction.TableLockGate;
 import dev.frostlake.transaction.Transaction;
 import dev.frostlake.transaction.TransactionManager;
@@ -127,7 +128,6 @@ public class DatabaseEngine {
     private final TransactionManager transactionManager;
     private final SystemViews systemViews;
     private final QueryExecutor queryExecutor;
-    private final ProceduralExecutor proceduralExecutor;
     private final StreamManager streamManager;
     private final TaskScheduler taskScheduler;
     /** The lock a wrapper serves this engine's requests under, or null (see {@link #setExclusiveLock}). */
@@ -176,6 +176,7 @@ public class DatabaseEngine {
         this.storageEngine.setEnforcePrimaryKey(config.isEnforcePrimaryKey());
         this.storageEngine.setEnforceUniqueKey(config.isEnforceUniqueKey());
         this.storageEngine.setTimeTravelEnabled(config.isTimeTravelEnabled());
+        this.storageEngine.setMaxRetainedRows(config.getTimeTravelMaxRetainedRows());
         this.sessionContext = new SessionContext();
         this.functionRegistry = new FunctionRegistry(catalog, sessionContext, config);
         this.transactionManager = new TransactionManager(catalog, storageEngine);
@@ -317,7 +318,6 @@ public class DatabaseEngine {
         };
 
         this.taskScheduler = new TaskScheduler(catalog, taskExecutor);
-        this.proceduralExecutor = new ProceduralExecutor();
 
         // Wire up dependencies
         queryExecutor.setStreamManager(streamManager);
@@ -1752,6 +1752,12 @@ public class DatabaseEngine {
             beginWalStatement();
             final List<ResultSet> results = queryExecutor.execute(sql);
 
+            // A statement that shared the engine while it computed holds it alone by now (see OptimisticWrite): one
+            // that still shares it wrote nothing through the DML dispatch, and takes it alone for what follows.
+            OptimisticWrite.takeExclusive();
+            // Marked again now that no checkpoint runs beside it: one may have run since the statement began.
+            persistenceManager.noteStatementExecuted();
+
             // Record this statement for the WAL before the autocommit commit, so the commit logs it as part
             // of its transaction; an explicit BEGIN…COMMIT buffers each statement until COMMIT.
             if (!statementByStatement[0]) {
@@ -1781,6 +1787,8 @@ public class DatabaseEngine {
             return new ExecutionResult(true, detached, null, queryId);
 
         } catch (final SqlSyntaxException e) {
+            OptimisticWrite.takeExclusive();
+            ScriptedRequest.failed();
             // Log syntax errors with the failed query
             logger.error("SQL syntax error in query:\n{}\nError details:\n{}", SecretLiteralMask.of(sql),
                 e.getMessage());
@@ -1795,6 +1803,9 @@ public class DatabaseEngine {
             }
             throw e;
         } catch (final Exception e) {
+            // A failure is undone by a statement that holds the engine alone.
+            OptimisticWrite.takeExclusive();
+            ScriptedRequest.failed();
             logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), e.getMessage(), e);
             if (!statementByStatement[0]) {
                 rollbackFailedStatement(stmtSavepoint, e);

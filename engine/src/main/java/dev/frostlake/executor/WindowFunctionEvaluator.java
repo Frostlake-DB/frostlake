@@ -806,8 +806,10 @@ final class WindowFunctionEvaluator {
                     && (over.orderByClause() != null || over.windowFrame() != null)
                     && !(over.windowFrame() != null && !WindowFrameShape.isRange(over.windowFrame())
                         && WindowFrameShape.spansWholePartition(over.windowFrame()))) {
-                throw new RuntimeException(SqlCompilationError.at(over.getStart().getLine(),
-                    over.getStart().getCharPositionInLine(),
+                // Placed in the statement: a view's body counts from the CREATE (see ExpressionSource#place).
+                final SourcePosition at = ExpressionSource.place(over.getStart().getLine(),
+                    over.getStart().getCharPositionInLine());
+                throw new RuntimeException(SqlCompilationError.at(at.getLine(), at.getCharPositionInLine(),
                     "distinct cannot be used with a window frame or an order."));
             }
             if (over != null && WholePartitionAggregates.coversWholePartitionOnly(name)
@@ -815,8 +817,9 @@ final class WindowFunctionEvaluator {
                     && !WindowFrameShape.spansWholePartition(over.windowFrame())) {
                 final ParserRuleContext anchor = over.windowFrame() != null
                     ? over.windowFrame() : over;
-                throw new RuntimeException(SqlCompilationError.at(anchor.getStart().getLine(),
-                    anchor.getStart().getCharPositionInLine(),
+                final SourcePosition at = ExpressionSource.place(anchor.getStart().getLine(),
+                    anchor.getStart().getCharPositionInLine());
+                throw new RuntimeException(SqlCompilationError.at(at.getLine(), at.getCharPositionInLine(),
                     WindowFrameShape.kindWord(over.windowFrame())
                         + " window frame unsupported for function " + name));
             }

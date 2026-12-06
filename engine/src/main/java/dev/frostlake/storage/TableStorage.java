@@ -81,14 +81,22 @@ public class TableStorage {
         new CopyOnWriteArrayList<>();
     // How many writes the rows have taken, and the mark drawn when they had taken markedWrites (see writeMark).
     private final AtomicLong writes = new AtomicLong();
+    /** Whether a statement is part-way through applying its changes (see {@link #beginApply}). */
+    private volatile boolean applying;
     private long markedWrites = -1;
     private long writeMark;
     private static final int MAX_SNAPSHOTS = 200;
+    /** The snapshots the window keeps whatever they hold: the table as it stands and as the last write found it. */
+    private static final int KEPT_SNAPSHOTS = 2;
+    // Per snapshot, oldest first and guarded with the snapshots: the rows it copied rather than shared, and their sum.
+    private final ArrayList<Integer> snapshotCopies = new ArrayList<>();
+    private long retainedCopies;
     /** Set once the window dropped a snapshot: the history before the oldest one kept is gone. */
     private volatile boolean historyEvicted;
 
     /** The snapshots of the table's time-travel window, oldest first: what a snapshot of the engine's state keeps. */
     public List<TableSnapshot> historySnapshots() {
+        StatementReadSet.note(this);
         return new ArrayList<>(snapshots);
     }
 
@@ -130,6 +138,12 @@ public class TableStorage {
             historyEvicted = evicted;
             snapshots.clear();
             snapshots.addAll(restored);
+            snapshotCopies.clear();
+            retainedCopies = 0;
+            for (final TableSnapshot snapshot : restored) {
+                snapshotCopies.add(Integer.valueOf(snapshot.rows.size()));
+                retainedCopies += snapshot.rows.size();
+            }
         }
         SnapshotSequence.advancePast(startSequence);
         for (final TableSnapshot snapshot : restored) {
@@ -153,9 +167,12 @@ public class TableStorage {
         // lists the snapshot before them took (see ChunkedList).
         final List<Row> taken;
         final List<Long> takenIds;
+        final int copied;
         synchronized (rows) {
             synchronized (rowIds) {
+                final ChunkedList<Row> before = lastTakenRows;
                 lastTakenRows = ChunkedList.of(trackedRows, lastTakenRows, trackedRows.takeChangedFrom());
+                copied = lastTakenRows == before ? 0 : lastTakenRows.copied();
                 lastTakenIds = ChunkedIds.of(trackedIds, lastTakenIds, trackedIds.takeChangedFrom());
                 taken = lastTakenRows;
                 takenIds = lastTakenIds;
@@ -169,9 +186,20 @@ public class TableStorage {
                 now = Math.max(now, snapshots.get(snapshots.size() - 1).epochMillis);
             }
             snapshots.add(new TableSnapshot(now, SnapshotSequence.next(), taken, takenIds, layout, null));
+            snapshotCopies.add(Integer.valueOf(copied));
+            retainedCopies += copied;
             StatementClock.committed(now);
-            if (snapshots.size() > MAX_SNAPSHOTS) {
+            // The window is bounded by count and by the rows it holds: a statement that replaces every row of a large
+            // table keeps a copy of each, so a few such statements fill it.
+            final int maxRetained = engine.getMaxRetainedRows();
+            boolean dropped = false;
+            while (snapshots.size() > MAX_SNAPSHOTS
+                    || snapshots.size() > KEPT_SNAPSHOTS && retainedCopies > maxRetained) {
                 snapshots.remove(0);
+                retainedCopies -= snapshotCopies.remove(0).intValue();
+                dropped = true;
+            }
+            if (dropped) {
                 historyEvicted = true;
                 // No point reaches back past the oldest snapshot kept, so neither do the shapes before it.
                 metadata.forgetStructureBefore(snapshots.get(0).sequence);
@@ -208,6 +236,7 @@ public class TableStorage {
 
     /** Return the snapshot whose timestamp is closest to (but not after) targetMillis. */
     public TableSnapshot snapshotAt(final long targetMillis) {
+        StatementReadSet.note(this);
         TableSnapshot best = null;
         for (final TableSnapshot s : snapshots) {
             if (s.epochMillis <= targetMillis) {
@@ -227,6 +256,7 @@ public class TableStorage {
      * @return the snapshot, or null when none is that old
      */
     public TableSnapshot snapshotUpTo(final long sequence) {
+        StatementReadSet.note(this);
         TableSnapshot best = null;
         for (final TableSnapshot s : snapshots) {
             if (s.sequence <= sequence) {
@@ -240,6 +270,7 @@ public class TableStorage {
 
     /** Return the snapshot just BEFORE targetMillis (exclusive). */
     public TableSnapshot snapshotBefore(final long targetMillis) {
+        StatementReadSet.note(this);
         TableSnapshot best = null;
         for (final TableSnapshot s : snapshots) {
             if (s.epochMillis < targetMillis) {
@@ -253,10 +284,12 @@ public class TableStorage {
 
     /** Return offset seconds ago from now. */
     public TableSnapshot snapshotAtOffset(final long offsetSeconds) {
+        StatementReadSet.note(this);
         return snapshotAt(StatementClock.instant().toEpochMilli() - offsetSeconds * 1000L);
     }
 
     public List<TableSnapshot> getSnapshots() {
+        StatementReadSet.note(this);
         return Collections.unmodifiableList(snapshots);
     }
 
@@ -365,11 +398,13 @@ public class TableStorage {
      * @return the same identity, which no row stored later takes
      */
     public long keptRowId(final long id) {
+        StatementReadSet.note(this);
         engine.advanceRowIdsPast(id);
         return id;
     }
 
     private void insertAs(final Row written, final long id) {
+        writing();
         // Validate row (columnCount avoids the defensive column-list copy getColumns() makes)
         if (written.getValues().size() != metadata.columnCount()) {
             throw new RuntimeException("Row column count mismatch");
@@ -430,6 +465,7 @@ public class TableStorage {
     }
 
     public void update(final int rowIndex, final Row written) {
+        writing();
         if (rowIndex < 0 || rowIndex >= rows.size()) {
             throw new RuntimeException("Invalid row index: " + rowIndex);
         }
@@ -458,6 +494,7 @@ public class TableStorage {
     }
 
     public void delete(final int rowIndex) {
+        writing();
         if (rowIndex < 0 || rowIndex >= rows.size()) {
             return; // Silently ignore out of bounds (may have been deleted already)
         }
@@ -485,26 +522,50 @@ public class TableStorage {
      * ignored, matching {@link #delete(int)}; duplicates are harmless.
      */
     public void deleteAll(final List<Integer> indices) {
+        writing();
         if (indices.isEmpty()) {
             return;
         }
         final Set<Integer> toDelete = new HashSet<>(indices);
-        final List<Row> keptRows = new ArrayList<>(rows.size());
-        final List<Long> keptIds = new ArrayList<>(rowIds.size());
-        for (int i = 0; i < rows.size(); i++) {
+        int first = Integer.MAX_VALUE;
+        for (final Integer index : toDelete) {
+            if (index.intValue() >= 0 && index.intValue() < first) {
+                first = index.intValue();
+            }
+        }
+        if (first >= rows.size()) {
+            return;
+        }
+        // The rows before the first one deleted stay where they are, so a snapshot shares them (see ChunkedList).
+        final List<Row> keptRows = new ArrayList<>(rows.size() - first);
+        final List<Long> keptIds = new ArrayList<>(rowIds.size() - first);
+        for (int i = first; i < rows.size(); i++) {
             if (!toDelete.contains(Integer.valueOf(i))) {
                 keptRows.add(rows.get(i));
                 keptIds.add(rowIds.get(i));
             }
         }
-        rows.clear();
-        rows.addAll(keptRows);
-        rowIds.clear();
-        rowIds.addAll(keptIds);
+        synchronized (rows) {
+            synchronized (rowIds) {
+                trackedRows.truncate(first);
+                trackedRows.addAll(keptRows);
+                trackedIds.truncate(first);
+                trackedIds.addAll(keptIds);
+            }
+        }
         if (metadata.hasPrimaryKeyColumns()) {
             rebuildPrimaryKeyIndex();
         }
         written();
+    }
+
+    /**
+     * Where every row write begins: the count of writes moves before the rows do. A statement that reads the rows
+     * without holding the engine's data keeps the count it found (see {@link StatementReadSet}); were the count to
+     * move after the rows, it could read a changed row under a count that still stands and take the rows for whole.
+     */
+    private void writing() {
+        writes.incrementAndGet();
     }
 
     /**
@@ -526,6 +587,7 @@ public class TableStorage {
      * @return the mark
      */
     public synchronized long writeMark() {
+        StatementReadSet.note(this);
         final long now = writes.get();
         if (now != markedWrites) {
             writeMark = SnapshotSequence.mark();
@@ -548,7 +610,41 @@ public class TableStorage {
         }
     }
 
+    /**
+     * A statement begins to apply its changes to the table's rows: until {@link #endApply} the rows are part-way
+     * between two states, and a statement that reads them without holding the engine's data must not keep what it
+     * reads (see {@link StatementReadSet}).
+     */
+    public void beginApply() {
+        applying = true;
+    }
+
+    /** The statement has applied its changes. */
+    public void endApply() {
+        applying = false;
+    }
+
+    /**
+     * Whether a statement is applying its changes to the table's rows.
+     *
+     * @return true between {@link #beginApply} and {@link #endApply}
+     */
+    public boolean isApplying() {
+        return applying;
+    }
+
+    /**
+     * How many times the table's rows were written: a statement that read them compares the count to tell whether
+     * they changed since (see {@link StatementReadSet}).
+     *
+     * @return the count
+     */
+    public long writeCount() {
+        return writes.get();
+    }
+
     public List<Row> scan() {
+        StatementReadSet.note(this);
         return new ArrayList<>(rows);
     }
 
@@ -560,6 +656,7 @@ public class TableStorage {
      * @return the rows
      */
     public List<Row> scanWithIds(final List<Long> ids) {
+        StatementReadSet.note(this);
         synchronized (rows) {
             ids.addAll(rowIds);
             return new ArrayList<>(rows);
@@ -569,6 +666,7 @@ public class TableStorage {
     /** Install a REPLACEMENT row at {@code index} — UPDATE never mutates a stored row in place,
      *  which is what lets {@link #takeSnapshot()} keep pointer copies instead of deep copies. */
     public void replaceRow(final int index, final Row newRow) {
+        writing();
         rows.set(index, inDeclaredCarriers(newRow));
         written();
     }
@@ -634,6 +732,7 @@ public class TableStorage {
      * @param index the dropped column's position before the drop
      */
     public void dropColumnSlot(final int index) {
+        writing();
         // Snapshots share row objects with the live list and with one another, so each distinct row is
         // narrowed ONCE and every holder is handed the same replacement.
         final Map<Row, Row> narrowed = new IdentityHashMap<>();
@@ -669,6 +768,7 @@ public class TableStorage {
      * @return the value as the column stores it, in its declared carrier
      */
     public Object appendColumnSlot(final Object value) {
+        writing();
         final Object stored = carrierFor(value, metadata.columnCount() - 1);
         final Map<Row, Row> widened = new IdentityHashMap<>();
         final boolean hadRows;
@@ -744,10 +844,12 @@ public class TableStorage {
 
     /** The live row at {@code index} (used at deferred-apply time to capture pre-change values). */
     public Row getRow(final int index) {
+        StatementReadSet.note(this);
         return rows.get(index);
     }
 
     public Row getRowByPrimaryKey(final Object key) {
+        StatementReadSet.note(this);
         final Integer index = primaryKeyIndex.get(key);
         return index != null ? rows.get(index) : null;
     }
@@ -758,11 +860,33 @@ public class TableStorage {
     }
 
     public int getRowCount() {
+        StatementReadSet.note(this);
         return rows.size();
+    }
+
+    /**
+     * The name of the table these rows are, as a refusal names it.
+     *
+     * @return the table's name
+     */
+    public String tableName() {
+        return metadata.getName();
+    }
+
+    /**
+     * Whether the table holds a row right now, asked for what a statement records about itself rather than for what
+     * it computes: the answer is not part of what the statement read (see {@link StatementReadSet}), so another
+     * session's write to the table does not make the statement stale.
+     *
+     * @return true when at least one row is stored
+     */
+    public boolean holdsRowsNow() {
+        return !rows.isEmpty();
     }
 
     /** Stable identity of the row currently at {@code index} (index-aligned with {@link #scan()}). */
     public long getRowId(final int index) {
+        StatementReadSet.note(this);
         synchronized (rowIds) {
             return trackedIds.getLong(index);
         }
@@ -770,10 +894,12 @@ public class TableStorage {
 
     /** TableSnapshot of the stable row ids, index-aligned with {@link #scan()}. */
     public List<Long> getRowIds() {
+        StatementReadSet.note(this);
         return new ArrayList<>(rowIds);
     }
 
     public void clear() {
+        writing();
         rows.clear();
         rowIds.clear();
         primaryKeyIndex.clear();

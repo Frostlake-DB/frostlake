@@ -116,6 +116,19 @@ final class TrackedIds extends AbstractList<Long> implements RandomAccess {
     }
 
     /**
+     * Drops every identity from a position on, leaving the ones before it unchanged.
+     *
+     * @param newSize the position, the list's size afterwards
+     */
+    void truncate(final int newSize) {
+        if (newSize < size) {
+            size = newSize;
+            touch(newSize);
+            modCount++;
+        }
+    }
+
+    /**
      * The identities from one position up to another in a new array: their distances from {@link #base()} as an
      * {@code int[]}, or the identities whole as a {@code long[]}.
      *

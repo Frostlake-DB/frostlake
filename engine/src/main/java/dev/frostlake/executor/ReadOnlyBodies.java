@@ -34,6 +34,7 @@ import dev.frostlake.security.SessionSettings;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -62,7 +63,18 @@ public final class ReadOnlyBodies {
     /** The names of the procedures written in another language than SQL. */
     private final Set<String> foreign = new HashSet<>();
 
-    private ReadOnlyBodies(final Catalog catalog) {
+    /** The names of the streams. */
+    private final Set<String> streams = new HashSet<>();
+
+    /** The tables, by name as the catalog keeps it. */
+    private final Map<String, List<Table>> tablesByName = new HashMap<>();
+
+    /**
+     * Reads the catalog; what is read is not changed afterwards, so requests may share it.
+     *
+     * @param catalog the catalog
+     */
+    ReadOnlyBodies(final Catalog catalog) {
         final Map<String, List<String>> policies = new HashMap<>();
         final List<Table> tables = new ArrayList<>();
         final List<View> views = new ArrayList<>();
@@ -96,7 +108,7 @@ public final class ReadOnlyBodies {
      */
     public static boolean reachWrite(final Catalog catalog, final String sql, final SessionSettings session) {
         try {
-            return new ReadOnlyBodies(catalog).reaches(sql, session);
+            return CatalogReadings.bodiesOf(catalog).reaches(sql, session);
         } catch (final RuntimeException unreadable) {
             return true;
         }
@@ -114,19 +126,75 @@ public final class ReadOnlyBodies {
      */
     public static boolean namesStream(final Catalog catalog, final String sql, final SessionSettings session) {
         try {
-            final Set<String> streams = new HashSet<>();
-            for (final Database database : catalog.getAllDatabases()) {
-                for (final Schema schema : database.getAllSchemas()) {
-                    for (final Stream stream : schema.getStreams()) {
-                        streams.add(stream.getName());
-                    }
-                }
-            }
+            final Set<String> streams = CatalogReadings.bodiesOf(catalog).streams;
             if (streams.isEmpty()) {
                 return false;
             }
             for (final String name : ReadOnlyRequest.names(sql, session)) {
                 if (streams.contains(name)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (final RuntimeException unreadable) {
+            return true;
+        }
+    }
+
+    /**
+     * Whether a text names a stream, or reaches one through a body one of its names stands for: a view over a
+     * stream. A catalog that cannot be read through is taken to hold one.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param sql     the text
+     * @param session the settings of the session the text runs in, or null
+     * @return true when the text reaches a stream
+     */
+    public static boolean reachesStream(final Catalog catalog, final String sql, final SessionSettings session) {
+        try {
+            final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
+            final Set<String> streams = read.streams;
+            if (streams.isEmpty()) {
+                return false;
+            }
+            final Set<String> followed = new HashSet<>();
+            final Deque<String> texts = new ArrayDeque<>();
+            texts.add(sql);
+            while (!texts.isEmpty()) {
+                for (final String name : ReadOnlyRequest.names(texts.poll(), session)) {
+                    if (!followed.add(name)) {
+                        continue;
+                    }
+                    if (streams.contains(name)) {
+                        return true;
+                    }
+                    final List<String> held = read.bodies.get(name);
+                    if (held != null) {
+                        texts.addAll(held);
+                    }
+                }
+            }
+            return false;
+        } catch (final RuntimeException unreadable) {
+            return true;
+        }
+    }
+
+    /**
+     * Whether a text names a procedure written in another language than SQL, which may run anything. A catalog that
+     * cannot be read through is taken to hold one.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param sql     the text
+     * @param session the settings of the session the text runs in, or null
+     * @return true when a name of the text is such a procedure's
+     */
+    public static boolean namesForeignProcedure(final Catalog catalog, final String sql,
+                                                final SessionSettings session) {
+        try {
+            final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
+            for (final String name : ReadOnlyRequest.names(sql, session)) {
+                if (read.foreign.contains(name)) {
                     return true;
                 }
             }
@@ -204,6 +272,24 @@ public final class ReadOnlyBodies {
             }
         }
         tables.addAll(schema.allTables());
+        for (final Table table : schema.allTables()) {
+            add(tablesByName, table.getName(), table);
+        }
+        for (final Stream stream : schema.getStreams()) {
+            streams.add(stream.getName());
+        }
+    }
+
+    /**
+     * The tables of a name, in whichever schema.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param name    the name as the catalog keeps it
+     * @return the tables, or an empty list
+     */
+    static List<Table> tablesNamed(final Catalog catalog, final String name) {
+        final List<Table> held = CatalogReadings.bodiesOf(catalog).tablesByName.get(name);
+        return held != null ? held : Collections.<Table>emptyList();
     }
 
     /** Takes in the bodies of the policies guarding a table's or a view's columns and rows, under its name. */
