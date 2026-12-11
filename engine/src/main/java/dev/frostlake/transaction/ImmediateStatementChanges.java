@@ -103,17 +103,7 @@ public final class ImmediateStatementChanges {
             if (lasting == null) {
                 addVersion(streams, version);
             } else {
-                lasting.onOutcome(new TransactionOutcome() {
-                    @Override
-                    public void committed() {
-                        addVersion(streams, version);
-                    }
-
-                    @Override
-                    public void rolledBack() {
-                        // A version of a transaction that rolled back was never written.
-                    }
-                });
+                lasting.onOutcome(new StreamVersionOutcome(streams, version));
             }
         }
         changes.clear();

@@ -27,6 +27,7 @@ import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.task.TaskGraphs;
+import dev.frostlake.task.TaskRoots;
 import dev.frostlake.task.TaskTrigger;
 import dev.frostlake.types.ObjectType;
 
@@ -96,13 +97,17 @@ public class TaskHistoryFunction extends TableFunction {
         try {
             for (final Database database : catalog.getAllDatabases()) {
                 for (final Schema schema : database.getAllSchemas()) {
+                    final TaskRoots roots = new TaskRoots(schema);
                     for (final Task task : schema.getTasks()) {
                         if (filterTaskName != null && !task.getName().toUpperCase(Locale.ROOT).equals(filterTaskName)) continue;
                         // Only the tasks the session may read about are listed (see TaskSight).
                         if (sight != null && !sight.sees(schema, task)) {
                             continue;
                         }
-                        final Task root = rootOf(schema, task);
+                        // Looked for only where the task has a row to list: most tasks of an account have none.
+                        final boolean lists = task.isActive() && task.getSchedule() != null
+                            || !task.getRunningRuns().isEmpty() || !task.getExecutionHistory().isEmpty();
+                        final Task root = lists ? roots.of(task) : null;
                         // Live lists the next fire of every STARTED task as a SCHEDULED row, for as
                         // long as that fire is within EIGHT DAYS of now — measured to the hour: a fire
                         // 7 days 23 hours out is listed and one 8 days out is not.
@@ -222,19 +227,6 @@ public class TaskHistoryFunction extends TableFunction {
             hash, hash == null ? null : Long.valueOf(2L), hash, hash == null ? null : Long.valueOf(1L),
             runId == null ? null : TaskGraphs.graphRunGroupId(root, runId),
             null, null, scheduledBy, null));
-    }
-
-    /** The root of the graph a task runs in: the task itself when nothing precedes it, or null when none is found. */
-    private static Task rootOf(final Schema schema, final Task task) {
-        if (TaskGraphs.isRoot(task)) {
-            return task;
-        }
-        for (final Task candidate : schema.getTasks()) {
-            if (TaskGraphs.isRoot(candidate) && TaskGraphs.descendants(schema, candidate, true).contains(task)) {
-                return candidate;
-            }
-        }
-        return null;
     }
 
     /**

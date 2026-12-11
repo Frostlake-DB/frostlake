@@ -27,6 +27,7 @@ import dev.frostlake.executor.StageDirectoryRefresh;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StorageIntegrationReference;
 import dev.frostlake.executor.WarehouseReference;
+import dev.frostlake.executor.copy.StreamingDataSource;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
@@ -288,8 +289,12 @@ public class CreateInfrastructureHandler implements CommandHandler {
             final String[] priorScope = catalog.currentSessionScope();
             catalog.beginSessionScope(pipeSchema.getDatabaseName(), pipeSchema.getName());
             final Stage pipeStage;
+            final FrostlakeParser.StreamingDataSourceContext streamingSource;
             try {
-                requirePipeCopyParses(ctx.copyStatement());
+                streamingSource = StreamingDataSource.of(requirePipeCopyParses(ctx.copyStatement()));
+                if (streamingSource != null) {
+                    StreamingDataSource.require(streamingSource);
+                }
                 pipeStage = validatePipeCopyBody(ctx.copyStatement());
                 requirePipeCopyPrivileges(ctx.copyStatement(), pipeStage);
             } finally {
@@ -362,6 +367,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 pipe.setComment(comment);
             }
 
+            pipe.setStreaming(streamingSource != null);
             final CreationGrants grantsOfNew = FutureGrants.ofNew(catalog, "PIPE", pipeSchema, pipe.getName());
             pipe.setOwner(grantsOfNew.owner());
             pipeSchema.addPipe(pipe);
@@ -388,16 +394,19 @@ public class CreateInfrastructureHandler implements CommandHandler {
      * PIPE pp AS COPY INTO ct FROM @cs FILE_FORMAT = (, TYPE = CSV)} at the comma and then at the list's closing
      * parenthesis (live-verified). The text before the COPY is read as blanks, its line breaks kept, so each place
      * the parse names is the statement's own.
+     *
+     * @return the COPY as parsed, or null when the body holds none
      */
-    private void requirePipeCopyParses(final FrostlakeParser.CopyStatementContext copyCtx) {
+    private FrostlakeParser.CopyIntoStatementContext requirePipeCopyParses(
+            final FrostlakeParser.CopyStatementContext copyCtx) {
         if (copyCtx == null || copyCtx.getStart() == null || copyCtx.getStop() == null) {
-            return;
+            return null;
         }
         final CharStream source = copyCtx.getStart().getInputStream();
         final int start = copyCtx.getStart().getStartIndex();
         final int stop = copyCtx.getStop().getStopIndex();
         if (source == null || start < 0 || stop < start) {
-            return;
+            return null;
         }
         final StringBuilder placed = new StringBuilder(stop + 1);
         final String before = start == 0 ? "" : source.getText(Interval.of(0, start - 1));
@@ -406,7 +415,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             placed.append(written == '\n' || written == '\r' ? written : ' ');
         }
         placed.append(source.getText(Interval.of(start, stop)));
-        QueryExecutor.requireParses(placed.toString());
+        return StreamingDataSource.loadIn(QueryExecutor.parsed(placed.toString()));
     }
 
     private Stage validatePipeCopyBody(final FrostlakeParser.CopyStatementContext copyCtx) {

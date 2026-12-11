@@ -18,6 +18,7 @@ package dev.frostlake.transaction;
 
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.stream.StreamManager;
 import java.time.LocalDateTime;
@@ -25,6 +26,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -52,6 +54,7 @@ public class TransactionManager {
     /** Set-aside storage of purged versions, kept until no open transaction has written it (see discardWhenUnwritten). */
     private final Set<String> heldSetAside = ConcurrentHashMap.newKeySet();
     private StreamManager streamManager;
+    private final Object streamLocking = new Object();
     private WalSink walSink;   // durability hook: receives a transaction's statements when it commits
 
     /** How a scope that did not begin the transaction is refused a COMMIT, a ROLLBACK or a statement that commits. */
@@ -332,6 +335,15 @@ public class TransactionManager {
             return;
         }
         for (final Transaction txn : getActiveTransactions()) {
+            // A transaction that holds none of the tables has nothing to follow, and may be at work (see
+            // Transaction#concerns).
+            boolean holds = false;
+            for (final String table : moved.keySet()) {
+                holds = holds || txn.concerns(table);
+            }
+            if (!holds) {
+                continue;
+            }
             txn.getWriteSet().retarget(moved);
             txn.retargetClaims(moved);
             txn.retargetTableLocks(moved);
@@ -357,7 +369,8 @@ public class TransactionManager {
         final Transaction own = currentTransaction.get();
         boolean written = false;
         for (final Transaction open : activeTransactions.values()) {
-            written = written || open != own && open.hasWritten(fullyQualifiedName);
+            written = written || open != own && open.concerns(fullyQualifiedName)
+                && open.hasWritten(fullyQualifiedName);
         }
         if (!written) {
             return null;
@@ -800,6 +813,63 @@ public class TransactionManager {
     public boolean endsOverRowsOnly(final Long transactionId) {
         final Transaction txn = transactionId == null ? null : activeTransactions.get(transactionId);
         return txn != null && txn.holdsRowsOnly() && heldSetAside.isEmpty();
+    }
+
+    /**
+     * Whether the transaction's end touches nothing but tables' rows and streams' records (see
+     * {@link Transaction#endsOverRowsAndStreams}), with no table set aside for it.
+     *
+     * @param transactionId the session's transaction, or null
+     * @return true when its COMMIT or ROLLBACK may run holding the engine's data alone
+     */
+    public boolean endsOverRowsAndStreams(final Long transactionId) {
+        final Transaction txn = transactionId == null ? null : activeTransactions.get(transactionId);
+        return txn != null && txn.endsOverRowsAndStreams() && heldSetAside.isEmpty();
+    }
+
+    /**
+     * What tells which tables' rows a statement of a transaction holds while it applies changes, or ends the
+     * transaction: the tables the transaction's write set is applied to, the streams that record those tables'
+     * changes and the streams the transaction's end moves on. It reaches more than those - and says so - where a
+     * table was set aside for a transaction and where more than rows and streams over tables is left to the
+     * transaction's end.
+     *
+     * @param txn the transaction, or null
+     * @return what tells the tables, asked by the transaction's thread while it shares the engine's data
+     */
+    public RowsToHold rowsToHold(final Transaction txn) {
+        return new RowsToHold() {
+            @Override
+            public Set<RowsLocked> written() {
+                if (txn == null || !heldSetAside.isEmpty() || !txn.holdsRowsOnly()) {
+                    return null;
+                }
+                final Set<RowsLocked> tables =
+                    Collections.newSetFromMap(new IdentityHashMap<RowsLocked, Boolean>());
+                for (final String table : txn.getWriteSet().appliedTables()) {
+                    if (!storageEngine.hasTable(table)) {
+                        continue;
+                    }
+                    tables.add(storageEngine.getTableStorage(table));
+                    if (streamManager != null) {
+                        // The streams the apply adds the table's changes to: the same walk it makes.
+                        tables.addAll(streamManager.capturingStreams(table));
+                    }
+                }
+                tables.addAll(txn.streamsToConsume());
+                return tables;
+            }
+        };
+    }
+
+    /**
+     * What a read holds while it looks whether a stream is free and takes it: two transactions' reads, computed
+     * beside each other, do not both find the stream free.
+     *
+     * @return the monitor
+     */
+    public Object streamLocking() {
+        return streamLocking;
     }
 
     public Collection<Transaction> getActiveTransactions() {

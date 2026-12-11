@@ -11,6 +11,9 @@ http.maxConnections=100
 # credentials, so a request that names an Origin is refused (403) unless its origin is listed here, and the API
 # is never opened to every origin. A request without an Origin - a driver, curl - is not affected.
 # http.cors.allowedOrigins=https://localhost:18443,https://sheets.example.com
+# The Workbench, a browser page served by the server itself at /ui/: object browser, worksheets, query history.
+# Off by default. With it on, requests that page sends from the server's own origin are answered as well.
+# http.ui.enabled=true
 # The Snowflake REST APIs under /api/v2: how long a request waits for its operation before it is answered
 # 202 Accepted with a result handle, and how long a handle stays fetchable at /api/v2/results/<handle>.
 http.rest.syncWaitMs=30000
@@ -79,21 +82,30 @@ storage.inMemory=true
 timeTravel.enabled=true
 timeTravel.maxRetainedRows=1000000
 
-# Concurrency (HTTP server / shared engine)
-# Off: every statement that may write runs alone. On: an autocommit INSERT, UPDATE, DELETE or MERGE that reaches
-# nothing but tables' rows computes its changes beside other sessions' statements and holds the engine's data alone
-# only to apply them; where a table it read was written meanwhile, it runs again. A CALL of a SQL procedure, or a
-# block, runs its statements the same way, each taking what it needs as it begins: its queries read beside other
-# sessions', its DML computes beside theirs, and its DDL takes the engine alone for that statement only (without a
-# write-ahead log; an engine that logs runs a procedure alone, as the log keeps it as its CALL). There too, a CREATE
-# TABLE ... AS SELECT runs its query as a query and takes the engine alone only to create the table and store its
-# rows. A query sent on its own reads without holding the data either, so no other session's statement waits for it
-# to apply its changes: it checks, once it has its rows, that no table it read was written meanwhile, and runs again
-# holding the data where one was. A DML statement of an open transaction (BEGIN, or AUTOCOMMIT off) computes beside
-# the others too, and a COMMIT or ROLLBACK of a transaction that holds nothing but rows applies or drops them holding
-# the data alone. Everything else - other DDL, COPY, a procedure written in another language, statements that read a
-# stream, a query inside an open transaction - still runs alone or holds the data. A statement that draws from a
-# sequence or an identity column computes beside the others; one that runs again leaves a gap in the values.
+# Concurrency (HTTP server, in-process connections, or both over one engine)
+# Off: every statement that may write runs alone. On: an autocommit INSERT (OVERWRITE and multi-table too), UPDATE,
+# DELETE, MERGE or TRUNCATE that reaches nothing but tables' rows computes its changes beside other sessions'
+# statements and holds the engine's data alone only to apply them; where a table it read was written meanwhile, it
+# runs again. A CALL of a SQL procedure, or a block, runs its statements the same way, each taking what it needs as it
+# begins: its queries read beside other sessions', its DML computes beside theirs, and its DDL takes the engine alone
+# for that statement only (an engine that keeps a write-ahead log logs each of its statements where it ran, in place
+# of the CALL). There too, a CREATE TABLE ... AS SELECT runs its query as a query and takes the engine alone only to
+# create the table and store its rows; where the table is the session's own temporary one (nothing written but the
+# name and the query, the name held by no table every session shares) it holds only the data alone, and only to create
+# the table - its rows are stored beside the other sessions' statements. A CREATE TEMPORARY TABLE of plain columns (a
+# name and a type each) and a DROP TABLE of the session's own temporary table hold the data alone the same way. A
+# query sent on its own reads without holding the data either, so no other session's statement waits for it to apply
+# its changes: it checks, once it has its rows, that no table it read was written meanwhile, and runs again holding
+# the data where one was. A DML statement of an open transaction (BEGIN, or AUTOCOMMIT off) computes beside the others
+# too, and a COMMIT or ROLLBACK of a transaction that holds nothing but rows applies or drops them holding the data
+# alone. A query of an open transaction reads without holding the data as any query does, and so does a block's own
+# expression that holds a subquery (an assignment, a condition, a RETURN); a block lets a statement of another session
+# that waits for the data in between any two of its statements. A DML statement that reads a
+# stream over a table computes beside the others as well, and the COMMIT that moves the stream on holds the data
+# alone. Everything else - other DDL, COPY, a procedure written in Python, Java or Scala (a JavaScript one runs its
+# statements as a SQL one does), a statement that reads a stream over a view, a stage or a dynamic table, a query of a
+# stream inside an open transaction - still runs alone or holds the data. A statement that draws from a sequence or an
+# identity column computes beside the others; one that runs again leaves a gap in the values.
 concurrency.parallelWrites=false
 
 # Persistence Configuration
@@ -198,6 +210,10 @@ logging.level=INFO
 # at the venv produced by the graalpy-maven-plugin (<externalDirectory>/venv), matching the engine's
 # GraalPy version. Optional; a missing directory leaves the standard library only.
 # python.venv=/opt/graalpy-packages/venv
+# How many GraalPy interpreters the JVM keeps for Python routines (default 4). Each keeps the modules its routines
+# imported - tens of megabytes with numpy and pandas - for the JVM's lifetime, so this bounds what Python holds of
+# the heap. With every one in use, a statement that runs Python waits for one to be let go.
+# python.maxInterpreters=4
 
 # Cortex AI (frostlake-ai module only)
 # Where the Cortex functions — SNOWFLAKE.CORTEX.COMPLETE, SENTIMENT, SUMMARIZE, TRANSLATE,

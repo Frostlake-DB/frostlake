@@ -17,6 +17,8 @@
 package dev.frostlake.metastore;
 
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.metastore.model.Database;
+import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.storage.Row;
 
 import java.time.Duration;
@@ -162,7 +164,10 @@ public class DroppedObject {
      * @return the listing
      */
     public DroppedObject listedOnly() {
-        return new DroppedObject(object, droppedOn, retentionDays, rowCount());
+        // A database and a schema are listed by their own properties: what they held is let go with their rows.
+        final Object listed = object instanceof Database ? ((Database) object).listedOnly()
+            : object instanceof Schema ? ((Schema) object).listedOnly() : object;
+        return new DroppedObject(listed, droppedOn, retentionDays, rowCount());
     }
 
     /** The rows the version had when it was dropped, as SHOW ... HISTORY counts them. */

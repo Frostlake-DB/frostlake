@@ -33,10 +33,12 @@ import java.util.List;
 
 /**
  * Whether a request is one DML statement that may compute its changes beside other sessions' statements (see
- * {@code OptimisticWrite}): an INSERT into one table, an UPDATE, a DELETE or a MERGE, which reaches nothing but
- * tables' rows on its way, and draws nothing but the values of sequences and identity columns. Whatever else a
- * statement could move or read while it computes keeps it running alone: a stream, a body one of its names stands
- * for that may write, a system function, a stage, a table read as it was at a point.
+ * {@code OptimisticWrite}): an INSERT, into one table or several, an UPDATE, a DELETE, a MERGE or a TRUNCATE, which
+ * reaches nothing but tables' rows on its way, and draws nothing but the values of sequences and identity columns.
+ * Whatever else a statement could move or read while it computes keeps it running alone: a stream over anything but
+ * a table, a body one of its names stands for that may write, a system function, a stage, a table read as it was at
+ * a point. A stream over a table is read as a table is: a statement that listed its changes before another session
+ * consumed them runs again.
  */
 public final class ParallelDmlRequest {
 
@@ -47,7 +49,7 @@ public final class ParallelDmlRequest {
      * Whether the request's own text is such a statement. A text that does not parse is none.
      *
      * @param sql the request's text
-     * @return true when the text is one INSERT, UPDATE, DELETE or MERGE that calls nothing that acts
+     * @return true when the text is one INSERT, UPDATE, DELETE, MERGE or TRUNCATE that calls nothing that acts
      */
     public static boolean candidate(final String sql) {
         try {
@@ -86,14 +88,18 @@ public final class ParallelDmlRequest {
      *
      * @param statement the statement
      * @param text      its text
-     * @return true when it is one INSERT, UPDATE, DELETE or MERGE that calls nothing that acts
+     * @return true when it is one INSERT, UPDATE, DELETE, MERGE or TRUNCATE that calls nothing that acts
      */
     static boolean candidate(final FrostlakeParser.StatementContext statement, final String text) {
         final FrostlakeParser.DmlStatementContext dml = statement.dmlStatement();
         if (dml == null) {
-            return false;
+            // A TRUNCATE empties its table as a DELETE of every row does.
+            return statement.ddlStatement() != null && statement.ddlStatement().truncateStatement() != null
+                && ReadOnlyRequest.tokenRefusal(text, false) == null && !readsBesideRows(text);
         }
-        final boolean plain = dml.insertStatement() != null && dml.insertStatement().OVERWRITE() == null
+        // An INSERT OVERWRITE empties its target as a TRUNCATE does, and a multi-table INSERT writes each of its
+        // targets as an INSERT writes its one: all of it is the statement's own until it applies.
+        final boolean plain = dml.insertStatement() != null || dml.multiTableInsertStatement() != null
             || dml.updateStatement() != null || dml.deleteStatement() != null || dml.mergeStatement() != null;
         // A NEXTVAL may stay: a sequence hands each value out once, whoever draws beside whom.
         return plain && ReadOnlyRequest.tokenRefusal(text, false) == null && !readsBesideRows(text);
@@ -117,14 +123,39 @@ public final class ParallelDmlRequest {
                 return true;
             }
             // A name a block's variable holds is known only as the statement runs.
-            if ("IDENTIFIER".equalsIgnoreCase(token.getText()) && i + 2 < tokens.size()
-                    && tokens.get(i + 1).getType() == FrostlakeLexer.LPAREN
-                    && tokens.get(i + 2).getType() != FrostlakeLexer.STRING_LITERAL
-                    && tokens.get(i + 2).getType() != FrostlakeLexer.SESSION_VAR_REF) {
+            if (namedByVariable(tokens, i)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a text names an object through a variable or an expression, {@code IDENTIFIER(:t)}: what the name
+     * stands for, and so what the statement reaches, is known only as it runs.
+     *
+     * @param sql the text
+     * @return true when one of its names is not written in it
+     */
+    static boolean namesByVariable(final String sql) {
+        final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sql));
+        lexer.removeErrorListeners();
+        final CommonTokenStream stream = new CommonTokenStream(lexer);
+        stream.fill();
+        final List<Token> tokens = stream.getTokens();
+        for (int i = 0; i < tokens.size(); i++) {
+            if (namedByVariable(tokens, i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean namedByVariable(final List<Token> tokens, final int i) {
+        return "IDENTIFIER".equalsIgnoreCase(tokens.get(i).getText()) && i + 2 < tokens.size()
+            && tokens.get(i + 1).getType() == FrostlakeLexer.LPAREN
+            && tokens.get(i + 2).getType() != FrostlakeLexer.STRING_LITERAL
+            && tokens.get(i + 2).getType() != FrostlakeLexer.SESSION_VAR_REF;
     }
 
     /**
@@ -139,7 +170,7 @@ public final class ParallelDmlRequest {
     public static boolean reachesRowsOnly(final Catalog catalog, final String sql, final SessionSettings session) {
         try {
             if (ReadOnlyBodies.reachWrite(catalog, sql, session)
-                    || ReadOnlyBodies.reachesStream(catalog, sql, session)) {
+                    || ReadOnlyBodies.reachesDerivedStream(catalog, sql, session)) {
                 return false;
             }
             for (final String name : new HashSet<String>(ReadOnlyRequest.names(sql, session))) {

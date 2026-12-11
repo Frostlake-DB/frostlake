@@ -32,10 +32,22 @@ public final class CatalogReadings {
 
     private static final ThreadLocal<CatalogReadings> BOUND = new ThreadLocal<CatalogReadings>();
 
+    /**
+     * Set on a thread that holds the engine alone for a statement that leaves the catalog as it is: what was read
+     * of the catalog holds for it, and what it reads holds for the requests after it.
+     */
+    private static final ThreadLocal<Boolean> STILL = new ThreadLocal<Boolean>();
+
     /** The engine's lock: a thread that holds it alone may be changing the catalog. */
     private final ReentrantReadWriteLock engineLock;
 
     private volatile ReadOnlyBodies bodies;
+
+    /** Held by the request reading the catalog for a reading to keep. */
+    private final Object reading = new Object();
+
+    /** How many times the catalog was about to change, or had changed: a reading taken across one is not kept. */
+    private long changes;
 
     /**
      * @param engineLock the lock a request holds alone while it may change the catalog
@@ -56,11 +68,53 @@ public final class CatalogReadings {
     /** The request running on this thread has ended. */
     public static void unbind() {
         BOUND.remove();
+        STILL.remove();
     }
 
-    /** A request has taken the engine alone: what was read of the catalog may not hold once it is done. */
-    public void dropped() {
+    /**
+     * The statement this thread runs alone leaves the catalog as it is, or no longer does: a statement it reached
+     * may change it, or it has ended.
+     *
+     * @param still whether the catalog stays as it is while the thread holds the engine alone
+     */
+    public static void still(final boolean still) {
+        if (still) {
+            STILL.set(Boolean.TRUE);
+        } else {
+            STILL.remove();
+        }
+    }
+
+    /**
+     * A request is about to change the catalog, or has changed it: what was read of it may not hold. A request that
+     * changes the catalog beside others that read it says so before its first change and after its last, so a
+     * reading taken while it changed is not kept either.
+     */
+    public synchronized void dropped() {
+        changes++;
         bodies = null;
+    }
+
+    /**
+     * A session is about to make or drop a temporary table of its own, or has done: the tables read may not hold,
+     * while the rest of what was read does - such a table carries nothing another part of the reading holds.
+     */
+    public synchronized void tablesDropped() {
+        final ReadOnlyBodies kept = bodies;
+        if (kept != null) {
+            kept.tablesDropped();
+        }
+    }
+
+    private synchronized long changes() {
+        return changes;
+    }
+
+    /** Keeps a reading where the catalog has not changed since it was begun. */
+    private synchronized void keep(final ReadOnlyBodies read, final long begunAt) {
+        if (changes == begunAt) {
+            bodies = read;
+        }
     }
 
     /**
@@ -71,13 +125,21 @@ public final class CatalogReadings {
      */
     static ReadOnlyBodies bodiesOf(final Catalog catalog) {
         final CatalogReadings readings = BOUND.get();
-        if (readings == null || readings.engineLock.isWriteLockedByCurrentThread()) {
+        if (readings == null || readings.engineLock.isWriteLockedByCurrentThread() && STILL.get() == null) {
             return new ReadOnlyBodies(catalog);
         }
         ReadOnlyBodies read = readings.bodies;
         if (read == null) {
-            read = new ReadOnlyBodies(catalog);
-            readings.bodies = read;
+            // One request reads for all that wait: a reading dropped under many requests is read once, not once
+            // by each of them.
+            synchronized (readings.reading) {
+                read = readings.bodies;
+                if (read == null) {
+                    final long begunAt = readings.changes();
+                    read = new ReadOnlyBodies(catalog);
+                    readings.keep(read, begunAt);
+                }
+            }
         }
         return read;
     }

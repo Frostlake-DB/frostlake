@@ -49,18 +49,22 @@ public class ParallelDmlRequestTest extends BaseDatabaseTest {
         candidate(true, "UPDATE t SET a = a + 1 WHERE a IN (SELECT a FROM u)");
         candidate(true, "DELETE FROM t WHERE a = 1");
         candidate(true, "MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN UPDATE SET a = u.a");
+        candidate(true, "INSERT OVERWRITE INTO t VALUES (1)");
+        candidate(true, "INSERT ALL INTO t VALUES (a) INTO u VALUES (a) SELECT 1 a");
+        candidate(true, "INSERT OVERWRITE FIRST WHEN a > 0 THEN INTO t ELSE INTO u SELECT 1 a");
+        candidate(true, "TRUNCATE TABLE t");
+        candidate(true, "TRUNCATE TABLE IF EXISTS t");
     }
 
     @Test
     public void whatIsMoreOrOtherThanOneDmlStatementIsNone() {
         candidate(false, "SELECT 1");
         candidate(false, "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)");
-        candidate(false, "INSERT OVERWRITE INTO t VALUES (1)");
-        candidate(false, "INSERT ALL INTO t VALUES (a) INTO u VALUES (a) SELECT 1 a");
         candidate(false, "CREATE TABLE t2 AS SELECT 1 a");
         candidate(false, "CALL p()");
+        candidate(false, "COPY INTO t FROM @stg");
+        candidate(false, "DROP TABLE t");
         candidate(false, "BEGIN INSERT INTO t VALUES (1); END");
-        candidate(false, "TRUNCATE TABLE t");
         candidate(false, "this is not sql");
     }
 
@@ -91,8 +95,13 @@ public class ParallelDmlRequestTest extends BaseDatabaseTest {
         rowsOnly(true, "INSERT INTO counted (a) VALUES (1)");
         rowsOnly(true, "INSERT INTO drawn (a) VALUES (1)");
         engine.execute("CREATE VIEW over_stream AS SELECT a FROM st");
-        rowsOnly(false, "INSERT INTO plain (a) SELECT a FROM over_stream");
-        rowsOnly(false, "INSERT INTO plain (a) SELECT a FROM st");
+        // A stream over a table is read as a table is, through a view too; one over a view is not.
+        rowsOnly(true, "INSERT INTO plain (a) SELECT a FROM over_stream");
+        rowsOnly(true, "INSERT INTO plain (a) SELECT a FROM st");
+        engine.execute("CREATE STREAM vst ON VIEW v");
+        engine.execute("CREATE VIEW over_view_stream AS SELECT a FROM vst");
+        rowsOnly(false, "INSERT INTO plain (a) SELECT a FROM vst");
+        rowsOnly(false, "INSERT INTO plain (a) SELECT a FROM over_view_stream");
         rowsOnly(false, "INSERT INTO plain (a) SELECT a FROM moving");
     }
 }

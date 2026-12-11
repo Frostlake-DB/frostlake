@@ -54,6 +54,11 @@ public final class PythonLanguageRuntime implements UdfLanguageRuntime {
     }
 
     @Override
+    public void betweenStatements() {
+        PythonInterpreter.handOver();
+    }
+
+    @Override
     public Object executeFunction(final Function function, final List<Object> arguments,
                                   final Catalog catalog, final S3PathResolver s3PathResolver) {
         // The function's imports are found on the stages of the engine that calls it (see ImportDirectory).

@@ -19,7 +19,12 @@ package dev.frostlake.metastore.model;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.Named;
 import dev.frostlake.metastore.Taggable;
+import dev.frostlake.storage.ChangeCounted;
+import dev.frostlake.storage.ReadMark;
+import dev.frostlake.storage.RowReads;
+import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.storage.SnapshotSequence;
+import dev.frostlake.storage.StatementReadSet;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -30,12 +35,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Represents a Snowflake Stream - Change Data Capture (CDC) mechanism
  * Streams record DML changes (INSERT, UPDATE, DELETE) made to a table
  */
-public class Stream implements Named, Taggable {
+public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
+
 
     private final String name;
     private String sourceTableName;
@@ -47,14 +54,22 @@ public class Stream implements Named, Taggable {
      * object". Null until bound; a stream restored from a snapshot or copied by a clone binds on first use, by
      * its recorded name read where the stream lives (see {@code StreamSources}).
      */
-    private Table sourceTable;
+    private volatile Table sourceTable;
+    /**
+     * The lock on the stream's change records and its place in them, for the requests of an engine whose sessions
+     * apply their changes beside each other: a statement that writes the stream's table, or consumes the stream,
+     * takes it alone with the tables it changes, and a request that holds the engine's data still shares it from
+     * its first read of the stream - before it takes the stream's monitor, which the statement that changes the
+     * records takes holding the lock.
+     */
+    private final transient ReentrantReadWriteLock rowsLock = new ReentrantReadWriteLock();
     /** The view a view stream is bound to, null while it is not bound yet. */
-    private View sourceView;
+    private volatile View sourceView;
     /**
      * The tables a VIEW stream's view reads, bound like {@link #sourceTable}, in the order of
      * {@link #getBaseTableNames}: null until bound.
      */
-    private List<Table> baseTables;
+    private volatile List<Table> baseTables;
     private final StreamSourceType sourceType;
     private final StreamType streamType;
     private final boolean showInitialRows;
@@ -64,6 +79,17 @@ public class Stream implements Named, Taggable {
      * passes them (see {@link #discarded}).
      */
     private final List<StreamRecord> records;
+    /**
+     * How many changes were made to what a read lists: a record captured, a version noted, the offset moved. A
+     * statement that reads the stream beside other sessions' statements tells by it whether the stream stands as it
+     * read it, so each change and its count are one step under the stream's monitor, as each read is.
+     */
+    private volatile long changeCount;
+    /**
+     * How many of those changes reach what a read ending at a record lists: the offset moved, the initial rows set
+     * or the records rewritten - every change but a record captured or a version noted (see {@link StreamCut}).
+     */
+    private long listedChanges;
     /** How many records were captured before the first one {@link #records} holds: consumed and dropped. */
     private long discarded;
     private LocalDateTime createdAt;
@@ -123,11 +149,12 @@ public class Stream implements Named, Taggable {
         return record.getChangeType() == ChangeType.INSERT && !record.isUpdate();
     }
 
-    public void addRecord(final StreamRecord record) {
+    public synchronized void addRecord(final StreamRecord record) {
         // For append-only streams, only track actual INSERTs (not UPDATE-generated INSERTs)
         if (streamType != StreamType.STANDARD && !isAppend(record)) {
             return;
         }
+        changeCount++;
         records.add(record);
     }
 
@@ -140,7 +167,9 @@ public class Stream implements Named, Taggable {
      * @param capturedFrom the table the records must have been captured from (upper-case bare name), or
      *                     null for every record — a table stream's records all come from its one table
      */
-    public void dropColumnSlot(final int index, final String capturedFrom) {
+    public synchronized void dropColumnSlot(final int index, final String capturedFrom) {
+        changeCount++;
+        listedChanges++;
         for (int i = 0; i < records.size(); i++) {
             final StreamRecord record = records.get(i);
             if (capturedFrom == null || capturedFrom.equalsIgnoreCase(record.getSourceTable())) {
@@ -158,7 +187,9 @@ public class Stream implements Named, Taggable {
      * @param capturedFrom the table the records must have been captured from (upper-case bare name), or
      *                     null for every record
      */
-    public void appendColumnSlot(final int width, final Object value, final String capturedFrom) {
+    public synchronized void appendColumnSlot(final int width, final Object value, final String capturedFrom) {
+        changeCount++;
+        listedChanges++;
         for (int i = 0; i < records.size(); i++) {
             final StreamRecord record = records.get(i);
             if ((capturedFrom == null || capturedFrom.equalsIgnoreCase(record.getSourceTable()))
@@ -169,7 +200,11 @@ public class Stream implements Named, Taggable {
     }
 
     public List<StreamRecord> getUnconsumedRecords() {
-        return unconsumedRecordsUpTo(recordCount());
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            return unconsumedRecordsUpTo(captured());
+        }
     }
 
     /**
@@ -185,10 +220,17 @@ public class Stream implements Named, Taggable {
      * INSERTs, so they are returned as-is.
      */
     public List<StreamRecord> getUnconsumedNetRecords() {
-        if (initialRecords != null) {
-            return new ArrayList<>(initialRecords);
+        RowReads.reading(this);
+        final List<StreamRecord> raw;
+        synchronized (this) {
+            StatementReadSet.note(this);
+            if (initialRecords != null) {
+                return new ArrayList<>(initialRecords);
+            }
+            raw = unconsumedRecordsUpTo(captured());
         }
-        return netRecordsOf(getUnconsumedRecords());
+        // Netted outside the monitor: a statement capturing a change does not wait for it.
+        return netRecordsOf(raw);
     }
 
     /**
@@ -200,10 +242,16 @@ public class Stream implements Named, Taggable {
      * @return the net records
      */
     public List<StreamRecord> getUnconsumedNetRecordsUpTo(final long cut) {
-        if (initialRecords != null) {
-            return new ArrayList<>(initialRecords);
+        RowReads.reading(this);
+        final List<StreamRecord> raw;
+        synchronized (this) {
+            noteReadUpTo(cut);
+            if (initialRecords != null) {
+                return new ArrayList<>(initialRecords);
+            }
+            raw = unconsumedRecordsUpTo(cut);
         }
-        return netRecordsOf(unconsumedRecordsUpTo(cut));
+        return netRecordsOf(raw);
     }
 
     /**
@@ -219,20 +267,24 @@ public class Stream implements Named, Taggable {
      * <p>{@code cut} ends the window as it ends {@link #getUnconsumedNetRecordsUpTo}'s.
      */
     public List<StreamRecord> getUnconsumedAppendsUpTo(final long cut) {
-        if (initialRecords != null) {
-            return new ArrayList<>(initialRecords);
-        }
-        final List<StreamRecord> appends = new ArrayList<>();
-        for (final StreamRecord record : unconsumedRecordsUpTo(cut)) {
-            if (isAppend(record)) {
-                appends.add(record);
+        RowReads.reading(this);
+        synchronized (this) {
+            noteReadUpTo(cut);
+            if (initialRecords != null) {
+                return new ArrayList<>(initialRecords);
             }
+            final List<StreamRecord> appends = new ArrayList<>();
+            for (final StreamRecord record : unconsumedRecordsUpTo(cut)) {
+                if (isAppend(record)) {
+                    appends.add(record);
+                }
+            }
+            return appends;
         }
-        return appends;
     }
 
     private List<StreamRecord> unconsumedRecordsUpTo(final long cut) {
-        final long end = Math.min(cut, recordCount());
+        final long end = Math.min(cut, captured());
         if (currentOffset >= end) {
             return new ArrayList<>();
         }
@@ -409,7 +461,9 @@ public class Stream implements Named, Taggable {
         return bucket == null || bucket.isEmpty() ? null : bucket.get(0);
     }
 
-    public void consume() {
+    public synchronized void consume() {
+        changeCount++;
+        listedChanges++;
         lastConsumedAt = StatementClock.hostLocal();
         // Consuming the initial rows leaves the offset at the starting point.
         if (initialRecords != null) {
@@ -417,7 +471,7 @@ public class Stream implements Named, Taggable {
             return;
         }
         // Consuming a stream advances the offset
-        currentOffset = recordCount();
+        currentOffset = captured();
         offsetSequence = SnapshotSequence.mark();
         dropConsumedVersions();
         discardConsumed();
@@ -428,19 +482,24 @@ public class Stream implements Named, Taggable {
      *
      * @param version the version
      */
-    public void addVersion(final StreamVersion version) {
+    public synchronized void addVersion(final StreamVersion version) {
+        changeCount++;
         versions.add(version);
     }
 
     /** @return the versions past the stream's offset, the oldest first, as SYSTEM$STREAM_BACKLOG lists them */
     public List<StreamVersion> getPendingVersions() {
-        final List<StreamVersion> pending = new ArrayList<>();
-        for (final StreamVersion version : versions) {
-            if (version.getSequence() > offsetSequence) {
-                pending.add(version);
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            final List<StreamVersion> pending = new ArrayList<>();
+            for (final StreamVersion version : versions) {
+                if (version.getSequence() > offsetSequence) {
+                    pending.add(version);
+                }
             }
+            return pending;
         }
-        return pending;
     }
 
     private void dropConsumedVersions() {
@@ -458,12 +517,30 @@ public class Stream implements Named, Taggable {
      * @return the records held
      */
     public int heldRecordCount() {
-        return records.size();
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            return records.size();
+        }
     }
 
     /** Total records ever captured (consumed + unconsumed): the window a read outside any transaction ends at. */
     public long recordCount() {
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            return captured();
+        }
+    }
+
+    /** {@link #recordCount} for the stream's own steps, which note no read. */
+    private long captured() {
         return discarded + records.size();
+    }
+
+    @Override
+    public long changeCount() {
+        return changeCount;
     }
 
     /**
@@ -474,11 +551,46 @@ public class Stream implements Named, Taggable {
      * @return the records captured before it, never fewer than the consumed ones
      */
     public long recordsBefore(final long sequence) {
-        long cut = recordCount();
+        RowReads.reading(this);
+        synchronized (this) {
+            final long cut = capturedBefore(sequence);
+            final ReadMark mark = StatementReadSet.mark(this);
+            if (mark == null) {
+                StatementReadSet.note(this, new StreamCut(this, sequence, cut, listedChanges));
+            } else if (!(mark instanceof StreamCut) || !((StreamCut) mark).endsAt(sequence, cut)) {
+                StatementReadSet.note(this);
+            }
+            return cut;
+        }
+    }
+
+    private long capturedBefore(final long sequence) {
+        long cut = captured();
         while (cut > currentOffset && records.get(held(cut - 1)).getSequence() >= sequence) {
             cut--;
         }
         return cut;
+    }
+
+    /**
+     * Whether a read ending at the records captured before a moment would list now what it listed when it was
+     * made: the offset, the initial rows and the records as they were, and no record added before that moment.
+     *
+     * @param sequence the snapshot number the read ended before
+     * @param cut      the records captured before it, as the read found them
+     * @param listed   the count of changes to what such a read lists, as the read found it
+     * @return true when the read stands
+     */
+    synchronized boolean standsAsCut(final long sequence, final long cut, final long listed) {
+        return listedChanges == listed && capturedBefore(sequence) == cut;
+    }
+
+    /** Notes a read of the records up to {@code cut}: by the statement's mark where it ends there, else by count. */
+    private void noteReadUpTo(final long cut) {
+        final ReadMark mark = StatementReadSet.mark(this);
+        if (!(mark instanceof StreamCut) || !((StreamCut) mark).endsAt(cut)) {
+            StatementReadSet.note(this);
+        }
     }
 
     /**
@@ -489,7 +601,9 @@ public class Stream implements Named, Taggable {
      * @param cut      the records the reads ended at
      * @param sequence the snapshot number the transaction began at, where the offset now falls among the snapshots
      */
-    public void consumeTo(final long cut, final long sequence) {
+    public synchronized void consumeTo(final long cut, final long sequence) {
+        changeCount++;
+        listedChanges++;
         lastConsumedAt = StatementClock.hostLocal();
         if (initialRecords != null) {
             initialRecords = null;
@@ -498,7 +612,7 @@ public class Stream implements Named, Taggable {
         offsetSequence = Math.max(offsetSequence, sequence);
         dropConsumedVersions();
         if (cut > currentOffset) {
-            currentOffset = Math.min(cut, recordCount());
+            currentOffset = Math.min(cut, captured());
             discardConsumed();
         }
     }
@@ -567,6 +681,11 @@ public class Stream implements Named, Taggable {
         return sourceTable;
     }
 
+    @Override
+    public ReentrantReadWriteLock rowsLock() {
+        return rowsLock;
+    }
+
     /** Binds this table stream to its table. */
     public void bindSourceTable(final Table table) {
         this.sourceTable = table;
@@ -599,13 +718,15 @@ public class Stream implements Named, Taggable {
      *
      * @param tables the tables, in the order its view's query names them
      */
-    public void restartOn(final List<Table> tables) {
+    public synchronized void restartOn(final List<Table> tables) {
+        changeCount++;
+        listedChanges++;
         bindBaseTables(tables);
         rebound = true;
         // Listed as reading those tables under the names they have from then on, renamed too (live-verified).
         shownTables = new ArrayList<>(tables);
         initialRecords = null;
-        currentOffset = recordCount();
+        currentOffset = captured();
         discardConsumed();
         versions.clear();
         stale = false;
@@ -650,12 +771,16 @@ public class Stream implements Named, Taggable {
      * @return true when one of its pending versions of that table comes after it
      */
     public boolean holdsVersionAfter(final String baseTable, final long sequence) {
-        for (final StreamVersion version : versions) {
-            if (version.getSequence() > sequence && baseTable.equalsIgnoreCase(version.getBaseTable())) {
-                return true;
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            for (final StreamVersion version : versions) {
+                if (version.getSequence() > sequence && baseTable.equalsIgnoreCase(version.getBaseTable())) {
+                    return true;
+                }
             }
+            return false;
         }
-        return false;
     }
 
     public StreamSourceType getSourceType() {
@@ -676,7 +801,11 @@ public class Stream implements Named, Taggable {
 
     /** When a consuming statement last moved the stream's offset, or null before any did. */
     public LocalDateTime getLastConsumedAt() {
-        return lastConsumedAt;
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            return lastConsumedAt;
+        }
     }
 
     /**
@@ -701,7 +830,11 @@ public class Stream implements Named, Taggable {
     }
 
     public long getCurrentOffset() {
-        return currentOffset;
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            return currentOffset;
+        }
     }
 
     public boolean isStale() {
@@ -727,10 +860,14 @@ public class Stream implements Named, Taggable {
     }
 
     public int getUnconsumedCount() {
-        if (initialRecords != null) {
-            return initialRecords.size();
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            if (initialRecords != null) {
+                return initialRecords.size();
+            }
+            return (int) (captured() - currentOffset);
         }
-        return (int) (recordCount() - currentOffset);
     }
 
     /**
@@ -742,16 +879,20 @@ public class Stream implements Named, Taggable {
      * @return whether the stream has data
      */
     public boolean hasData() {
-        if (getUnconsumedCount() > 0) {
-            return true;
-        }
-        final boolean appendOnly = streamType != StreamType.STANDARD;
-        for (final StreamVersion version : getPendingVersions()) {
-            if (version.countsAsData(appendOnly)) {
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            if (getUnconsumedCount() > 0) {
                 return true;
             }
+            final boolean appendOnly = streamType != StreamType.STANDARD;
+            for (final StreamVersion version : getPendingVersions()) {
+                if (version.countsAsData(appendOnly)) {
+                    return true;
+                }
+            }
+            return false;
         }
-        return false;
     }
 
     /**
@@ -763,39 +904,53 @@ public class Stream implements Named, Taggable {
      * @return whether the other tables' changes count as data
      */
     public boolean hasDataBeside(final Set<String> skippedTables, final Set<String> skippedKeys) {
-        if (initialRecords != null) {
-            return !initialRecords.isEmpty();
-        }
-        for (final StreamRecord record : getUnconsumedRecords()) {
-            if (record.getSourceTable() == null
-                    || !skippedTables.contains(record.getSourceTable().toUpperCase(Locale.ROOT))) {
-                return true;
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            if (initialRecords != null) {
+                return !initialRecords.isEmpty();
             }
-        }
-        final boolean appendOnly = streamType != StreamType.STANDARD;
-        for (final StreamVersion version : getPendingVersions()) {
-            if ((version.getBaseTable() == null
-                    || !skippedKeys.contains(version.getBaseTable().toUpperCase(Locale.ROOT)))
-                    && version.countsAsData(appendOnly)) {
-                return true;
+            for (final StreamRecord record : getUnconsumedRecords()) {
+                if (record.getSourceTable() == null
+                        || !skippedTables.contains(record.getSourceTable().toUpperCase(Locale.ROOT))) {
+                    return true;
+                }
             }
+            final boolean appendOnly = streamType != StreamType.STANDARD;
+            for (final StreamVersion version : getPendingVersions()) {
+                if ((version.getBaseTable() == null
+                        || !skippedKeys.contains(version.getBaseTable().toUpperCase(Locale.ROOT)))
+                        && version.countsAsData(appendOnly)) {
+                    return true;
+                }
+            }
+            return false;
         }
-        return false;
     }
 
     /** The initial rows pending before the first consumption, or null when none are. */
     public List<StreamRecord> getInitialRecords() {
-        return initialRecords;
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            return initialRecords;
+        }
     }
 
     /** Hold the rows the stream reports until its first consumption, instead of its changes. */
-    public void setInitialRecords(final List<StreamRecord> rows) {
+    public synchronized void setInitialRecords(final List<StreamRecord> rows) {
+        changeCount++;
+        listedChanges++;
         initialRecords = rows == null ? null : new ArrayList<>(rows);
     }
 
     /** Where the offset falls in the order table snapshots are taken in. */
     public long getOffsetSequence() {
-        return offsetSequence;
+        RowReads.reading(this);
+        synchronized (this) {
+            StatementReadSet.note(this);
+            return offsetSequence;
+        }
     }
 
     /**

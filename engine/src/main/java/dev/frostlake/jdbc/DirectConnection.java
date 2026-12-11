@@ -17,9 +17,10 @@
 package dev.frostlake.jdbc;
 
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.EngineAccess;
 import dev.frostlake.ExecutionResult;
-import dev.frostlake.executor.RequestQueryCancels;
-import dev.frostlake.executor.RequestSessionAborts;
+import dev.frostlake.HeldRequest;
+import dev.frostlake.RequestSession;
 import dev.frostlake.executor.SessionZone;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.security.AbortableSession;
@@ -27,6 +28,12 @@ import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.security.SessionSettings;
 import dev.frostlake.transaction.EngineLockRelease;
+import dev.frostlake.transaction.OptimisticRead;
+import dev.frostlake.transaction.OptimisticReadGate;
+import dev.frostlake.transaction.OptimisticWrite;
+import dev.frostlake.transaction.OptimisticWriteGate;
+import dev.frostlake.transaction.ScriptedLocks;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.transaction.TableLockGate;
 import dev.frostlake.transaction.TransactionManager;
 
@@ -71,6 +78,49 @@ public class DirectConnection extends AbstractFrostlakeConnection
      * front-end uses to isolate its sessions.
      */
     private Long sessionTransactionId;
+    /** Whether the connection's last statement left a transaction open, or one that was aborted. */
+    private boolean sessionInTransaction;
+    /**
+     * The engine's locks, which this connection's statements run under as a session's requests over HTTP do; null
+     * for a connection that shares the engine's own session, whose statements run alone.
+     */
+    private final EngineAccess access;
+    /** One statement of the connection at a time, whichever threads send them. */
+    private final Object statements = new Object();
+    /** Guards {@link #runningOn} and {@link #endWhenOver} between the thread that runs and the one that ends. */
+    private final Object lifecycle = new Object();
+    /** What the engine's front end asks of this connection's session to decide what a statement holds. */
+    private final RequestSession requestSession = new RequestSession() {
+        @Override
+        public boolean isAutoCommit() {
+            return sessionAutoCommit;
+        }
+
+        @Override
+        public boolean isInTransaction() {
+            return sessionInTransaction;
+        }
+
+        @Override
+        public Long getTransactionId() {
+            return sessionTransactionId;
+        }
+
+        @Override
+        public SessionSettings getSettings() {
+            return sessionSettings;
+        }
+
+        @Override
+        public String getCurrentDatabase() {
+            return sessionDatabase;
+        }
+
+        @Override
+        public String getCurrentSchema() {
+            return sessionSchema;
+        }
+    };
 
     /**
      * Every transaction a direct connection has opened, across all of them.
@@ -129,6 +179,7 @@ public class DirectConnection extends AbstractFrostlakeConnection
             : engine.getCatalog().getCurrentWarehouse();
         this.sessionAutoCommit = engine.isAutoCommit();
         this.sessionSettings = ownSession ? new SessionSettings() : null;
+        this.access = ownSession ? engine.access() : null;
         if (sessionSettings != null) {
             engine.getSessionDirectory().register(sessionSettings.getSessionNumber(), this);
         }
@@ -158,10 +209,12 @@ public class DirectConnection extends AbstractFrostlakeConnection
      */
     @Override
     public void endAborted() {
-        final Thread running = runningOn;
-        if (running != null && running != Thread.currentThread()) {
-            endWhenOver = true;
-            return;
+        synchronized (lifecycle) {
+            final Thread running = runningOn;
+            if (running != null && running != Thread.currentThread()) {
+                endWhenOver = true;
+                return;
+            }
         }
         if (sessionSettings != null) {
             sessionSettings.markAborted();
@@ -197,120 +250,167 @@ public class DirectConnection extends AbstractFrostlakeConnection
      * shared engine) and the post-statement context — a USE, an ALTER of autocommit, an opened or
      * closed transaction — is captured back into the connection.
      */
-    /** How a statement waiting for a table lock gives up the engine's monitor: each pause waits on it. */
-    private EngineLockRelease monitorRelease() {
-        return new EngineLockRelease() {
-            @Override
-            public void release() {
-                // The monitor is given up by each pause.
-            }
-
-            @Override
-            public void pause(final long millis) throws InterruptedException {
-                engine.wait(millis);
-            }
-
-            @Override
-            public void reacquire() {
-                // Each pause takes the monitor back as it returns.
-            }
-        };
-    }
-
     ExecutionResult executeScoped(final String sql) {
         if (aborted) {
             throw new IllegalStateException(SESSION_GONE);
         }
-        // One statement at a time on the shared engine: the embedded engine's procedural state
-        // (variable scopes, handler stacks) is not safe under concurrent execution, and direct
-        // connections can be driven from many threads (the test harness's pooled bulk checks).
-        // The HTTP front-end serializes through its own lock; direct connections serialize here.
-        if (sessionSettings == null) {
-            return executeOnMonitor(sql);
+        if (access == null) {
+            return executeSharingSession(sql);
         }
-        // An abort of another session and a cancel of a running statement are carried out as the statement is read,
-        // before it waits for the engine: what they name holds the engine while it runs, and ends at its next
-        // checkpoint rather than running on to its end (see RequestSessionAborts and RequestQueryCancels).
-        RequestSessionAborts.carryOut(sql, sessionSettings.getSessionNumber(), engine.getSessionDirectory());
-        final Set<String> canceledBefore = RequestQueryCancels.carryOut(sql);
-        try {
-            return executeOnMonitor(sql);
-        } finally {
-            RequestQueryCancels.end(canceledBefore);
+        // A statement sent from inside one this thread runs - a handler's, through its session - runs under what
+        // that one holds.
+        final boolean inside = access.heldByCurrentThread();
+        synchronized (statements) {
+            if (!inside) {
+                access.bindReadings();
+            }
+            try {
+                // What the statement holds of the engine while it runs is decided from its text and the bodies its
+                // names reach, as a session's request over HTTP is (see EngineAccess): a query beside the other
+                // connections' queries, anything that may change more than rows alone.
+                return access.run(sql, requestSession, new HeldRequest() {
+                    @Override
+                    public ExecutionResult run(final boolean readOnly, final OptimisticWriteGate computing,
+                                               final ScriptedLocks scripted, final OptimisticReadGate reading) {
+                        return executeHeld(sql, readOnly, computing, scripted, reading);
+                    }
+                });
+            } finally {
+                if (!inside) {
+                    access.unbindReadings();
+                    // A session this statement aborted - its own included - ends now that the statement holds
+                    // nothing of the engine.
+                    engine.getSessionDirectory().endAborted();
+                    // So does this one when another session's statement aborted it while this statement ran.
+                    final boolean ends;
+                    synchronized (lifecycle) {
+                        ends = endWhenOver;
+                        endWhenOver = false;
+                    }
+                    if (ends) {
+                        endAborted();
+                    }
+                }
+            }
         }
     }
 
-    /** {@link #executeScoped}'s statement, run alone on the engine's monitor. */
-    private ExecutionResult executeOnMonitor(final String sql) {
-        synchronized (engine) {
-            final Thread outer = runningOn;
-            runningOn = Thread.currentThread();
-            final Catalog catalog = engine.getCatalog();
-            final TransactionManager transactions = engine.getTransactionManager();
-            catalog.beginSessionScope(sessionDatabase, sessionSchema, sessionWarehouse);
-            transactions.beginSessionAutoCommit(sessionAutoCommit);
-            final SessionContext session = engine.getSecurityManager().getSessionContext();
-            if (sessionSettings != null) {
-                session.bindSettings(sessionSettings);
-                // Its query IDs are its own: LAST_QUERY_ID and RESULT_SCAN read this connection's history, as an
-                // HTTP session's read its own (see QueryResultCache).
-                engine.getQueryResultCache().beginSessionScope(String.valueOf(sessionSettings.getSessionNumber()));
-                // A user switched since this connection's last statement uses none of the roles it may not, the role
-                // this connection set by USE ROLE included, as the engine's own session does (see setCurrentUser).
-                final String user = engine.getCurrentUser();
-                if (user != null && !user.equals(rolesHeldTo)) {
-                    engine.dropRolesTheUserMayNotUse();
-                    rolesHeldTo = user;
-                }
+    /**
+     * A statement of a connection that shares the engine's own session: alone, under the engine's locks where its
+     * other clients run under them, on its monitor otherwise, as a statement sent to the engine itself runs.
+     */
+    private ExecutionResult executeSharingSession(final String sql) {
+        final EngineAccess made = engine.accessIfMade();
+        if (made == null) {
+            synchronized (engine) {
+                return executeHeld(sql, false, null, null, null);
             }
-            // Restore this connection's transaction, or clear ANOTHER connection's: skipping that would
-            // let this connection inherit whatever the previous one on this thread left open, and read
-            // its uncommitted writes.
-            bindOwnTransaction(transactions);
-            // A statement that waits for another connection's table lock waits on the engine's monitor, which it
-            // gives up meanwhile, so the holder's own statements can end its transaction (see TableLockGate). The
-            // session's context is bound to this thread, so nothing of it moves.
-            final boolean mayWait = sessionSettings != null;
-            final EngineLockRelease displaced = mayWait ? TableLockGate.register(monitorRelease()) : null;
-            try {
-                return engine.execute(sql);
-            } finally {
-                if (mayWait) {
-                    TableLockGate.restore(displaced);
-                }
-                // A statement that waits for a lock this one may have let go looks again at once.
-                engine.notifyAll();
-                // Captured when the request fails too: a request of several statements that fails part-way
-                // keeps what its earlier statements did — a transaction a BEGIN opened stays open in the
-                // session (live-verified) — so the connection must take it as its own. Left on the thread
-                // uncaptured, it was adopted by whichever connection ran next there, or orphaned.
-                sessionDatabase = catalog.heldDatabaseName();
-                sessionSchema = catalog.heldSchemaName();
-                sessionWarehouse = catalog.getCurrentWarehouse();
-                sessionAutoCommit = transactions.isAutoCommit();
-                sessionTransactionId = transactions.getCurrentTransactionId();
-                if (sessionTransactionId != null) {
-                    CONNECTION_OWNED_TRANSACTIONS.add(sessionTransactionId);
-                }
-                if (session.resultColumnsCaseInsensitive()) {
-                    labelsIgnoreCase = true;
-                }
-                final Object timezone = session.getSessionParameter("TIMEZONE");
-                sessionTimezone = timezone == null ? null : timezone.toString();
-                catalog.clearSessionScope();
-                transactions.clearSessionAutoCommit();
-                if (sessionSettings != null) {
-                    engine.getQueryResultCache().clearSessionScope();
-                    session.unbindSettings();
-                }
+        }
+        final ExecutionResult[] result = new ExecutionResult[1];
+        made.runAlone(new Runnable() {
+            @Override
+            public void run() {
+                result[0] = executeHeld(sql, false, null, null, null);
+            }
+        });
+        return result[0];
+    }
+
+    /** {@link #executeScoped}'s statement, run once it holds what it needs of the engine. */
+    private ExecutionResult executeHeld(final String sql, final boolean readOnly, final OptimisticWriteGate computing,
+                                        final ScriptedLocks scripted, final OptimisticReadGate reading) {
+        final Thread outer;
+        synchronized (lifecycle) {
+            outer = runningOn;
+            runningOn = Thread.currentThread();
+        }
+        final Catalog catalog = engine.getCatalog();
+        final TransactionManager transactions = engine.getTransactionManager();
+        catalog.beginSessionScope(sessionDatabase, sessionSchema, sessionWarehouse);
+        transactions.beginSessionAutoCommit(sessionAutoCommit);
+        final SessionContext session = engine.getSecurityManager().getSessionContext();
+        if (sessionSettings != null) {
+            session.bindSettings(sessionSettings);
+            // Its query IDs are its own: LAST_QUERY_ID and RESULT_SCAN read this connection's history, as an
+            // HTTP session's read its own (see QueryResultCache).
+            engine.getQueryResultCache().beginSessionScope(String.valueOf(sessionSettings.getSessionNumber()));
+            // A user switched since this connection's last statement uses none of the roles it may not, the role
+            // this connection set by USE ROLE included, as the engine's own session does (see setCurrentUser).
+            final String user = engine.getCurrentUser();
+            if (user != null && !user.equals(rolesHeldTo)) {
+                engine.dropRolesTheUserMayNotUse();
+                rolesHeldTo = user;
+            }
+        }
+        // Restore this connection's transaction, or clear ANOTHER connection's: skipping that would
+        // let this connection inherit whatever the previous one on this thread left open, and read
+        // its uncommitted writes.
+        bindOwnTransaction(transactions);
+        // A statement that waits for another connection's table lock gives the engine up meanwhile, so the
+        // holder's own statements can end its transaction (see TableLockGate). The session's context is bound to
+        // this thread, so nothing of it moves.
+        final boolean mayWait = access != null && !readOnly;
+        final EngineLockRelease displaced = mayWait ? TableLockGate.register(access.lockRelease()) : null;
+        if (reading != null) {
+            OptimisticRead.begin(reading);
+        }
+        if (computing != null) {
+            OptimisticWrite.begin(computing);
+        }
+        if (scripted != null) {
+            ScriptedRequest.begin(scripted);
+        }
+        try {
+            ExecutionResult result = engine.execute(sql);
+            if (reading != null && !OptimisticRead.holds()) {
+                // A table was written while the answer was put together, after the query had its rows: the
+                // statement runs again, holding the data.
+                result = engine.execute(sql);
+            }
+            return result;
+        } finally {
+            if (reading != null) {
+                OptimisticRead.end();
+            }
+            if (scripted != null) {
+                ScriptedRequest.end();
+            }
+            if (computing != null) {
+                OptimisticWrite.end();
+            }
+            if (mayWait) {
+                TableLockGate.restore(displaced);
+            }
+            // Captured when the request fails too: a request of several statements that fails part-way
+            // keeps what its earlier statements did — a transaction a BEGIN opened stays open in the
+            // session (live-verified) — so the connection must take it as its own. Left on the thread
+            // uncaptured, it was adopted by whichever connection ran next there, or orphaned.
+            sessionDatabase = catalog.heldDatabaseName();
+            sessionSchema = catalog.heldSchemaName();
+            sessionWarehouse = catalog.getCurrentWarehouse();
+            sessionAutoCommit = transactions.isAutoCommit();
+            sessionTransactionId = transactions.getCurrentTransactionId();
+            sessionInTransaction = transactions.hasActiveTransaction() || transactions.getAbortedTransaction() != null;
+            if (sessionTransactionId != null) {
+                CONNECTION_OWNED_TRANSACTIONS.add(sessionTransactionId);
+            }
+            if (session.resultColumnsCaseInsensitive()) {
+                labelsIgnoreCase = true;
+            }
+            final Object timezone = session.getSessionParameter("TIMEZONE");
+            sessionTimezone = timezone == null ? null : timezone.toString();
+            catalog.clearSessionScope();
+            transactions.clearSessionAutoCommit();
+            if (sessionSettings != null) {
+                engine.getQueryResultCache().clearSessionScope();
+                session.unbindSettings();
+            }
+            synchronized (lifecycle) {
                 runningOn = outer;
-                // A session this statement aborted — its own included — ends now that the statement is over.
+            }
+            if (access == null) {
+                // A session this statement aborted ends now that the statement is over.
                 engine.getSessionDirectory().endAborted();
-                // So does this one when another session's statement aborted it while this statement ran.
-                if (endWhenOver && outer == null) {
-                    endWhenOver = false;
-                    endAborted();
-                }
             }
         }
     }
@@ -354,14 +454,13 @@ public class DirectConnection extends AbstractFrostlakeConnection
             // Its results stay readable by their IDs among the finished sessions' (see QueryResultCache).
             engine.getQueryResultCache().forgetSession(String.valueOf(sessionSettings.getSessionNumber()));
         }
-        synchronized (engine) {
+        synchronized (lifecycle) {
             // A statement another thread still runs on this connection - one waiting for a table lock - ends at once,
             // as a cancel ends it (see TableLockWait), and the session ends once it is over (see executeScoped).
             final Thread running = runningOn;
             if (running != null && running != Thread.currentThread() && sessionSettings != null) {
                 sessionSettings.markAborted();
                 endWhenOver = true;
-                engine.notifyAll();
                 return;
             }
         }
@@ -378,13 +477,16 @@ public class DirectConnection extends AbstractFrostlakeConnection
         if (sessionSettings == null) {
             return;
         }
-        synchronized (engine) {
-            try {
-                engine.dropTemporaryObjectsOf(sessionSettings.getSessionNumber());
-            } catch (final RuntimeException ignored) {
-                // The session is gone either way; what could not be dropped goes when the engine shuts down.
+        access.runAlone(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    engine.dropTemporaryObjectsOf(sessionSettings.getSessionNumber());
+                } catch (final RuntimeException ignored) {
+                    // The session is gone either way; what could not be dropped goes when the engine shuts down.
+                }
             }
-        }
+        });
     }
 
     /**
@@ -397,18 +499,29 @@ public class DirectConnection extends AbstractFrostlakeConnection
         if (open == null) {
             return;
         }
-        synchronized (engine) {
-            final TransactionManager transactions = engine.getTransactionManager();
-            final Long bound = transactions.getCurrentTransactionId();
-            transactions.setCurrentTransaction(open);
-            try {
-                if (open.equals(transactions.getCurrentTransactionId())) {
-                    transactions.rollback();
+        final Runnable rollback = new Runnable() {
+            @Override
+            public void run() {
+                final TransactionManager transactions = engine.getTransactionManager();
+                final Long bound = transactions.getCurrentTransactionId();
+                transactions.setCurrentTransaction(open);
+                try {
+                    if (open.equals(transactions.getCurrentTransactionId())) {
+                        transactions.rollback();
+                    }
+                } catch (final RuntimeException ignored) {
+                    // The connection goes regardless; its transaction's writes were never committed.
+                } finally {
+                    transactions.setCurrentTransaction(open.equals(bound) ? null : bound);
                 }
-            } catch (final RuntimeException ignored) {
-                // The connection goes regardless; its transaction's writes were never committed.
-            } finally {
-                transactions.setCurrentTransaction(open.equals(bound) ? null : bound);
+            }
+        };
+        final EngineAccess made = access != null ? access : engine.accessIfMade();
+        if (made != null) {
+            made.runAlone(rollback);
+        } else {
+            synchronized (engine) {
+                rollback.run();
             }
         }
         CONNECTION_OWNED_TRANSACTIONS.remove(open);

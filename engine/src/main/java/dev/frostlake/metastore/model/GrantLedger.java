@@ -42,6 +42,10 @@ import java.util.Set;
  * revoked on its own (documented, live-verified): the first instance is recorded as above, and each other grantor's
  * instance beside it, with its own moment and grant option. When the first instance is revoked the earliest of the
  * others takes its place. The grantee holds the grant option while any instance carries it.
+ *
+ * <p>Sessions share their roles, and one session's statement may record or take back a grant while another's asks
+ * what is held: each question and each change is answered whole, under the ledger's monitor, and what is handed
+ * out is a copy.
  */
 final class GrantLedger {
 
@@ -73,7 +77,7 @@ final class GrantLedger {
 
     // ── privileges on objects ──
 
-    void grantPrivilege(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized void grantPrivilege(final String objectType, final String objectName, final Privilege privilege) {
         final String key = key(objectType, objectName);
         Set<Privilege> granted = objectPrivileges.get(key);
         if (granted == null) {
@@ -83,8 +87,8 @@ final class GrantLedger {
         granted.add(privilege);
     }
 
-    void grantPrivilege(final String objectType, final String objectName, final Privilege privilege,
-                        final String grantor) {
+    synchronized void grantPrivilege(final String objectType, final String objectName, final Privilege privilege,
+                                     final String grantor) {
         final String key = key(objectType, objectName, privilege);
         final String first = privilegeGrantors.get(key);
         if (first != null && grantor != null && !first.equals(grantor)
@@ -105,7 +109,7 @@ final class GrantLedger {
         privilegeGrantTimes.putIfAbsent(key, StatementClock.instant());
     }
 
-    void revokePrivilege(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized void revokePrivilege(final String objectType, final String objectName, final Privilege privilege) {
         final String recorded = key(objectType, objectName, privilege);
         otherGrants.remove(recorded);
         grantOptions.remove(recorded);
@@ -127,8 +131,8 @@ final class GrantLedger {
      *
      * @return whether the grantor had made an instance
      */
-    boolean revokePrivilegeGrantedBy(final String objectType, final String objectName, final Privilege privilege,
-                                     final String grantor) {
+    synchronized boolean revokePrivilegeGrantedBy(final String objectType, final String objectName,
+                                                  final Privilege privilege, final String grantor) {
         if (!hasPrivilege(objectType, objectName, privilege)) {
             return false;
         }
@@ -172,7 +176,8 @@ final class GrantLedger {
      * with an object's ownership is kept (COPY CURRENT GRANTS). It keeps the first instance's moment, and the grant
      * option when any instance carried it.
      */
-    void regrantAs(final String objectType, final String objectName, final Privilege privilege, final String grantor) {
+    synchronized void regrantAs(final String objectType, final String objectName, final Privilege privilege,
+                                final String grantor) {
         if (!hasPrivilege(objectType, objectName, privilege)) {
             return;
         }
@@ -188,7 +193,8 @@ final class GrantLedger {
     /**
      * The grantors of the instances of a privilege the grantee holds, in name order; none when it holds none.
      */
-    List<String> privilegeGrantors(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized List<String> privilegeGrantors(final String objectType, final String objectName,
+                                                final Privilege privilege) {
         final List<String> grantors = new ArrayList<>();
         if (!hasPrivilege(objectType, objectName, privilege)) {
             return grantors;
@@ -203,15 +209,15 @@ final class GrantLedger {
     }
 
     /** When one grantor's instance of a privilege was made; null when it made none or no moment is recorded. */
-    Instant getPrivilegeGrantTime(final String objectType, final String objectName, final Privilege privilege,
-                                  final String grantor) {
+    synchronized Instant getPrivilegeGrantTime(final String objectType, final String objectName,
+                                               final Privilege privilege, final String grantor) {
         final GrantInstance other = otherInstance(objectType, objectName, privilege, grantor);
         return other != null ? other.getGranted() : getPrivilegeGrantTime(objectType, objectName, privilege);
     }
 
     /** Puts back the moment one grantor's instance of a privilege was made, as a snapshot recorded it. */
-    void setPrivilegeGrantTime(final String objectType, final String objectName, final Privilege privilege,
-                               final String grantor, final Instant granted) {
+    synchronized void setPrivilegeGrantTime(final String objectType, final String objectName, final Privilege privilege,
+                                            final String grantor, final Instant granted) {
         final GrantInstance other = otherInstance(objectType, objectName, privilege, grantor);
         if (other != null) {
             other.setGranted(granted);
@@ -221,8 +227,8 @@ final class GrantLedger {
     }
 
     /** Whether one grantor's instance of a privilege carries the grant option. */
-    boolean hasGrantOption(final String objectType, final String objectName, final Privilege privilege,
-                           final String grantor) {
+    synchronized boolean hasGrantOption(final String objectType, final String objectName, final Privilege privilege,
+                                        final String grantor) {
         final GrantInstance other = otherInstance(objectType, objectName, privilege, grantor);
         return other != null ? other.hasOption()
             : isFirst(objectType, objectName, privilege, grantor)
@@ -230,8 +236,8 @@ final class GrantLedger {
     }
 
     /** Gives or takes the grant option of one grantor's instance of a privilege. */
-    void setGrantOption(final String objectType, final String objectName, final Privilege privilege,
-                        final String grantor, final boolean holds) {
+    synchronized void setGrantOption(final String objectType, final String objectName, final Privilege privilege,
+                                     final String grantor, final boolean holds) {
         final GrantInstance other = otherInstance(objectType, objectName, privilege, grantor);
         if (other != null) {
             other.setOption(holds);
@@ -246,51 +252,59 @@ final class GrantLedger {
     }
 
     /** Whether a grantor names the first instance of a privilege: null names it too, as a grant with none recorded. */
-    private boolean isFirst(final String objectType, final String objectName, final Privilege privilege,
-                            final String grantor) {
+    private synchronized boolean isFirst(final String objectType, final String objectName, final Privilege privilege,
+                                         final String grantor) {
         return grantor == null || grantor.equals(getPrivilegeGrantor(objectType, objectName, privilege));
     }
 
     /** The instance of a privilege a grantor other than the first made; null when there is none. */
-    private GrantInstance otherInstance(final String objectType, final String objectName, final Privilege privilege,
-                                        final String grantor) {
+    private synchronized GrantInstance otherInstance(final String objectType, final String objectName,
+                                                     final Privilege privilege, final String grantor) {
         final Map<String, GrantInstance> others = otherGrants.get(key(objectType, objectName, privilege));
         return others == null ? null : others.get(grantor);
     }
 
-    boolean hasPrivilege(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized boolean hasPrivilege(final String objectType, final String objectName, final Privilege privilege) {
         final Set<Privilege> privileges = objectPrivileges.get(key(objectType, objectName));
         return privileges != null && privileges.contains(privilege);
     }
 
-    Set<Privilege> getPrivileges(final String objectType, final String objectName) {
-        return objectPrivileges.getOrDefault(key(objectType, objectName), new HashSet<>());
+    synchronized Set<Privilege> getPrivileges(final String objectType, final String objectName) {
+        final Set<Privilege> held = objectPrivileges.get(key(objectType, objectName));
+        return held == null ? new HashSet<Privilege>() : new HashSet<Privilege>(held);
     }
 
-    Map<String, Set<Privilege>> getAllPrivileges() {
-        return new HashMap<>(objectPrivileges);
+    synchronized Map<String, Set<Privilege>> getAllPrivileges() {
+        final Map<String, Set<Privilege>> result = new HashMap<>();
+        for (final Map.Entry<String, Set<Privilege>> entry : objectPrivileges.entrySet()) {
+            result.put(entry.getKey(), new HashSet<>(entry.getValue()));
+        }
+        return result;
     }
 
-    Instant getPrivilegeGrantTime(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized Instant getPrivilegeGrantTime(final String objectType, final String objectName,
+                                               final Privilege privilege) {
         return privilegeGrantTimes.get(key(objectType, objectName, privilege));
     }
 
-    void setPrivilegeGrantTime(final String objectType, final String objectName, final Privilege privilege,
-                               final Instant granted) {
+    synchronized void setPrivilegeGrantTime(final String objectType, final String objectName, final Privilege privilege,
+                                            final Instant granted) {
         privilegeGrantTimes.put(key(objectType, objectName, privilege), granted);
     }
 
-    String getPrivilegeGrantor(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized String getPrivilegeGrantor(final String objectType, final String objectName,
+                                            final Privilege privilege) {
         return privilegeGrantors.getOrDefault(key(objectType, objectName, privilege), DEFAULT_GRANTOR);
     }
 
-    String recordedPrivilegeGrantor(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized String recordedPrivilegeGrantor(final String objectType, final String objectName,
+                                                 final Privilege privilege) {
         return privilegeGrantors.get(key(objectType, objectName, privilege));
     }
 
     /** Gives the first instance of a privilege the grant option, or takes it from every instance. */
-    void setGrantOption(final String objectType, final String objectName, final Privilege privilege,
-                        final boolean holds) {
+    synchronized void setGrantOption(final String objectType, final String objectName, final Privilege privilege,
+                                     final boolean holds) {
         final String key = key(objectType, objectName, privilege);
         if (holds) {
             grantOptions.add(key);
@@ -306,7 +320,7 @@ final class GrantLedger {
     }
 
     /** Whether the grantee holds the grant option of a privilege: any instance of it carries the option. */
-    boolean hasGrantOption(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized boolean hasGrantOption(final String objectType, final String objectName, final Privilege privilege) {
         final String key = key(objectType, objectName, privilege);
         if (grantOptions.contains(key)) {
             return true;
@@ -324,8 +338,8 @@ final class GrantLedger {
 
     // ── privileges on columns ──
 
-    void grantColumnPrivilege(final String objectType, final String objectName, final String columnName,
-                              final Privilege privilege) {
+    synchronized void grantColumnPrivilege(final String objectType, final String objectName, final String columnName,
+                                           final Privilege privilege) {
         final String key = key(objectType, objectName);
         Map<String, Set<Privilege>> byColumn = columnPrivileges.get(key);
         if (byColumn == null) {
@@ -341,8 +355,8 @@ final class GrantLedger {
         granted.add(privilege);
     }
 
-    void revokeColumnPrivilege(final String objectType, final String objectName, final String columnName,
-                               final Privilege privilege) {
+    synchronized void revokeColumnPrivilege(final String objectType, final String objectName, final String columnName,
+                                            final Privilege privilege) {
         final String key = key(objectType, objectName);
         final Map<String, Set<Privilege>> columns = columnPrivileges.get(key);
         if (columns == null) {
@@ -362,8 +376,8 @@ final class GrantLedger {
     }
 
     /** Whether a column is held: a privilege on the whole object reaches every column of it. */
-    boolean hasColumnPrivilege(final String objectType, final String objectName, final String columnName,
-                               final Privilege privilege) {
+    synchronized boolean hasColumnPrivilege(final String objectType, final String objectName, final String columnName,
+                                            final Privilege privilege) {
         if (hasPrivilege(objectType, objectName, privilege)) {
             return true;
         }
@@ -375,7 +389,8 @@ final class GrantLedger {
         return privileges != null && privileges.contains(privilege);
     }
 
-    Set<String> getColumnsWithPrivilege(final String objectType, final String objectName, final Privilege privilege) {
+    synchronized Set<String> getColumnsWithPrivilege(final String objectType, final String objectName,
+                                                     final Privilege privilege) {
         final Set<String> result = new HashSet<>();
         final Map<String, Set<Privilege>> columns = columnPrivileges.get(key(objectType, objectName));
         if (columns != null) {
@@ -388,10 +403,14 @@ final class GrantLedger {
         return result;
     }
 
-    Map<String, Map<String, Set<Privilege>>> getAllColumnPrivileges() {
+    synchronized Map<String, Map<String, Set<Privilege>>> getAllColumnPrivileges() {
         final Map<String, Map<String, Set<Privilege>>> result = new HashMap<>();
         for (final Map.Entry<String, Map<String, Set<Privilege>>> entry : columnPrivileges.entrySet()) {
-            result.put(entry.getKey(), new HashMap<>(entry.getValue()));
+            final Map<String, Set<Privilege>> columns = new HashMap<>();
+            for (final Map.Entry<String, Set<Privilege>> column : entry.getValue().entrySet()) {
+                columns.put(column.getKey(), new HashSet<>(column.getValue()));
+            }
+            result.put(entry.getKey(), columns);
         }
         return result;
     }
@@ -399,7 +418,7 @@ final class GrantLedger {
     // ── a change of the names the privileges are recorded under ──
 
     /** Applies a change of recorded names to the privileges held on objects (see {@link GrantRemap}). */
-    void remapGrants(final GrantRemap remap) {
+    synchronized void remapGrants(final GrantRemap remap) {
         GrantKeys.remap(objectPrivileges, columnPrivileges, privilegeGrantors, privilegeGrantTimes, grantOptions,
             otherGrants, remap);
     }
@@ -411,44 +430,44 @@ final class GrantLedger {
      * @param objectName    the name they are recorded under
      * @param ownershipOnly true to take back only OWNERSHIP
      */
-    void purgeGrants(final String objectType, final String objectName, final boolean ownershipOnly) {
+    synchronized void purgeGrants(final String objectType, final String objectName, final boolean ownershipOnly) {
         GrantKeys.purge(objectPrivileges, columnPrivileges, privilegeGrantors, privilegeGrantTimes, grantOptions,
             otherGrants, key(objectType, objectName), ownershipOnly);
     }
 
     // ── roles granted ──
 
-    void grantRole(final String roleName) {
+    synchronized void grantRole(final String roleName) {
         grantedRoles.add(roleName);
     }
 
-    void grantRole(final String roleName, final String grantor) {
+    synchronized void grantRole(final String roleName, final String grantor) {
         grantedRoles.add(roleName);
         roleGrantors.put(roleName, grantor);
         // The grant is stamped with the statement's own instant, which a replay restores.
         roleGrantTimes.put(roleName, StatementClock.instant());
     }
 
-    void revokeRole(final String roleName) {
+    synchronized void revokeRole(final String roleName) {
         grantedRoles.remove(roleName);
         roleGrantors.remove(roleName);
         roleGrantTimes.remove(roleName);
     }
 
-    boolean hasRole(final String roleName) {
+    synchronized boolean hasRole(final String roleName) {
         return grantedRoles.contains(roleName);
     }
 
-    Set<String> getGrantedRoles() {
+    synchronized Set<String> getGrantedRoles() {
         return new HashSet<>(grantedRoles);
     }
 
-    Instant getRoleGrantTime(final String roleName) {
+    synchronized Instant getRoleGrantTime(final String roleName) {
         return roleGrantTimes.get(roleName);
     }
 
     /** Puts back the moment a restored grant was made at; none where the snapshot recorded no moment for it. */
-    void restoreRoleGrantTime(final String roleName, final Instant granted) {
+    synchronized void restoreRoleGrantTime(final String roleName, final Instant granted) {
         if (granted != null) {
             roleGrantTimes.put(roleName, granted);
         } else {
@@ -456,36 +475,36 @@ final class GrantLedger {
         }
     }
 
-    String getRoleGrantor(final String roleName) {
+    synchronized String getRoleGrantor(final String roleName) {
         return roleGrantors.getOrDefault(roleName, DEFAULT_GRANTOR);
     }
 
     /** Whether a role reached the grantee through a GRANT ROLE, which records its grantor, rather than implicitly. */
-    boolean hasExplicitRoleGrant(final String roleName) {
+    synchronized boolean hasExplicitRoleGrant(final String roleName) {
         return roleGrantors.containsKey(roleName);
     }
 
     // ── database roles granted ──
 
-    void grantDatabaseRole(final String qualifiedName, final String grantor) {
+    synchronized void grantDatabaseRole(final String qualifiedName, final String grantor) {
         databaseRoleGrantors.put(qualifiedName, grantor);
         databaseRoleGrantTimes.putIfAbsent(qualifiedName, StatementClock.instant());
     }
 
-    void revokeDatabaseRole(final String qualifiedName) {
+    synchronized void revokeDatabaseRole(final String qualifiedName) {
         databaseRoleGrantors.remove(qualifiedName);
         databaseRoleGrantTimes.remove(qualifiedName);
     }
 
-    Map<String, String> getDatabaseRoleGrants() {
+    synchronized Map<String, String> getDatabaseRoleGrants() {
         return new LinkedHashMap<>(databaseRoleGrantors);
     }
 
-    void setDatabaseRoleGrantTime(final String qualifiedName, final Instant granted) {
+    synchronized void setDatabaseRoleGrantTime(final String qualifiedName, final Instant granted) {
         databaseRoleGrantTimes.put(qualifiedName, granted);
     }
 
-    Instant getDatabaseRoleGrantTime(final String qualifiedName) {
+    synchronized Instant getDatabaseRoleGrantTime(final String qualifiedName) {
         return databaseRoleGrantTimes.get(qualifiedName);
     }
 
@@ -497,7 +516,7 @@ final class GrantLedger {
      *
      * @param grantor the role's canonical name, as grants record it
      */
-    void revokeGrantedBy(final String grantor) {
+    synchronized void revokeGrantedBy(final String grantor) {
         for (final Map.Entry<String, Set<Privilege>> held : new ArrayList<>(objectPrivileges.entrySet())) {
             final String objectKey = held.getKey();
             final int split = objectKey.indexOf(':');
@@ -529,6 +548,12 @@ final class GrantLedger {
      * @param toDatabase   the clone's database, canonical
      */
     void copyFrom(final GrantLedger source, final String fromDatabase, final String toDatabase) {
+        synchronized (source) {
+            copyHeldBy(source, fromDatabase, toDatabase);
+        }
+    }
+
+    private synchronized void copyHeldBy(final GrantLedger source, final String fromDatabase, final String toDatabase) {
         final Set<String> kinds = new HashSet<>();
         for (final Map.Entry<String, Set<Privilege>> held : source.objectPrivileges.entrySet()) {
             objectPrivileges.put(held.getKey(), new HashSet<>(held.getValue()));

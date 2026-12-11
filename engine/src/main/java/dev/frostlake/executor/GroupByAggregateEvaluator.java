@@ -2156,6 +2156,14 @@ final class GroupByAggregateEvaluator {
         return table == null ? 0 : table.getShapeVersion();
     }
 
+    /**
+     * Forgets the facts this thread kept: its statement is over. They are keyed by the statement's tables, so a
+     * thread that kept them until its map filled held every table its last statements read, dropped ones too.
+     */
+    void forgetStatementFacts() {
+        genericAggFacts.get().clear();
+    }
+
     private Map<AggFactKey, Object> genericAggFactsMap() {
         final Map<AggFactKey, Object> facts = genericAggFacts.get();
         if (facts.size() >= 4096) {

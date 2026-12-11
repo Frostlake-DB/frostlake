@@ -31,4 +31,16 @@ public interface OwnSessionStatementSink {
      * @return whether it was logged; when not, the enclosing statement is logged with it as before
      */
     boolean logApart(String statementText, ApartRecording recorded);
+
+    /**
+     * Logs a statement of a block or a procedure that runs its statements beside other sessions' requests, where
+     * it ran: in its transaction's record when it runs in one, in a record of its own otherwise. The statement
+     * that carries it is then not logged, since a replay could not run it between the statements other sessions
+     * committed meanwhile.
+     *
+     * @param statementText the statement, as it ran, the block's values written out
+     * @param recorded      what it drew, read and answered
+     * @return whether it was logged
+     */
+    boolean logWhereItRan(String statementText, ApartRecording recorded);
 }

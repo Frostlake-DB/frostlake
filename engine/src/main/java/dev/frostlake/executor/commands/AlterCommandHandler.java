@@ -1991,6 +1991,11 @@ public class AlterCommandHandler implements CommandHandler {
                     // optionally narrowed by PREFIX (stage-relative path prefix) and/or MODIFIED_AFTER
                     // (only files last-modified after the given timestamp are loaded).
                     final String copy = pipe.getCopyStatement();
+                    if (pipe.isStreaming()) {
+                        // A refresh loads the files staged since; a streaming pipe has no stage to look in.
+                        throw new RuntimeException(SqlCompilationError.of(
+                            "Pipe " + pipe.getName() + " reads a streaming source and cannot be refreshed."));
+                    }
                     if (copy != null && !copy.isBlank()) {
                         String refreshPrefix = null;
                         String refreshModifiedAfter = null;

@@ -78,6 +78,20 @@ public class ReadOnlyBodiesTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void aStringIsANameOnlyWhereATextNamesAnObject() {
+        engine.execute("CREATE OR REPLACE VIEW rbv AS SELECT rb_outer() AS x");
+        // A value that happens to spell an object's name calls nothing.
+        assertFalse(reaches("SELECT LOWER('rbv')"));
+        assertFalse(reaches("SELECT a FROM rbt WHERE 'RB_NEXT' = 'rb_next'"));
+        assertFalse(reaches("SELECT OBJECT_CONSTRUCT('proc_name', 'rb_outer')"));
+        // The argument of IDENTIFIER() and of TABLE(), and a named argument's value, name one.
+        assertTrue(reaches("SELECT x FROM IDENTIFIER('rbv')"));
+        assertTrue(reaches("SELECT x FROM IDENTIFIER ( 'rbv' )"));
+        assertTrue(reaches("SELECT x FROM TABLE('rbv')"));
+        assertTrue(reaches("SELECT 1 FROM rbt AT(STREAM => 'rbv')"));
+    }
+
+    @Test
     public void aSessionVariableNamingAWritingViewIsFollowed() {
         final ConcurrentDatabaseEngine concurrent = new ConcurrentDatabaseEngine();
         try {

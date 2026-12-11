@@ -15,6 +15,10 @@
  */
 package dev.frostlake.transaction;
 
+import dev.frostlake.storage.RowsLocked;
+
+import java.util.Set;
+
 /**
  * How a statement that computes its changes beside other sessions' statements comes to hold the engine's data alone
  * (see {@link OptimisticWrite}): the engine's front end hands one to each such request. Such a request shares the
@@ -32,8 +36,22 @@ public interface OptimisticWriteGate {
     /** Lets go of what {@link #holdDataShared} took. */
     void releaseDataShared();
 
-    /** Takes the engine's data alone; the request holds it so until it ends. */
+    /**
+     * Takes all of the engine's data alone; the request holds it so until it ends. One that holds the rows of
+     * single tables lets them go and takes all of it.
+     */
     void takeExclusive();
+
+    /**
+     * Takes alone the rows of the tables the statement changes and shares those of the tables it read, where the
+     * engine's statements hold the rows of single tables; all of the data otherwise, and where the statement
+     * turns out to reach more than rows. Called by a statement that holds none of the data alone yet, and that
+     * reaches nothing but those rows until it lets go.
+     *
+     * @param rows what tells the tables it changes, once the data is shared
+     * @param read the tables it read
+     */
+    void takeExclusiveOver(RowsToHold rows, Set<RowsLocked> read);
 
     /**
      * Whether the request holds the engine's data alone. Other sessions' threads ask too.

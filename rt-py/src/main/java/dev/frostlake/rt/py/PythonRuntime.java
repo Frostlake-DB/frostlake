@@ -16,10 +16,13 @@
 
 package dev.frostlake.rt.py;
 
+import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.SessionZone;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.udf.GuestWatch;
 import dev.frostlake.executor.udf.TruffleLogBridge;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.TypeCategory;
 import dev.frostlake.types.VariantType;
@@ -47,14 +50,17 @@ import java.util.Map;
 import java.util.TimeZone;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.proxy.ProxyExecutable;
 
 /**
  * The embedded Python runtime shared by the Python UDF, procedure and table-function executors:
@@ -111,7 +117,8 @@ public final class PythonRuntime {
     private static final TimeZone HOST_TIME_ZONE = TimeZone.getDefault();
 
     /**
-     * EVERY context ever built, held strongly for the JVM's lifetime. If a context becomes
+     * EVERY context ever built, held strongly until it has been closed for good (see {@link #discardContext}),
+     * and for the JVM's lifetime otherwise. If a context that is not closed becomes
      * unreachable (its thread died, or {@link #discardContext} dropped it), polyglot closes it
      * INLINE from a reference queue drained during a LATER {@code createContext} — on whatever
      * thread is creating. Since contexts started importing pandas, such a close can block FOREVER
@@ -122,7 +129,45 @@ public final class PythonRuntime {
      */
     private static final List<Context> ALL_CONTEXTS = new CopyOnWriteArrayList<>();
 
-    /** This thread's interpreter, built on first use (see {@link #context()}). */
+    /**
+     * The interpreters no thread runs a statement on now, the one let go last first. A thread takes one as its
+     * statement first runs Python and lets it go as its outermost statement ends (see {@link #restoreShared}), so
+     * there are as many interpreters as statements ran Python at once, not as many as threads ever did: a server's
+     * request threads each kept one for good, with every module it had imported. Past {@link #bound} of them a
+     * statement waits for one to be let go (see {@link #awaited}).
+     */
+    private static final LinkedBlockingDeque<PooledInterpreter> IDLE = new LinkedBlockingDeque<>();
+
+    /** How many interpreters were built in this JVM. */
+    private static final AtomicInteger BUILT = new AtomicInteger();
+
+    /** How many interpreters are in use or idle: those built, less those thrown away. */
+    private static final AtomicInteger KEPT = new AtomicInteger();
+
+    /** How many interpreters the JVM builds before a statement waits for one (see {@link #bound}). */
+    private static volatile int bound = EngineConfig.DEFAULT_PYTHON_MAX_INTERPRETERS;
+
+    /** How many statements wait for an interpreter now (see {@link #awaited}). */
+    private static final AtomicInteger WAITING = new AtomicInteger();
+
+    /** How many routine calls are in progress on this thread's interpreter (see {@link #enterModule()}). */
+    private static final ThreadLocal<int[]> CALLS = new ThreadLocal<int[]>() {
+        @Override
+        protected int[] initialValue() {
+            return new int[1];
+        }
+    };
+
+    /** How long a statement that holds nothing of its engine waits for an interpreter before one is built anyway. */
+    private static final long PATIENT_WAIT_MILLIS = 120_000L;
+
+    /** How long a statement that holds part of its engine waits: those running Python may be waiting for it. */
+    private static final long HOLDING_WAIT_MILLIS = 300L;
+
+    /** How long one wait lasts before the statement looks whether it was canceled. */
+    private static final long WAIT_SLICE_MILLIS = 250L;
+
+    /** The interpreter this thread runs its statement on, taken on first use (see {@link #context()}). */
     private static final ThreadLocal<Context> CONTEXT = new ThreadLocal<>();
 
     /** The runtime's own module on this thread's interpreter (see {@link #RUNTIME_SOURCE}). */
@@ -182,6 +227,7 @@ public final class PythonRuntime {
         import types as _types
         import builtins as _builtins
         import os as _os
+        import gc as _gc
         import sys as _sys
         import array as _array
         import datetime as _datetime
@@ -433,6 +479,8 @@ public final class PythonRuntime {
                         del cell.cell_contents
                     else:
                         cell.cell_contents = value
+        _restores = [0]
+        _COLLECT_EVERY = 64
         def restore():
             _put_back_standard_library()
             current = _builtins.__dict__
@@ -452,6 +500,9 @@ public final class PythonRuntime {
                 _put_back(holder, kind, pristine, bases)
             for guarded in _functions:
                 _put_back_function(*guarded)
+            _restores[0] += 1
+            if _restores[0] % _COLLECT_EVERY == 0:
+                _gc.collect()
         """;
 
     /** Makes {@link #RUNTIME_SOURCE} a module bound to the namespace it runs in, leaving no name of its own there. */
@@ -460,6 +511,15 @@ public final class PythonRuntime {
         __fl_runtime = __fl_types.ModuleType('__frostlake_runtime')
         exec(compile(__fl_runtime_source, '<frostlake>', 'exec'), __fl_runtime.__dict__)
         del __fl_types, __fl_runtime_source
+        import threading as __fl_threading
+        def __fl_watch_threads(threading, starting):
+            start = threading.Thread.start
+            def started(self):
+                starting()
+                return start(self)
+            threading.Thread.start = started
+        __fl_watch_threads(__fl_threading, __fl_thread_starting)
+        del __fl_watch_threads, __fl_threading, __fl_thread_starting
         __fl_runtime.bind(globals(), __fl_runtime)
         """;
 
@@ -514,6 +574,15 @@ public final class PythonRuntime {
     private static Value installRuntime(final Context context) {
         final Value bindings = context.getBindings("python");
         bindings.putMember("__fl_runtime_source", RUNTIME_SOURCE);
+        // A thread a handler starts may send statements of its own: the request that runs the handler is told
+        // before the thread begins, on the thread that starts it (see ScriptedRequest#aloneFromHere).
+        bindings.putMember("__fl_thread_starting", new ProxyExecutable() {
+            @Override
+            public Object execute(final Value... arguments) {
+                ScriptedRequest.aloneFromHere();
+                return null;
+            }
+        });
         context.eval(Source.create("python", INSTALL_RUNTIME));
         final Value runtime = bindings.getMember("__fl_runtime");
         bindings.removeMember("__fl_runtime");
@@ -585,16 +654,134 @@ public final class PythonRuntime {
         VENV.require(requested);
     }
 
+    /**
+     * How many interpreters this JVM builds before a statement that runs Python waits for one: the
+     * {@code python.maxInterpreters} of the engine whose statement runs. One setting a JVM, the last one given.
+     *
+     * @param most the bound, at least 1
+     */
+    static void bound(final int most) {
+        bound = Math.max(1, most);
+    }
+
     /** This thread's Python context, created on first use; every execution on it passes here (see {@link #RAN}). */
     public static Context context() {
         Context context = CONTEXT.get();
         if (context == null) {
-            context = newContext();
-            RUNTIME.set(installRuntime(context));
+            PooledInterpreter idle = IDLE.pollFirst();
+            if (idle == null && !reserved()) {
+                idle = awaited();
+                if (idle == null) {
+                    // Nothing was let go in time: one past the bound, closed as the statement ends.
+                    KEPT.incrementAndGet();
+                }
+            }
+            if (idle != null) {
+                context = idle.context();
+                RUNTIME.set(idle.runtime());
+                MODULES.set(idle.modules());
+            } else {
+                try {
+                    context = newContext();
+                    RUNTIME.set(installRuntime(context));
+                } catch (final RuntimeException | Error unbuilt) {
+                    KEPT.decrementAndGet();
+                    throw unbuilt;
+                }
+                BUILT.incrementAndGet();
+            }
             CONTEXT.set(context);
         }
         RAN.set(Boolean.TRUE);
         return context;
+    }
+
+    /** Whether one more interpreter may be built within the bound; where it may, it is counted from here on. */
+    private static boolean reserved() {
+        while (true) {
+            final int kept = KEPT.get();
+            if (kept >= bound) {
+                return false;
+            }
+            if (KEPT.compareAndSet(kept, kept + 1)) {
+                return true;
+            }
+        }
+    }
+
+    /**
+     * Waits for an interpreter another statement lets go, every one within the bound being in use. A request that
+     * runs beside other sessions' lets go of everything it holds of its engine meanwhile where it can (see
+     * {@code ScriptedRequest#parkToWait}), and waits as long as its statement may run. A statement that keeps what
+     * it holds waits a moment only: the statements running Python may themselves be waiting for the engine it
+     * holds, so past that moment it is given an interpreter of its own.
+     *
+     * @return the interpreter, or null where none was let go in time
+     */
+    private static PooledInterpreter awaited() {
+        final boolean parked = ScriptedRequest.parkToWait();
+        WAITING.incrementAndGet();
+        try {
+            final long until = System.currentTimeMillis() + (parked ? PATIENT_WAIT_MILLIS : HOLDING_WAIT_MILLIS);
+            long left = until - System.currentTimeMillis();
+            while (left > 0) {
+                final PooledInterpreter idle = IDLE.pollFirst(Math.min(left, WAIT_SLICE_MILLIS),
+                    TimeUnit.MILLISECONDS);
+                if (idle != null) {
+                    return idle;
+                }
+                StatementCancellation.check();
+                left = until - System.currentTimeMillis();
+            }
+            return null;
+        } catch (final InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            WAITING.decrementAndGet();
+            if (parked) {
+                ScriptedRequest.resume();
+            }
+        }
+    }
+
+    /**
+     * A block on this thread is between two of its statements: where another statement waits for an interpreter
+     * and no routine call is in progress on this thread's, the interpreter is let go now, its shared state put
+     * back as at a statement's end (see {@link #restoreShared}), instead of staying with the block to its end. A
+     * block that calls a Python function once would otherwise keep an interpreter for as long as it runs.
+     */
+    static void handOver() {
+        if (WAITING.get() > 0 && CONTEXT.get() != null && CALLS.get()[0] == 0) {
+            restoreShared();
+        }
+    }
+
+    /**
+     * How many interpreters this JVM has built so far.
+     *
+     * @return the count
+     */
+    public static int builtInterpreters() {
+        return BUILT.get();
+    }
+
+    /**
+     * How many statements wait for an interpreter another statement lets go.
+     *
+     * @return the count
+     */
+    public static int waitingStatements() {
+        return WAITING.get();
+    }
+
+    /**
+     * How many interpreters wait for a statement to take them.
+     *
+     * @return the count
+     */
+    public static int idleInterpreters() {
+        return IDLE.size();
     }
 
     /**
@@ -607,7 +794,9 @@ public final class PythonRuntime {
      */
     static PythonModuleFrame enterModule() {
         final Context context = context();
-        return new PythonModuleFrame(context, RUNTIME.get().invokeMember("enter"));
+        final PythonModuleFrame frame = new PythonModuleFrame(context, RUNTIME.get().invokeMember("enter"));
+        CALLS.get()[0]++;
+        return frame;
     }
 
     /**
@@ -621,7 +810,10 @@ public final class PythonRuntime {
     static PythonModuleFrame resumeModule(final String key) {
         final Context context = context();
         final Value entered = RUNTIME.get().invokeMember("resume", key);
-        return new PythonModuleFrame(context, entered.getArrayElement(0), entered.getArrayElement(1).asBoolean());
+        final PythonModuleFrame frame = new PythonModuleFrame(context, entered.getArrayElement(0),
+            entered.getArrayElement(1).asBoolean());
+        CALLS.get()[0]++;
+        return frame;
     }
 
     /**
@@ -660,7 +852,13 @@ public final class PythonRuntime {
      * @param frame the frame, or null when none was entered
      */
     static void leaveModule(final PythonModuleFrame frame) {
-        if (frame == null || frame.getContext() != CONTEXT.get()) {
+        if (frame == null) {
+            return;
+        }
+        if (CALLS.get()[0] > 0) {
+            CALLS.get()[0]--;
+        }
+        if (frame.getContext() != CONTEXT.get()) {
             return;
         }
         try {
@@ -688,7 +886,23 @@ public final class PythonRuntime {
             RUNTIME.get().invokeMember("restore");
         } catch (final RuntimeException unrestorable) {
             discardContext();
+            return;
         }
+        if (KEPT.get() > bound) {
+            // One past the bound, built for a statement that could not wait: it is closed rather than kept, so
+            // that the interpreters stay as many as the bound however often statements arrive at once.
+            discardContext();
+            return;
+        }
+        // The statement is over and the interpreter is as it was before it: the next statement to run Python,
+        // on whichever thread, takes it.
+        final PooledInterpreter idle = new PooledInterpreter(CONTEXT.get(), RUNTIME.get(), MODULES.get());
+        CONTEXT.remove();
+        RUNTIME.remove();
+        MODULES.remove();
+        RAN.remove();
+        CALLS.remove();
+        IDLE.addFirst(idle);
     }
 
     /**
@@ -727,23 +941,31 @@ public final class PythonRuntime {
      */
     public static void discardContext() {
         final Context poisoned = CONTEXT.get();
+        if (poisoned != null) {
+            // It is neither in use nor idle from here on: another may be built in its place.
+            KEPT.decrementAndGet();
+        }
         CONTEXT.remove();
         RUNTIME.remove();
         MODULES.remove();
         SOURCES.remove();
         RAN.remove();
+        CALLS.remove();
         if (poisoned == null) {
             return;
         }
         // Close on a THROWAWAY thread, never the shared watchdog: a close can block indefinitely on a
         // leaked Python lock (pandas threading state), and a wedged watchdog would disable every eval
-        // alarm. The watchdog only arms a bounded interrupt that unwinds a stuck close; the context
-        // itself stays strongly retained in ALL_CONTEXTS either way.
+        // alarm. The watchdog only arms a bounded interrupt that unwinds a stuck close; a context
+        // that does not close stays strongly retained in ALL_CONTEXTS.
         final Thread closer = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
                     poisoned.close(true);
+                    // Closed for good: nothing is left for a collection to close, so it need not be kept, and
+                    // what its routines left on its heap goes with it.
+                    ALL_CONTEXTS.remove(poisoned);
                 } catch (final RuntimeException alreadyGoneOrWedged) {
                     // A wedged context cannot always be closed; leaving it retained is enough.
                 }

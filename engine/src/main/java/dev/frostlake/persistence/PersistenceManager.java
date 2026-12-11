@@ -19,6 +19,7 @@ package dev.frostlake.persistence;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.StatementSession;
 import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.StorageEngine;
 import org.slf4j.Logger;
@@ -159,7 +160,16 @@ public class PersistenceManager {
             throws IOException {
         final Path tablesDir = dir.resolve("tables");
         Files.createDirectories(tablesDir);
-        CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine, cipher);
+        // Written as no session's: a statement of one session may be what writes it as it ends, and a schema
+        // lists to a session only its own temporary objects, where the snapshot holds every session's.
+        final Long session = StatementSession.current();
+        StatementSession.unbind();
+        try {
+            CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine,
+                cipher);
+        } finally {
+            StatementSession.bind(session);
+        }
         // The snapshot's own directory is a new name in its parent, durable once the parent is.
         DurableFiles.syncDirectory(dir.toAbsolutePath().getParent());
     }
@@ -200,8 +210,15 @@ public class PersistenceManager {
             return;
         }
         final Path generation = generations.begin();
-        CatalogSnapshotWriter.writeCatalogTo(SnapshotGenerations.catalogOf(generation),
-            SnapshotGenerations.tablesOf(generation), catalog, storageEngine, cipher);
+        // Written as no session's, as a checkpoint's snapshot is (see checkpointTo).
+        final Long session = StatementSession.current();
+        StatementSession.unbind();
+        try {
+            CatalogSnapshotWriter.writeCatalogTo(SnapshotGenerations.catalogOf(generation),
+                SnapshotGenerations.tablesOf(generation), catalog, storageEngine, cipher);
+        } finally {
+            StatementSession.bind(session);
+        }
         generations.commit(generation);
     }
 

@@ -47,6 +47,8 @@ public class EngineConfig {
     public static final String PROP_HTTP_HOST = "http.host";
     public static final String PROP_HTTP_MAX_CONNECTIONS = "http.maxConnections";
     public static final String PROP_HTTP_CORS_ALLOWED_ORIGINS = "http.cors.allowedOrigins";
+    /** Whether the HTTP server serves the Workbench, its own browser page, under {@code /ui/}. */
+    public static final String PROP_HTTP_UI_ENABLED = "http.ui.enabled";
     /** How long a {@code /api/v2} request waits for its operation before it is answered 202 Accepted. */
     public static final String PROP_HTTP_REST_SYNC_WAIT_MS = "http.rest.syncWaitMs";
     /** How long a {@code /api/v2} result handle stays fetchable after it was issued. */
@@ -158,6 +160,10 @@ public class EngineConfig {
     public static final String PROP_STAGE_S3_ENDPOINT = "stage.s3.endpoint";
     public static final String PROP_STAGE_INTERNAL_LOCAL_ROOT = "stage.internal.localRoot";
     public static final String PROP_PYTHON_VENV = "python.venv";
+    /** How many GraalPy interpreters the JVM keeps for Python routines before a statement waits for one. */
+    public static final String PROP_PYTHON_MAX_INTERPRETERS = "python.maxInterpreters";
+    /** The default of {@link #PROP_PYTHON_MAX_INTERPRETERS}. */
+    public static final int DEFAULT_PYTHON_MAX_INTERPRETERS = 4;
 
     // Default values
     private static final int DEFAULT_HTTP_PORT = 8080;
@@ -383,6 +389,16 @@ public class EngineConfig {
             }
         }
         return origins;
+    }
+
+    /**
+     * Whether the HTTP server serves the Workbench under {@code /ui/} and answers the requests that page sends
+     * from the server's own origin. Off by default.
+     *
+     * @return true when {@code http.ui.enabled} is set to true
+     */
+    public boolean isHttpUiEnabled() {
+        return Boolean.parseBoolean(getProperty(PROP_HTTP_UI_ENABLED, "false").trim());
     }
 
     public int getMaxConnections() {
@@ -745,6 +761,19 @@ public class EngineConfig {
      */
     public String getPythonVenv() {
         return getProperty(PROP_PYTHON_VENV, "");
+    }
+
+    /**
+     * How many GraalPy interpreters the JVM builds before a statement that runs Python waits for one another
+     * statement lets go, {@code python.maxInterpreters}: each keeps every module its routines imported for the
+     * JVM's lifetime, so the number bounds what Python holds of the heap. A statement that cannot wait - it holds
+     * part of the engine other statements need to finish - is given one past the bound, closed as it ends. At
+     * least 1.
+     *
+     * @return the bound, 4 by default
+     */
+    public int getPythonMaxInterpreters() {
+        return Math.max(1, getIntProperty(PROP_PYTHON_MAX_INTERPRETERS, DEFAULT_PYTHON_MAX_INTERPRETERS));
     }
 
     public String getProperty(final String key, final String defaultValue) {

@@ -165,7 +165,11 @@ public final class StreamSources {
      * @return whether the stream captures the change
      */
     public static boolean capturesThroughView(final Catalog catalog, final Stream stream, final Table changed) {
-        final List<Table> named = baseTablesOf(catalog, stream);
+        // A view stream bound to its tables captures by them, whether or not each is still held: asking the catalog
+        // who holds each one, for every stream at every commit, walks every schema there is and changes no answer.
+        final boolean boundAlready = stream.getSourceType() == StreamSourceType.VIEW
+            && stream.getBaseTables() != null;
+        final List<Table> named = boundAlready ? stream.getBaseTables() : baseTablesOf(catalog, stream);
         final List<Table> bound = named != null || stream.getSourceType() != StreamSourceType.VIEW ? named
             : stream.getBaseTables();
         if (bound == null || changed == null) {

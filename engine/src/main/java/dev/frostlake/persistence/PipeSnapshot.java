@@ -32,6 +32,8 @@ public class PipeSnapshot implements Serializable {
     // A cloned auto-ingest pipe not resumed since (STOPPED_CLONED). False in a snapshot written before this was
     // recorded, which reads back as a pipe that is merely paused or running.
     public boolean stoppedCloned;
+    // A pipe reading a streaming source. False in a snapshot written before this was recorded: a pipe over a stage.
+    public boolean streaming;
     public String errorIntegration;
     public String awsSnsTopicArn;
     public String integration;

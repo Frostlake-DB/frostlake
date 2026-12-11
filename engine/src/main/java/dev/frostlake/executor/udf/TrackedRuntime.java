@@ -156,4 +156,9 @@ final class TrackedRuntime implements UdfLanguageRuntime {
     public void statementEnded() {
         runtime.statementEnded();
     }
+
+    @Override
+    public void betweenStatements() {
+        runtime.betweenStatements();
+    }
 }

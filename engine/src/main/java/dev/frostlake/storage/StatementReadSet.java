@@ -15,12 +15,17 @@
  */
 package dev.frostlake.storage;
 
+import dev.frostlake.transaction.ScriptedRequest;
+
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The tables whose rows the statement running on this thread has read, each with the count of writes it had when
- * the statement first read it. A table the statement only appends to is none of them: an INSERT that reads nothing
+ * the statement first read it, and the streams it has read, each with its count of changes or a mark of where the
+ * read ended. A table the statement only appends to is none of them: an INSERT that reads nothing
  * of its target does not wait for, or run again after, another session's INSERT into the same table. A statement that computes its changes beside other sessions' statements keeps one: once
  * it holds the engine alone, the counts tell whether any of those tables was written since, in which case what it
  * computed is stale (see {@code OptimisticWrite}). A thread that keeps none pays one thread-local read per table it
@@ -29,6 +34,12 @@ import java.util.Map;
 public final class StatementReadSet {
 
     private static final ThreadLocal<Map<TableStorage, Long>> READS = new ThreadLocal<Map<TableStorage, Long>>();
+
+    /** What else the statement read that counts its changes, each with the count it had when first read. */
+    private static final ThreadLocal<Map<ChangeCounted, Long>> COUNTED = new ThreadLocal<Map<ChangeCounted, Long>>();
+
+    /** What the statement read that tells by a mark whether it stands, each by what was read. */
+    private static final ThreadLocal<Map<Object, ReadMark>> MARKED = new ThreadLocal<Map<Object, ReadMark>>();
 
     /** Whether the statement reached a table while another statement was applying its changes to it. */
     private static final ThreadLocal<Boolean> PART_WAY = new ThreadLocal<Boolean>();
@@ -39,13 +50,46 @@ public final class StatementReadSet {
     /** The statement running on this thread keeps a read set from here on, empty to begin with. */
     public static void begin() {
         READS.set(new IdentityHashMap<TableStorage, Long>());
+        COUNTED.set(new IdentityHashMap<ChangeCounted, Long>());
+        MARKED.set(new IdentityHashMap<Object, ReadMark>());
         PART_WAY.remove();
     }
 
     /** The statement running on this thread keeps no read set any more. */
     public static void end() {
         READS.remove();
+        COUNTED.remove();
+        MARKED.remove();
         PART_WAY.remove();
+    }
+
+    /**
+     * The tables and streams the statement running on this thread has read, where their rows and records are all
+     * it read.
+     *
+     * @return what holds them, or null where the thread keeps no read set, or read something that has no lock of
+     *         its own
+     */
+    public static Set<RowsLocked> tablesRead() {
+        final Map<TableStorage, Long> reads = READS.get();
+        if (reads == null) {
+            return null;
+        }
+        final Set<RowsLocked> tables = Collections.newSetFromMap(new IdentityHashMap<RowsLocked, Boolean>());
+        tables.addAll(reads.keySet());
+        for (final ChangeCounted counted : COUNTED.get().keySet()) {
+            if (!(counted instanceof RowsLocked)) {
+                return null;
+            }
+            tables.add((RowsLocked) counted);
+        }
+        for (final Object marked : MARKED.get().keySet()) {
+            if (!(marked instanceof RowsLocked)) {
+                return null;
+            }
+            tables.add((RowsLocked) marked);
+        }
+        return tables;
     }
 
     /**
@@ -67,13 +111,72 @@ public final class StatementReadSet {
                 return false;
             }
         }
+        for (final Map.Entry<ChangeCounted, Long> read : COUNTED.get().entrySet()) {
+            if (read.getKey().changeCount() != read.getValue().longValue()) {
+                return false;
+            }
+        }
+        for (final ReadMark mark : MARKED.get().values()) {
+            if (!mark.stands()) {
+                return false;
+            }
+        }
         return true;
+    }
+
+    /**
+     * The statement running on this thread reads something up to a point a mark describes. The first mark of each
+     * thing read is kept: a later read of it that the mark does not describe is noted by its count of changes
+     * instead. The caller holds whatever keeps a change one step to a reader.
+     *
+     * @param read what is read
+     * @param mark what the read found
+     */
+    public static void note(final Object read, final ReadMark mark) {
+        final Map<Object, ReadMark> marked = MARKED.get();
+        if (marked != null && !marked.containsKey(read)) {
+            marked.put(read, mark);
+        }
+    }
+
+    /**
+     * The mark the statement running on this thread keeps of something it read.
+     *
+     * @param read what was read
+     * @return the mark, or null when it keeps none or the thread keeps no read set
+     */
+    public static ReadMark mark(final Object read) {
+        final Map<Object, ReadMark> marked = MARKED.get();
+        return marked == null ? null : marked.get(read);
+    }
+
+    /**
+     * The statement running on this thread reads something that counts its changes: a stream's change records or
+     * its offset. The caller holds whatever keeps a change and its count one step to a reader, so the count noted
+     * is that of what the statement goes on to read.
+     *
+     * @param read what is read
+     */
+    public static void note(final ChangeCounted read) {
+        final Map<ChangeCounted, Long> counted = COUNTED.get();
+        if (counted != null && !counted.containsKey(read)) {
+            counted.put(read, Long.valueOf(read.changeCount()));
+        }
     }
 
     /** The statement running on this thread reads a table's rows, their count or their identities. */
     static void note(final TableStorage storage) {
+        if (storage != null) {
+            // A thread that holds the data still shares the table's rows from here on.
+            RowReads.reading(storage);
+        }
         final Map<TableStorage, Long> reads = READS.get();
-        if (reads != null && storage != null && !reads.containsKey(storage)) {
+        if (reads == null) {
+            // A request between two of its statements holds the data from here on (see ScriptedRequest).
+            ScriptedRequest.readsRows();
+            return;
+        }
+        if (storage != null && !reads.containsKey(storage)) {
             // The count first, then whether a statement is applying: one that began before the count was read and
             // has not ended is seen here, and one that begins later moves the count.
             reads.put(storage, Long.valueOf(storage.writeCount()));

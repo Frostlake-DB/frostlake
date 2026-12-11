@@ -42,6 +42,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-transaction buffer of pending changes — the foundation of the deferred-apply / READ COMMITTED model.
@@ -82,6 +83,14 @@ public class TransactionWriteSet {
     private final Map<String, TableLock> tableLocks = new LinkedHashMap<>();
     /** Raw (as-passed) table spellings the running statement has written — see {@link #recordTableWrite}. */
     private final Set<String> lockNotedRaw = new HashSet<>();
+
+    /**
+     * Every table the transaction has noted anything for, upper-cased, and never fewer: what another session's
+     * statement asks before it looks at anything else of this transaction. A statement that moves or reshapes a
+     * table follows it in the transactions that hold it, which stand still under what that statement holds; a
+     * transaction that does not hold the table may be writing its own changes at that moment, and is left alone.
+     */
+    private final Set<String> concerned = ConcurrentHashMap.newKeySet();
     /** The query ID of the statement {@link #lockNotedRaw} was noted for. */
     private String lockNotedWriter;
 
@@ -358,6 +367,25 @@ public class TransactionWriteSet {
     }
 
     /**
+     * The transaction notes something for a table.
+     *
+     * @param table the table, fully qualified
+     */
+    void concern(final String table) {
+        concerned.add(table.toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Whether the transaction has noted anything for a table. Safe to ask from another session's thread.
+     *
+     * @param table the table, fully qualified
+     * @return false when the transaction holds nothing of the table
+     */
+    boolean concerns(final String table) {
+        return concerned.contains(table.toUpperCase(Locale.ROOT));
+    }
+
+    /**
      * The change the running statement makes to a table, begun at its first change or note of the table.
      *
      * @param table the table, fully qualified
@@ -368,6 +396,7 @@ public class TransactionWriteSet {
         if (lastChange != null && lastChange.getOrdinal() == ordinal && lastChange.getTable().equals(table)) {
             return lastChange;
         }
+        concern(table);
         final String key = ordinal + ":" + table;
         StatementTableChange change = statementChanges.get(key);
         if (change == null) {
@@ -421,6 +450,7 @@ public class TransactionWriteSet {
             return;
         }
         final String key = table.toUpperCase(Locale.ROOT);
+        concerned.add(key);
         final TableLock held = tableLocks.get(key);
         if (held == null) {
             tableLocks.put(key, new TableLock(System.currentTimeMillis(), writer != null ? writer
@@ -775,6 +805,9 @@ public class TransactionWriteSet {
      * @param moved the old key of each moved table, mapped to its new one
      */
     public void retarget(final Map<String, String> moved) {
+        for (final String target : moved.values()) {
+            concern(target);
+        }
         MovedTables.rekey(inserts, moved);
         MovedTables.rekey(updates, moved);
         MovedTables.rekey(deletes, moved);
@@ -831,6 +864,9 @@ public class TransactionWriteSet {
      * @param tables the tables, by fully-qualified name
      */
     public void noteWrittenTables(final Set<String> tables) {
+        for (final String table : tables) {
+            concern(table);
+        }
         writtenTables.addAll(tables);
     }
 
@@ -867,6 +903,20 @@ public class TransactionWriteSet {
         out.addAll(inserts.keySet());
         out.addAll(updates.keySet());
         out.addAll(deletes.keySet());
+        return out;
+    }
+
+    /**
+     * The fully-qualified names of every table {@link #applyTo} writes: those with a buffered change, and those a
+     * statement noted a change of that left no row changed.
+     *
+     * @return the names
+     */
+    public Set<String> appliedTables() {
+        final Set<String> out = changedTables();
+        for (final StatementTableChange change : statementChanges.values()) {
+            out.add(change.getTable());
+        }
         return out;
     }
 

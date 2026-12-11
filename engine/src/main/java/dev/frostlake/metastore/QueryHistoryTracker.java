@@ -25,12 +25,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Tracks query execution history for the entire Frostlake engine instance
  */
 public class QueryHistoryTracker {
     private final ConcurrentLinkedQueue<QueryHistory> queryHistory;
+    /** How many rows the history holds, counted beside it: the queue counts its rows by walking them. */
+    private final AtomicInteger held = new AtomicInteger();
     /** The statements that have begun and not ended, in the order they began. */
     private final ConcurrentLinkedQueue<QueryHistory> running = new ConcurrentLinkedQueue<>();
     /** The replays of a former engine's logged statements, by the query ID each first answered with. */
@@ -80,10 +83,14 @@ public class QueryHistoryTracker {
     public void addQuery(final QueryHistory query) {
         running.remove(query);
         queryHistory.add(query);
+        held.incrementAndGet();
 
         // Maintain max size by removing oldest entries
-        while (queryHistory.size() > maxHistorySize) {
-            queryHistory.poll();
+        while (held.get() > maxHistorySize) {
+            if (queryHistory.poll() == null) {
+                break;
+            }
+            held.decrementAndGet();
         }
     }
 
@@ -259,7 +266,9 @@ public class QueryHistoryTracker {
      * Clear all history
      */
     public void clear() {
-        queryHistory.clear();
+        while (queryHistory.poll() != null) {
+            held.decrementAndGet();
+        }
     }
 
     /**
@@ -274,6 +283,7 @@ public class QueryHistoryTracker {
             final Long ran = queries.next().getSessionId();
             if (ran != null && ran.longValue() == sessionId) {
                 queries.remove();
+                held.decrementAndGet();
             }
         }
     }

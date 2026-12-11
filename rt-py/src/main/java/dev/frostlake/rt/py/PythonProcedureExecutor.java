@@ -22,6 +22,7 @@ import dev.frostlake.executor.udf.ImportedFileMissingException;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.UdfLanguage;
+import dev.frostlake.transaction.ScriptedRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -141,6 +142,10 @@ public final class PythonProcedureExecutor {
             PythonHandlerCheck.forget(handlerName);
             final boolean reported = handlerName != null && !handlerName.isEmpty()
                 && !PythonHandlerCheck.isDotted(handlerName);
+            // The handler reaches the engine through the statements its session sends: between them the request
+            // holds nothing, so no other session's statement waits for Python to compute (see ScriptedRequest#park).
+            final boolean parked = ScriptedRequest.park();
+            try {
             if (reported) {
                 // The body runs first, and a handler it does not define is refused before any call, in the
                 // sentence a function's missing handler gets (live-verified).
@@ -155,6 +160,11 @@ public final class PythonProcedureExecutor {
                 PythonFailureReport.run(pythonCode);
             } else {
                 PythonInterpreter.eval(pythonCode);
+            }
+            } finally {
+                if (parked) {
+                    ScriptedRequest.resume();
+                }
             }
 
             if (procedure.returnsTable()) {

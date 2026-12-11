@@ -176,7 +176,7 @@ public class DatabaseHttpServer {
      */
     private void registerContexts(final HttpServer target, final String host, final EngineConfig config) {
         final RequestGuard guard = new RequestGuard(target.getAddress().getAddress(), host,
-            config.getCorsAllowedOrigins());
+            config.getCorsAllowedOrigins(), config.isHttpUiEnabled());
         target.createContext("/api/execute", counted(new ExecuteSqlHandler(engine), guard, true));
         target.createContext("/api/health", counted(new HealthCheckHandler(engine), guard, false));
         target.createContext("/api/sessions", counted(new SessionInfoHandler(engine), guard, true));
@@ -185,6 +185,9 @@ public class DatabaseHttpServer {
         target.createContext(BuildStageFileUrl.CONTEXT, counted(new StageFileUrlHandler(engine), guard, false));
         for (final String context : SnowflakeProtocolHandler.CONTEXTS) {
             target.createContext(context, counted(snowflake, guard, true));
+        }
+        if (config.isHttpUiEnabled()) {
+            target.createContext(WorkbenchHandler.CONTEXT, counted(new WorkbenchHandler(), guard, false));
         }
     }
 

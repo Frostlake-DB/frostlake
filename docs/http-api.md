@@ -608,7 +608,7 @@ reaches. So before any handler runs, a request is refused for the three things o
 | check | refused as | rule |
 |---|---|---|
 | `Host` | `421` | A server bound to the loopback interface (the default, `http.host=localhost`) answers to `localhost`, `127.0.0.1`, `[::1]` and the configured `http.host`, with any port. Another name is one pointed at the machine from outside. A server bound to any other address checks no name. |
-| `Origin` | `403` | A request that names an origin — every request a page sends across origins, and every `POST` — is served only for an origin listed in `http.cors.allowedOrigins`. A request without the header is no page's: a driver, `curl`. |
+| `Origin` | `403` | A request that names an origin — every request a page sends across origins, and every `POST` — is served only for an origin listed in `http.cors.allowedOrigins`, or, where the server serves its own page (`http.ui.enabled`, see [web-ui.md](web-ui.md)), for the origin the request itself is sent to. A request without the header is no page's: a driver, `curl`. |
 | `Content-Type` | `415` | A body sent to `/api/execute` or `/api/sessions` has to be declared `application/json` (parameters such as `; charset=utf-8` allowed). |
 
 A body is read at most to `http.maxRequestBytes` bytes (256 MiB by default; 0 sets no bound), as sent and, for a
@@ -629,6 +629,12 @@ origin every answer carries `Access-Control-Allow-Origin: <that origin>` and `Va
 `Access-Control-Allow-Headers` (the headers the preflight asks for, `Content-Type` otherwise) and
 `Access-Control-Max-Age: 600`. An `OPTIONS` without an origin is answered as any other verb an endpoint does not
 serve.
+
+### The server's own page
+
+With `http.ui.enabled=true` the server serves the Workbench - object browser, worksheets, query history - at
+`/ui/` ([web-ui.md](web-ui.md)): `GET /ui/` and the page's two files, `404` for any other name and for every
+`/ui/` path on a server that does not have the property set.
 
 ## Transport
 

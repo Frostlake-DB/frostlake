@@ -20,6 +20,7 @@ import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.model.Stream;
+import dev.frostlake.metastore.model.StreamSourceType;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
@@ -338,14 +339,46 @@ public class Transaction {
 
     /**
      * Whether ending this transaction touches nothing but tables' rows: it holds buffered changes and no more - no
-     * stream to consume, nothing a statement left to do at its end (a load's files, a TRUNCATE's history), no
+     * stream to consume but a table's, nothing a statement left to do at its end (a load's files, a TRUNCATE's history), no
      * operation applied at once. Such a transaction commits holding the engine's data alone, beside the statements
      * other sessions compute; any other is ended by a request that holds the engine alone.
      *
      * @return whether a COMMIT or a ROLLBACK only applies or drops rows
      */
     public boolean holdsRowsOnly() {
-        return outcomes.isEmpty() && streamsToConsume.isEmpty() && logs.isEmpty() && outer == null;
+        return outcomes.isEmpty() && consumesTableStreamsOnly() && logs.isEmpty() && outer == null;
+    }
+
+    /**
+     * Whether ending this transaction touches nothing but tables' rows and streams' records: it holds buffered
+     * changes, streams to consume - over a table or not - versions to write into streams and a table's load
+     * history to forget (see {@link DataHeldOutcome}), and no more. A
+     * statement that reads a stream's records or its place either holds the engine's data or looks afterwards
+     * whether they moved, so such a transaction is ended holding the data alone on an engine that keeps no
+     * write-ahead log; a load's files, a TRUNCATE's history and an operation applied at once still take the engine.
+     *
+     * @return whether a COMMIT or a ROLLBACK only applies or drops rows and streams' records
+     */
+    public boolean endsOverRowsAndStreams() {
+        for (final TransactionOutcome outcome : outcomes) {
+            if (!(outcome instanceof DataHeldOutcome)) {
+                return false;
+            }
+        }
+        return logs.isEmpty() && outer == null;
+    }
+
+    /**
+     * Whether every stream the transaction's COMMIT moves on is one over a table: its offset moves in one step, with
+     * its count of changes, so a statement reading the stream beside the COMMIT finds it changed and runs again.
+     */
+    private boolean consumesTableStreamsOnly() {
+        for (final Stream stream : streamsToConsume.keySet()) {
+            if (stream.getSourceType() != StreamSourceType.TABLE) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -353,8 +386,9 @@ public class Transaction {
      * hold the engine alone. While a statement of this transaction computes beside other sessions' its write set is
      * its own thread's, so only what it has claimed counts: every table an earlier statement wrote (see
      * {@link #claimWritten}) and every table a statement claimed once it held the engine's data (see {@link #claim}).
-     * Otherwise what it has written counts too, read while the caller holds the engine's data alone and so no
-     * statement of this transaction begins to compute.
+     * Otherwise what it has written counts too, read while the caller holds the rows of the table alone: no
+     * statement of this transaction begins to compute meanwhile (see {@link #claimWritten}), and none that changed
+     * the table ends the transaction. A transaction that never noted the table is not read at all.
      *
      * @param fullyQualifiedName the table's storage name
      * @param settled            whether the caller holds the engine's data alone
@@ -364,7 +398,21 @@ public class Transaction {
         if (claims.contains(fullyQualifiedName.toUpperCase(Locale.ROOT))) {
             return true;
         }
-        return settled && !isComputedBeside() && hasWritten(fullyQualifiedName);
+        if (!settled || !writeSet.concerns(fullyQualifiedName)) {
+            return false;
+        }
+        synchronized (this) {
+            return !isComputedBeside() && hasWritten(fullyQualifiedName);
+        }
+    }
+
+    /**
+     * The streams this transaction's COMMIT moves on: the ones its DML statements read.
+     *
+     * @return the streams, read by the transaction's own thread
+     */
+    public Set<Stream> streamsToConsume() {
+        return streamsToConsume.keySet();
     }
 
     /**
@@ -374,7 +422,9 @@ public class Transaction {
      *
      * @param gate how the statement takes the engine's data alone
      */
-    public void claimWritten(final OptimisticWriteGate gate) {
+    public synchronized void claimWritten(final OptimisticWriteGate gate) {
+        // Under the transaction's monitor: a statement of another session that reads the write set (see holds)
+        // has read it by the time this one's begins to change it.
         for (final String written : writeSet.changedTables()) {
             claims.add(written.toUpperCase(Locale.ROOT));
         }
@@ -388,6 +438,7 @@ public class Transaction {
      * @param fullyQualifiedName the table's storage name
      */
     public void claim(final String fullyQualifiedName) {
+        writeSet.concern(fullyQualifiedName);
         claims.add(fullyQualifiedName.toUpperCase(Locale.ROOT));
     }
 
@@ -498,6 +549,7 @@ public class Transaction {
     }
 
     public void logInsert(final String tableName, final int rowIndex, final Row row) {
+        writeSet.concern(tableName);
         logs.add(new InsertLog(tableName, rowIndex, row));
         // An INSERT takes the table's lock where the table holds rows, and none on an empty one (live-verified).
         final String key = tableName.toUpperCase(Locale.ROOT);
@@ -512,11 +564,13 @@ public class Transaction {
     }
 
     public void logUpdate(final String tableName, final int rowIndex, final Row oldRow, final Row newRow) {
+        writeSet.concern(tableName);
         logs.add(new UpdateLog(tableName, rowIndex, oldRow, newRow));
         recordTableWrite(tableName);
     }
 
     public void logDelete(final String tableName, final int rowIndex, final Row row) {
+        writeSet.concern(tableName);
         logs.add(new DeleteLog(tableName, rowIndex, row));
         recordTableWrite(tableName);
     }
@@ -540,6 +594,18 @@ public class Transaction {
      * @param fullyQualifiedName the table's storage name
      * @return whether the transaction has written the table
      */
+    /**
+     * Whether the transaction has noted anything for a table: a change, a lock, a claim. Safe to ask from another
+     * session's thread, which looks at nothing else of a transaction that answers false - that transaction may be
+     * writing its own changes at that moment.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @return false when the transaction holds nothing of the table
+     */
+    public boolean concerns(final String fullyQualifiedName) {
+        return writeSet.concerns(fullyQualifiedName);
+    }
+
     public boolean hasWritten(final String fullyQualifiedName) {
         for (final String changed : writeSet.changedTables()) {
             if (changed.equalsIgnoreCase(fullyQualifiedName)) {
@@ -680,6 +746,7 @@ public class Transaction {
      * @param tableName the table's storage name
      */
     public void recordTableTouch(final String tableName) {
+        writeSet.concern(tableName);
         final String key = tableName.toUpperCase(Locale.ROOT);
         if (!tableLocks.containsKey(key)) {
             tableLocks.put(key, new TableLock(System.currentTimeMillis(), runningStatementId()));
@@ -691,6 +758,7 @@ public class Transaction {
      * named by the latest statement that changed a row of it.
      */
     private void recordTableWrite(final String tableName) {
+        writeSet.concern(tableName);
         final String key = tableName.toUpperCase(Locale.ROOT);
         final TableLock held = tableLocks.get(key);
         final String writer = StatementCancellation.runningQueryId();
@@ -784,6 +852,11 @@ public class Transaction {
         for (final TransactionOutcome outcome : ended) {
             outcome.committed();
         }
+        ended();
+    }
+
+    /** Empties the transaction as it ends, at no moment another session's statement reads it (see holds). */
+    private synchronized void ended() {
         logs.clear();
         writeSet.clear();
         savepoints.clear();
@@ -802,11 +875,7 @@ public class Transaction {
         // rollback (the clear below). Streams read by this txn's DML are NOT consumed on rollback.
         streamsToConsume.clear();
         undoOutcomesFrom(0);
-        logs.clear();
-        writeSet.clear();
-        savepoints.clear();
-        tableLocks.clear();
-        insertLocks.clear();
+        ended();
     }
 
     public long getStartTime() {

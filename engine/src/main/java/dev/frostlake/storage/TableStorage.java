@@ -40,10 +40,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-public class TableStorage {
+public class TableStorage implements RowsLocked {
     private final StorageEngine engine; // reference to parent for config flags
     private final Table metadata;
+    private final ReentrantReadWriteLock rowsLock = new ReentrantReadWriteLock();
     private final List<Row> rows;
     /** The rows' own list under {@link #rows}' lock, which knows where it was changed since the last snapshot. */
     private final TrackedList<Row> trackedRows = new TrackedList<Row>();
@@ -301,6 +303,18 @@ public class TableStorage {
     /** Where this storage's creation falls in the order snapshots are taken in; see {@link SnapshotSequence}. */
     public long getCreatedSequence() {
         return createdSequence;
+    }
+
+    /**
+     * The lock on the table's rows, for the requests of an engine whose sessions apply their changes beside each
+     * other: a statement that applies changes to the table takes it alone, and a request that holds the engine's
+     * data still while it reads shares it (see {@link RowReads}).
+     *
+     * @return the lock
+     */
+    @Override
+    public ReentrantReadWriteLock rowsLock() {
+        return rowsLock;
     }
 
     public TableStorage(final StorageEngine engine, final Table metadata) {
@@ -586,8 +600,13 @@ public class TableStorage {
      *
      * @return the mark
      */
-    public synchronized long writeMark() {
+    public long writeMark() {
+        // Noted ahead of the table's monitor: a request that comes to hold the data here waits for it holding nothing.
         StatementReadSet.note(this);
+        return drawnWriteMark();
+    }
+
+    private synchronized long drawnWriteMark() {
         final long now = writes.get();
         if (now != markedWrites) {
             writeMark = SnapshotSequence.mark();
@@ -861,6 +880,18 @@ public class TableStorage {
 
     public int getRowCount() {
         StatementReadSet.note(this);
+        return rows.size();
+    }
+
+    /**
+     * How many rows the table holds this instant, read holding nothing: for a count that is put on record once a
+     * statement is done - the rows its tables hold then - and that no statement computes with. Read between two
+     * statements it would otherwise take the data, and wait behind every statement that applies its changes, for
+     * a number another session's statement may move the moment after.
+     *
+     * @return the count as it stands
+     */
+    public int rowCountNow() {
         return rows.size();
     }
 

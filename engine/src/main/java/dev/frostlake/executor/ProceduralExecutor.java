@@ -73,6 +73,7 @@ import dev.frostlake.executor.procedural.WhenClause;
 import dev.frostlake.executor.procedural.WhileStatement;
 import dev.frostlake.executor.udf.HandlerStateScope;
 import dev.frostlake.executor.udf.StatementHandlerStates;
+import dev.frostlake.executor.udf.UdfRuntimes;
 import dev.frostlake.functions.ArrayArgumentKind;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
@@ -88,6 +89,10 @@ import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.transaction.OptimisticRead;
+import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.ScriptedStep;
+import dev.frostlake.transaction.TableLockWait;
 import dev.frostlake.transaction.TransactionAbortedMessages;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.types.BinaryType;
@@ -221,6 +226,16 @@ public class ProceduralExecutor {
      * evaluates the same part again, and what compiled once compiles again. Cleared when an outermost block starts.
      */
     private final Set<Expression> compiledSubqueryHolders = Collections.newSetFromMap(new IdentityHashMap<>());
+    /**
+     * The text each SQL part of a block expression that reads a query is judged by where the block runs beside other
+     * sessions (see {@link BlockExpressionReads}). Cleared when an outermost block starts.
+     */
+    private final Map<Expression, String> besideJudgedTexts = new IdentityHashMap<Expression, String>();
+    /**
+     * Whether each SQL part of a block expression works on values alone, where the block runs beside other sessions
+     * (see {@link BlockExpressionReads#worksOnValues}). Cleared when an outermost block starts.
+     */
+    private final Map<Expression, Boolean> valueExpressions = new IdentityHashMap<Expression, Boolean>();
     /**
      * The own static type of an untyped declaration's initialiser, by name, until the name is assigned again.
      * A bare RETURN of the name reports it rather than the declared type: {@code LET x := 1; RETURN x} is a
@@ -559,6 +574,10 @@ public class ProceduralExecutor {
     private void dispatchStatement(final Statement stmt) {
         // A block's statement, a loop's iteration among them, is where its statement's timeout or cancel ends it.
         StatementCancellation.check();
+        // And where a request that runs beside other sessions lets a statement of theirs that waits for the data in.
+        ScriptedRequest.betweenStatements();
+        // And where a language runtime takes back what it lent the block's last statement and others wait for.
+        UdfRuntimes.betweenStatements();
         // Each procedural statement reads its own clock (live-verified) — including each
         // iteration of a loop body, which live treats as fresh statements.
         StatementClock.advance();
@@ -3066,6 +3085,91 @@ public class ProceduralExecutor {
     // the shared query-side evaluator, exposing the current procedural variables as a case-insensitive
     // resolution context so bare names resolve to scripting variables.
     private Object evaluateSqlScalar(final SqlScalarExpression expr) {
+        // No ExpressionSource origin is set here on purpose. A subquery in this position is re-parsed
+        // and run as a NESTED query, which reports against the subquery's own text; the block's uncaught
+        // wrapper places that in the expression the way the account does (see ExpressionErrorPlace).
+        if (queryExecutor != null && queryExecutor.getTransactionManager() != null
+                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
+            // A query an expression reads is a statement the body issues, which the deepest body may not.
+            CallDepth.requireMayIssue(queryExecutor.getTransactionManager().scopeDepth());
+        }
+        if (queryExecutor != null && queryExecutor.getTransactionManager().getAbortedTransaction() != null
+                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
+            throw new RuntimeException(TransactionAbortedMessages.IGNORED);
+        }
+        if (queryExecutor != null && ScriptedRequest.carrying()
+                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
+            String judged = besideJudgedTexts.get(expr.getExpression());
+            if (judged == null) {
+                judged = BlockExpressionReads.judgedText(expr.getExpression());
+                besideJudgedTexts.put(expr.getExpression(), judged);
+            }
+            if (BlockExpressionReads.beside(judged, queryExecutor)) {
+                return evaluatedBeside(expr);
+            }
+        }
+        if (queryExecutor != null && ScriptedRequest.carrying() && !worksOnValues(expr.getExpression())) {
+            return evaluatedHolding(expr);
+        }
+        return evaluatedOnce(expr);
+    }
+
+    /** Whether a SQL part of a block expression works on values alone (see {@link BlockExpressionReads}). */
+    private boolean worksOnValues(final Expression expression) {
+        Boolean works = valueExpressions.get(expression);
+        if (works == null) {
+            works = Boolean.valueOf(BlockExpressionReads.worksOnValues(expression,
+                queryExecutor.getFunctionRegistry()));
+            valueExpressions.put(expression, works);
+        }
+        return works.booleanValue();
+    }
+
+    /**
+     * Evaluate a block's own expression that may read more than the values it is given, holding the engine's data
+     * still as a query the block runs as a statement does: the block holds none of it between two statements.
+     */
+    private Object evaluatedHolding(final SqlScalarExpression expr) {
+        final ScriptedStep step = ScriptedRequest.enter(ScriptedStep.READS);
+        try {
+            return evaluatedOnce(expr);
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    /**
+     * Evaluate a block's own expression that reads a query without holding the engine's data, as a query the block
+     * runs as a statement reads: once it has its value, or has failed, it looks whether a table it read was written
+     * meanwhile, and where one was the value - its failure too, which rows moving under it may have caused - is
+     * dropped and the expression is evaluated again, holding the data. Its subqueries are parts of the one reading.
+     */
+    private Object evaluatedBeside(final SqlScalarExpression expr) {
+        final ScriptedStep step = ScriptedRequest.enter(ScriptedStep.READS_BESIDE);
+        try {
+            final boolean judges = OptimisticRead.enterQuery();
+            try {
+                final Object value = evaluatedOnce(expr);
+                if (!judges || OptimisticRead.holds()) {
+                    return value;
+                }
+            } catch (final TableLockWait locked) {
+                throw locked;
+            } catch (final RuntimeException failed) {
+                if (!judges || OptimisticRead.holds()) {
+                    throw failed;
+                }
+            } finally {
+                OptimisticRead.leaveQuery();
+            }
+            // What the first evaluation read is dropped with its evaluator, which keeps a subquery's answer.
+            return evaluatedOnce(expr);
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    private Object evaluatedOnce(final SqlScalarExpression expr) {
         final ExpressionEvaluator ev = new ExpressionEvaluator(
             null,
             queryExecutor != null ? queryExecutor.getFunctionRegistry() : null,
@@ -3080,18 +3184,6 @@ public class ProceduralExecutor {
         varContext.putAll(scope.variables());
         ev.setResultContext(varContext);
         ev.setScriptNameTypes(namesInScope());
-        // No ExpressionSource origin is set here on purpose. A subquery in this position is re-parsed
-        // and run as a NESTED query, which reports against the subquery's own text; the block's uncaught
-        // wrapper places that in the expression the way the account does (see ExpressionErrorPlace).
-        if (queryExecutor != null && queryExecutor.getTransactionManager() != null
-                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
-            // A query an expression reads is a statement the body issues, which the deepest body may not.
-            CallDepth.requireMayIssue(queryExecutor.getTransactionManager().scopeDepth());
-        }
-        if (queryExecutor != null && queryExecutor.getTransactionManager().getAbortedTransaction() != null
-                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
-            throw new RuntimeException(TransactionAbortedMessages.IGNORED);
-        }
         blockExpressionDepth++;
         // An account runs a block's own expression as a query of its own, so a handler it calls keeps nothing from
         // the block's earlier evaluations: a loop's next turn starts afresh (live-verified).
@@ -4029,6 +4121,8 @@ public class ProceduralExecutor {
             judgedPasses.clear();
             judgedPassTargets.clear();
             compiledSubqueryHolders.clear();
+            besideJudgedTexts.clear();
+            valueExpressions.clear();
         }
     }
 

@@ -67,6 +67,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -340,6 +341,7 @@ public class Catalog {
      * {@code test_db} in lower case. SQL resolution must not come through here; see {@link #databaseExact}.
      */
     public Database getDatabase(final String name) {
+        DatabaseReads.reading(name);
         final Database db = databases.get(NameKeys.keyFor(databases, name));
         if (db == null || HiddenDatabases.hides(db.getName())) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", name));
@@ -354,6 +356,7 @@ public class Catalog {
      * @return the database, or null when there is none of that name
      */
     public Database findDatabase(final String name) {
+        DatabaseReads.reading(name);
         final Database db = name == null ? null : databases.get(NameKeys.keyFor(databases, name));
         return db == null || HiddenDatabases.hides(db.getName()) ? null : db;
     }
@@ -371,6 +374,7 @@ public class Catalog {
      * (live-verified for a role holding no privilege on it).
      */
     public Database databaseExact(final String name) {
+        DatabaseReads.reading(name);
         final Database db = name == null ? null : databases.get(name);
         if (db == null || HiddenDatabases.hides(name)) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", name));
@@ -549,6 +553,7 @@ public class Catalog {
         if (name == null) {
             return null;
         }
+        DatabaseReads.reading(name);
         final Database database = databases.get(NameKeys.keyFor(databases, name));
         return database != null ? database.getName() : name.toUpperCase(Locale.ROOT);
     }
@@ -558,6 +563,7 @@ public class Catalog {
         if (schemaName == null) {
             return null;
         }
+        DatabaseReads.reading(databaseName);
         final Database database = databaseName == null ? null : databases.get(NameKeys.keyFor(databases, databaseName));
         return database != null && database.hasSchema(schemaName)
             ? database.getSchema(schemaName).getName() : schemaName.toUpperCase(Locale.ROOT);
@@ -687,6 +693,7 @@ public class Catalog {
 
     /** The database whose stored name is exactly {@code resolvedName}, or null. */
     private Database exactDatabaseOrNull(final String resolvedName) {
+        DatabaseReads.reading(resolvedName);
         return resolvedName == null || HiddenDatabases.hides(resolvedName) ? null : databases.get(resolvedName);
     }
 
@@ -729,6 +736,7 @@ public class Catalog {
         if (schema == null || database == null) {
             return schema;
         }
+        DatabaseReads.reading(database);
         final Database held = databases.get(database);
         return held == null || held.hasSchemaExact(schema) ? schema : null;
     }
@@ -1630,6 +1638,7 @@ public class Catalog {
     private void purgeExpiredDropped() {
         final Instant now = StatementClock.instant();
         final List<String> emptied = new ArrayList<>();
+        final List<String> gone = new ArrayList<>();
         final DroppedVersionPurge purge = droppedVersionPurge;
         for (final Map.Entry<String, List<DroppedObject>> entry : droppedObjects.entrySet()) {
             final List<DroppedObject> kept = new ArrayList<>();
@@ -1651,6 +1660,15 @@ public class Catalog {
                     if (purge != null) {
                         purge.purged(entry.getKey(), version);
                     }
+                    // What was dropped inside a database or a schema before it went has no history left to list
+                    // once the container is purged.
+                    if (version.getObject() instanceof Database) {
+                        gone.add(QualifiedName.key(((Database) version.getObject()).getName(), ""));
+                    } else if (version.getObject() instanceof Schema
+                            && ((Schema) version.getObject()).getDatabaseName() != null) {
+                        gone.add(QualifiedName.key(((Schema) version.getObject()).getDatabaseName(),
+                            ((Schema) version.getObject()).getName(), ""));
+                    }
                 }
             }
             if (kept.size() != entry.getValue().size()) {
@@ -1664,6 +1682,47 @@ public class Catalog {
         for (final String key : emptied) {
             droppedObjects.remove(key);
         }
+        for (final String container : gone) {
+            forgetDroppedUnder(container, purge);
+        }
+    }
+
+    /**
+     * Forgets every dropped version, listed-only ones too, of the objects under a purged database or schema, by the
+     * prefix their full names carry ("DB." or "DB.SCHEMA."), unless a database or a schema of that name is there
+     * again: then the versions are listed under it, as they were. The caller holds the store's lock.
+     */
+    private void forgetDroppedUnder(final String container, final DroppedVersionPurge purge) {
+        final String[] parts = QualifiedName.parse(container.substring(0, container.length() - 1)).parts();
+        final Database live = findDatabase(parts[0]);
+        if (live != null && (parts.length == 1 || live.hasSchema(parts[1]))) {
+            return;
+        }
+        final Iterator<Map.Entry<String, List<DroppedObject>>> dropped = droppedObjects.entrySet().iterator();
+        while (dropped.hasNext()) {
+            final Map.Entry<String, List<DroppedObject>> entry = dropped.next();
+            if (under(entry.getKey(), container)) {
+                if (purge != null) {
+                    for (final DroppedObject version : entry.getValue()) {
+                        purge.purged(entry.getKey(), version);
+                    }
+                }
+                dropped.remove();
+            }
+        }
+        final Iterator<String> listed = listedOnly.keySet().iterator();
+        while (listed.hasNext()) {
+            if (under(listed.next(), container)) {
+                listed.remove();
+            }
+        }
+    }
+
+    /** Whether a dropped version's key, "KIND:full.name", names an object under a container's prefix. */
+    private static boolean under(final String key, final String container) {
+        final int colon = key.indexOf(':');
+        return colon >= 0 && key.length() > colon + 1 + container.length()
+            && key.startsWith(container, colon + 1);
     }
 
     /**

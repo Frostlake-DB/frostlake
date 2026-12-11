@@ -118,4 +118,15 @@ public interface TaskExecutor {
     default void runScheduled(final Runnable work) {
         work.run();
     }
+
+    /**
+     * Run a look the scheduler takes on a thread of its own to see whether anything is due - it reads the catalog
+     * and changes nothing - sharing the engine as a query does, so that no session's statement waits for it. This
+     * default just runs it.
+     *
+     * @param look what the scheduler looks at
+     */
+    default void runLooking(final Runnable look) {
+        look.run();
+    }
 }

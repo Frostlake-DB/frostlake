@@ -242,6 +242,70 @@ public class PythonSnowparkShimTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void overwriteStoresTheFrameAndKeepsTheTablesColumns() {
+        // One INSERT OVERWRITE: the rows before are gone and the frame's are there, in the table as it was
+        // defined - an ARRAY column stays an ARRAY, which a later statement may rely on.
+        engine.execute("CREATE TABLE shim_kept (k NUMBER, tags ARRAY, v VARCHAR)");
+        engine.execute("INSERT INTO shim_kept SELECT 1, ARRAY_CONSTRUCT('old'), 'a'");
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_keep_proc()
+            RETURNS STRING LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main'
+            AS $$
+            def main(session):
+                df = session.sql("SELECT 7 AS k, ARRAY_CONSTRUCT('x', 'y') AS tags, 'fresh' AS v")
+                df.write.mode('overwrite').save_as_table('shim_kept')
+                return 'ok'
+            $$""");
+        assertEquals("ok", callString("shim_keep_proc()"));
+        final ResultSet rs = engine.executeQuery("SELECT k, ARRAY_SIZE(tags), v FROM shim_kept");
+        assertEquals(1, rs.getRowCount());
+        assertEquals(7L, ((Number) rs.getRows().get(0).getValue(0)).longValue());
+        assertEquals(2L, ((Number) rs.getRows().get(0).getValue(1)).longValue());
+        assertEquals("fresh", rs.getRows().get(0).getValue(2));
+        final ResultSet columns = engine.executeQuery("DESCRIBE TABLE shim_kept");
+        assertEquals("ARRAY", String.valueOf(columns.getRows().get(1).getValue(1)));
+    }
+
+    @Test
+    public void overwriteOfAnEmptyFrameLeavesAnEmptyTable() {
+        engine.execute("CREATE TABLE shim_emptied (k INT, v VARCHAR)");
+        engine.execute("INSERT INTO shim_emptied VALUES (1, 'a')");
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_empty_proc()
+            RETURNS STRING LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main'
+            AS $$
+            def main(session):
+                df = session.sql("SELECT k, v FROM shim_emptied WHERE k < 0")
+                df.write.mode('overwrite').save_as_table('shim_emptied')
+                return 'ok'
+            $$""");
+        assertEquals("ok", callString("shim_empty_proc()"));
+        assertEquals(0, engine.executeQuery("SELECT k, v FROM shim_emptied").getRowCount());
+    }
+
+    @Test
+    public void overwriteOfManyRowsHoldsThemAll() {
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_many_proc()
+            RETURNS STRING LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main'
+            AS $$
+            def main(session):
+                df = session.sql("SELECT SEQ4() AS k, 'r' || SEQ4() AS v FROM TABLE(GENERATOR(ROWCOUNT => 450))")
+                df.write.mode('overwrite').save_as_table('shim_many')
+                df.write.mode('append').save_as_table('shim_many')
+                return 'ok'
+            $$""");
+        assertEquals("ok", callString("shim_many_proc()"));
+        final ResultSet rs = engine.executeQuery("SELECT COUNT(*), COUNT(DISTINCT k), MAX(k) FROM shim_many");
+        assertEquals(900L, ((Number) rs.getRows().get(0).getValue(0)).longValue());
+        assertEquals(450L, ((Number) rs.getRows().get(0).getValue(1)).longValue());
+        assertEquals(449L, ((Number) rs.getRows().get(0).getValue(2)).longValue());
+    }
+
+    @Test
     public void schemaAndFilterAndLimit() {
         engine.execute("CREATE TABLE shim_meta (id NUMBER, label VARCHAR, flag BOOLEAN)");
         engine.execute("INSERT INTO shim_meta VALUES (1, 'keep', TRUE), (2, 'drop', FALSE), (3, 'keep', TRUE)");

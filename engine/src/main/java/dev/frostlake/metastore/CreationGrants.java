@@ -62,6 +62,15 @@ public final class CreationGrants {
     }
 
     /**
+     * Whether a future grant covers the new object, so that creating it grants privileges on it.
+     *
+     * @return true when one does
+     */
+    public boolean inheritsGrants() {
+        return !covering.isEmpty();
+    }
+
+    /**
      * The role that owns the new object: a future OWNERSHIP grant's holder, else the current role.
      *
      * @return the owner's name

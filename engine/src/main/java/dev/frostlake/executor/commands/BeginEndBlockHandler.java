@@ -53,6 +53,7 @@ import dev.frostlake.executor.procedural.BuiltInExceptions;
 import dev.frostlake.executor.procedural.CalledProcedureFailure;
 import dev.frostlake.executor.procedural.ProceduralException;
 import dev.frostlake.executor.procedural.UserDefinedException;
+import dev.frostlake.executor.udf.UdfRuntimes;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.parser.FrostlakeParser;
@@ -804,6 +805,9 @@ public class BeginEndBlockHandler implements CommandHandler {
      * @param inHandler whether it is a statement of an exception handler, which runs as written, unplaced
      */
     private void runStatement(final FrostlakeParser.StatementContext stmtCtx, final boolean inHandler) {
+        // Between two of the block's statements a language runtime takes back what it lent the last one and
+        // other statements wait for (see UdfRuntimes#betweenStatements).
+        UdfRuntimes.betweenStatements();
         if (issuesAStatement(stmtCtx)) {
             // What a body past the depth bodies run to may not do (see CallDepth).
             CallDepth.requireMayIssue(queryExecutor.getTransactionManager().scopeDepth());

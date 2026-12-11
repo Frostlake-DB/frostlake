@@ -98,25 +98,204 @@ for exactly that reason.
 
 ### Added
 
+- **Pipes over a streaming source are created**: `CREATE PIPE p AS COPY INTO t FROM (SELECT $1, $1:c1 FROM
+  TABLE(DATA_SOURCE(TYPE => 'STREAMING')))`, the documented definition of a row-streaming pipe, was a syntax error at
+  the TABLE. The pipe is listed, described, scripted by GET_DDL, paused and dropped as any pipe is, and loads nothing:
+  no streaming client reaches the engine. The same COPY run as a statement, and ALTER PIPE … REFRESH of such a pipe,
+  are refused in the engine's own words. The copy option `CLUSTER_AT_INGEST_TIME = TRUE | FALSE` is taken, by a
+  staged load too, where it was `invalid parameter`.
+
+- **In-process connections run beside each other**: the statements of `jdbc:frostlake:direct:<name>` and
+  `jdbc:frostlake:file:<dir>` connections to one engine, and the requests of an HTTP server or a Snowflake-driver
+  endpoint sharing that engine, are served under one pair of locks, as an HTTP server's sessions always were.
+  Queries of different connections run at once - eight connections querying their own tables finish in about 40% of
+  the time - and a statement that changes anything still runs alone, unless `concurrency.parallelWrites` is on,
+  which now applies to these connections too (eight connections running DML, or a procedure that rebuilds a
+  temporary table, finish in under a third of the time). They ran one at a time on the engine's monitor before. A
+  statement sent to the engine object itself (`DatabaseEngine.execute`) beside such connections runs alone.
+- **Statements of a block apply their changes holding their tables' rows only** (`concurrency.parallelWrites`): a
+  DML statement of a block or a procedure that computed its changes beside other sessions' statements, and a
+  `COMMIT` there of a transaction that holds rows only, took all of the engine's data alone to apply them, so two
+  of them never applied at once and each waited for every request that held the data. Each now shares the data
+  and takes alone the rows of the tables it changes - sharing those of the tables it read - and a request that
+  holds the data still while it reads shares the rows of each table as it first reads it: two statements wait for
+  each other only where they meet in a table. A stream has a lock of its own, on its change records and its place
+  in them: a statement that writes a table takes the streams that record it with the table, one that consumes a
+  stream takes the stream with the tables it writes, and a request that reads a stream shares it. A statement
+  takes all of the data as before where it must wait for another session's transaction, where it runs again over
+  rows that moved, where a `TRUNCATE` or an `INSERT OVERWRITE` left a table's load history to forget at the
+  transaction's end, on an engine that logs or keeps a snapshot, and when it is sent for itself rather than in a
+  block; statements that change the catalog take all of it as they did.
+- **Statements wait less for the engine's data** (`concurrency.parallelWrites`): a `USE` and an `ALTER SESSION`
+  sent on their own share the engine and hold none of the data; inside a block a `BEGIN`, a `COMMIT` or `ROLLBACK`
+  with nothing open and an `ALTER SESSION` hold none either. The rows a statement's tables hold once it is done,
+  which the query history records, are counted without taking the data. The task and alert timers are brought in
+  line with the catalog only after a statement that can change one - not after every `CREATE`, `DROP` or `ALTER`
+  of a table, a view, a stream, a sequence or a routine, nor after an `ALTER TASK ... SUSPEND | RESUME`, which
+  tells the scheduler itself - where every DDL statement walked every task of every database while it held the
+  data alone. The dynamic tables' sweep, which comes round every ten seconds, looks whether a table is due
+  sharing the engine and takes it alone only where one is; it took the engine alone each time, and every
+  session's statement waited for it. A `CREATE TABLE` or `CREATE VIEW` that reads another database - its query,
+  its `LIKE`, its `CLONE` - holds the database its object is made in and shares the engine. Under the same suite
+  two clients at once finish in about 43 s each and five in about 125 s, against 62 s and 175 s before and
+  100 s and 280 s with the switch off.
+- **A session ends, and a table is made from a query, beside the other sessions** (`concurrency.parallelWrites`):
+  a session that leaves temporary objects or a transaction behind no longer takes the engine to end - its
+  transaction is rolled back holding the data alone, and its temporary objects are dropped one database at a
+  time, holding that database as a `DROP` in it does. `CREATE TABLE ... AS SELECT` and `CREATE TABLE ... CLONE`
+  of a table that is not the session's own store it holding the table's database and the data alone, where
+  they took the engine once the query had been read; so do a table made from a stream and one made inside a
+  transaction. A statement that replaces or drops a table which a table of another database references by a
+  foreign key takes the engine for that. A DML statement that names its table through a variable, and a query
+  that draws from a sequence, hold the data alone as their plain forms do; a `CALL` inside a transaction is no
+  longer run alone because its procedure reads a stream. Under the same suite five clients at once finish in
+  about 175 s each, against 220 s before and 280 s with the switch off.
+- **A database is made, cloned and dropped, and privileges are granted, beside the other sessions**
+  (`concurrency.parallelWrites`): `CREATE DATABASE` - plain, `OR REPLACE` or `CLONE` - and `DROP DATABASE`,
+  named by one plain name, take that database alone and share the engine, as a `CREATE` or `DROP` of a table in
+  it does; a clone's source is only read. A `DROP DATABASE` whose tables are referenced by foreign keys of
+  another database's tables still takes the engine, since those tables change with it. A `GRANT` of privileges on
+  an object, or on all objects of a kind in a schema or a database, to a role holds the data alone and shares the
+  engine; a grant of OWNERSHIP, of a role, on the account, on future objects, to a user, and every `REVOKE` take
+  the engine as before. Under the same suite the statements that stop every session went from 144 a run to 72.
+- **More statements of a block share the engine** (`concurrency.parallelWrites`): a DML statement whose source
+  is `TABLE(TO_QUERY(...))` holds the data alone and shares the engine - the text is looked at as the call
+  reaches it, and where it is a `CALL`, or reaches anything that may change the catalog, the statement, which has
+  written nothing yet, starts again holding the engine; it took the engine every time before. An `ASYNC` notes
+  its job and an `AWAIT` runs the jobs noted, each judged as a statement of its own, where both took the engine.
+  An `ALTER TABLE` in the session's current database, and a `CREATE`, `DROP` or `ALTER TABLE` there that first
+  commits the transaction it stands in, take that database alone as a `CREATE` or `DROP` outside a transaction
+  does. Such a statement follows a table it moves or reshapes only in the transactions that hold the table, and
+  no longer touches one that another session is writing beside it. Under the same suite the statements that stop
+  every session went from 312 a run to under 140.
+- **A statement that changes one database no longer stops the sessions of the others**
+  (`concurrency.parallelWrites`): each database has a lock of its own beside the engine's. A `CREATE` or `DROP`
+  of a table, a view, a stream, a procedure or a function in the session's current database, naming no other
+  database, takes that database alone and shares the engine; it waits for the statements that read that database
+  and for none in another, where it took the whole engine before and waited for every statement in flight. A
+  statement that names another database, an account's object, a database or a schema itself and every statement
+  of an open transaction still take the engine. Under a suite of loader procedures, each test class in a database
+  of its own, the statements that stop every session went from 669 a run to 312.
+- **A session that leaves nothing behind ends without waiting for the engine**: ending a session took the engine
+  alone to drop what the session had created TEMPORARY and to roll back a transaction it left, and walked the
+  whole catalog for it, whether or not there was anything. A session with no temporary object and no open
+  transaction now just ends. With five test clients at once that was two thirds of all waits for the engine.
+- **Fewer statements of a procedure take the engine alone** (`concurrency.parallelWrites`): a DML statement of an
+  open transaction that is not computed beside other sessions' statements - one that reads a stream, or names its
+  table through a variable -, the `COMMIT` or `ROLLBACK` of a transaction that holds rows, streams to move on and
+  a table's load history to forget (after a `TRUNCATE` or an `INSERT OVERWRITE`), and a `CREATE TEMPORARY TABLE
+  ... AS SELECT` over a stream take the engine's data alone and share the engine. Under a suite of loader
+  procedures the statements that stop every session went from 1,230 a run to 669.
+- **A statement that takes the data alone keeps it until its changes are committed** (`concurrency.parallelWrites`):
+  inside a block, the commit that follows such a statement - a DML statement reading a stage, a table as it was or
+  a view's stream - ran after the statement had let the data go, so another session's statement could read or
+  write between the two.
+- **Parsing costs the server half of what it did**: a view's definition where the view is read, a CTE's body, the
+  text of an EXECUTE IMMEDIATE and a procedure's body are parsed in two stages, as statements already were - a
+  quick prediction that reads nearly every well-formed text, and the full one for a text the quick one gives up
+  on. They were parsed with the full prediction every time, which is five to six times slower on the same text.
+  Parsing and lexing were 27% of a server's CPU under a suite of loader procedures and are 13%; the suite runs in
+  50 s where it took 57 s.
+- **A long `FROM VALUES` list parses in time proportional to its length**: each row of a bare list was read ahead
+  to the end of the list before the parser took it for a row, so 4,300 rows took half a second to parse; they
+  take a few milliseconds. `INSERT ... VALUES` lists already did.
+- **The parser keeps a smaller prediction cache**: the end of a qualified name is decided at the next token in the
+  quick stage of a parse, where it was weighed against everything that may follow a name anywhere in the grammar.
+  That one decision held half of the cache; over 2,400 migration scripts the cache is 44% smaller, and a fresh
+  JVM reads them in 1.9 s where it took 3.4 s.
+- **Snowpark's `save_as_table(mode='overwrite')` empties and fills the table in one statement**: the Python
+  emulation sends `INSERT OVERWRITE INTO ...` for the frame's first rows, where it sent `TRUNCATE TABLE` and then
+  `INSERT`. Another session's statement no longer finds the table empty between the two - or, where two
+  procedures write and drop the same scratch table, drops it there, which failed the write with `Object ... does
+  not exist`. The table keeps its columns, as before. `mode='append'` creates the table with `CREATE TABLE IF NOT
+  EXISTS` instead of looking for it first.
+- **Python interpreters are bounded** (`python.maxInterpreters`, 4 by default): with that many in use, a statement
+  that runs Python waits for one to be let go, holding nothing of the engine while it waits, where it built
+  another before - one for every Python routine running at once, each kept with its modules for the JVM's
+  lifetime. A block or SQL procedure that called a Python function gives its interpreter back between two of its
+  statements when another statement waits for one; it kept it until it ended. A statement that cannot wait, a
+  query calling a Python function while it holds part of the engine, is given an interpreter past the bound after
+  a moment, which is closed as the statement ends. A server with `concurrency.parallelWrites` on under five test
+  clients held 15 interpreters and 2.9 GB of heap after two rounds, growing 0.3 GB a round; it now holds 4 and
+  1.6 GB, growing 0.05 GB a round.
+- **Workbench, a browser page served by the HTTP server** (`http.ui.enabled=true`, off by default; at `/ui/`): an
+  object browser (databases down to tables, views, stages, streams, tasks, pipes, functions and procedures, with
+  columns, definition, a data preview and dropped objects to restore), SQL worksheets (several, kept in the
+  browser; run the statement at the cursor, the selection or everything; one result grid per statement with sort,
+  filter, copy, CSV and JSON; cancel; errors marked in the editor), the account's query history with filters,
+  re-run and earlier results, and the session's role, warehouse, database and schema as pickers. Plain HTML, CSS
+  and JavaScript in the engine's jar, over the same HTTP API the drivers use. A server with the page on also
+  answers the requests that page sends from the server's own origin; other origins still need
+  `http.cors.allowedOrigins`. See `docs/web-ui.md`.
+- **A procedure holds none of the engine's data between two of its statements** (`concurrency.parallelWrites`): a
+  block or a procedure running beside other sessions shares the engine, so the catalog stands still under it, and
+  takes the data only inside the statements that read holding it. A statement of another session that applies its
+  changes waits for those statements and no longer for every procedure in flight. A block's own expression that
+  works on values alone - operators, conversions, string, number, date and semi-structured functions - is worked
+  out without the data; one that calls anything else holds the data while it is evaluated, and rows read outside
+  any statement are read holding it.
+- **Fewer statements of a procedure stop the other sessions** (`concurrency.parallelWrites`): `ALTER TASK ... SUSPEND`
+  and `RESUME`, and a DML statement of an autocommit session that reads a stage, a table as it was at a point, or
+  a stream worked out from more than its change records, take the engine's data alone and share the engine, where
+  they took the engine alone; the statements other sessions compute without the data run on meanwhile. A `COMMIT`
+  or `ROLLBACK` with no transaction open takes nothing.
+- **A block that turns on its own statements lets other sessions' statements in** (`concurrency.parallelWrites`): a
+  procedure or block looping over assignments and conditions alone - waiting for a row by `WHILE ((SELECT COUNT(*)
+  FROM signal) < 2) DO waited := waited + 1; END WHILE` - held the engine's data for as long as it turned, so another
+  session's INSERT waited for the whole loop (5 s for 20,000 turns). The block now lets a waiting statement in between
+  any two of its statements.
+- **A block's expression that reads a query reads without holding the engine's data** (`concurrency.parallelWrites`):
+  an assignment, a LET, a condition or a RETURN holding a subquery - `total := (SELECT SUM(amount) FROM orders)` -
+  reads as a query the block runs does, so another session's statement applies its changes meanwhile; where a table
+  the expression read was written before it had its value, the whole expression is evaluated again, holding the data.
+  An expression over a stream, a stage, a table as it was at a point or an engine view holds the data as before.
+- **A statement that changes only its own session no longer waits for the engine**: a USE (database, schema,
+  warehouse, role, secondary roles), a SET or UNSET of session variables and an ALTER SESSION of any parameter but
+  AUTOCOMMIT run beside other sessions' queries, as a query does. They took the engine alone before, so a `USE
+  SCHEMA` sent while another session ran a long query waited for it, and held back every request sent after it. On
+  an engine that keeps a write-ahead log they still run alone.
 - **Sessions of one engine compute their DML statements side by side** (`concurrency.parallelWrites=true`, off by
   default): an autocommit INSERT, UPDATE, DELETE or MERGE that reaches nothing but tables' rows runs beside other
   sessions' statements and holds the engine's data alone only to apply its changes; where a table it read was written
-  meanwhile, it runs again. A CALL of a SQL procedure, or a block, runs its statements the same way where the engine
-  keeps no write-ahead log: its queries and DML run beside other sessions', and a statement that needs the engine
-  alone - DDL, a statement of an open transaction - takes it for that statement only, so other sessions' statements
-  run between a procedure's. There too, a CREATE TABLE … AS SELECT runs its query as a query does and takes the
-  engine alone only to create the table and store its rows. A query sent on its own reads without holding the
-  engine's data, so a long SELECT no longer makes other sessions' statements wait to apply their changes: once it
-  has its rows it checks that no table it read was written meanwhile, and runs again holding the data where one was.
-  A procedure's queries read the same way.
-  Sessions that insert into one shared table do not wait for each other: an INSERT that reads nothing of its target
-  is never computed again. Eight sessions writing their own tables finish in about a third of the time, through
+  meanwhile, it runs again. A TRUNCATE does as a DELETE of every row does (eight sessions calling a procedure that
+  empties and refills a temporary table finish in about two thirds of the time), and so do an INSERT OVERWRITE and a
+  multi-table INSERT, with OVERWRITE or without. A CALL of a SQL procedure, or a block, runs its statements the same
+  way: its queries and DML run beside other sessions', and a statement that needs the engine alone - DDL, a statement
+  of an open transaction - takes it for that statement only, so other sessions' statements run between a procedure's.
+  There too, a CREATE TABLE … AS SELECT runs its query as a query does and takes the engine alone only to create the
+  table and store its rows. A query sent on its own reads without holding the engine's data, so a long SELECT no
+  longer makes other sessions' statements wait to apply their changes: once it has its rows it checks that no table it
+  read was written meanwhile, and runs again holding the data where one was. A procedure's queries read the same way,
+  and so does the query of a CREATE TABLE … AS SELECT. So does a query of the INFORMATION_SCHEMA views that list the
+  catalog - TABLES, COLUMNS, VIEWS, SCHEMATA, DATABASES, TABLE_CONSTRAINTS, REFERENTIAL_CONSTRAINTS - where a table's
+  ROW_COUNT is checked as the rows a query reads are. A query of an open transaction reads the same way, its
+  transaction's own changes over the committed rows. A `CREATE [OR REPLACE] TEMPORARY TABLE … AS SELECT` no longer
+  takes the engine alone at all where it writes nothing but the name and the query and no table every session shares
+  holds the name: the table is its session's own, so it is created holding the data alone and its rows are stored
+  beside the other sessions' statements. So are a `CREATE [OR REPLACE] TEMPORARY TABLE` of plain columns - a name and
+  a type each, NOT NULL at most - and a `DROP TABLE` of a session's own temporary table, sent on their own or run by a
+  procedure. Eight sessions calling a procedure that rebuilds a temporary table on every call finish in about 60% of
+  the time. Sessions that insert into one shared table do not wait for each other: an INSERT that reads nothing of its
+  target is never computed again. Eight sessions writing their own tables finish in about a third of the time, through
   procedures too. A DML statement of an open transaction (BEGIN, or AUTOCOMMIT off) computes beside the others as
-  well: which transaction holds a table is settled as the statement takes the data, so of two that computed side
-  by side one waits for the other; and a COMMIT or ROLLBACK of a transaction that holds nothing but rows runs
-  holding the data alone. Everything else - other DDL, COPY, a procedure written in another language, a statement
-  that reads a stream - runs alone, as before. A statement that draws from a sequence or an identity column
-  computes beside the others; where it runs again, the values its dropped rows drew are a gap.
+  well: which transaction holds a table is settled as the statement takes the data, so of two that computed side by
+  side one waits for the other; and a COMMIT or ROLLBACK of a transaction that holds nothing but rows runs holding the
+  data alone; so do the statements of a transaction a procedure opens. A DML statement that reads a stream over a
+  table computes beside the others too, in a transaction or on its own - `BEGIN; INSERT … SELECT … FROM <stream>;
+  COMMIT`, the shape of a loader - and the COMMIT that moves the stream on holds the data alone: a statement that read
+  the stream before another session consumed it runs again - not one whose stream only took a change meanwhile, which
+  is past the changes it listed and waits for the next read, so a loader no longer computes twice because its source
+  table was written as it ran - and two transactions' reads of one stream still wait for each other. Eight sessions
+  loading from their own streams finish in about 40% of the time. On an engine that keeps a write-ahead log, each
+  statement such a block or procedure commits is logged where it ran, with the values the body had computed written
+  into it, in place of the CALL: a restart replays what the live run left, also where another session committed
+  between two of its statements, and what a body committed before it failed needs no checkpoint to survive. There a
+  CREATE TABLE … AS SELECT inside a body runs alone as a whole, so that it reads where it is logged. A CALL of a
+  JavaScript procedure runs the statements its handler sends the same way (eight sessions calling one that rebuilds a
+  temporary table and updates from it finish in a quarter of the time). Everything else - other DDL, COPY, a procedure
+  written in Python, Java or Scala, a query of a stream inside a transaction, a statement that reads a stream over a
+  view, a stage or a dynamic table - runs alone, as before. A statement that draws from a sequence or an identity
+  column computes beside the others; where it runs again, the values its dropped rows drew are a gap.
 - **CREATE OR ALTER STAGE** (live-verified): creates the stage, or makes the existing one the stage written
   (properties not written reset, tags kept); refuses a storage-provider change, an unset URL or CREDENTIALS, and on an
   internal stage credentials, private link or another encryption; was a syntax error.
@@ -142,6 +321,29 @@ for exactly that reason.
 
 ### Fixed
 
+- **A database dropped with a retention of 0 no longer stays in memory whole**: it is still listed by SHOW
+  DATABASES HISTORY, by its own name, owner, comment, options, retention and times, but the schemas, tables,
+  columns, views and routines it held are let go, and so are the dropped versions of the objects that were dropped
+  inside it (a schema purged the same way keeps none of its objects either). A server that clones and drops a
+  database per test class kept about 6-9 MB for every one of them, for as long as it ran.
+- **Python interpreters are shared between threads**: a statement takes an interpreter as it first runs Python and
+  lets it go as it ends, so there are as many interpreters as statements ran Python at once. Every thread kept one
+  of its own for good - on a server each of the `http.maxConnections` request threads, a hundred interpreters with
+  pandas and numpy imported (about 5 GB of heap and 3 GB of native memory) where one to four are needed now. The
+  same suite runs faster for it: 82 s -> 69 s.
+- **A handler's worker thread runs its statements in the handler's session**: a statement a Python or a Java
+  procedure's handler sent from a thread it started (`threading.Thread`, `new Thread`) ran outside the session
+  when the engine was reached through a server or a shared connection - `SELECT ... FROM t` was `does not exist`
+  for a table of the current schema. The thread now reads names where the session stands, follows a USE the
+  handler ran, sees the session's temporary tables and variables, and runs in its transaction.
+- **A checkpoint keeps every session's temporary tables** (`durability.walEnabled`): a checkpoint written as one
+  session's statement ended held that session's temporary tables alone, so after a restart a logged statement of
+  another session that read its own temporary table failed to replay, and the rows it had stored were lost. The
+  snapshot is now written as no session's, as a saved catalog is.
+- **A write-ahead-log checkpoint is not written by a query that holds no data** (`concurrency.parallelWrites`
+  with `durability.walEnabled`): a checkpoint that fell due as such a query ended was taken while another session's
+  statement could apply its changes, so a commit logged meanwhile counted as held by a snapshot that had not seen
+  it, and was lost at the next restart. The checkpoint now stays owed until a statement that holds the data ends.
 - **A table's time-travel snapshots are taken by the statement that wrote it**: the record of tables due a snapshot
   was the engine's, so a statement of another session ending meanwhile could take one of a table part-way through a
   write.
@@ -518,6 +720,32 @@ for exactly that reason.
 
 ### Changed
 
+- **Parallel writes: a Python procedure runs beside other sessions' requests** (`concurrency.parallelWrites`). Each
+  statement its session sends takes what it needs of the engine as it begins, as a SQL or JavaScript procedure's
+  does, and while the handler runs Python between two statements the request holds nothing, so no other session
+  waits for Python to compute. A handler that starts a thread (`threading`, `concurrent.futures`) has its request
+  hold the engine alone from there on, since a thread's statements take nothing for themselves. Java and Scala
+  procedures still run alone. A suite that calls two Python loaders among SQL ones: 72 s -> 66 s.
+- **Parallel writes: fewer statements of a procedure take the engine alone** (`concurrency.parallelWrites`). A
+  string counts as an object's name only where a text names one - the argument of `IDENTIFIER()` or `TABLE()`, a
+  named argument's value - so a loader's name written into a log row (`SELECT LOWER('LOADER_X')`) no longer stands
+  for the loader's body and its writes; an `ALTER SESSION` inside a block shares the engine as it does sent on its
+  own; and a session's own temporary table, made or dropped, has only the tables read again, not the routines,
+  views and policies. Statements entering alone under a suite of loader procedures: 2,506 -> 615; the suite takes
+  71 s with the switch on (was 80 s), 83 s with it off.
+- **Parallel writes: procedures no longer re-read the whole catalog at each statement**
+  (`concurrency.parallelWrites`). What the engine's requests read of the catalog to judge a statement - the bodies
+  its names stand for - was dropped by every statement that ran alone and read anew by the next one, which under a
+  suite of procedures that create temporary tables took two thirds of the engine's time. A statement that runs
+  alone and changes no object the reading holds - a query, DML, COMMIT, a block's SET, ALTER TASK, ALTER SESSION -
+  now leaves it in place; a dropped reading is read once for all waiting requests; policy bodies are looked up per
+  name; a judged text's tokens are read once; and `v := (CALL p())` runs its procedure as `CALL p()` does. The same
+  suite takes 156 s with the switch on, was 427 s.
+- **Statements cost less on an engine holding many databases**: a commit no longer asks, for every view stream of
+  every database, which schema holds each of the view's tables; TASK_HISTORY works out a schema's task graph once,
+  and only for tasks with a run to list; the query history counts its rows beside the queue instead of walking it
+  per statement; and a SQL procedure's body is parsed once and read from that parse at each later CALL. Together
+  about a third of the engine's time under a test suite that keeps fifteen clones of one schema.
 - **A SQL function with a long body is called faster**: the parsed shapes of long bodies are cached under a size
   budget instead of being parsed again per call, so 2,000 calls of a 14.6K-character CASE body take ~5.6 s instead
   of ~9.4 s.

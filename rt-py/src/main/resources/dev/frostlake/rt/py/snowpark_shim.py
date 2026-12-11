@@ -997,18 +997,8 @@ def _frostlake_install_snowpark():
             df._materialize()
             session = df._session
             effective_mode = (mode or self._mode).lower()
-            if effective_mode == 'overwrite':
-                # Check first rather than TRUNCATE-and-catch: a failed statement is logged as an
-                # engine ERROR even when handled here, spamming the log on every first write.
-                if session._table_exists(table_name):
-                    session._execute('TRUNCATE TABLE ' + table_name)
-                else:
-                    session._execute(_create_table_sql(table_name, df))
-            elif not session._table_exists(table_name):
-                session._execute(_create_table_sql(table_name, df))
-            if not df._rows:
-                return
             columns = ', '.join(df._names)
+            batches = []
             batch = []
             for row in df._rows:
                 rendered = []
@@ -1016,10 +1006,29 @@ def _frostlake_install_snowpark():
                     rendered.append(_sql_literal(value))
                 batch.append('SELECT ' + ', '.join(rendered))
                 if len(batch) >= 200:
-                    session._execute('INSERT INTO %s (%s) %s' % (table_name, columns, ' UNION ALL '.join(batch)))
+                    batches.append(' UNION ALL '.join(batch))
                     batch = []
             if batch:
-                session._execute('INSERT INTO %s (%s) %s' % (table_name, columns, ' UNION ALL '.join(batch)))
+                batches.append(' UNION ALL '.join(batch))
+            if effective_mode == 'overwrite':
+                # One statement empties the table and stores the frame's first rows - INSERT OVERWRITE - so no
+                # other session's statement finds the table empty between two statements of this write. The
+                # table keeps its definition: Snowpark replaces it with the frame's own column types, which a
+                # frame of Python values does not carry. A frame of more rows than one statement carries is
+                # appended to what that statement stored.
+                if not session._table_exists(table_name):
+                    session._execute(_create_table_sql(table_name, df))
+                if batches:
+                    session._execute('INSERT OVERWRITE INTO %s (%s) %s' % (table_name, columns, batches[0]))
+                    batches = batches[1:]
+                else:
+                    session._execute('TRUNCATE TABLE IF EXISTS ' + table_name)
+            elif effective_mode == 'append':
+                session._execute(_create_table_sql(table_name, df))
+            elif not session._table_exists(table_name):
+                session._execute(_create_table_sql(table_name, df))
+            for rows in batches:
+                session._execute('INSERT INTO %s (%s) %s' % (table_name, columns, rows))
 
         def saveAsTable(self, table_name, mode=None, column_order=None, table_type=None, **kwargs):
             return self.save_as_table(table_name, mode, column_order, table_type, **kwargs)

@@ -170,15 +170,35 @@ public class TaskScheduler {
         dynamicTableSweep = scheduler.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
-                taskExecutor.runScheduled(new Runnable() {
-                    @Override
-                    public void run() {
-                        refreshDueDynamicTables(Instant.now());
-                    }
-                });
+                sweepDynamicTables();
             }
         }, DYNAMIC_TABLE_SWEEP_SECONDS, DYNAMIC_TABLE_SWEEP_SECONDS, TimeUnit.SECONDS);
         logger.info("Task scheduler started");
+    }
+
+    /**
+     * One round of the dynamic tables' sweep: refreshes the tables that are due, holding the engine as a scheduled
+     * run does, where a look that shares the engine finds any.
+     */
+    void sweepDynamicTables() {
+        // Looked at sharing the engine: the sweep comes round every few seconds, and takes the engine alone,
+        // which every session's statement waits for, only where a table is due.
+        final boolean[] due = new boolean[1];
+        taskExecutor.runLooking(new Runnable() {
+            @Override
+            public void run() {
+                due[0] = !dueDynamicTables(Instant.now()).isEmpty();
+            }
+        });
+        if (!due[0]) {
+            return;
+        }
+        taskExecutor.runScheduled(new Runnable() {
+            @Override
+            public void run() {
+                refreshDueDynamicTables(Instant.now());
+            }
+        });
     }
 
     /**
@@ -191,17 +211,7 @@ public class TaskScheduler {
      * @return how many tables refreshed
      */
     public int refreshDueDynamicTables(final Instant now) {
-        final List<String[]> due = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
-            for (final Schema schema : database.getAllSchemas()) {
-                for (final DynamicTable table : new ArrayList<>(schema.getDynamicTables())) {
-                    if (isDue(table, now)) {
-                        due.add(new String[] {database.getName(), schema.getName(), table.getName(),
-                            table.getOwner()});
-                    }
-                }
-            }
-        }
+        final List<String[]> due = dueDynamicTables(now);
         int refreshed = 0;
         for (final String[] name : due) {
             try {
@@ -213,6 +223,22 @@ public class TaskScheduler {
             }
         }
         return refreshed;
+    }
+
+    /** The dynamic tables due a refresh at an instant: each one's database, schema, name and owner. */
+    private List<String[]> dueDynamicTables(final Instant now) {
+        final List<String[]> due = new ArrayList<>();
+        for (final Database database : catalog.getAllDatabases()) {
+            for (final Schema schema : database.getAllSchemas()) {
+                for (final DynamicTable table : new ArrayList<>(schema.getDynamicTables())) {
+                    if (isDue(table, now)) {
+                        due.add(new String[] {database.getName(), schema.getName(), table.getName(),
+                            table.getOwner()});
+                    }
+                }
+            }
+        }
+        return due;
     }
 
     /** Whether a dynamic table's target lag has passed since its last refresh, or since it was created. */

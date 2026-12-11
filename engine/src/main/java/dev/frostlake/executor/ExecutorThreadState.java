@@ -91,6 +91,9 @@ final class ExecutorThreadState {
      */
     final List<String[]> requiredUnlocked = new ArrayList<String[]>();
 
+    /** The streams the running statement read and found free without taking them, to look for again. */
+    final List<RequiredStream> requiredStreams = new ArrayList<RequiredStream>();
+
     ExecutorThreadState() {
     }
 }

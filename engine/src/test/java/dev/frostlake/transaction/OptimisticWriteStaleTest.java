@@ -19,6 +19,7 @@ import dev.frostlake.DatabaseEngine;
 import dev.frostlake.metastore.CounterDraw;
 import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.storage.TableStorage;
 
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -72,9 +74,15 @@ public class OptimisticWriteStaleTest {
             }
 
             @Override
+            public void takeExclusiveOver(final RowsToHold rows, final Set<RowsLocked> read) {
+                takeExclusive();
+            }
+
+            @Override
             public void takeExclusive() {
+                final boolean first = !exclusive;
                 exclusive = true;
-                if (writes) {
+                if (writes && first) {
                     final TableStorage storage = engine.getStorageEngine().getTableStorage("D.PUBLIC.T");
                     storage.insert(new Row(Long.valueOf(3), Long.valueOf(30)));
                 }

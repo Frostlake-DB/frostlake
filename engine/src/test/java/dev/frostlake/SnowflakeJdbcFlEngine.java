@@ -80,13 +80,22 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
         if (serving()) {
             return serve(sql);
         }
-        if (Thread.holdsLock(this)) {
-            // A client of the engine's own in this JVM - a direct connection runs its statements on the engine's
-            // monitor - is answered by the engine itself: the endpoint, which runs its requests on that monitor too,
-            // could not answer while this thread holds it.
+        if (heldByThisThread()) {
+            // A client of the engine's own in this JVM - a direct connection runs its statements holding the engine -
+            // is answered by the engine itself: the endpoint, which holds the engine for its requests too, could not
+            // answer while this thread holds it.
             return super.execute(sql);
         }
         return executeOverDriver(sql);
+    }
+
+    /** Whether this thread holds the engine already: its monitor, or what its requests take of it. */
+    private boolean heldByThisThread() {
+        if (Thread.holdsLock(this)) {
+            return true;
+        }
+        final EngineAccess made = accessIfMade();
+        return made != null && made.heldByCurrentThread();
     }
 
     /** Whether this thread is a server's, running a statement the driver sent: the engine answers it itself. */

@@ -38,10 +38,56 @@ public enum ScriptedStep {
     COMPUTES,
 
     /**
+     * A DML statement of an open transaction that computes its changes beside other sessions' statements: it takes
+     * the data alone to settle which tables its transaction holds, and lets it go as it ends, its changes staying in
+     * the transaction.
+     */
+    COMPUTES_IN_TRANSACTION,
+
+    /**
+     * A COMMIT or a ROLLBACK of a transaction that holds nothing but rows: it applies or drops them holding the data
+     * alone.
+     */
+    ENDS_TRANSACTION,
+
+    /**
      * A CREATE TABLE … AS SELECT: its query reads as a query does, and it takes the engine alone only once it has
      * its rows, to create the table and store them (see {@link ScriptedRequest#publish}).
      */
     PUBLISHES,
+
+    /**
+     * A CREATE TABLE … AS SELECT whose query reaches nothing but tables' rows: the query reads without holding the
+     * data, and the statement looks, as the query ends, whether a table it read was written while it read; where
+     * one was it runs again, alone.
+     */
+    PUBLISHES_BESIDE,
+
+    /**
+     * A CREATE TEMPORARY TABLE … AS SELECT whose query reads a stream: reading the stream moves it on, so the
+     * statement holds the data alone from its start, as a DML statement that reads a stream does, and shares the
+     * engine. Where its table turns out to be its session's own it creates and stores it so; where it does not,
+     * it takes the engine alone and runs again (see {@link ScriptedRequest#publish}).
+     */
+    PUBLISHES_HOLDING,
+
+    /**
+     * A statement that stores and reads rows, or changes a task's state, in ways that are not computed beside other
+     * sessions' statements, and changes no object of the catalog: it holds the data alone and shares the engine, so
+     * the statements other sessions compute without the data go on, and what they read is looked at again where it
+     * was written meanwhile, as it is after any statement's changes are applied. Inside an open transaction its
+     * changes stay in the transaction, and it waits for another session's lock as any statement of one does,
+     * giving the data up meanwhile.
+     */
+    HOLDS_DATA,
+
+    /**
+     * A statement that changes the objects of its session's current database and names no other: it holds that
+     * database alone, and the data, and shares the engine. The requests that read the database wait for it; those
+     * of every other database go on, and what they kept of the catalog to judge their statements is dropped as
+     * for any change of it.
+     */
+    ALONE_IN_DATABASE,
 
     /** Anything else: it runs alone on the engine. */
     ALONE

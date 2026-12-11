@@ -35,4 +35,35 @@ public interface ExclusiveEngineLock {
 
     /** Gives back a lock {@link #acquire} took. */
     void release();
+
+    /**
+     * Takes the lock shared, with the engine's data, as a request that only reads holds them: for a look the engine
+     * takes on a thread of its own, which changes nothing and need keep no session's statement waiting. A thread
+     * that holds the lock already goes on under what it holds.
+     *
+     * @return whether the lock was taken, to be given back with {@link #releaseShared}
+     */
+    boolean acquireShared();
+
+    /** Gives back a lock {@link #acquireShared} took. */
+    void releaseShared();
+
+    /**
+     * Whether the calling thread holds enough of the lock that nothing another request does can change the catalog,
+     * a table's rows or the write-ahead log meanwhile: the lock alone, or the engine's data, alone or shared. A
+     * request that shares the lock and reads without holding the data does not: another session's statement may
+     * apply its changes beside it.
+     *
+     * @return true where the engine stands still for the calling thread
+     */
+    boolean keepsStill();
+
+    /**
+     * Whether a statement sent to the engine itself, by a caller that holds nothing of the lock, takes it alone:
+     * so where in-process clients reach the engine beside the wrapper, which then run one at a time as they did on
+     * the engine's monitor.
+     *
+     * @return true where such a statement takes the lock
+     */
+    boolean guardsCallers();
 }

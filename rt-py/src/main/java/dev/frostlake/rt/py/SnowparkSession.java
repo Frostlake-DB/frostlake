@@ -18,11 +18,13 @@ package dev.frostlake.rt.py;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.ExecutionResult;
+import dev.frostlake.LentScope;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.commands.FailureCode;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
+import dev.frostlake.transaction.ScriptedRequest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -37,6 +39,15 @@ public class SnowparkSession {
      */
     private final Thread owner;
 
+    /**
+     * The request the session's thread runs beside other sessions' requests, or null: a statement another thread
+     * sends takes nothing of the engine for itself, so it runs only while that request holds the engine alone.
+     */
+    private final ScriptedRequest ownerRequest;
+
+    /** What the owner had bound of its session when it last ran a statement: a lent statement runs in it. */
+    private volatile LentScope lentScope;
+
     public SnowparkSession(final DatabaseEngine engine) {
         this(engine, false);
     }
@@ -45,6 +56,8 @@ public class SnowparkSession {
         this.engine = engine;
         this.ownersRights = ownersRights;
         this.owner = Thread.currentThread();
+        this.ownerRequest = ScriptedRequest.bound();
+        this.lentScope = engine.lendableScope();
     }
 
     public PythonResultSet sql(final String sqlText) {
@@ -72,9 +85,12 @@ public class SnowparkSession {
      */
     private ExecutionResult run(final String sqlText) {
         final boolean lent = lendIfForeign();
+        // The handler held nothing of the engine while it ran code of its own: it reads again for the statement.
+        final boolean parked = ScriptedRequest.resume();
         try {
             return engine.execute(sqlText);
         } finally {
+            ScriptedRequest.parkAgain(parked);
             endLent(lent);
         }
     }
@@ -83,7 +99,13 @@ public class SnowparkSession {
     private boolean lendIfForeign() {
         final boolean lent = Thread.currentThread() != owner;
         if (lent) {
-            engine.beginLentStatement();
+            if (ownerRequest != null && !ownerRequest.holdsEngineAlone()) {
+                // The request went alone as the handler started its thread; a thread made some other way is not
+                // known to it, and its statement would run beside other sessions' with nothing held.
+                throw new IllegalStateException("A statement sent from a thread the procedure's handler did not"
+                    + " start through threading cannot run beside other sessions' statements");
+            }
+            engine.beginLentStatement(lentScope);
         }
         return lent;
     }
@@ -92,6 +114,9 @@ public class SnowparkSession {
     private void endLent(final boolean lent) {
         if (lent) {
             engine.endLentStatement();
+        } else {
+            // A USE or a BEGIN the statement ran is where the next lent statement stands.
+            lentScope = engine.lendableScope();
         }
     }
 
@@ -114,7 +139,13 @@ public class SnowparkSession {
             if (refused.getCause() == null) {
                 return SnowparkOutcome.refusedWith(refused.toString());
             }
-            final String queryId = engine.lastQueryId();
+            final boolean parked = ScriptedRequest.resume();
+            final String queryId;
+            try {
+                queryId = engine.lastQueryId();
+            } finally {
+                ScriptedRequest.parkAgain(parked);
+            }
             final Throwable failure = refused.getCause();
             final FailureCode client = FailureCode.ofClient(failure);
             final FailureCode code = client != null ? client : FailureCode.of(failure);
@@ -146,6 +177,7 @@ public class SnowparkSession {
      * failing probe query would.
      */
     public boolean tableExists(final String tableName) {
+        final boolean parked = ScriptedRequest.resume();
         try {
             // The shim hands over the name the handler wrote — save_as_table('shim_target') — which is
             // an identifier reference, not a resolved name. Catalog resolution matches exactly, so the
@@ -154,15 +186,19 @@ public class SnowparkSession {
             return engine.getCatalog().resolveTable(SqlIdentifiers.canonicalText(tableName)) != null;
         } catch (final RuntimeException e) {
             return false;
+        } finally {
+            ScriptedRequest.parkAgain(parked);
         }
     }
 
     public List<Row> table(final String tableName) {
         try {
             final boolean lent = lendIfForeign();
+            final boolean parked = ScriptedRequest.resume();
             try {
                 return engine.executeQuery("SELECT * FROM " + tableName).getRows();
             } finally {
+                ScriptedRequest.parkAgain(parked);
                 endLent(lent);
             }
         } catch (final Exception e) {

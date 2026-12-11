@@ -37,6 +37,8 @@ public class Pipe extends SqlObject {
     private String lastLoadedTime;
     // An auto-ingest pipe made by cloning its schema, which does not run until it is resumed (documented).
     private boolean stoppedCloned;
+    // A pipe whose COPY reads the rows a streaming client sends instead of a stage's files (documented).
+    private boolean streaming;
     /** The parameters ALTER … SET gave the pipe itself, the logging levels and their kin, by name. */
     private final ObjectParameters ownParameters = new ObjectParameters();
 
@@ -98,6 +100,15 @@ public class Pipe extends SqlObject {
 
     public void setStoppedCloned(final boolean stoppedCloned) {
         this.stoppedCloned = stoppedCloned;
+    }
+
+    /** Whether this pipe's COPY reads a streaming source, so that no stage and no staged file is its to load. */
+    public boolean isStreaming() {
+        return streaming;
+    }
+
+    public void setStreaming(final boolean streaming) {
+        this.streaming = streaming;
     }
 
     /**

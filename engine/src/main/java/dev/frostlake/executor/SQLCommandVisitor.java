@@ -282,6 +282,25 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
     @Override
     public Object visitStatement(final FrostlakeParser.StatementContext ctx) {
+        try {
+            final Object answer = runStatement(ctx, false);
+            if (EngineDemand.asked(ctx)) {
+                // The statement asked for the engine and went on: whatever caught the request must let it through.
+                throw new IllegalStateException("A statement that needs the engine alone ran on without it.");
+            }
+            return answer;
+        } catch (final RuntimeException failed) {
+            if (!EngineDemand.asked(ctx)) {
+                throw failed;
+            }
+            // It found that it needs the engine - a text one of its TO_QUERY calls was about to run, another
+            // database's objects it must change: the statement, which has changed nothing yet, runs again from its
+            // start holding it.
+            return runStatement(ctx, true);
+        }
+    }
+
+    private Object runStatement(final FrostlakeParser.StatementContext ctx, final boolean alone) {
         // Every statement is named for the refusal a session with no current database gets.
         final String enclosingKind = NoCurrentDatabaseRefusal.enter(StatementKindText.of(ctx));
         // A current database the statement's roles neither see nor hold anything in is none to it (see
@@ -289,8 +308,23 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         final String displacedUnseen = UnseenCurrentDatabase.begin(unseenCurrentDatabase());
         // In a request that runs its statements beside other sessions' requests, the statement takes what it needs
         // of the engine as it begins (see ScriptedRequest).
-        final ScriptedStep step = ScriptedRequest.active()
-            ? ScriptedRequest.enter(ScriptedStatements.stepOf(ctx, queryExecutor)) : null;
+        // A handler that let the engine go while it ran code of its own reads again before its statement is judged.
+        ScriptedRequest.resume();
+        final ScriptedStep judged = ScriptedRequest.active() ? ScriptedStatements.stepOf(ctx, queryExecutor) : null;
+        final ScriptedStep needs = judged != null && alone ? ScriptedStep.ALONE : judged;
+        final ScriptedStep step = needs == null ? null
+            : ScriptedRequest.enter(needs, needs == ScriptedStep.ALONE
+                && ScriptedStatements.keepsCatalog(ctx, queryExecutor),
+                needs == ScriptedStep.ALONE_IN_DATABASE && catalog != null
+                    ? DatabaseLocalStatements.changed(ctx, queryExecutor) : null,
+                needs == ScriptedStep.ENDS_TRANSACTION ? queryExecutor.getTransactionManager().rowsToHold(
+                    queryExecutor.getTransactionManager().getCurrentTransaction()) : null);
+        // On an engine that logs, such a request's statements go to the log where they ran, each for itself.
+        final ApartRecording recording = step == null ? null : queryExecutor.beginScriptedRecording(ctx, step);
+        // A statement that holds one database alone, or the data alone with a TO_QUERY text to run, may find
+        // that it needs the engine (see EngineDemand).
+        final Object enclosingGuard = EngineDemand.begin(step == ScriptedStep.ALONE_IN_DATABASE
+            || needs == ScriptedStep.HOLDS_DATA && ScriptedStatements.runsQueryText(ctx) ? ctx : null);
         boolean ended = false;
         try {
             DoubledSigns.rejectAheadOfCaret(ctx);
@@ -341,7 +375,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     }
                     // A DDL statement may have dropped, replaced, moved or brought back a started task, or the schema
                     // or the database it is in: its timer follows (see TaskScheduler#reconcile).
-                    if (taskScheduler != null && ctx.ddlStatement() != null) {
+                    if (taskScheduler != null && ctx.ddlStatement() != null
+                            && !TimerChanges.leavesTimers(ctx.ddlStatement())) {
                         taskScheduler.reconcile();
                     }
                 }
@@ -349,7 +384,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 PropertyVariables.unbind(boundVariables);
             }
         } finally {
-            ScriptedRequest.leave(step, ended && !queryExecutor.getTransactionManager().hasActiveTransaction());
+            if (recording != null) {
+                // Logged while the statement still holds what it took: the log's order is the order of the applies.
+                queryExecutor.endScriptedRecording(recording, ctx, ended);
+            }
+            ScriptedRequest.leave(step, ended && !queryExecutor.getTransactionManager().hasActiveTransaction(),
+                queryExecutor.getTransactionManager().isLastingTransaction());
+            EngineDemand.end(enclosingGuard);
             UnseenCurrentDatabase.end(displacedUnseen);
             NoCurrentDatabaseRefusal.exit(enclosingKind);
         }
@@ -693,6 +734,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
                     waitingSince = System.nanoTime();
                     queryExecutor.awaitTableLock(held, waitingSince);
+                } catch (final StaleComputation stale) {
+                    // A CTAS whose query read without holding the data found a table it read written since: nothing
+                    // was created yet, and it runs again holding the engine alone (see ScriptedRequest).
+                    waitingSince = 0L;
+                } catch (final RuntimeException failed) {
+                    // Rows that moved under such a query may have failed it: it is judged again, alone.
+                    if (!ScriptedRequest.failedOverMovedRows()) {
+                        throw failed;
+                    }
                 }
             }
         } catch (final Exception e) {
@@ -859,19 +909,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     ParseTreeText.qualifiedNameParts(ctx.objectName().qualifiedName()));
             }
 
-            // Execute truncate via query executor; one that meets a table another session's transaction holds
-            // waits for it and runs again (see TableLockGate).
-            long waitingSince = 0L;
-            while (true) {
-                try {
+            // It empties the table as a DELETE of every row does: computed beside other sessions' statements
+            // where it may be, and again where the table moved or another session's transaction holds it.
+            return computedUntilItStands(new ComputedStatement() {
+                @Override
+                public Object compute() {
                     queryExecutor.executeTruncate(tableName, ifExists);
                     return null;
-                } catch (final TableLockWait held) {
-                    // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
-                    waitingSince = System.nanoTime();
-                    queryExecutor.awaitTableLock(held, waitingSince);
                 }
-            }
+            });
 
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
@@ -1166,52 +1212,68 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // by DML inside a stored procedure registers too. A plain SELECT must NOT consume.
         final boolean prev = queryExecutor.enterDmlStreamWindow();
         try {
-            // A statement that meets a table another session's transaction holds waits for it and runs again over
-            // what the holder left (see TableLockGate).
-            long waitingSince = 0L;
-            while (true) {
-                // Inside an explicit transaction a DML statement that fails undoes itself and nothing else: what a
-                // block, a procedure or a handler ran before it stays in the transaction, each a statement of its
-                // own (live-verified).
-                final StatementSavepoint savepoint = StatementSavepoint.begin(queryExecutor);
-                final boolean hadTransaction = queryExecutor.getTransactionManager().hasActiveTransaction();
-                queryExecutor.forgetRequiredTables();
-                // The values a dropped computation drew from sequences are not the ones its rows hold in the end.
-                final int drawn = StatementDraws.drawnSoFar();
-                boolean completed = false;
-                TableLockWait held = null;
-                try {
-                    final Object answer = computedAlone(ctx);
-                    completed = true;
-                    return answer;
-                } catch (final TableLockWait locked) {
-                    // A wait for a lock gives the engine up, and the statement runs again holding the data.
-                    OptimisticWrite.takeExclusive();
-                    held = locked;
-                } catch (final StaleComputation stale) {
-                    // The statement holds the data by now, and runs again at once.
-                    held = null;
-                } finally {
-                    savepoint.end(completed);
+            return computedUntilItStands(new ComputedStatement() {
+                @Override
+                public Object compute() {
+                    return visitChildren(ctx);
                 }
-                if (OptimisticWrite.gate() != null) {
-                    // A statement that shares the engine may have computed its changes before it met the lock, or
-                    // found them stale. They are dropped before it waits or runs again, with the values it drew: the
-                    // transaction holds nothing of them meanwhile, or the holder it waits for would find it holding
-                    // the table in turn.
-                    queryExecutor.dropComputedChanges(hadTransaction);
-                    StatementDraws.dropAfter(drawn);
-                    queryExecutor.dropUnwrittenClaims();
-                }
-                if (held != null) {
-                    // Each lock the statement meets is waited for LOCK_TIMEOUT on its own. The transaction the
-                    // statement began waits with it: the wait is listed under it.
-                    waitingSince = System.nanoTime();
-                    queryExecutor.awaitTableLock(held, waitingSince);
-                }
-            }
+            });
         } finally {
             queryExecutor.restoreDmlStreamWindow(prev);
+        }
+    }
+
+    /**
+     * Runs a statement that changes rows until what it computed stands: one that computed beside other sessions'
+     * statements over rows that moved meanwhile runs again holding the data, and one that meets a table another
+     * session's transaction holds waits for it and runs again over what the holder left.
+     */
+    private Object computedUntilItStands(final ComputedStatement statement) {
+        // A statement that meets a table another session's transaction holds waits for it and runs again over
+        // what the holder left (see TableLockGate).
+        long waitingSince = 0L;
+        // Asked once, before the statement first runs: the transaction it begins for itself is still open
+        // when it runs again, and what it computed there is dropped each time.
+        final boolean hadTransaction = queryExecutor.getTransactionManager().hasActiveTransaction();
+        while (true) {
+            // Inside an explicit transaction a DML statement that fails undoes itself and nothing else: what a
+            // block, a procedure or a handler ran before it stays in the transaction, each a statement of its
+            // own (live-verified).
+            final StatementSavepoint savepoint = StatementSavepoint.begin(queryExecutor);
+            queryExecutor.forgetRequiredTables();
+            // The values a dropped computation drew from sequences are not the ones its rows hold in the end.
+            final int drawn = StatementDraws.drawnSoFar();
+            boolean completed = false;
+            TableLockWait held = null;
+            try {
+                final Object answer = computedAlone(statement);
+                completed = true;
+                return answer;
+            } catch (final TableLockWait locked) {
+                // A wait for a lock gives the engine up, and the statement runs again holding the data.
+                OptimisticWrite.takeAll();
+                held = locked;
+            } catch (final StaleComputation stale) {
+                // The statement holds the data by now, and runs again at once.
+                held = null;
+            } finally {
+                savepoint.end(completed);
+            }
+            if (OptimisticWrite.gate() != null) {
+                // A statement that shares the engine may have computed its changes before it met the lock, or
+                // found them stale. They are dropped before it waits or runs again, with the values it drew: the
+                // transaction holds nothing of them meanwhile, or the holder it waits for would find it holding
+                // the table in turn.
+                queryExecutor.dropComputedChanges(hadTransaction);
+                StatementDraws.dropAfter(drawn);
+                queryExecutor.dropUnwrittenClaims();
+            }
+            if (held != null) {
+                // Each lock the statement meets is waited for LOCK_TIMEOUT on its own. The transaction the
+                // statement began waits with it: the wait is listed under it.
+                waitingSince = System.nanoTime();
+                queryExecutor.awaitTableLock(held, waitingSince);
+            }
         }
     }
 
@@ -1222,11 +1284,11 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * and the statement is run again holding the data (see OptimisticWrite). Holding the data, it looks once more for
      * the tables it changed in other sessions' open transactions (see QueryExecutor#claimWrittenTables).
      */
-    private Object computedAlone(final FrostlakeParser.DmlStatementContext ctx) {
+    private Object computedAlone(final ComputedStatement statement) {
         queryExecutor.beginComputingInTransaction();
         final Object answer;
         try {
-            answer = visitChildren(ctx);
+            answer = statement.compute();
         } catch (final TableLockWait locked) {
             throw locked;
         } catch (final RuntimeException failed) {
@@ -1235,7 +1297,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             }
             throw new StaleComputation();
         }
-        if (!OptimisticWrite.settle()) {
+        if (!OptimisticWrite.settle(queryExecutor.rowsToHold())) {
             throw new StaleComputation();
         }
         // Each table the statement changed is the transaction's from here on, or another's it waits for.
@@ -3323,8 +3385,11 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             try {
                 enterHome(homeDb, homeSchema);
                 final DatabaseEngine host = queryExecutor.getDatabaseEngine();
-                // A handler may answer otherwise when called again (see CheckpointDebt).
-                CheckpointDebt.owe();
+                // A handler may answer otherwise when called again (see CheckpointDebt). A JavaScript handler whose
+                // statements go to the log each where it ran is not called again: a replay runs those statements.
+                if (language != UdfLanguage.JAVASCRIPT || !ScriptedRequest.carrying()) {
+                    CheckpointDebt.owe();
+                }
                 if (language == UdfLanguage.PYTHON && !PythonSnowparkPackage.isNamed(procedure.getAllPackages())) {
                     throw PythonSnowparkPackage.missing(procedure.getName(), procedure.getHandler());
                 }
@@ -3388,26 +3453,49 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 // above it: its failure is that block's statement's, on line 2 (see QueryExecutor#framedBlocklessBody).
                 final String framed = queryExecutor.framedBlocklessBody(procedure.getBody());
                 final String body = framed == null ? procedure.getBody() : framed;
-                final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(body));
-                final SyntaxErrorListener errorListener = new SyntaxErrorListener(body);
-                lexer.removeErrorListeners();
-                lexer.addErrorListener(errorListener);
-                final CommonTokenStream tokens = new CommonTokenStream(lexer);
-                final FrostlakeParser parser = new FrostlakeParser(tokens);
-                parser.removeErrorListeners();
-                parser.addErrorListener(errorListener);
-                final FrostlakeParser.SqlScriptContext tree = parser.sqlScript();
-                // Its blocks number the binds of their user's calls from where the CALL sets them (see
-                // ProcedureBindStart).
-                UserCallBinds.bodyRuns(tree, ProcedureBindStart.of(ctx, params, bindPlacement, bareCallName,
-                    callersSchema),
-                    ProcedureBindStart.names(params));
-                bodyNumbered = tree;
-                // A body whose only faults are calls written as its statements is refused for them as it runs.
-                BlockCallStatementReading.requireBefore(body, errorListener, queryExecutor.getFunctionRegistry());
-                errorListener.throwIfErrors();
-                StageArgumentSyntax.requirePlacement(tree, body);
-                NamedCallRewrite.apply(tree);
+                // A body that parsed and passed its checks is read from its tree again, by whichever session calls
+                // it next; one running on this thread already - a procedure that calls itself - is parsed anew, the
+                // numbers its blocks draw being kept by the tree.
+                final FrostlakeParser.SqlScriptContext kept = ProcedureBodyParses.kept(body);
+                final FrostlakeParser.SqlScriptContext tree;
+                if (kept != null && !UserCallBinds.running(kept)) {
+                    tree = kept;
+                    UserCallBinds.bodyRuns(tree, ProcedureBindStart.of(ctx, params, bindPlacement, bareCallName,
+                        callersSchema),
+                        ProcedureBindStart.names(params));
+                    bodyNumbered = tree;
+                } else {
+                    final SyntaxErrorListener errorListener = new SyntaxErrorListener(body);
+                    // Two stages, as every script parse: a body the quick prediction reads cleanly is read exactly
+                    // as the full parse reads it, and only one it gives up on is parsed again, for its faults.
+                    final QuickScriptParse quick = QuickScriptParse.of(body);
+                    if (quick != null) {
+                        tree = quick.tree();
+                    } else {
+                        final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(body));
+                        lexer.removeErrorListeners();
+                        lexer.addErrorListener(errorListener);
+                        final CommonTokenStream tokens = new CommonTokenStream(lexer);
+                        final FrostlakeParser parser = new FrostlakeParser(tokens);
+                        parser.removeErrorListeners();
+                        parser.addErrorListener(errorListener);
+                        tree = parser.sqlScript();
+                    }
+                    // Its blocks number the binds of their user's calls from where the CALL sets them (see
+                    // ProcedureBindStart).
+                    UserCallBinds.bodyRuns(tree, ProcedureBindStart.of(ctx, params, bindPlacement, bareCallName,
+                        callersSchema),
+                        ProcedureBindStart.names(params));
+                    bodyNumbered = tree;
+                    // A body whose only faults are calls written as its statements is refused for them as it runs.
+                    BlockCallStatementReading.requireBefore(body, errorListener, queryExecutor.getFunctionRegistry());
+                    errorListener.throwIfErrors();
+                    StageArgumentSyntax.requirePlacement(tree, body);
+                    NamedCallRewrite.apply(tree);
+                    if (kept == null) {
+                        ProcedureBodyParses.keep(body, tree);
+                    }
+                }
                 if (callersRights && SessionRole.runsWithOwnersRights()) {
                     refuseSessionVariablesUnderOwnersRights(tree);
                 }
@@ -3658,19 +3746,26 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             }
             readsTheText = true;
 
-            // Parse and execute the dynamic SQL
-            final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sqlString));
-
+            // Parse and execute the dynamic SQL. Two stages, as every script parse: a text the quick prediction
+            // reads cleanly is read exactly as the full parse reads it, and only one it gives up on - every
+            // refused one among them - is parsed again, by the full parse, for its faults.
             final SyntaxErrorListener errorListener = new SyntaxErrorListener(sqlString);
-            lexer.removeErrorListeners();
-            lexer.addErrorListener(errorListener);
-
-            final CommonTokenStream tokens = new CommonTokenStream(lexer);
-            final FrostlakeParser parser = new FrostlakeParser(tokens);
-            parser.removeErrorListeners();
-            parser.addErrorListener(errorListener);
-
-            final FrostlakeParser.SqlScriptContext sqlScriptCtx = parser.sqlScript();
+            final CommonTokenStream tokens;
+            final FrostlakeParser.SqlScriptContext sqlScriptCtx;
+            final QuickScriptParse quick = QuickScriptParse.of(sqlString);
+            if (quick != null) {
+                tokens = quick.tokens();
+                sqlScriptCtx = quick.tree();
+            } else {
+                final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sqlString));
+                lexer.removeErrorListeners();
+                lexer.addErrorListener(errorListener);
+                tokens = new CommonTokenStream(lexer);
+                final FrostlakeParser parser = new FrostlakeParser(tokens);
+                parser.removeErrorListeners();
+                parser.addErrorListener(errorListener);
+                sqlScriptCtx = parser.sqlScript();
+            }
             // A text whose only faults are calls written as a block's statements is refused for them.
             BlockCallStatementReading.requireBefore(sqlString, errorListener, queryExecutor.getFunctionRegistry());
             if (errorListener.hasErrors()) {

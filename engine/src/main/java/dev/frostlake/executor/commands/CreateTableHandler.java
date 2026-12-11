@@ -63,6 +63,7 @@ import dev.frostlake.storage.Row;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.storage.TableVersion;
 import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.StaleComputation;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.BinaryWidthSpelling;
 import dev.frostlake.types.BooleanType;
@@ -261,8 +262,10 @@ public class CreateTableHandler implements CommandHandler {
             }
 
             // Nothing has changed yet: a CTAS that read its source beside other sessions' statements takes the
-            // engine alone from here on (see ScriptedRequest).
-            ScriptedRequest.publish();
+            // engine alone from here on, or its data alone where the table is the session's own (see
+            // ScriptedRequest).
+            ScriptedRequest.publish(SessionOnlyCreate.holds(ctx, isTemporary, catalog, databaseName, schema,
+                tableName), queryExecutor.getEngineConfig().isWalEnabled() ? null : databaseName);
 
             // CLONE and LIKE read their source before anything changes, so a temporary table that takes
             // its source's name copies the permanent table it is about to hide (live-verified).
@@ -651,6 +654,9 @@ public class CreateTableHandler implements CommandHandler {
                 for (int i = 0; i < foldedSources.length; i++) {
                     foldedSources[i] = Boolean.TRUE.equals(folding.get(i));
                 }
+                // The table stands, empty: one of the session's own lets the engine's data go here, and its rows
+                // are stored beside the other sessions' statements (see ScriptedRequest).
+                ScriptedRequest.published();
                 for (final Row resultRow : resultSet.getRows()) {
                     final Row typedRow = new Row(virtual ? VirtualColumns.spread(table, resultRow.getValues())
                         : new ArrayList<>(resultRow.getValues()));
@@ -746,6 +752,9 @@ public class CreateTableHandler implements CommandHandler {
                 GrantNames.copied(catalog, "TABLE", GrantNames.of(catalog, "TABLE", copySourceName),
                     schema.qualifiedName(tableName));
             }
+        } catch (final StaleComputation stale) {
+            // Nothing was created: the statement runs again (see ScriptedRequest#publish).
+            throw stale;
         } catch (final RuntimeException e) {
             ddl.handleIfNotExists(ifNotExists, DDLCommandHandler.namedAsWritten(e, parts), qualifiedName);
         } finally {

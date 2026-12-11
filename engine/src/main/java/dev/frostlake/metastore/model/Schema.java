@@ -179,6 +179,26 @@ public class Schema extends SqlObject {
     }
 
     /**
+     * This schema as SHOW SCHEMAS HISTORY lists a version that was purged: its own name, database, owner, comment,
+     * options, retention and times, and none of the objects it held.
+     *
+     * @return the listing's schema
+     */
+    public Schema listedOnly() {
+        final Schema listed = new Schema(getName());
+        listed.setDatabaseName(databaseName);
+        listed.setOwner(getOwner());
+        listed.setComment(getComment());
+        listed.restoreCreatedTime(getCreatedTime());
+        listed.restoreLastDdlTime(getLastDdlTime());
+        listed.getParameters().copyFrom(parameters);
+        listed.setDataRetentionTimeInDays(dataRetentionTimeInDays);
+        listed.setManagedAccess(managedAccess);
+        listed.setTransientObject(transientObject);
+        return listed;
+    }
+
+    /**
      * Refuses a new object in this schema when nothing may be created in it: a database's INFORMATION_SCHEMA is
      * read-only, so a CREATE there, and a RENAME that would move an object there, refuses before anything changes,
      * whatever the object's kind: {@code Insufficient privileges to operate on schema 'INFORMATION_SCHEMA'.}

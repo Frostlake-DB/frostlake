@@ -18,6 +18,7 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.ConditionalDdlOutcome;
+import dev.frostlake.executor.EngineDemand;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlAccessControlError;
@@ -50,6 +51,7 @@ import dev.frostlake.parser.UnmodelledDropKind;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.stream.StreamManager;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.DataType;
 
 import org.antlr.v4.runtime.Token;
@@ -546,6 +548,13 @@ public class DropCommandHandler implements CommandHandler {
                 final String dbName = DatabaseNames.of(dropNameParts(ctx), catalog);
                 // Refused before IF EXISTS could forgive it: the SNOWFLAKE database is always there.
                 SystemDatabase.refuseChange(dbName);
+                if (catalog.findDatabase(dbName) != null
+                        && new ForeignKeyDependents(catalog).referencedFromOutside(dbName)) {
+                    // Tables of other databases lose their foreign keys with it: more than this database changes,
+                    // so a statement that holds this database alone takes the engine first. Asked here, where
+                    // IF EXISTS forgives nothing.
+                    EngineDemand.demand();
+                }
                 try {
                     queryExecutor.requireOwnership("DATABASE", new String[] {dbName}, null);
                     final Database droppedDb = catalog.databaseExact(dbName);
@@ -734,6 +743,10 @@ public class DropCommandHandler implements CommandHandler {
                     rejectWrongKind(schema, tableName, RelationKind.TABLE);
                     final Table table = catalog.resolveTable(QualifiedName.of(parts));
                     queryExecutor.requireOwnership("TABLE", parts, null);
+
+                    // Nothing has changed yet: a statement that began sharing the engine takes it alone from here
+                    // on, or its data alone where the table is the session's own (see ScriptedRequest).
+                    ScriptedRequest.publish(SessionOnlyDrop.holds(ctx, catalog, databaseName, schema, table));
 
                     // A table another table's foreign key references stays under RESTRICT; otherwise the drop
                     // takes those foreign keys with it.

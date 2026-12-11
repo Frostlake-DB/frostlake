@@ -64,6 +64,7 @@ import dev.frostlake.persistence.PurgedFileHold;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.transaction.DataHeldOutcome;
 import dev.frostlake.transaction.Transaction;
 import dev.frostlake.transaction.TransactionOutcome;
 import dev.frostlake.types.ArrayType;
@@ -165,7 +166,9 @@ public final class CopyCommandExecutor {
 
     // The tables whose load history a transaction's TRUNCATE forgot, by table key, until the transaction ends: for its
     // own later COPY the table has loaded nothing, and the shared history forgets at its commit (see
-    // forgetLoadHistoryAtCommit). Read and written under the engine's write lock, as every COPY into a table runs.
+    // forgetLoadHistoryAtCommit). A COPY into a table reads and writes it, and the loads above, holding the engine
+    // alone; a TRUNCATE, and the end of its transaction, only share the engine, and so take this executor's monitor
+    // for what they do to either.
     private final Map<Transaction, Set<String>> pendingResets = new IdentityHashMap<>();
 
     // Set while ALTER PIPE … REFRESH runs its COPY, which loads in a session of its own inside the refreshing
@@ -193,8 +196,8 @@ public final class CopyCommandExecutor {
      * @param temporary               whether the table is the temporary one of that name
      * @param kept                    the transaction whose uncommitted loads stay, or null for none
      */
-    private void forgetLoadHistoryBut(final String fullyQualifiedTableName, final boolean temporary,
-                                      final Transaction kept) {
+    private synchronized void forgetLoadHistoryBut(final String fullyQualifiedTableName, final boolean temporary,
+                                                   final Transaction kept) {
         loadHistory(temporary).remove(fullyQualifiedTableName);
         final String history = historyKey(fullyQualifiedTableName, temporary);
         final Iterator<Map.Entry<Transaction, List<UncommittedLoad>>> open = uncommittedLoads.entrySet().iterator();
@@ -227,8 +230,8 @@ public final class CopyCommandExecutor {
      * @param temporary               whether the table is the temporary one of that name
      * @param transaction             the TRUNCATE's transaction
      */
-    public void forgetLoadHistoryAtCommit(final String fullyQualifiedTableName, final boolean temporary,
-                                          final Transaction transaction) {
+    public synchronized void forgetLoadHistoryAtCommit(final String fullyQualifiedTableName, final boolean temporary,
+                                                       final Transaction transaction) {
         final String history = historyKey(fullyQualifiedTableName, temporary);
         final List<UncommittedLoad> own = uncommittedLoads.get(transaction);
         if (own != null) {
@@ -250,7 +253,9 @@ public final class CopyCommandExecutor {
         if (!forgotten.add(history)) {
             return;
         }
-        transaction.onOutcome(new TransactionOutcome() {
+        // The history is read by loads and by the views of it, which hold the engine's data: forgetting it is work
+        // a COMMIT does holding the data alone.
+        transaction.onOutcome(new DataHeldOutcome() {
             @Override
             public void committed() {
                 endPendingReset(transaction, history);
@@ -271,7 +276,7 @@ public final class CopyCommandExecutor {
     }
 
     /** Ends a transaction's pending reset of a table's load history as the transaction ends. */
-    private void endPendingReset(final Transaction transaction, final String history) {
+    private synchronized void endPendingReset(final Transaction transaction, final String history) {
         final Set<String> forgotten = pendingResets.get(transaction);
         if (forgotten != null) {
             forgotten.remove(history);
@@ -551,6 +556,10 @@ public final class CopyCommandExecutor {
                 } else if (sourceCtx.copyTransformation() != null) {
                     // FROM (SELECT $1, $2, … FROM @stage) — column transformation over staged file fields.
                     transformation = sourceCtx.copyTransformation();
+                    if (transformation.streamingDataSource() != null) {
+                        // Rows a streaming client sends are read by a pipe, never by a statement.
+                        StreamingDataSource.refuseOutsidePipe(transformation.streamingDataSource());
+                    }
                     validateTransformationFunctions(transformation);
                     transformationArguments = StageQueryArguments.read(executor, transformation.stageQueryParams());
                     fromLocation = executor.stageRefToLocation(transformation.stageRef());
@@ -628,7 +637,8 @@ public final class CopyCommandExecutor {
                     truncateColumns = requireBareBoolean(optionName, clause.copyOptionValue());
                 } else if ("RETURN_FAILED_ONLY".equals(optionName)) {
                     returnFailedOnly = requireBareBoolean(optionName, clause.copyOptionValue());
-                } else if ("LOAD_UNCERTAIN_FILES".equals(optionName)) {
+                } else if ("LOAD_UNCERTAIN_FILES".equals(optionName) || "CLUSTER_AT_INGEST_TIME".equals(optionName)) {
+                    // Ordering rows by the table's clustering keys as they arrive changes no answer here.
                     requireBareBoolean(optionName, clause.copyOptionValue());
                 }
             }
@@ -1956,7 +1966,7 @@ public final class CopyCommandExecutor {
     /** The generic key=value COPY load options a real account accepts; anything else is 1006. */
     private static final Set<String> GENERIC_COPY_OPTIONS = Set.of(
         "ENFORCE_LENGTH", "TRUNCATECOLUMNS", "RETURN_FAILED_ONLY", "LOAD_UNCERTAIN_FILES",
-        "INCLUDE_METADATA");
+        "INCLUDE_METADATA", "CLUSTER_AT_INGEST_TIME");
 
     /** A repeated copy option conflicts with itself — live's 2306 wording, trailing newline. */
     private void requireDistinctCopyOption(final Set<String> seen, final String name) {

@@ -556,4 +556,260 @@ public class ParallelWritesTest {
         assertEquals(0L, number(engine, setup, "SELECT COUNT(*) FROM log WHERE total <> 20000"),
             "a statement read another transaction's half");
     }
+
+    @Test
+    public void proceduresThatOpenTransactionsCommitWholeOrNotAtAll() throws InterruptedException {
+        final SessionContext setup = engine.createSession();
+        engine.execute("CREATE DATABASE d", setup);
+        engine.execute("USE d.PUBLIC", setup);
+        engine.execute("CREATE TABLE acct (id INT, bal INT)", setup);
+        engine.execute("INSERT INTO acct SELECT SEQ4(), 1000 FROM TABLE(GENERATOR(ROWCOUNT => 20))", setup);
+        engine.execute("CREATE TABLE cnt (id INT, n INT)", setup);
+        engine.execute("INSERT INTO cnt SELECT SEQ4(), 0 FROM TABLE(GENERATOR(ROWCOUNT => 3))", setup);
+        engine.execute("CREATE TABLE log (total INT)", setup);
+        // A transfer in two statements, a counter and a log row of the sum it reads, in one transaction the
+        // procedure commits, or rolls back where k is 0.
+        engine.execute("""
+            CREATE PROCEDURE work(x INT, y INT, k INT) RETURNS INT LANGUAGE SQL AS '
+            DECLARE total INT;
+            BEGIN
+              BEGIN TRANSACTION;
+              UPDATE acct SET bal = bal - 7 WHERE id = :x;
+              UPDATE acct SET bal = bal + 7 WHERE id = :y;
+              UPDATE cnt SET n = n + 1 WHERE id = :k;
+              SELECT SUM(bal) INTO :total FROM acct;
+              INSERT INTO log VALUES (:total);
+              IF (k = 0) THEN
+                ROLLBACK;
+                RETURN 20000;
+              END IF;
+              COMMIT;
+              RETURN total;
+            END'
+            """, setup);
+        final AtomicLong increments = new AtomicLong();
+        final AtomicInteger brokenSums = new AtomicInteger();
+        final List<String> failures = new ArrayList<String>();
+        final List<Thread> threads = new ArrayList<Thread>();
+        for (int i = 0; i < SESSIONS; i++) {
+            final int id = i;
+            threads.add(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final SessionContext session = engine.createSession();
+                    engine.execute("USE d.PUBLIC", session);
+                    final Random random = new Random(id);
+                    for (int round = 0; round < 50; round++) {
+                        try {
+                            if (random.nextInt(3) < 2) {
+                                final int from = random.nextInt(20);
+                                final int to = (from + 1 + random.nextInt(19)) % 20;
+                                final int k = random.nextInt(3);
+                                if (number(engine, session, "CALL work(" + from + ", " + to + ", " + k + ")")
+                                        != 20000L) {
+                                    brokenSums.incrementAndGet();
+                                }
+                                if (k != 0) {
+                                    increments.incrementAndGet();
+                                }
+                            } else if (number(engine, session, "SELECT SUM(bal) FROM acct") != 20000L) {
+                                brokenSums.incrementAndGet();
+                            }
+                        } catch (final RuntimeException failed) {
+                            synchronized (failures) {
+                                failures.add(String.valueOf(failed.getMessage()));
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        runAll(threads);
+        assertEquals(new ArrayList<String>(), failures);
+        assertEquals(0, brokenSums.get(), "a statement saw half a transaction");
+        assertEquals(20000L, number(engine, setup, "SELECT SUM(bal) FROM acct"));
+        assertEquals(increments.get(), number(engine, setup, "SELECT SUM(n) FROM cnt"),
+            "a rolled back increment stayed, or a committed one was lost");
+        assertEquals(0L, number(engine, setup, "SELECT COUNT(*) FROM log WHERE total <> 20000"));
+    }
+
+    /** One session loading its own table from its own stream, a transaction around each load. */
+    private static void ownStreamWork(final ConcurrentDatabaseEngine on, final int id) {
+        final SessionContext session = on.createSession();
+        on.execute("CREATE DATABASE load" + id, session);
+        on.execute("USE load" + id + ".PUBLIC", session);
+        on.execute("CREATE TABLE src (k INT, v INT)", session);
+        on.execute("CREATE STREAM changes ON TABLE src", session);
+        on.execute("CREATE TABLE tgt (k INT, v INT)", session);
+        for (int i = 0; i < 20; i++) {
+            on.execute("INSERT INTO src SELECT SEQ4() + " + (i * 10) + ", " + (id + i)
+                + " FROM TABLE(GENERATOR(ROWCOUNT => 10))", session);
+            on.execute("UPDATE src SET v = v + 1 WHERE k % 4 = " + (i % 4), session);
+            on.execute("BEGIN", session);
+            on.execute("DELETE FROM tgt WHERE k IN (SELECT k FROM changes WHERE METADATA$ACTION = 'DELETE')",
+                session);
+            on.execute("COMMIT", session);
+            on.execute("BEGIN", session);
+            on.execute("INSERT INTO tgt SELECT k, v FROM changes WHERE METADATA$ACTION = 'INSERT'", session);
+            on.execute("COMMIT", session);
+        }
+    }
+
+    private static List<String> loadedRows(final ConcurrentDatabaseEngine on, final int id, final String table) {
+        final ResultSet rows = on.executeQuery("SELECT k, v FROM load" + id + ".PUBLIC." + table + " ORDER BY k, v",
+            on.createSession());
+        final List<String> texts = new ArrayList<String>();
+        for (final Row row : rows.getRows()) {
+            texts.add(String.valueOf(row.getValues()));
+        }
+        return texts;
+    }
+
+    @Test
+    public void loadersOfTheirOwnStreamsLeaveWhatSerialRunsLeave() throws InterruptedException {
+        final List<Thread> threads = new ArrayList<Thread>();
+        for (int i = 0; i < SESSIONS; i++) {
+            final int id = i;
+            threads.add(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    ownStreamWork(engine, id);
+                }
+            }));
+        }
+        runAll(threads);
+        final ConcurrentDatabaseEngine serial = engine(false);
+        try {
+            for (int i = 0; i < SESSIONS; i++) {
+                ownStreamWork(serial, i);
+                assertEquals(loadedRows(serial, i, "tgt"), loadedRows(engine, i, "tgt"), "session " + i);
+                assertEquals(0L, number(engine, engine.createSession(),
+                    "SELECT COUNT(*) FROM load" + i + ".PUBLIC.changes"), "a load left its stream unread");
+            }
+        } finally {
+            serial.shutdown();
+        }
+    }
+
+    @Test
+    public void loadersOfOneStreamStoreEachChangeOnce() throws InterruptedException {
+        final SessionContext setup = engine.createSession();
+        engine.execute("CREATE DATABASE d", setup);
+        engine.execute("USE d.PUBLIC", setup);
+        engine.execute("CREATE TABLE src (k INT)", setup);
+        engine.execute("CREATE STREAM changes ON TABLE src APPEND_ONLY = TRUE", setup);
+        engine.execute("CREATE TABLE tgt (k INT)", setup);
+        final AtomicLong stored = new AtomicLong();
+        final List<String> failures = new ArrayList<String>();
+        final List<Thread> threads = new ArrayList<Thread>();
+        for (int i = 0; i < SESSIONS; i++) {
+            final int id = i;
+            threads.add(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final SessionContext session = engine.createSession();
+                    engine.execute("USE d.PUBLIC", session);
+                    for (int round = 0; round < 30; round++) {
+                        try {
+                            if (id % 3 == 0) {
+                                // A writer of the stream's table.
+                                engine.execute("INSERT INTO src SELECT SEQ4() + " + (id * 100000 + round * 100)
+                                    + " FROM TABLE(GENERATOR(ROWCOUNT => 5))", session);
+                                stored.addAndGet(5);
+                            } else if (id % 3 == 1) {
+                                // A loader whose transaction holds the stream from its read to its COMMIT.
+                                engine.execute("BEGIN", session);
+                                engine.execute("INSERT INTO tgt SELECT k FROM changes", session);
+                                if (round % 7 == 3) {
+                                    engine.execute("ROLLBACK", session);
+                                } else {
+                                    engine.execute("COMMIT", session);
+                                }
+                            } else {
+                                // A loader that consumes the stream in one statement.
+                                engine.execute("INSERT INTO tgt SELECT k FROM changes", session);
+                            }
+                        } catch (final RuntimeException failed) {
+                            synchronized (failures) {
+                                failures.add(String.valueOf(failed.getMessage()));
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        runAll(threads);
+        engine.execute("INSERT INTO tgt SELECT k FROM changes", setup);
+        assertEquals(new ArrayList<String>(), failures);
+        assertEquals(stored.get(), number(engine, setup, "SELECT COUNT(*) FROM tgt"),
+            "a change was stored twice, or lost");
+        assertEquals(stored.get(), number(engine, setup, "SELECT COUNT(DISTINCT k) FROM tgt"),
+            "a change was stored twice");
+    }
+
+    @Test
+    public void temporaryTablesCreatedBesideTransfersHoldWholeRows() throws InterruptedException {
+        final SessionContext setup = engine.createSession();
+        engine.execute("CREATE DATABASE d", setup);
+        engine.execute("USE d.PUBLIC", setup);
+        engine.execute("CREATE TABLE acct (id INT, bal INT)", setup);
+        engine.execute("INSERT INTO acct SELECT SEQ4(), 1000 FROM TABLE(GENERATOR(ROWCOUNT => 40))", setup);
+        engine.execute("CREATE TABLE seen (session INT, total INT)", setup);
+        engine.execute("""
+            CREATE PROCEDURE snap(s INT) RETURNS INT LANGUAGE SQL AS 'BEGIN
+              CREATE OR REPLACE TEMPORARY TABLE mine AS SELECT id, bal FROM acct;
+              INSERT INTO seen SELECT :s, SUM(bal) FROM mine;
+              RETURN (SELECT SUM(bal) FROM mine); END'
+            """, setup);
+        final List<String> failures = new ArrayList<String>();
+        final AtomicLong snapshots = new AtomicLong();
+        final List<Thread> threads = new ArrayList<Thread>();
+        for (int i = 0; i < SESSIONS; i++) {
+            final int id = i;
+            threads.add(new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    final SessionContext session = engine.createSession();
+                    engine.execute("USE d.PUBLIC", session);
+                    for (int round = 0; round < 30; round++) {
+                        try {
+                            if (id % 3 == 0) {
+                                // Moves 7 from one account to the next: the sum stands.
+                                engine.execute("UPDATE acct SET bal = bal + CASE id WHEN " + (round % 40)
+                                    + " THEN -7 ELSE 7 END WHERE id IN (" + (round % 40) + ", "
+                                    + ((round + 1) % 40) + ")", session);
+                            } else if (id % 3 == 1) {
+                                // Every session's table is named alike, and each reads its own.
+                                engine.execute("CREATE OR REPLACE TEMPORARY TABLE mine AS SELECT id, bal FROM acct"
+                                    + " WHERE id < " + (id + round), session);
+                                final long rows = number(engine, session, "SELECT COUNT(*) FROM mine");
+                                if (rows != Math.min(40, id + round)) {
+                                    synchronized (failures) {
+                                        failures.add("session " + id + " round " + round + " holds " + rows);
+                                    }
+                                }
+                            } else {
+                                final long total = number(engine, session, "CALL snap(" + id + ")");
+                                snapshots.incrementAndGet();
+                                if (total != 40000L) {
+                                    synchronized (failures) {
+                                        failures.add("a table created from half a transfer: " + total);
+                                    }
+                                }
+                            }
+                        } catch (final RuntimeException failed) {
+                            synchronized (failures) {
+                                failures.add(String.valueOf(failed.getMessage()));
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        runAll(threads);
+        assertEquals(new ArrayList<String>(), failures);
+        assertEquals(40000L, number(engine, setup, "SELECT SUM(bal) FROM acct"));
+        assertEquals(snapshots.get(), number(engine, setup, "SELECT COUNT(*) FROM seen WHERE total = 40000"));
+        assertEquals(snapshots.get(), number(engine, setup, "SELECT COUNT(*) FROM seen"));
+    }
 }

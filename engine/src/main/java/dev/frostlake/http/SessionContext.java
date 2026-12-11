@@ -16,6 +16,7 @@
 
 package dev.frostlake.http;
 
+import dev.frostlake.RequestSession;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
 import dev.frostlake.security.SessionSettings;
@@ -29,7 +30,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * Per-session context tracking user state
  * Each HTTP session has its own database/schema context
  */
-public class SessionContext {
+public class SessionContext implements RequestSession {
     private final String sessionId;
     private final long createdAt;
     private final AtomicLong lastAccessTime;

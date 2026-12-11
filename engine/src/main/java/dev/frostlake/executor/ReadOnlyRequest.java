@@ -26,6 +26,7 @@ import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.Token;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -48,6 +49,15 @@ import java.util.Set;
  * {@link ReadOnlyBodies}, which needs the catalog.
  */
 public final class ReadOnlyRequest {
+
+    /** The tokens of the texts judged, by the text (see {@link #tokens}). */
+    /** The names of the texts judged that read no session variable, by the text (see {@link #names}). */
+    private static final BoundedParseCache<List<String>> NAMES =
+        new BoundedParseCache<List<String>>(1024, 8192, 1L << 22);
+
+    private static final BoundedParseCache<List<Token>> TOKENS =
+        new BoundedParseCache<List<Token>>(1024, 8192, 1L << 22);
+
 
     private static final ThreadLocal<int[]> DEPTH = new ThreadLocal<int[]>() {
         @Override
@@ -163,6 +173,28 @@ public final class ReadOnlyRequest {
         return tokenRefusal(sql, true);
     }
 
+    /** Whether a token is the name TO_QUERY, bare or quoted. */
+    private static boolean runsQueryText(final Token token) {
+        final String text = token.getText();
+        return "TO_QUERY".equalsIgnoreCase(text) || token.getType() == FrostlakeLexer.QUOTED_IDENTIFIER
+            && "\"TO_QUERY\"".equalsIgnoreCase(text);
+    }
+
+    /**
+     * Whether a text calls TO_QUERY.
+     *
+     * @param sql the text
+     * @return true when one of its words is the function's name
+     */
+    static boolean runsQueryText(final String sql) {
+        for (final Token token : tokens(sql)) {
+            if (runsQueryText(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * {@link #tokenRefusal(String)} with or without a NEXTVAL, which a read that only plans looks at without moving
      * the sequence (see ExplainPlan).
@@ -172,6 +204,19 @@ public final class ReadOnlyRequest {
      * @return the refusal, or null when the text calls none of them
      */
     static String tokenRefusal(final String sql, final boolean sequences) {
+        return tokenRefusal(sql, sequences, true);
+    }
+
+    /**
+     * {@link #tokenRefusal(String, boolean)} with or without a TO_QUERY, for a statement whose TO_QUERY texts are
+     * looked at as each is run (see {@link EngineDemand}).
+     *
+     * @param sql        the text
+     * @param sequences  whether a NEXTVAL counts
+     * @param queryTexts whether a TO_QUERY counts
+     * @return the refusal, or null when the text calls none of them
+     */
+    static String tokenRefusal(final String sql, final boolean sequences, final boolean queryTexts) {
         for (final Token token : tokens(sql)) {
             final int type = token.getType();
             final String text = token.getText();
@@ -179,8 +224,7 @@ public final class ReadOnlyRequest {
                     && "\"NEXTVAL\"".equalsIgnoreCase(text))) {
                 return PREFIX + "NEXTVAL moves a sequence.";
             }
-            if ("TO_QUERY".equalsIgnoreCase(text) || type == FrostlakeLexer.QUOTED_IDENTIFIER
-                    && "\"TO_QUERY\"".equalsIgnoreCase(text)) {
+            if (queryTexts && runsQueryText(token)) {
                 return PREFIX + "TO_QUERY may run a procedure.";
             }
             if (type == FrostlakeLexer.SYSTEM_FUNC) {
@@ -195,8 +239,9 @@ public final class ReadOnlyRequest {
 
     /**
      * The names a text holds, each as the catalog keeps it: a bare word folded to upper case, a quoted one as
-     * written between its quotes, and a text that reads as an identifier reference, the way IDENTIFIER() reads
-     * it, by its last part — a session variable's value too, {@code IDENTIFIER($v)}. Every word counts, keywords too,
+     * written between its quotes, and a string that stands where a text names an object and reads as an identifier
+     * reference, the way IDENTIFIER() reads it, by its last part — a session variable's value too,
+     * {@code IDENTIFIER($v)}. Every word counts, keywords too,
      * since an object may carry such a name.
      *
      * @param sql     the text
@@ -204,10 +249,19 @@ public final class ReadOnlyRequest {
      * @return the names, in the order the text holds them
      */
     static List<String> names(final String sql, final SessionSettings session) {
+        // A text that reads no session variable holds the same names whoever asks: they are worked out once.
+        final List<String> kept = NAMES.get(sql);
+        if (kept != null) {
+            return kept;
+        }
         final List<String> names = new ArrayList<>();
-        for (final Token token : tokens(sql)) {
+        final List<Token> tokens = tokens(sql);
+        boolean readsVariable = false;
+        for (int i = 0; i < tokens.size(); i++) {
+            final Token token = tokens.get(i);
             final String text = token.getText();
             if (token.getType() == FrostlakeLexer.SESSION_VAR_REF) {
+                readsVariable = true;
                 final Object value = session == null ? null : session.variable(text.substring(1));
                 if (value instanceof String && SqlIdentifiers.isIdentifierReference((String) value)) {
                     final String[] parts = SqlIdentifiers.canonicalTextParts(((String) value).trim());
@@ -217,24 +271,71 @@ public final class ReadOnlyRequest {
                 final String[] parts = SqlIdentifiers.canonicalTextParts(text);
                 names.add(parts[parts.length - 1]);
             } else if (token.getType() == FrostlakeLexer.STRING_LITERAL && text.length() >= 2) {
-                final String content = text.substring(1, text.length() - 1).replace("''", "'");
-                if (SqlIdentifiers.isIdentifierReference(content)) {
-                    final String[] parts = SqlIdentifiers.canonicalTextParts(content.trim());
-                    names.add(parts[parts.length - 1]);
+                if (namesAnObject(tokens, i)) {
+                    final String content = text.substring(1, text.length() - 1).replace("''", "'");
+                    if (SqlIdentifiers.isIdentifierReference(content)) {
+                        final String[] parts = SqlIdentifiers.canonicalTextParts(content.trim());
+                        names.add(parts[parts.length - 1]);
+                    }
                 }
             } else if (!text.isEmpty() && (Character.isLetter(text.charAt(0)) || text.charAt(0) == '_')) {
                 names.add(text.toUpperCase(Locale.ROOT));
             }
         }
-        return names;
+        if (readsVariable) {
+            return names;
+        }
+        final List<String> read = Collections.unmodifiableList(names);
+        NAMES.put(sql, read);
+        return read;
     }
 
-    private static List<Token> tokens(final String sql) {
+    /**
+     * Whether the string literal at {@code at} stands where a text names an object: the argument of IDENTIFIER() or
+     * of TABLE(), or the value of a named argument ({@code STREAM => 's'}, {@code TASK_NAME => 't'}). A string
+     * anywhere else is a value - a loader's name written into a log row is no call of the loader.
+     */
+    private static boolean namesAnObject(final List<Token> tokens, final int at) {
+        final int before = previous(tokens, at);
+        if (before < 0) {
+            return false;
+        }
+        if (tokens.get(before).getType() == FrostlakeLexer.ARROW) {
+            return true;
+        }
+        if (tokens.get(before).getType() != FrostlakeLexer.LPAREN) {
+            return false;
+        }
+        final int opener = previous(tokens, before);
+        return opener >= 0 && (tokens.get(opener).getType() == FrostlakeLexer.TABLE
+            || "IDENTIFIER".equalsIgnoreCase(tokens.get(opener).getText())
+            || "\"IDENTIFIER\"".equalsIgnoreCase(tokens.get(opener).getText()));
+    }
+
+    /** The token before {@code at} that the parser reads, or -1. */
+    private static int previous(final List<Token> tokens, final int at) {
+        for (int i = at - 1; i >= 0; i--) {
+            if (tokens.get(i).getChannel() == Token.DEFAULT_CHANNEL) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    static List<Token> tokens(final String sql) {
+        // A statement of a procedure and a body one of its names stands for are judged over and over, by every
+        // session that runs them: their tokens are read once. The list is only read.
+        final List<Token> kept = TOKENS.get(sql);
+        if (kept != null) {
+            return kept;
+        }
         final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sql));
         lexer.removeErrorListeners();
         final CommonTokenStream stream = new CommonTokenStream(lexer);
         stream.fill();
-        return stream.getTokens();
+        final List<Token> read = Collections.unmodifiableList(new ArrayList<Token>(stream.getTokens()));
+        TOKENS.put(sql, read);
+        return read;
     }
 
     /** A query (SELECT / WITH, however wrapped), EXPLAIN, SHOW or DESCRIBE — nothing else reads only. */

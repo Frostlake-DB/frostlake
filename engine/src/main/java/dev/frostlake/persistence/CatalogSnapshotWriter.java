@@ -833,6 +833,7 @@ final class CatalogSnapshotWriter {
             pipeSnapshot.notificationChannel = pipe.getNotificationChannel();
             pipeSnapshot.paused = pipe.isPaused();
             pipeSnapshot.stoppedCloned = pipe.isStoppedCloned();
+            pipeSnapshot.streaming = pipe.isStreaming();
             pipeSnapshot.errorIntegration = pipe.getErrorIntegration();
             pipeSnapshot.awsSnsTopicArn = pipe.getAwsSnsTopicArn();
             pipeSnapshot.integration = pipe.getIntegration();

@@ -132,6 +132,9 @@ public class DatabaseEngine {
     private final TaskScheduler taskScheduler;
     /** The lock a wrapper serves this engine's requests under, or null (see {@link #setExclusiveLock}). */
     private volatile ExclusiveEngineLock exclusiveLock;
+    /** The locks its clients serve their requests under, once one asked (see {@link #access}). */
+    private volatile EngineAccess access;
+    private final Object accessMaking = new Object();
     private final SessionContext sessionContext;
     private final SecurityManager securityManager;
     private final PersistenceManager persistenceManager;
@@ -294,6 +297,26 @@ public class DatabaseEngine {
             }
 
             @Override
+            public void runLooking(final Runnable look) {
+                final ExclusiveEngineLock lock = exclusiveLock;
+                if (lock == null) {
+                    // No wrapper serves requests beside this thread: the engine's monitor, as a run takes it.
+                    synchronized (DatabaseEngine.this) {
+                        look.run();
+                    }
+                    return;
+                }
+                final boolean held = lock.acquireShared();
+                try {
+                    look.run();
+                } finally {
+                    if (held) {
+                        lock.releaseShared();
+                    }
+                }
+            }
+
+            @Override
             public void runInOwnSession(final Runnable run) {
                 runInOwnSession(run, null);
             }
@@ -325,6 +348,11 @@ public class DatabaseEngine {
             @Override
             public boolean logApart(final String statementText, final ApartRecording recorded) {
                 return logRunApart(statementText, recorded);
+            }
+
+            @Override
+            public boolean logWhereItRan(final String statementText, final ApartRecording recorded) {
+                return logScriptedStatement(statementText, recorded);
             }
         });
         transactionManager.setStreamManager(streamManager);
@@ -885,6 +913,9 @@ public class DatabaseEngine {
         }
     };
 
+    /** Set while the calling thread runs lent statements in the lender's session, which it unbinds as they end. */
+    private final ThreadLocal<Boolean> lentBound = new ThreadLocal<Boolean>();
+
     /** How many task, alert or pipe runs the calling thread has open, a graph's child inside its parent. */
     private final ThreadLocal<Integer> ownSessionDepth = new ThreadLocal<Integer>() {
         @Override
@@ -947,6 +978,7 @@ public class DatabaseEngine {
     private void scheduledStatementEnded() {
         if (statementDepth.get().intValue() == 0) {
             UdfRuntimes.statementEnded();
+            queryExecutor.releaseThreadCaches();
             streamManager.endImmediateStatement(storageEngine, lastingTransaction());
         }
     }
@@ -1179,6 +1211,44 @@ public class DatabaseEngine {
         return true;
     }
 
+    /**
+     * A statement of a block or a procedure that runs its statements beside other sessions' requests is logged
+     * where it ran, with what it drew, read and answered and the block's values written into its text: in its
+     * transaction's record when one is open, which the commit appends, in a record of its own otherwise. The
+     * statement that carries it is not logged (see {@link #recordStatementForWal}): a replay runs the records in
+     * order, and could not run a CALL between the statements other sessions committed while it ran.
+     *
+     * @param statementText the statement, as it ran
+     * @param recorded      what it drew, read and answered
+     * @return whether it was logged
+     */
+    private boolean logScriptedStatement(final String statementText, final ApartRecording recorded) {
+        if (wal == null || replaying || walStatementStart.get() == null || !isLoggableStatement(statementText)) {
+            return false;
+        }
+        // A body that runs with its owner's rights creates what it creates as its owner.
+        final String owner = sessionContext.getExecutableOwner();
+        final WalStatementContext context = new WalStatementContext(
+            lifetime + ":" + sessionContext.getSessionNumber(), sessionContext.getCurrentUser(),
+            owner != null ? owner : sessionContext.getCurrentRole(),
+            new ArrayList<String>(sessionContext.getActiveRoles()),
+            catalog.heldDatabaseName(), catalog.heldSchemaName(), queryExecutor.getResultCache().getLastQueryId(),
+            recorded.getDraws(), sessionContext.getAllSessionVariables(), sessionContext.getAllSessionParameters(),
+            Collections.<String>emptySet(), Collections.<String>emptySet(), recorded.getResults(),
+            recorded.getAnswers(), false, walAppends.get(), 0)
+            .withDecfloatVariables(sessionContext.getDecfloatVariableNames())
+            .withVariablePrecisions(sessionContext.getVariablePrecisions());
+        if (transactionManager.hasActiveTransaction()) {
+            transactionManager.getCurrentTransaction()
+                .logStatementForWal(statementText, queryExecutor.currentStatementInstant(), context);
+        } else {
+            appendApplied(Collections.singletonList(statementText),
+                Collections.singletonList(queryExecutor.currentStatementInstant()),
+                Collections.singletonList(context));
+        }
+        return true;
+    }
+
     private void recordStatementForWal(final String sql) {
         if (statementDepth.get().intValue() > 1) {
             // A statement a procedure's handler issues runs inside the CALL, whose replay runs the handler and
@@ -1191,7 +1261,8 @@ public class DatabaseEngine {
         // caller's transaction: a ROLLBACK there leaves the work in place, and must leave its record too.
         final boolean ranOwnSession = queryExecutor.takeRanInOwnSession();
         final WalStatementContext started = statementDepth.get().intValue() == 1 ? walStatementStart.get() : null;
-        final boolean logged = wal != null && !replaying && isLoggableStatement(sql);
+        // A request that ran its statements beside other sessions' requests logged each where it ran.
+        final boolean logged = wal != null && !replaying && isLoggableStatement(sql) && !ScriptedRequest.active();
         final List<CounterDraw> drawn =
             started != null ? StatementDraws.endRecording() : Collections.<CounterDraw>emptyList();
         // The rows the statement read by RESULT_SCAN go with its record, so the replay reads them again whatever its
@@ -1305,7 +1376,15 @@ public class DatabaseEngine {
         }
         // Alone, as a request that writes runs: a commit appended between the snapshot's walk and the marker would
         // count as folded into a snapshot that never saw it. The wrapper's lock before the monitor, as everywhere.
+        final ExclusiveEngineLock lock = exclusiveLock;
         final ExclusiveEngineLock held = enterExclusive();
+        if (held == null && lock != null && !lock.keepsStill()) {
+            // A request that shares the engine and reads without holding its data cannot keep another session's
+            // statement from applying its changes meanwhile: the checkpoint stays owed, for the next statement that
+            // holds the engine still to write as it ends.
+            checkpointOwed.set(true);
+            return;
+        }
         try {
             synchronized (this) {
                 checkpointAlone();
@@ -1618,17 +1697,71 @@ public class DatabaseEngine {
      * Execute a SQL statement or script.
      *
      * <p>Without a wrapper's lock (see {@link #setExclusiveLock}) the statement holds the engine's monitor while it
-     * runs, as an in-process connection's statement does, so that statements callers send from several threads, and
-     * what the engine runs on a thread of its own - a scheduled task run, an alert's evaluation, a dynamic table's
-     * refresh, a checkpoint - run one at a time rather than beside each other. Under a wrapper's lock the wrapper
-     * decides what runs at once.
+     * runs, so that statements callers send from several threads, and what the engine runs on a thread of its own -
+     * a scheduled task run, an alert's evaluation, a dynamic table's refresh, a checkpoint - run one at a time
+     * rather than beside each other. Under the locks in-process connections share (see {@link #access}) it takes the
+     * engine alone instead; under a wrapper's own lock the wrapper decides what runs at once.
      */
     public ExecutionResult execute(final String sql) {
-        if (exclusiveLock != null || lentDepth.get().intValue() > 0) {
+        if (lentDepth.get().intValue() > 0) {
             return executeStatement(sql);
         }
-        synchronized (this) {
+        final ExclusiveEngineLock lock = exclusiveLock;
+        if (lock == null) {
+            synchronized (this) {
+                return executeStatement(sql);
+            }
+        }
+        if (!lock.guardsCallers()) {
             return executeStatement(sql);
+        }
+        // Beside in-process clients: a caller that holds nothing of the lock takes it alone, and one inside a
+        // request of its own thread runs on under what that request holds.
+        final ExclusiveEngineLock held = lock.acquire() ? lock : null;
+        try {
+            return executeStatement(sql);
+        } finally {
+            leaveExclusive(held);
+        }
+    }
+
+    /**
+     * The locks the engine's in-process clients and a wrapper that shares it serve their requests under, made the
+     * first time one of them asks: from then on a statement sent to the engine itself runs alone under them rather
+     * than on the engine's monitor.
+     *
+     * @return the engine's locks
+     */
+    public EngineAccess access() {
+        EngineAccess held = access;
+        if (held == null) {
+            synchronized (accessMaking) {
+                held = access;
+                if (held == null) {
+                    held = new EngineAccess(this, true);
+                    access = held;
+                }
+            }
+        }
+        return held;
+    }
+
+    /**
+     * The engine's locks where a client has asked for them (see {@link #access}).
+     *
+     * @return the locks, or null while statements still run on the engine's monitor
+     */
+    public EngineAccess accessIfMade() {
+        return access;
+    }
+
+    /** The locks of a wrapper that made this engine for itself: its requests alone reach the engine. */
+    EngineAccess ownAccess() {
+        synchronized (accessMaking) {
+            if (access == null) {
+                access = new EngineAccess(this, false);
+            }
+            return access;
         }
     }
 
@@ -1639,12 +1772,55 @@ public class DatabaseEngine {
      * than wait for it, which would wait for good.
      */
     public void beginLentStatement() {
-        lentDepth.set(Integer.valueOf(lentDepth.get().intValue() + 1));
+        beginLentStatement(null);
+    }
+
+    /**
+     * What the calling thread has bound of the session whose statement it runs, for a thread it lends statements
+     * to (see {@link #beginLentStatement(LentScope)}). Taken again after each statement the lender runs, it follows
+     * a USE or a BEGIN.
+     *
+     * @return the scope; empty on an engine used with no session
+     */
+    public LentScope lendableScope() {
+        return new LentScope(catalog.currentSessionScope(), transactionManager.isAutoCommit(),
+            getQueryResultCache().boundSessionScope(), securityManager.getSessionContext().getBoundSettings(),
+            transactionManager.getCurrentTransactionId());
+    }
+
+    /**
+     * {@link #beginLentStatement()} in the lender's session: the calling thread reads names where the lender's
+     * session stands, sees its temporary objects and variables, and runs in its transaction, until
+     * {@link #endLentStatement}. Without this a lent statement ran outside the session: an unqualified name
+     * resolved nowhere.
+     *
+     * @param scope what the lender had bound, from {@link #lendableScope}, or null to bind nothing
+     */
+    public void beginLentStatement(final LentScope scope) {
+        final int depth = lentDepth.get().intValue();
+        lentDepth.set(Integer.valueOf(depth + 1));
+        if (depth == 0 && scope != null && scope.ofSession()) {
+            catalog.restoreSessionScope(scope.catalogScope());
+            transactionManager.beginSessionAutoCommit(scope.autoCommit());
+            getQueryResultCache().beginSessionScope(scope.historySession());
+            securityManager.getSessionContext().bindSettings(scope.settings());
+            transactionManager.setCurrentTransaction(scope.transactionId());
+            lentBound.set(Boolean.TRUE);
+        }
     }
 
     /** Ends what {@link #beginLentStatement} began. */
     public void endLentStatement() {
-        lentDepth.set(Integer.valueOf(lentDepth.get().intValue() - 1));
+        final int depth = lentDepth.get().intValue() - 1;
+        lentDepth.set(Integer.valueOf(depth));
+        if (depth == 0 && lentBound.get() != null) {
+            lentBound.remove();
+            catalog.clearSessionScope();
+            transactionManager.clearSessionAutoCommit();
+            getQueryResultCache().clearSessionScope();
+            securityManager.getSessionContext().unbindSettings();
+            transactionManager.setCurrentTransaction(null);
+        }
     }
 
     /** {@link #execute}'s work, under what serializes it. */
@@ -1787,7 +1963,7 @@ public class DatabaseEngine {
             return new ExecutionResult(true, detached, null, queryId);
 
         } catch (final SqlSyntaxException e) {
-            OptimisticWrite.takeExclusive();
+            OptimisticWrite.takeAll();
             ScriptedRequest.failed();
             // Log syntax errors with the failed query
             logger.error("SQL syntax error in query:\n{}\nError details:\n{}", SecretLiteralMask.of(sql),
@@ -1804,7 +1980,7 @@ public class DatabaseEngine {
             throw e;
         } catch (final Exception e) {
             // A failure is undone by a statement that holds the engine alone.
-            OptimisticWrite.takeExclusive();
+            OptimisticWrite.takeAll();
             ScriptedRequest.failed();
             logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), e.getMessage(), e);
             if (!statementByStatement[0]) {
@@ -1857,6 +2033,7 @@ public class DatabaseEngine {
                 oweCheckpointForUnreplayableReads(sql);
                 checkpointAfterRun();
                 UdfRuntimes.statementEnded();
+                queryExecutor.releaseThreadCaches();
             }
         }
     }
@@ -2312,6 +2489,58 @@ public class DatabaseEngine {
      * @param sessionNumber the number CURRENT_SESSION() answered in the session that ended
      * @return how many objects were dropped
      */
+    /**
+     * Whether a session that ends has anything created TEMPORARY to take with it. The caller holds whatever keeps
+     * the catalog still, as a statement that reads does.
+     *
+     * @param sessionNumber the number CURRENT_SESSION() answered in the session
+     * @return true where {@link #dropTemporaryObjectsOf} would drop an object or delete a file
+     */
+    public boolean holdsTemporaryObjectsOf(final long sessionNumber) {
+        return TemporaryObjects.holds(catalog, sessionNumber)
+            || queryExecutor.holdsTemporaryStageFiles(sessionNumber);
+    }
+
+    /**
+     * The databases that hold anything a session created TEMPORARY.
+     *
+     * @param sessionNumber the session's number
+     * @return their names, as the catalog holds them
+     */
+    public List<String> databasesHoldingTemporaryObjectsOf(final long sessionNumber) {
+        return TemporaryObjects.databasesHolding(catalog, sessionNumber);
+    }
+
+    /**
+     * Drops what one database holds of the temporary objects a session created.
+     *
+     * @param sessionNumber the session's number
+     * @param database      the database, as the catalog holds its name
+     * @return how many objects were dropped
+     */
+    public int dropTemporaryObjectsOf(final long sessionNumber, final String database) {
+        return TemporaryObjects.dropIn(catalog, storageEngine, sessionNumber, database);
+    }
+
+    /**
+     * Whether a session left files on temporary stages.
+     *
+     * @param sessionNumber the session's number
+     * @return true where it did
+     */
+    public boolean holdsTemporaryStageFilesOf(final long sessionNumber) {
+        return queryExecutor.holdsTemporaryStageFiles(sessionNumber);
+    }
+
+    /**
+     * Discards the files a session left on temporary stages.
+     *
+     * @param sessionNumber the session's number
+     */
+    public void discardTemporaryStageFilesOf(final long sessionNumber) {
+        queryExecutor.discardTemporaryStageFiles(Long.valueOf(sessionNumber));
+    }
+
     public int dropTemporaryObjectsOf(final long sessionNumber) {
         final int dropped = TemporaryObjects.drop(catalog, storageEngine, Long.valueOf(sessionNumber));
         queryExecutor.discardTemporaryStageFiles(Long.valueOf(sessionNumber));

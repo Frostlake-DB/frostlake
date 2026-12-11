@@ -98,6 +98,26 @@ public class Database extends SqlObject {
         InformationSchemaViews.seed(infoSchema);
     }
 
+    /**
+     * This database as SHOW DATABASES HISTORY lists a version that was purged: its own name, owner, comment,
+     * options, retention and times, and nothing of what it held - a purged version's schemas and their objects
+     * are gone, and kept with it they stayed in memory for as long as the engine ran.
+     *
+     * @return the listing's database
+     */
+    public Database listedOnly() {
+        final Database listed = new Database(getName());
+        listed.schemas.clear();
+        listed.setOwner(getOwner());
+        listed.setComment(getComment());
+        listed.restoreCreatedTime(getCreatedTime());
+        listed.restoreLastDdlTime(getLastDdlTime());
+        listed.getParameters().copyFrom(parameters);
+        listed.setDataRetentionTimeInDays(dataRetentionTimeInDays);
+        listed.setTransientObject(transientObject);
+        return listed;
+    }
+
     /** A renamed database re-stamps its schemas, which spell their members' full names under it. */
     @Override
     public void rename(final String newName) {

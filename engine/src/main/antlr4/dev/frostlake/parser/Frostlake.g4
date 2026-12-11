@@ -4244,8 +4244,17 @@ copySource
 // Only the projection + stage source are modelled (no WHERE/JOIN/aggregates), matching Snowflake's COPY transform.
 // The stage may carry a staged-file query's arguments, judged as that query's are (live-verified).
 // The stage may take an alias, which qualifies its fields: SELECT t.$1 FROM @st t (documented).
+// A pipe for row streaming reads no stage: its projection is over the rows the streaming source delivers, FROM
+// TABLE(DATA_SOURCE(TYPE => 'STREAMING')) (documented). The source is told from a stage at its first token.
 copyTransformation
-    : SELECT copyTransformItem (COMMA copyTransformItem)* FROM stageRef stageQueryParams? (AS? identifier)?
+    : SELECT copyTransformItem (COMMA copyTransformItem)*
+        FROM (stageRef stageQueryParams? | streamingDataSource) (AS? identifier)?
+    ;
+
+// The function is named by a plain word and its arguments are read as any call's, so which function and which
+// arguments it may be is judged where the load is (see StreamingDataSource).
+streamingDataSource
+    : TABLE LPAREN identifier LPAREN (namedArgument (COMMA namedArgument)*)? RPAREN RPAREN
     ;
 
 copyTransformItem
@@ -6024,9 +6033,11 @@ valueTupleList
 
 // The tuples of a bare FROM VALUES list, a rule of their own: what may follow them - a comma and the next FROM
 // item - is not what may follow every other tuple list, whose loop then decides at the next token. As one rule,
-// each tuple of an INSERT's list read ahead to the end of the list before it knew another followed.
+// each tuple of an INSERT's list read ahead to the end of the list before it knew another followed. A bare list's
+// own tuples still would, the comma that may follow the list being one a row may follow too: a comma before a row
+// that opens with a literal cell is answered without reading ahead (see ShortcutPrediction).
 bareValueTupleList
-    : valueTuple (COMMA valueTuple)*
+    : {ShortcutPrediction.arm(this);} valueTuple (COMMA valueTuple)*
     ;
 
 valueTuple
@@ -8136,7 +8147,9 @@ qualifiedName
     // An empty middle part, db..t, names the database's PUBLIC schema, and only the middle part may be
     // left empty (live-verified); ParseTreeText reads it. The parts after it stay inside the name, so
     // db..t.x.y is refused as an over-long name rather than read as a field of db..t.x.
-    : nameStartPart (DOT DOT namePart)? (DOT namePart)*
+    // A name ends where no dot follows: the quick stage of a parse answers that without weighing what may follow
+    // a name (see ShortcutPrediction).
+    : {ShortcutPrediction.arm(this);} nameStartPart (DOT DOT namePart)? (DOT namePart)*
     ;
 
 // INNER, JOIN, LEFT and CROSS are live-legal unquoted NAMES in every name position — columns and

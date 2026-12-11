@@ -26,6 +26,7 @@ import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.RowAccessPolicy;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Stream;
+import dev.frostlake.metastore.model.StreamSourceType;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.metastore.model.UdfLanguage;
@@ -42,6 +43,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Whether a request whose own text only reads (see {@link ReadOnlyRequest}) reaches a write through a body one of
@@ -57,17 +59,53 @@ import java.util.Set;
  */
 public final class ReadOnlyBodies {
 
+    /** How many times a catalog was read through, in this JVM. */
+    private static final AtomicLong READ = new AtomicLong();
+
     /** The texts each name stands for, by the name as the catalog keeps it. */
     private final Map<String, List<String>> bodies = new HashMap<>();
 
     /** The names of the procedures written in another language than SQL. */
     private final Set<String> foreign = new HashSet<>();
 
+    /**
+     * The names of the procedures whose handler runs alone for as long as it runs: those written in a language whose
+     * handler may send its statements from threads the request is not told of, or reads the engine between them.
+     */
+    private final Set<String> handledAlone = new HashSet<>();
+
     /** The names of the streams. */
     private final Set<String> streams = new HashSet<>();
 
-    /** The tables, by name as the catalog keeps it. */
-    private final Map<String, List<Table>> tablesByName = new HashMap<>();
+    /** The names of the streams that read anything but a table they are bound to: a view, a stage, a dynamic table. */
+    private final Set<String> derivedStreams = new HashSet<>();
+
+    /** The catalog read. */
+    private final Catalog catalog;
+
+    /**
+     * The tables by name, with the policies guarding what each name stands for: read apart from the rest, the
+     * first time it is asked for, and again after a session made or dropped a temporary table of its own - which
+     * changes nothing else that is read here (see {@link #tablesDropped}).
+     */
+    private volatile TableReading tables;
+
+    /** How many times the tables were about to change, or had changed; guarded by {@link #tableState}. */
+    private long tableChanges;
+
+    private final Object tableState = new Object();
+
+    /** Held by the request reading the tables for a reading to keep. */
+    private final Object tableReading = new Object();
+
+    /** The views, by name as the catalog keeps it. */
+    private final Map<String, List<View>> viewsByName = new HashMap<>();
+
+    /** The streams bound to a table, by name as the catalog keeps it. */
+    private final Map<String, List<Stream>> tableStreamsByName = new HashMap<>();
+
+    /** The bodies of the masking and row access policies, by the policy's name in upper case. */
+    private final Map<String, List<String>> policies = new HashMap<>();
 
     /**
      * Reads the catalog; what is read is not changed afterwards, so requests may share it.
@@ -75,25 +113,77 @@ public final class ReadOnlyBodies {
      * @param catalog the catalog
      */
     ReadOnlyBodies(final Catalog catalog) {
-        final Map<String, List<String>> policies = new HashMap<>();
-        final List<Table> tables = new ArrayList<>();
-        final List<View> views = new ArrayList<>();
+        this.catalog = catalog;
+        READ.incrementAndGet();
         for (final Database database : catalog.getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
-                read(schema, policies, tables, views);
+                read(schema);
             }
         }
+    }
+
+    /**
+     * How many times a catalog was read through so far, by every engine of this JVM: a count that moves little
+     * while requests run tells that they share what was read.
+     *
+     * @return the count
+     */
+    public static long readCount() {
+        return READ.get();
+    }
+
+    /**
+     * The texts a name stands for: the bodies of the routines, views and materialized views of that name, and of
+     * the policies guarding the tables, views and table streams of that name.
+     *
+     * @param name the name as the catalog keeps it
+     * @return the texts, or null when the name stands for none
+     */
+    private List<String> bodiesNamed(final String name) {
+        final List<String> own = bodies.get(name);
         if (policies.isEmpty()) {
-            return;
+            return own;
         }
-        for (final Table table : tables) {
-            guarded(policies, table.getName(), table.getColumns(),
-                table.hasRowAccessPolicy() ? table.getRowAccessPolicyName() : null);
+        final TableReading read = tables();
+        List<String> guarding = read.guarding(name);
+        if (guarding == null) {
+            guarding = new ArrayList<>();
+            final List<Table> named = read.named(name);
+            if (named != null) {
+                for (final Table table : named) {
+                    guarded(guarding, table.getColumns(),
+                        table.hasRowAccessPolicy() ? table.getRowAccessPolicyName() : null);
+                }
+            }
+            final List<View> views = viewsByName.get(name);
+            if (views != null) {
+                for (final View view : views) {
+                    guarded(guarding, view.getResolvedColumns(),
+                        view.hasRowAccessPolicy() ? view.getRowAccessPolicyName() : null);
+                }
+            }
+            // A table stream's rows are masked as its table's are, so its name stands for the same policies' bodies.
+            final List<Stream> tableStreams = tableStreamsByName.get(name);
+            if (tableStreams != null) {
+                for (final Stream stream : tableStreams) {
+                    final Table source = stream.getSourceTable();
+                    if (source != null) {
+                        guarded(guarding, source.getColumns(),
+                            source.hasRowAccessPolicy() ? source.getRowAccessPolicyName() : null);
+                    }
+                }
+            }
+            read.keepGuarding(name, guarding);
         }
-        for (final View view : views) {
-            guarded(policies, view.getName(), view.getResolvedColumns(),
-                view.hasRowAccessPolicy() ? view.getRowAccessPolicyName() : null);
+        if (guarding.isEmpty()) {
+            return own;
         }
+        if (own == null) {
+            return guarding;
+        }
+        final List<String> both = new ArrayList<>(own);
+        both.addAll(guarding);
+        return both;
     }
 
     /**
@@ -153,48 +243,75 @@ public final class ReadOnlyBodies {
     public static boolean reachesStream(final Catalog catalog, final String sql, final SessionSettings session) {
         try {
             final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
-            final Set<String> streams = read.streams;
-            if (streams.isEmpty()) {
-                return false;
-            }
-            final Set<String> followed = new HashSet<>();
-            final Deque<String> texts = new ArrayDeque<>();
-            texts.add(sql);
-            while (!texts.isEmpty()) {
-                for (final String name : ReadOnlyRequest.names(texts.poll(), session)) {
-                    if (!followed.add(name)) {
-                        continue;
-                    }
-                    if (streams.contains(name)) {
-                        return true;
-                    }
-                    final List<String> held = read.bodies.get(name);
-                    if (held != null) {
-                        texts.addAll(held);
-                    }
-                }
-            }
-            return false;
+            return read.reachesOneOf(read.streams, sql, session);
         } catch (final RuntimeException unreadable) {
             return true;
         }
     }
 
     /**
-     * Whether a text names a procedure written in another language than SQL, which may run anything. A catalog that
-     * cannot be read through is taken to hold one.
+     * Whether a text names, or reaches through a body, a stream a statement cannot read beside other sessions'
+     * statements: one over a view, a stage or a dynamic table, whose rows are worked out from more than its change
+     * records. A stream over a table lists its records, which count their changes (see {@code Stream#changeCount}).
+     * A catalog that cannot be read through is taken to hold one.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param sql     the text
+     * @param session the settings of the session the text runs in, or null
+     * @return true when the text reaches such a stream
+     */
+    public static boolean reachesDerivedStream(final Catalog catalog, final String sql,
+                                               final SessionSettings session) {
+        try {
+            final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
+            return read.reachesOneOf(read.derivedStreams, sql, session);
+        } catch (final RuntimeException unreadable) {
+            return true;
+        }
+    }
+
+    private boolean reachesOneOf(final Set<String> named, final String sql, final SessionSettings session) {
+        if (named.isEmpty()) {
+            return false;
+        }
+        final Set<String> followed = new HashSet<>();
+        final Deque<String> texts = new ArrayDeque<>();
+        texts.add(sql);
+        while (!texts.isEmpty()) {
+            for (final String name : ReadOnlyRequest.names(texts.poll(), session)) {
+                if (!followed.add(name)) {
+                    continue;
+                }
+                if (named.contains(name)) {
+                    return true;
+                }
+                final List<String> held = bodiesNamed(name);
+                if (held != null) {
+                    texts.addAll(held);
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a text names a procedure whose handler runs alone: one written in Java or Scala. A JavaScript or a
+     * Python handler runs on the thread of the request and reaches the engine only through the statements it sends,
+     * each of which takes what it needs as a SQL procedure's does; a Python handler that starts a thread has its
+     * request take the engine alone from there on (see {@code ScriptedRequest#aloneFromHere}). A catalog that cannot be read through is taken to
+     * hold such a procedure.
      *
      * @param catalog the catalog, held still by the engine's shared lock
      * @param sql     the text
      * @param session the settings of the session the text runs in, or null
      * @return true when a name of the text is such a procedure's
      */
-    public static boolean namesForeignProcedure(final Catalog catalog, final String sql,
+    public static boolean namesProcedureHandledAlone(final Catalog catalog, final String sql,
                                                 final SessionSettings session) {
         try {
             final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
             for (final String name : ReadOnlyRequest.names(sql, session)) {
-                if (read.foreign.contains(name)) {
+                if (read.handledAlone.contains(name)) {
                     return true;
                 }
             }
@@ -204,8 +321,74 @@ public final class ReadOnlyBodies {
         }
     }
 
+    /**
+     * Whether running a text leaves the catalog as it is unless a statement it reaches says otherwise as it begins:
+     * neither the text nor a body it reaches calls a system function that acts or a TO_QUERY, and none of its names
+     * is a procedure's written in another language than SQL, whose handler may send statements from threads the
+     * request does not see. A SQL procedure's statements each begin on the request's thread. A catalog that cannot
+     * be read through is taken to be changed.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param sql     the text
+     * @param session the settings of the session the text runs in, or null
+     * @return true when nothing the text reaches changes the catalog unseen
+     */
+    public static boolean keepsCatalog(final Catalog catalog, final String sql, final SessionSettings session) {
+        try {
+            return CatalogReadings.bodiesOf(catalog).keeps(sql, session, true);
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * {@link #keepsCatalog} for a statement whose own TO_QUERY calls are left out of the judgement: each text
+     * they run is looked at as it is run (see {@link EngineDemand}). A TO_QUERY in a body the statement reaches
+     * counts as before.
+     *
+     * @param catalog the catalog
+     * @param sql     the statement's text
+     * @param session the settings of the session the text runs in, or null
+     * @return true when nothing the text reaches but its own TO_QUERY texts changes the catalog unseen
+     */
+    static boolean keepsCatalogBesideQueryTexts(final Catalog catalog, final String sql,
+                                                final SessionSettings session) {
+        try {
+            return CatalogReadings.bodiesOf(catalog).keeps(sql, session, false);
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
+    }
+
+    private boolean keeps(final String sql, final SessionSettings session, final boolean queryTexts) {
+        final Set<String> followed = new HashSet<>();
+        final Deque<String> texts = new ArrayDeque<>();
+        texts.add(sql);
+        boolean own = true;
+        while (!texts.isEmpty()) {
+            final String text = texts.poll();
+            if (ReadOnlyRequest.tokenRefusal(text, false, queryTexts || !own) != null) {
+                return false;
+            }
+            own = false;
+            for (final String name : ReadOnlyRequest.names(text, session)) {
+                if (!followed.add(name)) {
+                    continue;
+                }
+                if (foreign.contains(name)) {
+                    return false;
+                }
+                final List<String> held = bodiesNamed(name);
+                if (held != null) {
+                    texts.addAll(held);
+                }
+            }
+        }
+        return true;
+    }
+
     private boolean reaches(final String sql, final SessionSettings session) {
-        if (bodies.isEmpty() && foreign.isEmpty()) {
+        if (bodies.isEmpty() && foreign.isEmpty() && policies.isEmpty()) {
             return false;
         }
         final Set<String> followed = new HashSet<>();
@@ -226,7 +409,7 @@ public final class ReadOnlyBodies {
                 if (foreign.contains(name)) {
                     return true;
                 }
-                final List<String> held = bodies.get(name);
+                final List<String> held = bodiesNamed(name);
                 if (held != null) {
                     texts.addAll(held);
                 }
@@ -235,9 +418,44 @@ public final class ReadOnlyBodies {
         return false;
     }
 
+    /** The tables as they are now: read on the first call, and again after {@link #tablesDropped}. */
+    private TableReading tables() {
+        TableReading read = tables;
+        if (read == null) {
+            // One request reads for all that wait.
+            synchronized (tableReading) {
+                read = tables;
+                if (read == null) {
+                    final long begunAt;
+                    synchronized (tableState) {
+                        begunAt = tableChanges;
+                    }
+                    read = new TableReading(catalog);
+                    synchronized (tableState) {
+                        if (tableChanges == begunAt) {
+                            tables = read;
+                        }
+                    }
+                }
+            }
+        }
+        return read;
+    }
+
+    /**
+     * A session is about to make or drop a temporary table of its own, or has: the tables read may not hold. Said
+     * before the change and after it, so tables read while it was made are not kept either. Nothing else that was
+     * read moves with such a table - it carries no policy, default or tag, and no other session reaches it.
+     */
+    void tablesDropped() {
+        synchronized (tableState) {
+            tableChanges++;
+            tables = null;
+        }
+    }
+
     /** Takes in a schema's routines, views and policies, and the tables and views a policy may guard. */
-    private void read(final Schema schema, final Map<String, List<String>> policies, final List<Table> tables,
-                      final List<View> views) {
+    private void read(final Schema schema) {
         for (final Function function : schema.allFunctions()) {
             if (function.getUdfLanguage() == UdfLanguage.SQL && function.getBody() != null) {
                 add(bodies, function.getName(), function.getBody());
@@ -246,6 +464,10 @@ public final class ReadOnlyBodies {
         for (final Procedure procedure : schema.allProcedures()) {
             if (procedure.getUdfLanguage() != UdfLanguage.SQL) {
                 foreign.add(procedure.getName());
+                if (procedure.getUdfLanguage() != UdfLanguage.JAVASCRIPT
+                        && procedure.getUdfLanguage() != UdfLanguage.PYTHON) {
+                    handledAlone.add(procedure.getName());
+                }
             } else if (procedure.getBody() != null) {
                 add(bodies, procedure.getName(), procedure.getBody());
             }
@@ -254,7 +476,7 @@ public final class ReadOnlyBodies {
             if (view.getDefinition() != null) {
                 add(bodies, view.getName(), view.getDefinition());
             }
-            views.add(view);
+            add(viewsByName, view.getName(), view);
         }
         for (final MaterializedView view : schema.getMaterializedViews()) {
             if (view.getDefinition() != null) {
@@ -271,12 +493,14 @@ public final class ReadOnlyBodies {
                 add(policies, policy.getName().toUpperCase(Locale.ROOT), policy.getBody());
             }
         }
-        tables.addAll(schema.allTables());
-        for (final Table table : schema.allTables()) {
-            add(tablesByName, table.getName(), table);
-        }
         for (final Stream stream : schema.getStreams()) {
             streams.add(stream.getName());
+            if (stream.getSourceType() != StreamSourceType.TABLE || stream.getSourceTable() == null) {
+                // One not bound to its table yet is taken as derived: which policies guard its rows is not known.
+                derivedStreams.add(stream.getName());
+            } else {
+                add(tableStreamsByName, stream.getName(), stream);
+            }
         }
     }
 
@@ -288,33 +512,30 @@ public final class ReadOnlyBodies {
      * @return the tables, or an empty list
      */
     static List<Table> tablesNamed(final Catalog catalog, final String name) {
-        final List<Table> held = CatalogReadings.bodiesOf(catalog).tablesByName.get(name);
+        final List<Table> held = CatalogReadings.bodiesOf(catalog).tables().named(name);
         return held != null ? held : Collections.<Table>emptyList();
     }
 
-    /** Takes in the bodies of the policies guarding a table's or a view's columns and rows, under its name. */
-    private void guarded(final Map<String, List<String>> policies, final String holder,
-                         final List<TableColumn> columns, final String rowPolicy) {
+    /** Takes in the bodies of the policies guarding a table's or a view's columns and rows. */
+    private void guarded(final List<String> into, final List<TableColumn> columns, final String rowPolicy) {
         if (columns != null) {
             for (final TableColumn column : columns) {
                 if (column.hasMaskingPolicy()) {
-                    addPolicy(policies, holder, column.getMaskingPolicyName());
+                    addPolicy(into, column.getMaskingPolicyName());
                 }
             }
         }
         if (rowPolicy != null) {
-            addPolicy(policies, holder, rowPolicy);
+            addPolicy(into, rowPolicy);
         }
     }
 
-    /** The bodies of the policies a stored policy name may stand for, under the name of the object it guards. */
-    private void addPolicy(final Map<String, List<String>> policies, final String holder, final String stored) {
+    /** The bodies of the policies a stored policy name may stand for. */
+    private void addPolicy(final List<String> into, final String stored) {
         final String[] parts = SqlIdentifiers.canonicalTextParts(stored);
         final List<String> held = policies.get(parts[parts.length - 1].toUpperCase(Locale.ROOT));
         if (held != null) {
-            for (final String body : held) {
-                add(bodies, holder, body);
-            }
+            into.addAll(held);
         }
     }
 

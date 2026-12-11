@@ -82,6 +82,7 @@ import dev.frostlake.storage.TableStorage;
 import dev.frostlake.storage.TableVersion;
 import dev.frostlake.stream.StreamManager;
 import dev.frostlake.task.TaskScheduler;
+import dev.frostlake.transaction.StaleComputation;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
@@ -337,6 +338,9 @@ public class DDLCommandHandler implements CommandHandler {
             } else if (ctx.ROLE() != null) {
                 return securityHandler.handleCreateRole(ctx, ifNotExists);
             }
+        } catch (final StaleComputation stale) {
+            // No failure: the statement runs again (see ScriptedRequest#publish).
+            throw stale;
         } catch (final RuntimeException e) {
             logger.error("Error in CREATE statement", e);
             throw e;

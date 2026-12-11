@@ -17,6 +17,7 @@
 package com.snowflake.snowpark_java;
 
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.LentScope;
 import dev.frostlake.executor.udf.SnowparkStatementFailure;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.storage.ResultSet;
@@ -54,6 +55,9 @@ public class Session {
      */
     private final Thread owner;
 
+    /** What the owner had bound of its session when it last ran a statement: a lent statement runs in it. */
+    private volatile LentScope lentScope;
+
     public Session(final DatabaseEngine engine) {
         this(engine, false);
     }
@@ -66,6 +70,7 @@ public class Session {
         this.engine = engine;
         this.ownersRights = ownersRights;
         this.owner = Thread.currentThread();
+        this.lentScope = engine.lendableScope();
     }
 
     /**
@@ -96,7 +101,7 @@ public class Session {
         // A worker the handler hands the session to while it waits: the handler's statement holds the engine.
         final boolean lent = Thread.currentThread() != owner;
         if (lent) {
-            engine.beginLentStatement();
+            engine.beginLentStatement(lentScope);
         }
         try {
             return engine.executeQuery(sqlText);
@@ -105,6 +110,9 @@ public class Session {
         } finally {
             if (lent) {
                 engine.endLentStatement();
+            } else {
+                // A USE or a BEGIN the statement ran is where the next lent statement stands.
+                lentScope = engine.lendableScope();
             }
             queryInFlight.set(false);
         }

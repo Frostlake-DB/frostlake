@@ -23,6 +23,7 @@ import dev.frostlake.metastore.model.ForeignKeyConstraint;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
+import dev.frostlake.transaction.ScriptedRequest;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -66,9 +67,36 @@ final class ForeignKeyDependents {
         return sweep(database, null, null, true, false);
     }
 
+    /**
+     * A table is about to lose a foreign key on the target: where it is another database's, more changes than the
+     * target's database, and a statement that holds that database alone takes the engine first.
+     */
+    private static void changing(final String childDatabase, final String database) {
+        if (!childDatabase.equals(database)) {
+            ScriptedRequest.needsEngine();
+        }
+    }
+
+    /** Whether a table of another database references a table of a database. */
+    boolean referencedFromOutside(final String database) {
+        return sweep(database, null, null, false, false);
+    }
+
     /** Drops every foreign key another table holds on a table, leaving the referencing columns in place. */
     void release(final String database, final Schema schema, final Table table) {
         sweep(database, schema, table, true, true);
+    }
+
+    /**
+     * Whether any table holds a foreign key on a table.
+     *
+     * @param database the table's database
+     * @param schema   its schema
+     * @param table    the table
+     * @return whether a foreign key references it
+     */
+    boolean referenced(final String database, final Schema schema, final Table table) {
+        return sweep(database, schema, table, true, false);
     }
 
     /**
@@ -134,6 +162,7 @@ final class ForeignKeyDependents {
                             return true;
                         }
                         found = true;
+                        changing(holder.getName(), database);
                         child.dropForeignKeyColumns(reference.columns());
                     }
                 }
@@ -179,6 +208,7 @@ final class ForeignKeyDependents {
                             schema, table)) {
                         found = true;
                         if (drop) {
+                            changing(holder.getName(), database);
                             child.dropForeignKeyColumns(reference.columns());
                         }
                     }

@@ -175,7 +175,7 @@ public class StorageEngine {
     public long takeWrittenRows() {
         long total = 0;
         for (final TableStorage table : writtenTables.get()) {
-            total += table.getRowCount();
+            total += table.rowCountNow();
         }
         writtenTables.get().clear();
         return total;

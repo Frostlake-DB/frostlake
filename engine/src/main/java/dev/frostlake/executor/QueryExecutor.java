@@ -315,6 +315,9 @@ import dev.frostlake.task.TaskScheduler;
 import dev.frostlake.transaction.LockWaitStop;
 import dev.frostlake.transaction.OptimisticWrite;
 import dev.frostlake.transaction.OptimisticWriteGate;
+import dev.frostlake.transaction.RowsToHold;
+import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.ScriptedStep;
 import dev.frostlake.transaction.SetAsideTransaction;
 import dev.frostlake.transaction.StreamReadScope;
 import dev.frostlake.transaction.TableLockGate;
@@ -781,6 +784,10 @@ public class QueryExecutor implements ImportLocalizer {
             @Override
             public ResultSet runQuery(final String sql) {
                 final String query = ToQueryText.requireQuery(sql);
+                if (EngineDemand.guarding()) {
+                    EngineDemand.running(query != null
+                        && ReadOnlyBodies.keepsCatalog(catalog, query, boundSessionSettings()));
+                }
                 if (query == null) {
                     // A CALL: while a plan is asked for nothing is carried out, and it answers no rows.
                     if (ExplainPlan.planning()) {
@@ -1655,7 +1662,7 @@ public class QueryExecutor implements ImportLocalizer {
         long total = 0;
         for (final String table : tables) {
             final TableStorage storage = storageEngine.hasTable(table) ? storageEngine.getTableStorage(table) : null;
-            total += (storage != null ? storage.getRowCount() : 0) + pending.rowDelta(table);
+            total += (storage != null ? storage.rowCountNow() : 0) + pending.rowDelta(table);
         }
         return total;
     }
@@ -1668,7 +1675,7 @@ public class QueryExecutor implements ImportLocalizer {
         final Set<TableStorage> stored = storageEngine.takeWrittenTables();
         long total = 0;
         for (final TableStorage table : stored) {
-            total += table.getRowCount();
+            total += table.rowCountNow();
         }
         final Transaction open = transactionManager.getCurrentTransaction();
         final Set<String> pending = open == null ? Collections.<String>emptySet()
@@ -2625,8 +2632,29 @@ public class QueryExecutor implements ImportLocalizer {
      * first: a text that will not parse is refused for its syntax whatever its count. The parse is the one running
      * the text would make, not a speculative one, so it names the fault running it would name.
      */
+    /**
+     * The calling thread's outermost statement is over: what the aggregate and window stages kept on the thread to
+     * answer it - facts keyed by its tables, its partitions' rows - is let go. A thread serving requests kept them
+     * until its next statement of the kind, and with them the tables and rows of statements long over.
+     */
+    public void releaseThreadCaches() {
+        groupByEvaluator.forgetStatementFacts();
+        windowEvaluator.resetPartitionOrderCache();
+    }
+
     public static void requireParses(final String sql) {
         parseScript(sql, false);
+    }
+
+    /**
+     * As {@link #requireParses}, answering the tree the text parses to, for a caller that reads a definition kept
+     * as text - a pipe's COPY - by its parse.
+     *
+     * @param sql the text
+     * @return its parse tree
+     */
+    public static FrostlakeParser.SqlScriptContext parsed(final String sql) {
+        return parseScript(sql, false);
     }
 
     /**
@@ -2826,6 +2854,12 @@ public class QueryExecutor implements ImportLocalizer {
         for (final String[] required : threadState().requiredUnlocked) {
             requireTableFree(required[0], required[1]);
         }
+        // So is each stream it read without taking it: a transaction that took the stream meanwhile reads what this
+        // statement would consume, and the statement waits for it.
+        for (final RequiredStream required : threadState().requiredStreams) {
+            TableLockGate.requireStreamFree(transactionManager, required.getSession(), required.getStream(),
+                required.getResource(), required.getStream().getName());
+        }
         if (own.isLasting()) {
             for (final String written : own.getWriteSet().changedTables()) {
                 own.claim(written);
@@ -2833,9 +2867,21 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
+    /**
+     * What tells the tables the running DML statement holds the rows of while it applies what it computed, and
+     * commits where its session commits each statement (see {@link TransactionManager#rowsToHold}).
+     *
+     * @return what tells them, or null where the statement has no transaction
+     */
+    RowsToHold rowsToHold() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        return own == null ? null : transactionManager.rowsToHold(own);
+    }
+
     /** A DML statement begins, or begins again: it has asked for no table yet. */
     void forgetRequiredTables() {
         threadState().requiredUnlocked.clear();
+        threadState().requiredStreams.clear();
     }
 
     /**
@@ -3327,6 +3373,70 @@ public class QueryExecutor implements ImportLocalizer {
             apart.rejoin();
         }
         if (apart.ranBefore() || ran && apart.isCompleted() && !logged) {
+            ranInOwnSession.set(Boolean.TRUE);
+        }
+    }
+
+    /**
+     * Starts recording a statement of a request that runs its statements beside other sessions' requests, on an
+     * engine that logs: the statement goes to the log where it ran rather than with the CALL or the block that
+     * carries it (see {@link OwnSessionStatementSink#logWhereItRan}). A statement no record of its own can carry -
+     * a block's own statement that may write, a query that reaches a write - owes a checkpoint instead.
+     *
+     * @param statement the statement
+     * @param step      what the request holds for it
+     * @return the recording, or null when the statement is not logged this way
+     */
+    ApartRecording beginScriptedRecording(final FrostlakeParser.StatementContext statement, final ScriptedStep step) {
+        if (ownSessionStatementSink == null || step == null || step == ScriptedStep.CARRIES
+                || !StatementResults.isRecording() || !ScriptedRequest.outermostLeaf()) {
+            return null;
+        }
+        final FrostlakeParser.ProceduralStatementContext procedural = statement.proceduralStatement();
+        final boolean carried = procedural == null ? WalStatementKinds.isDurable(statement)
+            : procedural.callStatement() != null;
+        if (carried && !WalStatementKinds.runsInOwnSession(statement)) {
+            return ApartRecording.begin(takeRanInOwnSession(), StatementClock.instant());
+        }
+        if (carried || ScriptedStatements.changesWhatNoRecordCarries(statement, this)) {
+            CheckpointDebt.oweUnlogged();
+        }
+        return null;
+    }
+
+    /**
+     * Ends what {@link #beginScriptedRecording} began. A statement that completed is logged where it ran; one that
+     * failed left nothing, and what it recorded is the carrying statement's again.
+     *
+     * @param recording the recording
+     * @param statement the statement
+     * @param completed whether it completed
+     */
+    void endScriptedRecording(final ApartRecording recording, final FrostlakeParser.StatementContext statement,
+                              final boolean completed) {
+        final boolean ran = takeRanInOwnSession();
+        if (completed) {
+            recording.complete();
+        }
+        recording.end();
+        boolean logged = false;
+        if (completed) {
+            final String text = boundText(ParseTreeText.getOriginalText(statement));
+            logged = text != null && ownSessionStatementSink.logWhereItRan(text, recording);
+        }
+        if (!logged) {
+            recording.rejoin();
+            if (completed) {
+                // Its work stands and no record carries it.
+                CheckpointDebt.oweUnlogged();
+            }
+        } else {
+            // A statement that commits as it ends commits here, while it still holds what it took: its record
+            // goes to the log with the commit, and a checkpoint another session writes falls before both or
+            // after both.
+            transactionManager.autocommitStatementEnd();
+        }
+        if (recording.ranBefore() || ran) {
             ranInOwnSession.set(Boolean.TRUE);
         }
     }
@@ -10911,6 +11021,18 @@ public class QueryExecutor implements ImportLocalizer {
      *
      * @param session the number of the session that ended, or null for every session
      */
+    /**
+     * Whether a session's temporary stages, or its temporary tables' stages, have a directory of files left.
+     *
+     * @param session the session's number
+     * @return true where {@link #discardTemporaryStageFiles} would delete something for it
+     */
+    public boolean holdsTemporaryStageFiles(final long session) {
+        final String number = String.valueOf(session);
+        return Files.exists(internalStageRoot().resolve(TEMPORARY_STAGES).resolve(number))
+            || Files.exists(internalStageRoot().resolve(TEMPORARY_TABLE_STAGES).resolve(number));
+    }
+
     public void discardTemporaryStageFiles(final Long session) {
         if (StatementClock.isReplay()) {
             return;
@@ -11588,7 +11710,9 @@ public class QueryExecutor implements ImportLocalizer {
             streamManager.onColumnDropped(fullyQualifiedName, index);
         }
         for (final Transaction open : transactionManager.getActiveTransactions()) {
-            open.getWriteSet().dropColumnSlot(fullyQualifiedName, index);
+            if (open.concerns(fullyQualifiedName)) {
+                open.getWriteSet().dropColumnSlot(fullyQualifiedName, index);
+            }
         }
     }
 
@@ -11617,7 +11741,9 @@ public class QueryExecutor implements ImportLocalizer {
             streamManager.onColumnAdded(fullyQualifiedName, width, stored);
         }
         for (final Transaction open : transactionManager.getActiveTransactions()) {
-            open.getWriteSet().appendColumnSlot(fullyQualifiedName, width, stored);
+            if (open.concerns(fullyQualifiedName)) {
+                open.getWriteSet().appendColumnSlot(fullyQualifiedName, width, stored);
+            }
         }
     }
 
@@ -24845,9 +24971,18 @@ public class QueryExecutor implements ImportLocalizer {
         final String resource = QualifiedName.key(home.getDatabaseName(), home.getName(), stream.getName());
         final Long session = securityManager != null && securityManager.getSessionContext() != null
             ? Long.valueOf(securityManager.getSessionContext().getSessionNumber()) : null;
-        TableLockGate.requireStreamFree(transactionManager, session, stream, resource, stream.getName());
-        if (explicit) {
-            transactionManager.getCurrentTransaction().lockStream(stream, resource);
+        // Found free and taken in one step: another transaction's read, computed beside this one, takes it before
+        // or after.
+        synchronized (transactionManager.streamLocking()) {
+            TableLockGate.requireStreamFree(transactionManager, session, stream, resource, stream.getName());
+            if (explicit) {
+                transactionManager.getCurrentTransaction().lockStream(stream, resource);
+            }
+        }
+        if (!explicit && OptimisticWrite.gate() != null) {
+            // A statement that takes no lock and computes beside other sessions' looks again once it holds the
+            // data (see claimWrittenTables): a transaction may take the stream while it computes.
+            threadState().requiredStreams.add(new RequiredStream(stream, resource, session));
         }
     }
 
@@ -33706,6 +33841,13 @@ public class QueryExecutor implements ImportLocalizer {
      * Parse a SELECT statement from a string
      */
     FrostlakeParser.SelectStatementContext parseSelectStatement(final String sql) {
+        // Two stages, as a script's parse: a query the quick prediction reads cleanly is read exactly as the full
+        // parse reads it, and only one it gives up on is parsed again, for its faults.
+        final FrostlakeParser.SelectStatementContext quick = QuickSelectParse.of(sql);
+        if (quick != null) {
+            NamedCallRewrite.apply(quick);
+            return quick;
+        }
         final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sql));
         final SyntaxErrorListener errorListener = new SyntaxErrorListener(sql);
         lexer.removeErrorListeners();

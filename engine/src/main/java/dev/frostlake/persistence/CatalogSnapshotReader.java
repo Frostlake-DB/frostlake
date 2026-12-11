@@ -1185,6 +1185,7 @@ final class CatalogSnapshotReader {
                     pipe.setPaused(pipeSnapshot.paused);
                     // After the pause, which a resumed pipe clears it with.
                     pipe.setStoppedCloned(pipeSnapshot.stoppedCloned);
+                    pipe.setStreaming(pipeSnapshot.streaming);
                     SnapshotTags.restore(pipe, pipeSnapshot.tags);
                     pipe.setErrorIntegration(pipeSnapshot.errorIntegration);
                     pipe.setAwsSnsTopicArn(pipeSnapshot.awsSnsTopicArn);

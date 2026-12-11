@@ -16,15 +16,19 @@
 package dev.frostlake;
 
 import dev.frostlake.executor.CatalogReadings;
+import dev.frostlake.storage.RowsLocked;
+import dev.frostlake.transaction.RowsToHold;
 import dev.frostlake.transaction.ScriptedLocks;
 
+import java.util.Set;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * The holds of one request on a shared engine's two locks, the engine's own and its data's (see
  * {@link ConcurrentDatabaseEngine}), as the request moves between them statement by statement. It begins reading:
  * both locks shared. Between reading, computing and applying it keeps the engine's lock, so the catalog stands
- * still through a statement; it lets everything go only to take the engine alone, and after running alone.
+ * still through a statement; it lets everything go only to take the engine alone, and after running alone. Between
+ * two statements it rests: the engine shared and none of its data, which it takes again where it reads rows.
  */
 final class EngineScriptedLocks implements ScriptedLocks {
 
@@ -33,38 +37,100 @@ final class EngineScriptedLocks implements ScriptedLocks {
     private static final int APPLY = 2;
     private static final int ALONE = 3;
     private static final int RELEASED = 4;
+    private static final int PARKED = 5;
+    private static final int REST = 6;
+    private static final int LOCAL = 7;
 
     private final ReentrantReadWriteLock engineLock;
-    private final ReentrantReadWriteLock dataLock;
+    private final EngineDataLock dataLock;
 
     /** What the engine's requests have read of its catalog, which a request that runs alone may change. */
     private final CatalogReadings readings;
 
+    /** The databases the request shares, and the one it may hold alone. */
+    private final EngineDatabaseHolds databases;
+
+    /** Whether the request changes its session's part of the catalog while it holds the data alone. */
+    private boolean publishing;
+
+    /**
+     * Whether what the request holds to apply changes is the rows of the databases a statement named, with the
+     * data shared, rather than all of the data.
+     */
+    private boolean overRows;
+
     /** What the request holds now; other sessions' threads read it. */
     private volatile int mode = READ;
 
-    EngineScriptedLocks(final ReentrantReadWriteLock engineLock, final ReentrantReadWriteLock dataLock,
-                        final CatalogReadings readings) {
+    EngineScriptedLocks(final ReentrantReadWriteLock engineLock, final EngineDataLock dataLock,
+                        final CatalogReadings readings, final EngineDatabaseHolds databases) {
+        this.databases = databases;
         this.engineLock = engineLock;
         this.dataLock = dataLock;
         this.readings = readings;
     }
 
     @Override
+    public void aloneInDatabase(final String database) {
+        if (mode == ALONE || mode == LOCAL) {
+            return;
+        }
+        published();
+        if (mode == READ) {
+            dataLock.unshare();
+        } else if (mode == APPLY) {
+            applied();
+        }
+        // Neither is held while the request waits for the other: a statement that shares the database may wait
+        // for the data, and one that holds the data may be about to read the database. It waits for each in turn,
+        // holding nothing, and takes the other where that is free.
+        while (true) {
+            databases.takeAlone(database);
+            if (dataLock.tryTakeAll()) {
+                break;
+            }
+            databases.releaseAlone();
+            dataLock.takeAll();
+            if (databases.tryAlone(database)) {
+                break;
+            }
+            dataLock.releaseAll();
+        }
+        // The database's part of the catalog changes from here: what was read of the catalog is dropped.
+        readings.dropped();
+        mode = LOCAL;
+    }
+
+    /** Lets go of the database held alone and the data, the catalog whole again: the request rests. */
+    private void leaveLocal() {
+        if (mode == LOCAL) {
+            readings.dropped();
+            dataLock.releaseAll();
+            databases.releaseAll();
+            mode = REST;
+        }
+    }
+
+    @Override
     public void read() {
+        leaveLocal();
+        published();
         switch (mode) {
             case COMPUTE:
-                dataLock.readLock().lock();
+                dataLock.share();
                 break;
             case APPLY:
-                dataLock.writeLock().unlock();
-                dataLock.readLock().lock();
+                applied();
+                dataLock.share();
                 break;
             case ALONE:
                 // Let go before it is shared again: a request that waits to take the engine alone goes first.
                 engineLock.writeLock().unlock();
                 engineLock.readLock().lock();
-                dataLock.readLock().lock();
+                dataLock.share();
+                break;
+            case REST:
+                dataLock.share();
                 break;
             default:
                 break;
@@ -73,49 +139,208 @@ final class EngineScriptedLocks implements ScriptedLocks {
     }
 
     @Override
+    public void rest() {
+        leaveLocal();
+        published();
+        switch (mode) {
+            case READ:
+                dataLock.unshare();
+                break;
+            case APPLY:
+                applied();
+                break;
+            case ALONE:
+                // Let go before it is shared again: a request that waits to take the engine alone goes first.
+                engineLock.writeLock().unlock();
+                engineLock.readLock().lock();
+                break;
+            case COMPUTE:
+                break;
+            default:
+                return;
+        }
+        mode = REST;
+    }
+
+    @Override
+    public void readsRows() {
+        if (mode == REST) {
+            dataLock.share();
+            mode = READ;
+        }
+    }
+
+    @Override
     public void compute() {
+        leaveLocal();
+        if (mode == APPLY) {
+            // Straight from the data alone to none of it: a request that waits for the data goes first.
+            published();
+            applied();
+            mode = COMPUTE;
+            return;
+        }
+        if (mode == REST) {
+            mode = COMPUTE;
+            return;
+        }
         read();
-        dataLock.readLock().unlock();
+        dataLock.unshare();
         mode = COMPUTE;
     }
 
     @Override
     public void apply() {
-        if (mode == APPLY || mode == ALONE) {
+        if (mode == LOCAL) {
+            // It holds the data alone already, and its database with it.
+            return;
+        }
+        if (mode == ALONE) {
+            return;
+        }
+        if (mode == APPLY) {
+            if (overRows) {
+                // It holds the rows a statement named, and from here on reaches more: it lets them go and takes
+                // all of the data. Until it has it, it holds none of it alone, and says so: what it computed
+                // is still in its transaction, and a statement of another session that settles meanwhile must
+                // not take that for what the transaction holds.
+                mode = COMPUTE;
+                applied();
+                dataLock.takeAll();
+                mode = APPLY;
+            }
             return;
         }
         if (mode == READ) {
-            dataLock.readLock().unlock();
+            dataLock.unshare();
         }
-        dataLock.writeLock().lock();
+        dataLock.takeAll();
         mode = APPLY;
     }
 
     @Override
+    public void applyOver(final RowsToHold rows, final Set<RowsLocked> read) {
+        if (mode == LOCAL || mode == APPLY || mode == ALONE) {
+            return;
+        }
+        if (!dataLock.byDatabase()) {
+            apply();
+            return;
+        }
+        if (mode == READ) {
+            dataLock.unshare();
+        }
+        overRows = dataLock.take(rows, read);
+        mode = APPLY;
+    }
+
+    /** Lets go of what the request held to apply changes: all of the data, or the rows a statement named. */
+    private void applied() {
+        if (overRows) {
+            overRows = false;
+            dataLock.release();
+        } else {
+            dataLock.releaseAll();
+        }
+    }
+
+    @Override
+    public void holdDataShared() {
+        dataLock.share();
+    }
+
+    @Override
+    public void releaseDataShared() {
+        dataLock.unshare();
+    }
+
+    @Override
+    public void publish() {
+        apply();
+        if (mode == APPLY && !publishing) {
+            publishing = true;
+            // What is published here is a session's own temporary table: only the tables read move.
+            readings.tablesDropped();
+        }
+    }
+
+    /** What the request changed of the catalog is whole: a reading taken from here on holds. */
+    private void published() {
+        if (publishing) {
+            publishing = false;
+            readings.tablesDropped();
+        }
+    }
+
+    @Override
+    public boolean park() {
+        if (mode != READ && mode != REST) {
+            return false;
+        }
+        if (mode == READ) {
+            dataLock.unshare();
+        }
+        engineLock.readLock().unlock();
+        databases.releaseShared();
+        mode = PARKED;
+        return true;
+    }
+
+    @Override
+    public void unpark() {
+        if (mode != PARKED) {
+            return;
+        }
+        engineLock.readLock().lock();
+        mode = REST;
+    }
+
+    @Override
     public void alone() {
+        alone(true);
+    }
+
+    @Override
+    public void aloneOverRows() {
+        alone(false);
+    }
+
+    @Override
+    public void catalogChanged() {
+        readings.dropped();
+    }
+
+    private void alone(final boolean changesCatalog) {
+        leaveLocal();
+        published();
+        // It waits for the engine sharing no database (see yieldToWaiting), and needs none once it holds it.
+        databases.releaseShared();
         switch (mode) {
             case READ:
-                dataLock.readLock().unlock();
+                dataLock.unshare();
                 engineLock.readLock().unlock();
                 break;
             case COMPUTE:
+            case REST:
                 engineLock.readLock().unlock();
                 break;
             case APPLY:
-                dataLock.writeLock().unlock();
+                applied();
                 engineLock.readLock().unlock();
                 break;
             default:
                 return;
         }
         engineLock.writeLock().lock();
-        readings.dropped();
+        if (changesCatalog) {
+            readings.dropped();
+        }
         mode = ALONE;
     }
 
     @Override
     public boolean holdsDataAlone() {
-        return mode == APPLY || mode == ALONE;
+        return mode == APPLY || mode == ALONE || mode == LOCAL;
     }
 
     @Override
@@ -125,33 +350,51 @@ final class EngineScriptedLocks implements ScriptedLocks {
 
     @Override
     public void yieldToWaiting() {
+        if (mode == REST || mode == READ) {
+            databases.yieldToWaiting(mode == REST);
+        }
+        if (mode == REST) {
+            if (engineLock.hasQueuedThreads()) {
+                // The request waits for the engine behind one that takes it alone, and shares no database
+                // meanwhile: a statement that waits for one of them shares the engine, and would keep it from
+                // the request this one waits for.
+                databases.releaseShared();
+                engineLock.readLock().unlock();
+                engineLock.readLock().lock();
+            }
+            return;
+        }
         if (mode != READ) {
             return;
         }
         if (engineLock.hasQueuedThreads()) {
-            dataLock.readLock().unlock();
+            databases.releaseShared();
+            dataLock.unshare();
             engineLock.readLock().unlock();
             engineLock.readLock().lock();
-            dataLock.readLock().lock();
+            dataLock.share();
         } else if (dataLock.hasQueuedThreads()) {
             // A statement of another session waits to apply what it computed.
-            dataLock.readLock().unlock();
-            dataLock.readLock().lock();
+            dataLock.unshare();
+            dataLock.share();
         }
     }
 
     @Override
     public void release() {
+        leaveLocal();
+        published();
         switch (mode) {
             case READ:
-                dataLock.readLock().unlock();
+                dataLock.unshare();
                 engineLock.readLock().unlock();
                 break;
             case COMPUTE:
+            case REST:
                 engineLock.readLock().unlock();
                 break;
             case APPLY:
-                dataLock.writeLock().unlock();
+                applied();
                 engineLock.readLock().unlock();
                 break;
             case ALONE:
@@ -160,6 +403,7 @@ final class EngineScriptedLocks implements ScriptedLocks {
             default:
                 break;
         }
+        databases.releaseAll();
         mode = RELEASED;
     }
 }
