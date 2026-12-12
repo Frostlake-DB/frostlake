@@ -123,9 +123,33 @@ for exactly that reason.
   in them: a statement that writes a table takes the streams that record it with the table, one that consumes a
   stream takes the stream with the tables it writes, and a request that reads a stream shares it. A statement
   takes all of the data as before where it must wait for another session's transaction, where it runs again over
-  rows that moved, where a `TRUNCATE` or an `INSERT OVERWRITE` left a table's load history to forget at the
-  transaction's end, on an engine that logs or keeps a snapshot, and when it is sent for itself rather than in a
+  rows that moved, where its transaction emptied more than one table and so has more than one load history to
+  forget at its end (one is forgotten holding the table), on an engine that logs or keeps a snapshot, and when it is sent for itself rather than in a
   block; statements that change the catalog take all of it as they did.
+- With `concurrency.parallelWrites` on, a block's INSERT, UPDATE, DELETE or MERGE that reads through
+  `TABLE(TO_QUERY(...))` is computed beside other sessions' statements where the text is written out or held by a
+  variable of the block and is a query that reads only tables' rows; it took all of the data alone for as long as
+  it ran. A text put together as the statement runs, a CALL, and a text that reads a stage or a stream worked out
+  from more than its change records are run as before.
+- With `concurrency.parallelWrites` on, a block's INSERT, UPDATE, DELETE or MERGE that names a table through a
+  variable of the block, `IDENTIFIER(:name)`, is computed beside other sessions' statements as the statement with
+  the name written in it is; it took all of the data alone for as long as it ran. A name read from a bind, and a
+  column named so, keep the statement running as before.
+- With `concurrency.parallelWrites` on, a block's `CREATE VIEW` compiles its body sharing the engine, as a query
+  reads, and takes its database alone only to store the view; it held the database and all of the data alone for
+  as long as the body took to compile. A body compiled while another session changed the catalog is compiled again
+  holding the database.
+- With `concurrency.parallelWrites` on, a block's `CREATE PROCEDURE` with a body written in SQL compiles the body
+  sharing the engine and takes its database alone only to store the procedure, as a block's `CREATE VIEW` does.
+- **Planning repeats less work.** What a statement names outside a view's, a CTE's or a derived table's body, and
+  whether its window frames are well formed, is read from the statement once and kept with its tree; a statement
+  of a routine was walked from the routine's whole body for each relation it read, each time it ran. What a column
+  name is written as where a star stands for it is read once for each name; a name that reads as no expression of
+  its own was refused by the grammar, at full cost, for every star that met it.
+- **A SQL function whose body selects one value is cheaper to call.** A body that is `SELECT <expression>` with no
+  FROM and nothing after it - no aggregate, window or query of its own inside - is evaluated as that expression,
+  whose grammar is read once for each shape, where each call parsed and planned the query anew with its arguments
+  written in. A value that is refused is left to the query, which answers in the words it always did.
 - **Statements wait less for the engine's data** (`concurrency.parallelWrites`): a `USE` and an `ALTER SESSION`
   sent on their own share the engine and hold none of the data; inside a block a `BEGIN`, a `COMMIT` or `ROLLBACK`
   with nothing open and an `ALTER SESSION` hold none either. The rows a statement's tables hold once it is done,

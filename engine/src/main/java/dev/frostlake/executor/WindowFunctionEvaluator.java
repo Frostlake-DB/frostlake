@@ -109,6 +109,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.Interval;
@@ -130,6 +131,9 @@ final class WindowFunctionEvaluator {
 
     /** The most rows a ROWS frame of two offsets may hold (live-verified). */
     private static final BigInteger FRAME_ROW_LIMIT = BigInteger.valueOf(1000);
+
+    /** The statements whose windows were judged as written and refused nothing, each for as long as it is kept. */
+    private static final Map<ParseTree, Boolean> FRAMES_PASSED = new WeakHashMap<ParseTree, Boolean>();
 
     /** CURRENT ROW's place among a frame's bounds (see boundRank). */
     private static final int CURRENT_ROW_RANK = 2;
@@ -652,6 +656,32 @@ final class WindowFunctionEvaluator {
                 throw new RuntimeException(SqlCompilationError.at(offset.getStart().getLine(),
                     offset.getStart().getCharPositionInLine(), "Invalid interval frame: '"
                         + ParseTreeText.getOriginalText(bound) + "' has an invalid interval frame range."));
+            }
+        }
+    }
+
+    /**
+     * Whether a statement's windows were judged by what they are written as and refused nothing (see
+     * {@link #rejectFrameWithoutOrderBy} and {@link #rejectUnsupportedFrameForWholePartitionAggregate}).
+     *
+     * @param statement the statement's tree
+     * @return true when the tree passed both before
+     */
+    static boolean framesPassed(final ParseTree statement) {
+        synchronized (FRAMES_PASSED) {
+            return FRAMES_PASSED.containsKey(statement);
+        }
+    }
+
+    /**
+     * A statement's windows were judged and refused nothing: the tree is remembered for as long as it is kept.
+     *
+     * @param statement the statement's tree
+     */
+    static void framesPass(final ParseTree statement) {
+        if (statement != null) {
+            synchronized (FRAMES_PASSED) {
+                FRAMES_PASSED.put(statement, Boolean.TRUE);
             }
         }
     }

@@ -321,10 +321,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     queryExecutor.getTransactionManager().getCurrentTransaction()) : null);
         // On an engine that logs, such a request's statements go to the log where they ran, each for itself.
         final ApartRecording recording = step == null ? null : queryExecutor.beginScriptedRecording(ctx, step);
-        // A statement that holds one database alone, or the data alone with a TO_QUERY text to run, may find
-        // that it needs the engine (see EngineDemand).
-        final Object enclosingGuard = EngineDemand.begin(step == ScriptedStep.ALONE_IN_DATABASE
-            || needs == ScriptedStep.HOLDS_DATA && ScriptedStatements.runsQueryText(ctx) ? ctx : null);
+        // A statement that holds one database alone, or has a TO_QUERY text to run holding less than the engine,
+        // may find that it needs the engine (see EngineDemand).
+        // One that computes beside others runs the texts its TO_QUERY calls were judged by, and no other.
+        final boolean computes = step == ScriptedStep.COMPUTES || step == ScriptedStep.COMPUTES_IN_TRANSACTION;
+        final boolean runsTexts = (computes || needs == ScriptedStep.HOLDS_DATA)
+            && ScriptedStatements.runsQueryText(ctx);
+        final Object enclosingGuard = EngineDemand.begin(step == ScriptedStep.ALONE_IN_DATABASE || runsTexts
+            ? ctx : null, computes && runsTexts ? QueryTextCalls.texts(ctx, queryExecutor) : null);
         boolean ended = false;
         try {
             DoubledSigns.rejectAheadOfCaret(ctx);

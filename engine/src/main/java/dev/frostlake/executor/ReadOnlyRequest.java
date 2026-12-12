@@ -181,6 +181,22 @@ public final class ReadOnlyRequest {
     }
 
     /**
+     * How many times a text calls TO_QUERY.
+     *
+     * @param sql the text
+     * @return the number of its words that are the function's name
+     */
+    static int queryTextCalls(final String sql) {
+        int calls = 0;
+        for (final Token token : tokens(sql)) {
+            if (runsQueryText(token)) {
+                calls++;
+            }
+        }
+        return calls;
+    }
+
+    /**
      * Whether a text calls TO_QUERY.
      *
      * @param sql the text

@@ -418,6 +418,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -785,7 +786,7 @@ public class QueryExecutor implements ImportLocalizer {
             public ResultSet runQuery(final String sql) {
                 final String query = ToQueryText.requireQuery(sql);
                 if (EngineDemand.guarding()) {
-                    EngineDemand.running(query != null
+                    EngineDemand.running(EngineDemand.judgesTexts() ? EngineDemand.judged(sql) : query != null
                         && ReadOnlyBodies.keepsCatalog(catalog, query, boundSessionSettings()));
                 }
                 if (query == null) {
@@ -6208,11 +6209,16 @@ public class QueryExecutor implements ImportLocalizer {
         // the relation being resolved at all — measured, it outranks every neighbour it was put beside
         // and loses only to a syntax error. The walk covers the whole statement, so a window written in
         // a SUBQUERY is refused at its own OVER even when that subquery would never have been reached.
-        windowEvaluator.rejectFrameWithoutOrderBy(stmtCtx);
         // A windowed MEDIAN, MODE or PERCENTILE may not carry an ORDER BY or a moving frame — it
         // already ranks its input, and live refuses the second ordering outright. Ahead of the
         // relation, which it outranks.
-        windowEvaluator.rejectUnsupportedFrameForWholePartitionAggregate(stmtCtx);
+        // Both read nothing but the statement as written: one that passed is not walked again for each of its
+        // query blocks, nor each time it runs.
+        if (!WindowFunctionEvaluator.framesPassed(stmtCtx)) {
+            windowEvaluator.rejectFrameWithoutOrderBy(stmtCtx);
+            windowEvaluator.rejectUnsupportedFrameForWholePartitionAggregate(stmtCtx);
+            WindowFunctionEvaluator.framesPass(stmtCtx);
+        }
         if (ctx.tableExpression() == null && ctx.connectByClause() == null) {
             rejectQualifiedStarWithoutFrom(ctx);
         }
@@ -19443,12 +19449,33 @@ public class QueryExecutor implements ImportLocalizer {
         return expandStarColumns(item, target.getColumns(), qualifier + ".");
     }
 
+    /** What each column name is written as where a star stands for it (see {@link #columnReferenceText}). */
+    private static final Map<String, String> REFERENCE_TEXTS = new ConcurrentHashMap<String, String>();
+
+    /** How many names are kept before they are read anew. */
+    private static final int REFERENCE_TEXTS_KEPT = 100000;
+
     /**
      * A column's name as select-item text that reads back as a reference to that column: bare where it
      * does, double-quoted otherwise. A column named DEFAULT, TRUE or CURRENT_DATE would read as the
      * keyword, a literal or a call, and one named {@code a b} or in lower case as no such column.
      */
     private static String columnReferenceText(final String name) {
+        // What a name reads as is the name's alone, and a name that reads as no expression is refused by the
+        // grammar at full cost each time it is asked: each name is read once.
+        final String known = REFERENCE_TEXTS.get(name);
+        if (known != null) {
+            return known;
+        }
+        final String text = readColumnReferenceText(name);
+        if (REFERENCE_TEXTS.size() >= REFERENCE_TEXTS_KEPT) {
+            REFERENCE_TEXTS.clear();
+        }
+        REFERENCE_TEXTS.put(name, text);
+        return text;
+    }
+
+    private static String readColumnReferenceText(final String name) {
         try {
             final Expression parsed = ExpressionEvaluator.parse(name);
             if (parsed instanceof ColumnReferenceExpression) {

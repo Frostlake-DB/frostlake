@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.executor.ChangeTrackedQuery;
 import dev.frostlake.executor.ClusteringKeySpelling;
 import dev.frostlake.executor.ConditionalDdlOutcome;
@@ -64,6 +65,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.SqlSyntaxException;
 import dev.frostlake.storage.Row;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.RowAnyType;
 
 import org.antlr.v4.runtime.CharStream;
@@ -359,6 +361,9 @@ public class CreateRelationalHandler implements CommandHandler {
         // A row pattern definition reading a column it may not is refused while the view is created.
         RowPatternDefinitionReferences.reject(ctx.selectStatement(), queryExecutor.getFunctionRegistry());
         rejectSourcelessCopyGrants(ctx);
+        // Where the statement shares the engine until it stores its view (see ScriptedStep#PUBLISHES), the body
+        // is compiled here, the catalog held still, and the view's database taken alone after it.
+        final List<TableColumn> shapeAhead = shapeAhead(ctx, parts);
 
         // The replaced view's privileges, set aside while its replacement is made: OR ALTER keeps them all, COPY
         // GRANTS all but OWNERSHIP, a plain OR REPLACE none; a replacement that fails leaves them where they were.
@@ -540,9 +545,9 @@ public class CreateRelationalHandler implements CommandHandler {
             final Boolean outerViewBody = UnreadRowItems.beginViewBody();
             try {
                 // The body compiles where the view will live, whatever the session's context.
-                view.setResolvedColumns(rowItemsTyped(ctx.selectStatement(), queryExecutor.resolveViewShapeInScope(
-                    schemaDatabaseName(parts), schema.getName(), selectQuery, view.getColumnNames(),
-                    selectQuery.equals(writtenQuery) ? null : viewName)));
+                view.setResolvedColumns(rowItemsTyped(ctx.selectStatement(), shapeAhead != null ? shapeAhead
+                    : queryExecutor.resolveViewShapeInScope(schemaDatabaseName(parts), schema.getName(),
+                        selectQuery, view.getColumnNames(), selectQuery.equals(writtenQuery) ? null : viewName)));
             } catch (final RowSelectItemException rowItem) {
                 // A ROW the body selects is named before it is judged: an unnamed one is Missing column
                 // specification (live-verified).
@@ -609,6 +614,50 @@ public class CreateRelationalHandler implements CommandHandler {
             }
         }
         return null;
+    }
+
+    /**
+     * The columns of a view's body, compiled before the statement takes what it stores the view under: the
+     * statement reads as a query does until then, so other sessions' statements wait for it only while the view is
+     * stored. The columns stand where no request was given the catalog to change between the compiling and the
+     * taking; where one was, or the body does not compile, the statement compiles it where it always did, holding
+     * its database, and answers from there.
+     *
+     * @param ctx   the statement
+     * @param parts the view's name
+     * @return the body's columns, or null where the statement is to compile them holding its database
+     */
+    private List<TableColumn> shapeAhead(final FrostlakeParser.CreateStatementContext ctx, final String[] parts) {
+        if (!ScriptedRequest.publishes()) {
+            return null;
+        }
+        final long before = CatalogReadings.changesSeen();
+        List<TableColumn> shape = null;
+        if (ctx.RECURSIVE() == null && before >= 0) {
+            final SourcePosition displacedBody = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
+            final Boolean outerViewBody = UnreadRowItems.beginViewBody();
+            try {
+                final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+                final List<String> columnNames = new ArrayList<>();
+                if (ctx.viewColumnList() != null) {
+                    for (final FrostlakeParser.ViewColumnDefContext col : ctx.viewColumnList().viewColumnDef()) {
+                        columnNames.add(getText(col.identifier()));
+                    }
+                }
+                shape = queryExecutor.resolveViewShapeInScope(schemaDatabaseName(parts), schema.getName(),
+                    ddl.getOriginalText(ctx.selectStatement()), ctx.viewColumnList() != null ? columnNames : null,
+                    null);
+            } catch (final RuntimeException refused) {
+                // The statement answers for it where it compiles the body itself.
+                shape = null;
+            } finally {
+                UnreadRowItems.endViewBody(outerViewBody);
+                ExpressionSource.end(displacedBody);
+            }
+        }
+        ScriptedRequest.publish(false, schemaDatabaseName(parts));
+        // Taking the database gave the catalog to this request once: any other count is another request's.
+        return CatalogReadings.changesSeen() == before + 1 ? shape : null;
     }
 
     /**

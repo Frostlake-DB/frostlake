@@ -18,6 +18,7 @@ package dev.frostlake.executor.expressions;
 
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.executor.AmbiguousOverload;
+import dev.frostlake.executor.BareValueBodies;
 import dev.frostlake.executor.BlockReturnText;
 import dev.frostlake.executor.DeferredFault;
 import dev.frostlake.executor.ExpressionEvaluator;
@@ -808,6 +809,17 @@ final class UdfInvoker {
         // scalar expression body falls through to expression evaluation. Decided by parsing, not a prefix.
         final String trimmedBody = body.trim();
         if (queryExecutor != null && queryExecutor.isQueryStatement(trimmedBody)) {
+            // A query that selects one value and reads nothing answers what its expression answers: the
+            // expression is evaluated, and where it is refused the query runs and answers for it.
+            final String value = BareValueBodies.valueOf(trimmedBody, functionRegistry);
+            if (value != null) {
+                try {
+                    return valueOfBody(substituteParams(value, params, args, given, argTypes), params, args,
+                        queryExecutor);
+                } catch (final RuntimeException refused) {
+                    // The query answers, or refuses, in its own words below.
+                }
+            }
             // Substitute parameter placeholders
             final String sql = substituteParams(trimmedBody, params, args, given, argTypes);
             final List<ResultSet> results;
@@ -945,6 +957,22 @@ final class UdfInvoker {
             }
         }
         return null;
+    }
+
+    /** What an expression with a function's arguments written into it answers, the parameters bound beside it. */
+    private Object valueOfBody(final String expression, final List<Parameter> params, final List<Object> args,
+                               final QueryExecutor queryExecutor) {
+        final List<TableColumn> cols = new ArrayList<>();
+        final List<Object> rowVals = new ArrayList<>();
+        for (int i = 0; i < params.size() && i < args.size(); i++) {
+            cols.add(new TableColumn(
+                params.get(i).getName(), params.get(i).getDataType(), true, null, false, false, false));
+            rowVals.add(args.get(i) instanceof DeferredConversion
+                ? new DeferredFault(((DeferredConversion) args.get(i)).getFailure()) : args.get(i));
+        }
+        final ExpressionEvaluator eval = new ExpressionEvaluator(new Table("__UDF__", cols, false),
+            functionRegistry, queryExecutor.getCatalog(), queryExecutor);
+        return eval.evaluate(ExpressionEvaluator.parseShaped(expression), new Row(rowVals));
     }
 
     /**

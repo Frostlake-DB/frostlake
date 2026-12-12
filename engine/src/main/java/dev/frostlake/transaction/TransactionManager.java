@@ -831,8 +831,8 @@ public class TransactionManager {
      * What tells which tables' rows a statement of a transaction holds while it applies changes, or ends the
      * transaction: the tables the transaction's write set is applied to, the streams that record those tables'
      * changes and the streams the transaction's end moves on. It reaches more than those - and says so - where a
-     * table was set aside for a transaction and where more than rows and streams over tables is left to the
-     * transaction's end.
+     * table was set aside for a transaction and where more is left to the transaction's end than rows, streams
+     * over tables and one piece of work on a table it changed (see {@link Transaction#endsHoldingRows}).
      *
      * @param txn the transaction, or null
      * @return what tells the tables, asked by the transaction's thread while it shares the engine's data
@@ -841,7 +841,7 @@ public class TransactionManager {
         return new RowsToHold() {
             @Override
             public Set<RowsLocked> written() {
-                if (txn == null || !heldSetAside.isEmpty() || !txn.holdsRowsOnly()) {
+                if (txn == null || !heldSetAside.isEmpty() || !txn.endsHoldingRows()) {
                     return null;
                 }
                 final Set<RowsLocked> tables =

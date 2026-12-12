@@ -110,6 +110,17 @@ public final class CatalogReadings {
         return changes;
     }
 
+    /**
+     * How many times the catalog was given to a request to change, as the engine of the calling thread's request
+     * counts them: what was read of the catalog between two equal answers is what it holds still.
+     *
+     * @return the count, or -1 on a thread that runs no request of an engine that shares
+     */
+    public static long changesSeen() {
+        final CatalogReadings readings = BOUND.get();
+        return readings == null ? -1 : readings.changes();
+    }
+
     /** Keeps a reading where the catalog has not changed since it was begun. */
     private synchronized void keep(final ReadOnlyBodies read, final long begunAt) {
         if (changes == begunAt) {

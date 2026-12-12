@@ -610,6 +610,17 @@ public final class ScriptedRequest {
     }
 
     /**
+     * Whether the statement running reads holding the data still and has yet to take what it changes the catalog
+     * under (see {@link ScriptedStep#PUBLISHES}).
+     *
+     * @return true before such a statement's {@link #publish}
+     */
+    public static boolean publishes() {
+        final ScriptedRequest request = REQUESTS.get();
+        return request != null && request.publishPending && !request.publishesHolding && !request.publishesBeside;
+    }
+
+    /**
      * The statement running has computed the rows it stores: from here on it changes the engine, and runs alone, as
      * the rest of it does and its commit. Nothing outside such a statement, and nothing a second time.
      */

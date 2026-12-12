@@ -350,6 +350,20 @@ public class Transaction {
     }
 
     /**
+     * Whether ending this transaction touches nothing but rows of the tables it changed, the streams over tables it
+     * read, and at most one piece of work that belongs to one of those tables (see {@link RowsHeldOutcome}): such a
+     * transaction is ended by a request that holds those tables' rows and streams and no more of the data.
+     *
+     * @return whether a COMMIT or a ROLLBACK reaches nothing but what the transaction changed
+     */
+    public boolean endsHoldingRows() {
+        if (outcomes.size() > 1 || outcomes.size() == 1 && !(outcomes.get(0) instanceof RowsHeldOutcome)) {
+            return false;
+        }
+        return consumesTableStreamsOnly() && logs.isEmpty() && outer == null;
+    }
+
+    /**
      * Whether ending this transaction touches nothing but tables' rows and streams' records: it holds buffered
      * changes, streams to consume - over a table or not - versions to write into streams and a table's load
      * history to forget (see {@link DataHeldOutcome}), and no more. A

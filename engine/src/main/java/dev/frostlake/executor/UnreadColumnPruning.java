@@ -33,10 +33,13 @@ import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * The columns of a view that the statement reading it never reads, and the view's body with those columns
@@ -77,6 +80,19 @@ final class UnreadColumnPruning {
         }
     }
 
+    /** A walk's answer where the statement can read a column without naming it. */
+    private static final Set<String> UNNAMED = Collections.unmodifiableSet(new HashSet<String>());
+
+    /**
+     * What the walks found, by the tree walked: a statement's tree is kept and run many times, and what it names
+     * is the same each time. A statement of a routine is walked from the routine's whole body, once for each
+     * relation it reads, so a body of many statements was walked whole over and over. Each map lets a tree go
+     * when nothing else keeps it.
+     */
+    private static final Map<ParseTree, Set<String>> READ_WHOLE = new WeakHashMap<ParseTree, Set<String>>();
+    private static final Map<ParseTree, Set<String>> READ_BESIDE = new WeakHashMap<ParseTree, Set<String>>();
+    private static final Map<ParseTree, Set<String>> READ_OUTSIDE_ORDER = new WeakHashMap<ParseTree, Set<String>>();
+
     private UnreadColumnPruning() {
     }
 
@@ -89,8 +105,29 @@ final class UnreadColumnPruning {
         while (root.getParent() != null) {
             root = root.getParent();
         }
+        final Set<String> known = kept(READ_WHOLE, root);
+        if (known != null) {
+            return known == UNNAMED ? null : known;
+        }
         final Set<String> names = new HashSet<String>();
-        return collect(root, names, null) ? names : null;
+        return keep(READ_WHOLE, root, collect(root, names, null) ? names : null);
+    }
+
+    /** What a walk found for a tree before, or null where the tree was not walked: {@link #UNNAMED} for none. */
+    private static Set<String> kept(final Map<ParseTree, Set<String>> walks, final ParseTree tree) {
+        synchronized (walks) {
+            return walks.get(tree);
+        }
+    }
+
+    /** Keeps what a walk found for a tree, for as long as the tree is kept, and answers it. */
+    private static Set<String> keep(final Map<ParseTree, Set<String>> walks, final ParseTree tree,
+                                    final Set<String> names) {
+        final Set<String> found = names == null ? null : Collections.unmodifiableSet(names);
+        synchronized (walks) {
+            walks.put(tree, found == null ? UNNAMED : found);
+        }
+        return found;
     }
 
     /**
@@ -106,10 +143,14 @@ final class UnreadColumnPruning {
         while (root.getParent() != null) {
             root = root.getParent();
         }
+        final Set<String> known = kept(READ_BESIDE, exclude);
+        if (known != null) {
+            return known == UNNAMED ? null : known;
+        }
         final Set<String> names = new HashSet<String>();
         final Set<ParseTree> skipped = new HashSet<ParseTree>();
         skipped.add(exclude);
-        return collect(root, names, skipped) ? names : null;
+        return keep(READ_BESIDE, exclude, collect(root, names, skipped) ? names : null);
     }
 
     /**
@@ -126,11 +167,15 @@ final class UnreadColumnPruning {
         while (root.getParent() != null) {
             root = root.getParent();
         }
+        final Set<String> known = kept(READ_OUTSIDE_ORDER, exclude);
+        if (known != null) {
+            return known == UNNAMED ? null : known;
+        }
         final Set<String> names = new HashSet<String>();
         final Set<ParseTree> skipped = new HashSet<ParseTree>();
         skipped.add(exclude);
         statementOrderKeys(root, skipped);
-        return collect(root, names, skipped) ? names : null;
+        return keep(READ_OUTSIDE_ORDER, exclude, collect(root, names, skipped) ? names : null);
     }
 
     /** Adds every query's own ORDER BY clause under {@code node}; a window's or WITHIN GROUP's is not one. */

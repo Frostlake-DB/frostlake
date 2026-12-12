@@ -181,6 +181,35 @@ public class RowsHeldBesideTest {
     }
 
     @Test
+    public void aTableIsEmptiedHoldingItsRowsAndItsLoadHistory() {
+        engine.execute("BEGIN INSERT INTO other_t VALUES (1), (2); END", writer);
+        long takes = EngineDataLock.rowTakes();
+        engine.execute("BEGIN TRUNCATE TABLE other_t; END", writer);
+        assertEquals(takes + 1, EngineDataLock.rowTakes(), "the TRUNCATE held its table's rows");
+        assertEquals(0L, number(writer, "SELECT COUNT(*) FROM other_t"));
+        takes = EngineDataLock.rowTakes();
+        engine.execute("BEGIN INSERT OVERWRITE INTO other_t SELECT k FROM read_t; END", writer);
+        assertEquals(takes + 1, EngineDataLock.rowTakes(), "the INSERT OVERWRITE held its table's rows");
+        assertEquals(3L, number(writer, "SELECT COUNT(*) FROM other_t"));
+    }
+
+    @Test
+    public void aTransactionThatEmptiedTwoTablesEndsHoldingAllOfTheData() {
+        engine.execute("CREATE TABLE second_t (k INT)", writer);
+        engine.execute("BEGIN INSERT INTO other_t VALUES (1); INSERT INTO second_t VALUES (2); END", writer);
+        final long takes = EngineDataLock.rowTakes();
+        engine.execute("BEGIN BEGIN TRANSACTION; INSERT INTO other_t VALUES (1); INSERT INTO second_t VALUES (2); "
+            + "COMMIT; END", writer);
+        final long plain = EngineDataLock.rowTakes() - takes;
+        engine.execute("BEGIN BEGIN TRANSACTION; TRUNCATE TABLE other_t; TRUNCATE TABLE second_t; COMMIT; END",
+            writer);
+        assertEquals(0L, number(writer, "SELECT (SELECT COUNT(*) FROM other_t) + (SELECT COUNT(*) FROM second_t)"));
+        // The first TRUNCATE holds rows; the second and the COMMIT find two histories to forget, and take all.
+        assertEquals(1L, EngineDataLock.rowTakes() - takes - plain, "one statement of the three held rows only");
+        assertTrue(plain == 3L, "two INSERTs and their COMMIT held rows only, counted " + plain);
+    }
+
+    @Test
     public void aStatementWaitsForAQueryThatHoldsTheDataOverItsStream() throws InterruptedException {
         final AtomicReference<Throwable> failed = new AtomicReference<Throwable>();
         final AtomicLong held = new AtomicLong();

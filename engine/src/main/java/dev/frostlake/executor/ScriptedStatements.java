@@ -165,9 +165,17 @@ public final class ScriptedStatements {
         // Judged from what the catalog holds of the databases the statement names, none of which changes
         // meanwhile: the request shares them from here.
         DatabaseLocalStatements.readNamed(text, catalog.getCurrentDatabase());
-        if (inTransaction && !callsOnly(procedural, text) && ReadOnlyBodies.reachesStream(catalog, text, session)
-                && !(ParallelDmlRequest.candidate(statement, text)
-                    && ParallelDmlRequest.reachesRowsOnly(catalog, text, session))) {
+        // A DML statement that reads a name from a variable of the running block is judged, where it may compute
+        // beside others, as the text that has the name written in it (see VariableNames).
+        final String written = VariableNames.written(statement, text, executor);
+        final String named = written == null ? text : written;
+        if (written != null) {
+            DatabaseLocalStatements.readNamed(written, catalog.getCurrentDatabase());
+        }
+        if (inTransaction && !callsOnly(procedural, text) && ReadOnlyBodies.reachesStream(catalog, named, session)
+                && !(ParallelDmlRequest.candidate(statement, named)
+                    && ParallelDmlRequest.reachesRowsOnly(catalog, named, session))
+                && !QueryTextCalls.reachRowsOnly(statement, text, executor)) {
             if (holdsDataOnly(statement, text, executor, false)) {
                 return ScriptedStep.HOLDS_DATA;
             }
@@ -254,16 +262,22 @@ public final class ScriptedStatements {
                 && ParallelReadRequest.reachesRowsOnly(catalog, text, session, catalog.getCurrentDatabase(),
                     catalog.getCurrentSchema()) ? ScriptedStep.PUBLISHES_BESIDE : ScriptedStep.PUBLISHES;
         }
-        if (ParallelDmlRequest.candidate(statement, text)
-                && (inTransaction || transactions.isAutoCommit() && !transactions.hasActiveTransaction())
-                && ParallelDmlRequest.reachesRowsOnly(catalog, text, session)) {
+        if ((inTransaction || transactions.isAutoCommit() && !transactions.hasActiveTransaction())
+                && (ParallelDmlRequest.candidate(statement, named)
+                    && ParallelDmlRequest.reachesRowsOnly(catalog, named, session)
+                    // A TO_QUERY call whose text is known by now reads what that text names (see QueryTextCalls).
+                    || QueryTextCalls.reachRowsOnly(statement, text, executor))) {
             return inTransaction ? ScriptedStep.COMPUTES_IN_TRANSACTION : ScriptedStep.COMPUTES;
         }
         if (holdsDataOnly(statement, text, executor, false)) {
             return ScriptedStep.HOLDS_DATA;
         }
         if (DatabaseLocalStatements.holds(statement, text, executor)) {
-            return ScriptedStep.ALONE_IN_DATABASE;
+            // A view's body, and a procedure's, is compiled as a query reads, the data held still, and its
+            // database is taken alone only to store it (see CreateRelationalHandler#handleCreateView and
+            // CreateRoutineHandler#handleCreateProcedure).
+            return (createsView(statement) || createsProcedure(statement)) && !transactions.hasActiveTransaction()
+                ? ScriptedStep.PUBLISHES : ScriptedStep.ALONE_IN_DATABASE;
         }
         if (grantsPrivilegesToRole(statement) && !executor.getEngineConfig().isWalEnabled()
                 && transactions.isAutoCommit() && !transactions.hasActiveTransaction()
@@ -312,7 +326,8 @@ public final class ScriptedStatements {
     }
 
     /**
-     * Whether a statement that holds the data alone calls TO_QUERY, so that the texts it runs are guarded.
+     * Whether a statement that holds the data alone, or computes beside others, calls TO_QUERY, so that the texts
+     * it runs are guarded.
      *
      * @param statement the statement
      * @return true when one of the statement's words is the function's name
@@ -448,6 +463,22 @@ public final class ScriptedStatements {
             && create.DYNAMIC() == null && create.EVENT() == null && create.ICEBERG() == null
             && create.HYBRID() == null && create.EXTERNAL() == null && create.CLONE() == null
             && create.TEMPLATE() == null;
+    }
+
+    /** A CREATE VIEW of a plain view: not a materialized nor a semantic one. */
+    private static boolean createsView(final FrostlakeParser.StatementContext statement) {
+        final FrostlakeParser.DdlStatementContext ddl = statement.ddlStatement();
+        final FrostlakeParser.CreateStatementContext create = ddl == null ? null : ddl.createStatement();
+        return create != null && DatabaseLocalStatements.objectWord(create) == FrostlakeParser.VIEW
+            && create.selectStatement() != null && create.MATERIALIZED() == null && create.SEMANTIC() == null;
+    }
+
+    /** A CREATE PROCEDURE that writes its body out. */
+    private static boolean createsProcedure(final FrostlakeParser.StatementContext statement) {
+        final FrostlakeParser.DdlStatementContext ddl = statement.ddlStatement();
+        final FrostlakeParser.CreateStatementContext create = ddl == null ? null : ddl.createStatement();
+        return create != null && DatabaseLocalStatements.objectWord(create) == FrostlakeParser.PROCEDURE
+            && create.PROCEDURE() != null && create.bodyDefinition() != null;
     }
 
     /** Whether a CREATE TABLE is written TEMPORARY, TEMP or VOLATILE. */

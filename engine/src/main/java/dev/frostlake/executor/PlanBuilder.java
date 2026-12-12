@@ -2920,7 +2920,7 @@ final class PlanBuilder {
     }
 
     /** The name of the table function a source calls, upper-cased; null for a source that calls none. */
-    private static String calledName(final FrostlakeParser.TableSourceContext source) {
+    static String calledName(final FrostlakeParser.TableSourceContext source) {
         final ParseTree call = source.tableFunctionExpr() != null ? source.tableFunctionExpr()
             : source.TABLE() != null ? source.expression() : null;
         if (call == null) {
@@ -2997,29 +2997,7 @@ final class PlanBuilder {
 
     /** The query a TO_QUERY is handed as a string literal, first or by its SQL name, with no bind; null otherwise. */
     private static String queriedText(final FrostlakeParser.TableSourceContext source) {
-        ParserRuleContext text = null;
-        if (source.tableFunctionExpr() != null) {
-            if (!"TO_QUERY".equals(calledName(source))) {
-                return null;
-            }
-            final FrostlakeParser.TableFunctionExprContext call = source.tableFunctionExpr();
-            text = call.expression().isEmpty() ? null : call.expression(0);
-            for (final FrostlakeParser.NamedArgumentContext argument : call.namedArgument()) {
-                if (!"SQL".equalsIgnoreCase(argument.variableName().getText())) {
-                    return null;
-                }
-                text = argument.expression();
-            }
-        } else if (source.TABLE() != null && source.expression() != null) {
-            // TABLE(TO_QUERY('…')) with its text alone reads as a call within an expression.
-            final FrostlakeParser.FunctionCallExprContext call = onlyCall(source.expression());
-            if (call == null || call.functionName() == null
-                    || !"TO_QUERY".equalsIgnoreCase(call.functionName().getText()) || call.functionArgList() == null
-                    || call.functionArgList().functionArg().size() != 1) {
-                return null;
-            }
-            text = call.functionArgList().functionArg(0).booleanExpr();
-        }
+        final ParserRuleContext text = QueryTextCalls.handed(source);
         if (text == null) {
             return null;
         }
@@ -3029,7 +3007,7 @@ final class PlanBuilder {
     }
 
     /** The call a tree is, through the single children around it; null when it is anything else. */
-    private static FrostlakeParser.FunctionCallExprContext onlyCall(final ParseTree tree) {
+    static FrostlakeParser.FunctionCallExprContext onlyCall(final ParseTree tree) {
         ParseTree at = tree;
         while (at != null && !(at instanceof FrostlakeParser.FunctionCallExprContext)) {
             at = at.getChildCount() == 1 ? at.getChild(0) : null;

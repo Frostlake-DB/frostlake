@@ -64,7 +64,7 @@ import dev.frostlake.persistence.PurgedFileHold;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
-import dev.frostlake.transaction.DataHeldOutcome;
+import dev.frostlake.transaction.RowsHeldOutcome;
 import dev.frostlake.transaction.Transaction;
 import dev.frostlake.transaction.TransactionOutcome;
 import dev.frostlake.types.ArrayType;
@@ -253,9 +253,9 @@ public final class CopyCommandExecutor {
         if (!forgotten.add(history)) {
             return;
         }
-        // The history is read by loads and by the views of it, which hold the engine's data: forgetting it is work
-        // a COMMIT does holding the data alone.
-        transaction.onOutcome(new DataHeldOutcome() {
+        // The history is read by loads and by the views of it, each in one step: forgetting a table's is work a
+        // COMMIT does holding the rows of the table, which the TRUNCATE changed.
+        transaction.onOutcome(new RowsHeldOutcome() {
             @Override
             public void committed() {
                 endPendingReset(transaction, history);
