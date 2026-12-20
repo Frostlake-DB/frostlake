@@ -20,10 +20,13 @@ import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A statement a Python handler's worker thread sends runs in the handler's session: an unqualified name is read
@@ -88,5 +91,52 @@ public class PythonWorkerThreadSessionTest {
     @Test
     public void oneRequestAtATime() {
         workerRunsInTheSession(false);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void aTableAnotherSessionsTransactionHoldsIsRefused(final boolean beside) {
+        final Properties properties = new Properties();
+        properties.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(beside));
+        final ConcurrentDatabaseEngine engine = new ConcurrentDatabaseEngine(new EngineConfig(properties));
+        try {
+            final SessionContext holder = engine.createSession();
+            engine.execute("CREATE DATABASE d", holder);
+            engine.execute("CREATE TABLE d.PUBLIC.t (k INT)", holder);
+            engine.execute("INSERT INTO d.PUBLIC.t VALUES (1)", holder);
+            final SessionContext session = engine.createSession();
+            engine.execute("USE d.PUBLIC", session);
+            engine.execute("""
+                CREATE PROCEDURE updating() RETURNS VARCHAR LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+                PACKAGES = ('snowflake-snowpark-python') HANDLER = 'run' EXECUTE AS CALLER AS $$
+                import threading
+                def run(session):
+                    out = []
+                    def work():
+                        try:
+                            session.sql('UPDATE d.public.t SET k = k + 10').collect()
+                            out.append('updated')
+                        except BaseException as failed:
+                            out.append(str(failed))
+                    worker = threading.Thread(target=work)
+                    worker.start()
+                    worker.join(60)
+                    return ','.join(out)
+                $$
+                """, session);
+            engine.execute("USE d.PUBLIC", holder);
+            engine.execute("BEGIN", holder);
+            engine.execute("UPDATE t SET k = 2", holder);
+            final String refused = String.valueOf(engine.executeQuery("CALL updating()", session).getRows().get(0)
+                .getValue(0));
+            assertTrue(refused.contains("waiting for this lock is currently not allowed"), refused);
+            engine.execute("COMMIT", holder);
+            assertEquals("updated", String.valueOf(engine.executeQuery("CALL updating()", session).getRows().get(0)
+                .getValue(0)));
+            assertEquals(12L, ((Number) engine.executeQuery("SELECT k FROM t", session).getRows().get(0).getValue(0))
+                .longValue());
+        } finally {
+            engine.shutdown();
+        }
     }
 }

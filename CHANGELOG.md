@@ -98,6 +98,16 @@ for exactly that reason.
 
 ### Added
 
+- **Every Snowflake driver moves the files of PUT and GET through the server over TLS**: a driver that logs in over
+  `http.tls.port` sends and fetches them through the server's object store, so a stage never shows another session a
+  file that is still being written. Go, .NET and Node.js were given the stage's directory and had to share the
+  server's file system; Go's GET, which found nothing there, now works. The store answers the HEAD a driver sends
+  before an upload and the bucket's acceleration query, and tags an encrypted download with the MD5 of the bytes sent,
+  which .NET checks.
+- **Text that may spell a number is read without an exception**: joins on text keys, plan-time typing of string
+  literals and text-column arithmetic tried a parse and caught its failure, and filling in those exceptions' stack
+  traces was a seventh of a server's statement CPU under a suite of procedures. It is now judged first; the suite's
+  statement CPU fell by 16%.
 - **Pipes over a streaming source are created**: `CREATE PIPE p AS COPY INTO t FROM (SELECT $1, $1:c1 FROM
   TABLE(DATA_SOURCE(TYPE => 'STREAMING')))`, the documented definition of a row-streaming pipe, was a syntax error at
   the TABLE. The pipe is listed, described, scripted by GET_DDL, paused and dropped as any pipe is, and loads nothing:
@@ -113,6 +123,23 @@ for exactly that reason.
   which now applies to these connections too (eight connections running DML, or a procedure that rebuilds a
   temporary table, finish in under a third of the time). They ran one at a time on the engine's monitor before. A
   statement sent to the engine object itself (`DatabaseEngine.execute`) beside such connections runs alone.
+- **A change to what another database names waits for that database's queries** (`concurrency.parallelWrites`): an
+  `ALTER TABLE` (a rename, a swap, a column renamed, added or dropped), a `DROP TABLE` or a `CREATE OR REPLACE TABLE`
+  holds only its own database, yet it also changes what other databases name of it: a stream's source, a
+  materialized view's base table, or a foreign key's parent. Queries of those other databases kept running beside it
+  and could see the change part-way. Where anything of the database is named from another one, the statement now
+  takes the engine alone before it changes anything; a `CREATE STREAM … ON VIEW` over another database's tables does
+  the same. Databases nothing names from outside run their DDL beside other databases' queries as before.
+- **Statements that hold the data wait only for their own database** (`concurrency.parallelWrites`): a block's or a
+  procedure's INSERT, UPDATE, DELETE or MERGE that is not computed beside other sessions' statements, an
+  `ALTER TASK … SUSPEND | RESUME`, a grant to a role on a database, on a schema or on all objects of a kind in
+  either, and a session's own temporary table as it is created (plain or AS SELECT) or dropped, took all of the
+  engine's data alone, so each waited for every request in any database. Each now holds its own database alone and
+  shares the data: such statements in different databases run at once, and five clients deploying and testing their
+  own databases finish about 7% sooner. A statement that meets something another request holds lets everything go
+  and runs again holding all of the data, its changes and sequence draws dropped first. The old rule stays for a
+  statement that names another database or a name through a variable, for COPY, inside an atomic section or a
+  transaction whose changes are not applied at its commit, and on an engine that logs.
 - **Statements of a block apply their changes holding their tables' rows only** (`concurrency.parallelWrites`): a
   DML statement of a block or a procedure that computed its changes beside other sessions' statements, and a
   `COMMIT` there of a transaction that holds rows only, took all of the engine's data alone to apply them, so two
@@ -345,6 +372,81 @@ for exactly that reason.
 
 ### Fixed
 
+- **A statement waiting for a Python interpreter notices when one is thrown away**: at `python.maxInterpreters` it
+  waited up to two minutes where the interpreters in use were closed rather than let go, as after a failed routine.
+- **Python runs on the workers of the JVM's common pool**: a statement sent from a parallel stream could fail with
+  `The TruffleSafepoint mechanism is not initialized on this thread`, at random, once its worker met an interpreter it
+  had run before.
+- **Snowflake's JDBC driver moves the files of PUT and GET through the server**: it wrote them into the stage's
+  directory itself, so another session could load half a file, and client and server had to share a file system. A file
+  now enters its stage whole, and the results are the account's: `ENCRYPTED` and `DECRYPTED`, SKIPPED for a name the
+  stage holds, `dir` beside `dir/g` by its own name. For version 4 and later over plain HTTP; other drivers as before.
+- **A statement ended by a Java Error leaves nothing behind on its thread**: what a statement inside it kept for its
+  handlers, and its query ID, stayed there for as long as the thread lived.
+- **A PUT's unknown SOURCE_COMPRESSION is refused as written through Snowflake's driver**: `AUTO` was echoed as `auto`.
+- **A dynamic table's own masking policies apply at a point, in CHANGES and through a stream**: `SELECT v FROM dt
+  AT(OFFSET => 0)` over `dt (v MASKING POLICY mp)` answered the stored value, where a plain read answered the masked one.
+- **A shutdown no longer saves beside a running statement**: the engine lets running statements end for three seconds,
+  then cancels them, and rolls back, checkpoints and saves holding the engine alone. Beside a statement that ends not
+  even then, a snapshot directory keeps its last save.
+- **A data directory never has two holders**: a process that asked for a `jdbc:frostlake:file:` directory while another
+  let it go could take it beside a third.
+- **With parallel writes, the first table a resting block or procedure reads is held as the next ones are**: its rows
+  could change while it was read.
+- **A procedure's own transaction no longer loses its caller's update**: an `UPDATE`, `DELETE` or `MERGE` in a transaction
+  a procedure began, of a table its caller's open transaction had written, replaced the caller's change. It is refused at
+  once, `Your statement '…' was aborted because a deadlock with this lock was detected.`
+- **A transaction reads all of another one's commit from streams, or none of it**: one that began while a commit over
+  several tables was applied read the changes of some of them.
+- **A cancel of a session reaches the request that runs**, where one that waited for the session's turn was canceled in
+  its place, or none.
+- **A copy, a snapshot or a restore of an engine's state waits for the requests that run**, as a checkpoint does.
+- **A statement that waited while its in-process connection closed does not run**: it left a transaction open that no
+  connection held.
+- **With parallel writes, a statement reads a view or a routine as it was judged by**: one of another database could be
+  replaced between the two, and its new body run beside statements it had to wait for.
+- **A statement a Snowpark handler's worker thread sends does not write a table another session's transaction holds**: it
+  is refused, `waiting for this lock is currently not allowed.`, as the holder could not end while the handler waits.
+- **`SYSTEM$PIPE_FORCE_RESUME` and `TABLE(GETNEXTVAL(seq))` are writes**: a read-only request refuses them, and the
+  write-ahead log carries them, where a restart paused the pipe again and drew the same values once more.
+- **A REST call's own session ends as any other**: a transaction or a temporary object it left stayed behind.
+- **Calls of one routine beside each other no longer read a half-copied import**.
+- **A statement a Snowpark handler's worker thread sends no longer hangs the engine**: an EXECUTE TASK there, or a
+  write-ahead log checkpoint that fell due in it, waited for the engine the handler's own thread held while it waited
+  for the worker - for good, and every other session behind them. It runs under what the handler holds, and the
+  checkpoint is written as the handler's statement ends.
+- **A Java or Scala handler whose class cannot be initialized fails its statement and no more**: a static initializer
+  (or a Scala object's body) that raises is reported as `User Error Report: … java.lang.ExceptionInInitializerError`.
+  Over HTTP the session lost its open transaction, whose table locks stayed until the lock timeout, 12 hours. Any
+  other Java Error that ends a statement now undoes it, too, and leaves the session its transaction.
+- **`->>` chains in a procedure's body read their own session's results**: sessions running one procedure at once could
+  read each other's stages.
+- **A ROLLBACK with `transaction.deferredApply=false` undoes its own rows**: it went by the place a row was stored at,
+  and could delete a row another session had committed there since. A MERGE is undone, and holds its table until its
+  transaction ends, as the other DML statements are and do; it did neither.
+- **`transaction.deferredApply=false` is ignored while `durability.walEnabled=true`**, with a warning at the start: a
+  transaction that read another's uncommitted rows was replayed to another result than it had.
+- **`AT(STATEMENT => …)` sees a commit of another session whole or not at all**: one that changed several tables took a
+  place in the history for each, and a statement that ended between two of them was a point holding half of it.
+- **DROP TABLE, CREATE OR REPLACE TABLE and ALTER TABLE … DROP of a key or a column that another database's foreign key
+  references take the engine before they change anything** (`concurrency.parallelWrites`): they took it half-way, the
+  first foreign keys already dropped, and other sessions ran in between.
+- **A failed commit leaves nothing on the server's thread**: after the implicit commit of a DDL statement failed, a later
+  statement served by the thread read its streams up to that transaction's beginning; after the commit of a block's
+  statement failed, the block kept the data locked for other sessions until it ended.
+- **EXECUTE TASK inside an open transaction no longer waits for that transaction**: a run that met a table the
+  transaction had written waited for LOCK_TIMEOUT, 12 hours by default, for a COMMIT that could not come before the run
+  ended. The run now fails as a deadlock does, straight for the starter's own transaction and after the deadlock
+  detection time where a third session stands between the two; the transaction goes on.
+- **A stream read through a view in an open transaction waits for the transaction that holds it**, as a read of the
+  stream itself does: it read at once, so two transactions could consume the same changes.
+- **A view read by two sessions at once keeps its DISTINCT for both**: while one session read it under a MAX, a MIN or a
+  SELECT DISTINCT, which need no duplicates removed, another's COUNT(*) could count the duplicate rows; a body's
+  GROUP BY and UNION were lost alike.
+- **A refused ALTER PIPE … REFRESH leaves its PREFIX to no later load**: with a MODIFIED_AFTER that is no timestamp, the
+  prefix stayed set for every session's COPY INTO, which skipped the files it did not match.
+- **A request whose judging fails lets the engine go**: an Error while its text was walked, a stack overflow say, left
+  the engine shared for good, and the next statement that needed it alone waited forever.
 - **A database dropped with a retention of 0 no longer stays in memory whole**: it is still listed by SHOW
   DATABASES HISTORY, by its own name, owner, comment, options, retention and times, but the schemas, tables,
   columns, views and routines it held are let go, and so are the dropped versions of the objects that were dropped
@@ -744,6 +846,15 @@ for exactly that reason.
 
 ### Changed
 
+- **An ASOF JOIN no longer compares every pair of rows**: a left row looks among the right rows of its `ON` keys, sorted
+  by their match value. Joining 8,000 rows to 8,000 took 3 s and takes 5 ms.
+- **`SUM` and `AVG` windows no longer read the whole partition for every row**: `SUM(i) OVER ()` over 20,000 rows took
+  3.8 s and takes 31 ms.
+- **Window functions compute their rows with one evaluator**, not one for each row.
+- **Filtering and projecting cost less per row**: the row number and the condition an operator names for each row stay in
+  one place for each thread, where each row added and removed them.
+- **A table keeps its columns' statistics until its next write**, where a query with a comparison in its WHERE drew them
+  from every row.
 - **Parallel writes: a Python procedure runs beside other sessions' requests** (`concurrency.parallelWrites`). Each
   statement its session sends takes what it needs of the engine as it begins, as a SQL or JavaScript procedure's
   does, and while the handler runs Python between two statements the request holds nothing, so no other session

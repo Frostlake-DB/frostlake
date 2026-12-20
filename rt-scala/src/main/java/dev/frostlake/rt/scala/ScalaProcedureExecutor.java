@@ -97,6 +97,10 @@ public final class ScalaProcedureExecutor {
             instance = moduleField.get(null);
         } catch (final NoSuchFieldException e) {
             instance = clazz.getDeclaredConstructor().newInstance();
+        } catch (final LinkageError unusable) {
+            // The object's own body raised as it was initialized: the method never ran.
+            throw ScalaFunctionExecutor.unusable(unusable, clazz, methodName, " in function " + procedure.getName()
+                + " with handler " + procedure.getHandler());
         }
 
         final Method target = findMethod(clazz, methodName, args.length);
@@ -120,6 +124,10 @@ public final class ScalaProcedureExecutor {
             throw new RuntimeException(JavaHandlerFailure.report(cause, clazz, " in function " + procedure.getName()
                 + " with handler " + procedure.getHandler(), ScalaCompiler.SOURCE_NAME,
                 ScalaCompiler.forwarderFrame(clazz, methodName)), cause);
+        } catch (final LinkageError unusable) {
+            // An object the handler reaches cannot be initialized or linked.
+            throw ScalaFunctionExecutor.unusable(unusable, clazz, methodName, " in function " + procedure.getName()
+                + " with handler " + procedure.getHandler());
         } finally {
             UdfConsoleCapture.exit();
         }

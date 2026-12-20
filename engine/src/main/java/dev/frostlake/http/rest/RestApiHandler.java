@@ -155,7 +155,7 @@ public final class RestApiHandler implements HttpHandler {
             async = call.flag("asyncExec", false);
         } catch (final RestException refusal) {
             if (owned) {
-                engine.removeSession(session.getSessionId());
+                engine.endSession(session);
             }
             throw refusal;
         }
@@ -176,7 +176,7 @@ public final class RestApiHandler implements HttpHandler {
                 } finally {
                     SessionRole.restore(displaced);
                     if (owned) {
-                        engine.removeSession(session.getSessionId());
+                        engine.endSession(session);
                     }
                 }
             }

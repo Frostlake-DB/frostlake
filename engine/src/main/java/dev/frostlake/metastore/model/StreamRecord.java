@@ -30,7 +30,7 @@ public class StreamRecord {
     private final long rowId;
     private final LocalDateTime timestamp;
     private final String sourceTable;
-    /** The latest snapshot number drawn when the change was captured (see {@link #getSequence}). */
+    /** The number of the commit that made the change (see {@link #getSequence}). */
     private final long sequence;
 
     public StreamRecord(final List<Object> values, final ChangeType changeType, final boolean isUpdate, final long rowId) {
@@ -47,7 +47,7 @@ public class StreamRecord {
         // UTC-domain statement clocks.
         this.timestamp = LocalDateTime.now(ZoneOffset.UTC);
         this.sourceTable = sourceTable;
-        this.sequence = SnapshotSequence.current();
+        this.sequence = SnapshotSequence.ofChange();
     }
 
     /**

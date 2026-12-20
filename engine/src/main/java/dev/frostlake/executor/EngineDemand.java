@@ -117,6 +117,17 @@ public final class EngineDemand {
         }
     }
 
+    /**
+     * Whether the statement running is to stop and run again (see {@link #demand}): what forgives a failure of its own,
+     * an IF EXISTS, lets that one through.
+     *
+     * @return true between the demand and the rerun
+     */
+    public static boolean pending() {
+        final Object[] state = STATE.get();
+        return state[1] != null && state[1] == state[0];
+    }
+
     /** Whether the statement running on this thread is watched. */
     static boolean guarding() {
         return STATE.get()[0] != null;

@@ -94,6 +94,45 @@ public interface ScriptedLocks {
      */
     void aloneInDatabase(String database);
 
+    /**
+     * {@link #aloneInDatabase} sharing the data rather than holding it alone, for a statement that changes nothing
+     * outside that database: the other databases' statements that change rows go on too. From here on it waits for
+     * nothing - a database or a table's rows another request holds is refused, and it runs again holding all of the
+     * data, through a {@link StaleComputation} from where it met them. Where statements do not take single tables'
+     * rows, it is {@link #aloneInDatabase}.
+     *
+     * @param database the database's name
+     */
+    void aloneInDatabaseSharingData(String database);
+
+    /**
+     * Whether the request holds one database alone sharing the data (see {@link #aloneInDatabaseSharingData}).
+     *
+     * @return false where it holds all of the data alone with it, or no database
+     */
+    boolean sharesDataInDatabase();
+
+    /**
+     * Whether, since it was last asked, the request met something another request holds while it held one database
+     * sharing the data, and holds all of the data alone with that database since (see
+     * {@link #aloneInDatabaseSharingData}): what its statement changed meanwhile is to be dropped, and the statement
+     * run again. Asking forgets it.
+     *
+     * @return true once for each such meeting
+     */
+    boolean takeRefusal();
+
+    /** Keeps a refusal {@link #takeRefusal} answered, for the next to ask it. */
+    void keepRefusal();
+
+    /**
+     * {@link #publish} for a statement whose table is its session's own, in a known database: it holds that database
+     * alone and shares the data (see {@link #aloneInDatabaseSharingData}) where statements take single tables' rows.
+     *
+     * @param database the database the table belongs to
+     */
+    void publishInDatabase(String database);
+
     /** Takes the engine alone. */
     void alone();
 

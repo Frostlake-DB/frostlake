@@ -746,15 +746,17 @@ public class DropCommandHandler implements CommandHandler {
 
                     // Nothing has changed yet: a statement that began sharing the engine takes it alone from here
                     // on, or its data alone where the table is the session's own (see ScriptedRequest).
-                    ScriptedRequest.publish(SessionOnlyDrop.holds(ctx, catalog, databaseName, schema, table));
+                    ScriptedRequest.publish(SessionOnlyDrop.holds(ctx, catalog, databaseName, schema, table), null,
+                        databaseName);
 
                     // A table another table's foreign key references stays under RESTRICT; otherwise the drop
                     // takes those foreign keys with it.
                     final ForeignKeyDependents dependents = new ForeignKeyDependents(catalog);
-                    if (restricted(ctx) && dependents.references(databaseName, schema, table)) {
+                    final List<HeldForeignKey> held = dependents.find(databaseName, schema, table);
+                    if (restricted(ctx) && !held.isEmpty()) {
                         throw new DropDependencyRefusal("table");
                     }
-                    dependents.release(databaseName, schema, table);
+                    dependents.drop(held, databaseName, schema, table);
 
                     final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
                     // Snapshot table metadata + rows for UNDROP before removing the storage.
@@ -805,7 +807,7 @@ public class DropCommandHandler implements CommandHandler {
                     // IF EXISTS forgives absence, never an access-control refusal, never a name
                     // another kind holds and never a dependency RESTRICT stops at.
                     if (!forgiven(ifExists, e) || SqlCompilationError.isWrongObjectType(e.getMessage())
-                            || e instanceof DropDependencyRefusal) {
+                            || e instanceof DropDependencyRefusal || EngineDemand.pending()) {
                         throw e;
                     }
                     ConditionalDdlOutcome.dropSkipped();

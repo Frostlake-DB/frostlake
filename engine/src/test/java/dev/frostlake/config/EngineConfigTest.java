@@ -227,4 +227,14 @@ public class EngineConfigTest {
         assertEquals("stage.s3.localMappings", EngineConfig.PROP_STAGE_S3_LOCAL_MAPPINGS);
         assertEquals("stage.internal.localRoot", EngineConfig.PROP_STAGE_INTERNAL_LOCAL_ROOT);
     }
+
+    @Test
+    public void immediateApplyIsNotFollowedWhileTheLogIsOn() {
+        final EngineConfig config = new EngineConfig();
+        config.setProperty(EngineConfig.PROP_TRANSACTION_DEFERRED_APPLY, "false");
+        assertFalse(config.isDeferredApply());
+        config.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true");
+        assertTrue(config.isDeferredApply());
+        assertTrue(config.isImmediateApplyAsked());
+    }
 }

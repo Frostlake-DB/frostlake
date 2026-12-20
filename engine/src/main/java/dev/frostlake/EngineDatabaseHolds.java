@@ -23,19 +23,28 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * What one request holds of the engine's databases, each of which has a lock of its own beside the engine's (see
  * {@link EngineAccess}). The request shares a database from the moment it first reads it in the catalog; a
  * statement that changes one database's objects and names no other takes that database alone, sharing the engine,
- * so that only the requests that read that database wait for it. Such a statement holds the engine's data alone as
- * well, so a request shares a database only while it holds none of the data: between two statements, and in a
- * statement that reads or computes without the data. A request that holds the engine alone takes nothing.
+ * so that only the requests that read that database wait for it. A request shares the databases it reads whether
+ * it holds the engine's data shared or none of it: between two statements, in a statement that reads or computes
+ * without the data, and in one that reads holding it still. A request that holds the engine alone, or all of the
+ * data alone, takes nothing: no other statement changes anything under it.
+ *
+ * <p>No statement holds a database alone while it waits for anything else (see
+ * {@link EngineScriptedLocks#aloneInDatabase}): a request that shares the data and meets a database held alone waits
+ * only for a statement on its way in, which lets the database go again when it finds the data shared.
  *
  * <p>One thread uses it, the request's own.
  */
 final class EngineDatabaseHolds implements DatabaseReader {
+
+    /** How long a request that shares a database past those queued for it waits between two tries. */
+    private static final long PAST_WAIT_NANOS = 20_000L;
 
     private final ReentrantReadWriteLock engineLock;
     private final EngineDataLock dataLock;
@@ -47,6 +56,12 @@ final class EngineDatabaseHolds implements DatabaseReader {
     /** The database the request holds alone, by folded name, or null. */
     private String alone;
     private ReentrantReadWriteLock aloneLock;
+
+    /**
+     * What the request does on meeting a database another request holds alone, where it may not wait for it: it
+     * holds a database alone and shares the data (see {@link LocalRefusal}); null where it waits.
+     */
+    private LocalRefusal refusal;
 
     EngineDatabaseHolds(final ReentrantReadWriteLock engineLock, final EngineDataLock dataLock,
                         final ConcurrentHashMap<String, ReentrantReadWriteLock> locks) {
@@ -73,11 +88,18 @@ final class EngineDatabaseHolds implements DatabaseReader {
     }
 
     @Override
+    public boolean holds(final String database) {
+        if (engineLock.isWriteLockedByCurrentThread() || dataLock.holdsAll()) {
+            return true;
+        }
+        final String key = keyOf(database);
+        return key.equals(alone) || shared.containsKey(key);
+    }
+
+    @Override
     public void reading(final String database) {
-        if (engineLock.isWriteLockedByCurrentThread() || dataLock.shares()
-                || dataLock.holdsAll()) {
-            // It holds the engine alone, or the data, which a statement that changes a database holds alone too:
-            // no database changes under it.
+        if (engineLock.isWriteLockedByCurrentThread() || dataLock.holdsAll()) {
+            // It holds the engine alone, or all of the data alone: no database changes under it.
             return;
         }
         final String key = keyOf(database);
@@ -85,23 +107,52 @@ final class EngineDatabaseHolds implements DatabaseReader {
             return;
         }
         final ReentrantReadWriteLock lock = lockOf(key);
-        if (shared.isEmpty()) {
+        if (refusal != null) {
+            // It holds a database alone and waits for nothing: a database another request holds alone is refused.
+            if (!lock.readLock().tryLock()) {
+                refusal.refused();
+                return;
+            }
+            shared.put(key, lock);
+            return;
+        }
+        if (dataLock.shares()) {
+            // It holds the data shared: it takes the database past the statements that wait for it, which wait for
+            // the data after it, and never queues behind one (see sharePast).
+            sharePast(lock);
+        } else if (shared.isEmpty()) {
             // Its first: it waits its turn behind a statement that waits to take the database alone, so that the
             // requests that read a database one after another do not keep such a statement out for good.
             lock.readLock().lock();
-        } else if (!lock.readLock().tryLock()) {
-            // One more, while it shares another: taken past the statements that wait, where none holds the
-            // database now. Two requests that each shared one database and waited behind such a statement for
-            // the other's would wait for good; a statement that holds a database alone waits for no other.
-            lock.readLock().lock();
+        } else {
+            // One more, while it shares another: taken past the statements that wait. Two requests that each shared
+            // one database and waited behind such a statement for the other's would wait for good.
+            sharePast(lock);
         }
         shared.put(key, lock);
     }
 
     /**
+     * Shares a database past the statements queued to take it alone, for a request that holds something already: a
+     * database, or the data. It never queues behind such a statement - one queued there waits for this request's
+     * database or data, and this request would wait for it - and waits only while one holds the database on its way
+     * in, which lets it go at once when the data or a database is shared (see
+     * {@link EngineScriptedLocks#aloneInDatabase}).
+     *
+     * @param lock the database's lock
+     */
+    private static void sharePast(final ReentrantReadWriteLock lock) {
+        while (!lock.readLock().tryLock()) {
+            LockSupport.parkNanos(PAST_WAIT_NANOS);
+        }
+    }
+
+    /**
      * Lets a statement that waits to take a database alone in, between two statements of the request: every
-     * database the request shares that one waits for is let go, and shared again in its turn, behind those that
-     * wait - or, for a request that holds the data, when it next reads the database.
+     * database the request shares that one waits for is let go. A request that waits its turn lets go of every
+     * database it shares first and waits for one of them only, behind those that wait, sharing the rest again when
+     * it next reads them: one that waited for a database while it shared another could wait for a statement that
+     * waits for its own. A request that holds the data shares them again when it next reads them.
      *
      * @param again whether the request waits its turn to share the databases again
      */
@@ -121,18 +172,17 @@ final class EngineDatabaseHolds implements DatabaseReader {
         if (wanted == null) {
             return;
         }
-        final List<ReentrantReadWriteLock> let = new ArrayList<ReentrantReadWriteLock>();
-        for (final String key : wanted) {
-            final ReentrantReadWriteLock lock = shared.remove(key);
-            lock.readLock().unlock();
-            let.add(lock);
-        }
-        if (again) {
-            for (int i = 0; i < wanted.size(); i++) {
-                let.get(i).readLock().lock();
-                shared.put(wanted.get(i), let.get(i));
+        if (!again) {
+            for (final String key : wanted) {
+                shared.remove(key).readLock().unlock();
             }
+            return;
         }
+        final String first = wanted.get(0);
+        final ReentrantReadWriteLock turn = shared.get(first);
+        releaseShared();
+        turn.readLock().lock();
+        shared.put(first, turn);
     }
 
     /** Lets go of every database the request shares. */
@@ -174,6 +224,69 @@ final class EngineDatabaseHolds implements DatabaseReader {
         alone = key;
         aloneLock = lock;
         return true;
+    }
+
+    /**
+     * Takes a database alone and all of the data alone. Neither is held while the request waits for the other: a
+     * statement that shares the database may wait for the data, and one that holds the data may be about to read
+     * the database. It waits for each in turn, holding nothing, and takes the other where that is free.
+     *
+     * @param database the database's name
+     */
+    void takeWithAllData(final String database) {
+        while (true) {
+            takeAlone(database);
+            if (dataLock.tryTakeAll()) {
+                return;
+            }
+            releaseAlone();
+            dataLock.takeAll();
+            if (tryAlone(database)) {
+                return;
+            }
+            dataLock.releaseAll();
+        }
+    }
+
+    /**
+     * Takes a database alone and shares the data, the same way: holding the database, it shares the data past a
+     * request that waits to take it alone - one that waits behind such a request waits for every request that shares
+     * the data, and one of those may wait for this database.
+     *
+     * @param database the database's name
+     */
+    void takeSharingData(final String database) {
+        while (true) {
+            takeAlone(database);
+            if (dataLock.tryShare()) {
+                return;
+            }
+            releaseAlone();
+            dataLock.share();
+            if (tryAlone(database)) {
+                return;
+            }
+            dataLock.unshare();
+        }
+    }
+
+    /**
+     * Has the request refuse to wait for a database another request holds alone (see {@link LocalRefusal}), or
+     * wait again.
+     *
+     * @param refusal what it does instead of waiting, or null
+     */
+    void refuseFurther(final LocalRefusal refusal) {
+        this.refusal = refusal;
+    }
+
+    /**
+     * What the request does instead of waiting for a database.
+     *
+     * @return the refusal, or null where it waits
+     */
+    LocalRefusal refusal() {
+        return refusal;
     }
 
     /** Lets go of the database the request holds alone, if it holds one. */

@@ -55,8 +55,17 @@ public class StreamManager {
 
     private final Catalog catalog;
     private final ConcurrentHashMap<String, AtomicLong> rowIdCounters;
-    /** The versions the running statement writes where DML applies at once (the name-based track calls). */
-    private final ImmediateStatementChanges immediateChanges = new ImmediateStatementChanges();
+    /**
+     * The versions the running statement writes where DML applies at once (the name-based track calls): each
+     * thread's statement its own, since statements of different sessions apply their changes at once.
+     */
+    private final ThreadLocal<ImmediateStatementChanges> immediateChanges =
+        new ThreadLocal<ImmediateStatementChanges>() {
+            @Override
+            protected ImmediateStatementChanges initialValue() {
+                return new ImmediateStatementChanges();
+            }
+        };
 
     public StreamManager(final Catalog catalog) {
         this.catalog = catalog;
@@ -78,9 +87,9 @@ public class StreamManager {
                                        final Transaction lasting) {
         final List<Stream> streams = capturingStreams(qualifiedTableName);
         if (!streams.isEmpty()) {
-            immediateChanges.noteKind(qualifiedTableName, streams, kind, lasting == null, rewritten);
+            immediateChanges.get().noteKind(qualifiedTableName, streams, kind, lasting == null, rewritten);
         }
-        immediateChanges.writeVersions(storage, lasting);
+        immediateChanges.get().writeVersions(storage, lasting);
     }
 
     /**
@@ -90,7 +99,7 @@ public class StreamManager {
      * @param lasting the transaction that outlives the statement, or null where it commits alone
      */
     public void endImmediateStatement(final StorageEngine storage, final Transaction lasting) {
-        immediateChanges.writeVersions(storage, lasting);
+        immediateChanges.get().writeVersions(storage, lasting);
     }
 
     /**
@@ -108,7 +117,7 @@ public class StreamManager {
         for (int i = 0; i < rows; i++) {
             trackDelete(streams, qualifiedTableName, emptied.getRow(i).copy(), emptied.getRowId(i));
         }
-        immediateChanges.addTruncated(qualifiedTableName, streams, rows);
+        immediateChanges.get().addTruncated(qualifiedTableName, streams, rows);
     }
 
     /**
@@ -143,7 +152,7 @@ public class StreamManager {
                 logger.debug("Tracked INSERT to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {
-                immediateChanges.addInserted(qualifiedTableName, streams);
+                immediateChanges.get().addInserted(qualifiedTableName, streams);
             }
         } catch (final Exception e) {
             logger.warn("Failed to track INSERT for streams: {}", e.getMessage());
@@ -291,7 +300,7 @@ public class StreamManager {
                 logger.debug("Tracked UPDATE to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {
-                immediateChanges.addUpdated(qualifiedTableName, streams);
+                immediateChanges.get().addUpdated(qualifiedTableName, streams);
             }
         } catch (final Exception e) {
             logger.warn("Failed to track UPDATE for streams: {}", e.getMessage());
@@ -328,7 +337,7 @@ public class StreamManager {
                 logger.debug("Tracked DELETE to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {
-                immediateChanges.addDeleted(qualifiedTableName, streams);
+                immediateChanges.get().addDeleted(qualifiedTableName, streams);
             }
         } catch (final Exception e) {
             logger.warn("Failed to track DELETE for streams: {}", e.getMessage());

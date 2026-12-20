@@ -27,6 +27,7 @@ import org.antlr.v4.runtime.Token;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -68,8 +69,11 @@ public final class ReadOnlyRequest {
 
     /** The system functions that act on the server rather than read it. */
     private static final Set<String> ACTING = Set.of("SYSTEM$ABORT_SESSION", "SYSTEM$ABORT_TRANSACTION",
-        "SYSTEM$CANCEL_ALL_QUERIES", "SYSTEM$CANCEL_QUERY", "SYSTEM$SET_RETURN_VALUE",
+        "SYSTEM$CANCEL_ALL_QUERIES", "SYSTEM$CANCEL_QUERY", "SYSTEM$PIPE_FORCE_RESUME", "SYSTEM$SET_RETURN_VALUE",
         "SYSTEM$TASK_DEPENDENTS_ENABLE", "SYSTEM$USER_TASK_CANCEL_ONGOING_EXECUTIONS");
+
+    /** The table function that draws a sequence's next value. */
+    private static final String GETNEXTVAL = "GETNEXTVAL";
 
     private static final String PREFIX = "Read-only request: ";
 
@@ -233,10 +237,12 @@ public final class ReadOnlyRequest {
      * @return the refusal, or null when the text calls none of them
      */
     static String tokenRefusal(final String sql, final boolean sequences, final boolean queryTexts) {
-        for (final Token token : tokens(sql)) {
+        final List<Token> tokens = tokens(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            final Token token = tokens.get(i);
             final int type = token.getType();
             final String text = token.getText();
-            if (sequences && (type == FrostlakeLexer.NEXTVAL || type == FrostlakeLexer.QUOTED_IDENTIFIER
+            if (sequences && (GETNEXTVAL.equalsIgnoreCase(text) && opensCall(tokens, i) || type == FrostlakeLexer.NEXTVAL || type == FrostlakeLexer.QUOTED_IDENTIFIER
                     && "\"NEXTVAL\"".equalsIgnoreCase(text))) {
                 return PREFIX + "NEXTVAL moves a sequence.";
             }
@@ -251,6 +257,16 @@ public final class ReadOnlyRequest {
             }
         }
         return null;
+    }
+
+    /** Whether the word at a place is called: the next token but for comments and spaces is a parenthesis. */
+    private static boolean opensCall(final List<Token> tokens, final int at) {
+        for (int i = at + 1; i < tokens.size(); i++) {
+            if (tokens.get(i).getChannel() == Token.DEFAULT_CHANNEL) {
+                return tokens.get(i).getType() == FrostlakeLexer.LPAREN;
+            }
+        }
+        return false;
     }
 
     /**
@@ -304,6 +320,37 @@ public final class ReadOnlyRequest {
         final List<String> read = Collections.unmodifiableList(names);
         NAMES.put(sql, read);
         return read;
+    }
+
+    /**
+     * The databases a text names through a value: a name of three parts in a session variable, or in a string that
+     * stands where an object is named.
+     *
+     * @param sql     the text
+     * @param session the settings of the session the text runs in, or null
+     * @return the databases' names
+     */
+    static Set<String> databasesInValues(final String sql, final SessionSettings session) {
+        final Set<String> named = new HashSet<>();
+        final List<Token> tokens = tokens(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            final String text = tokens.get(i).getText();
+            String value = null;
+            if (tokens.get(i).getType() == FrostlakeLexer.SESSION_VAR_REF) {
+                final Object held = session == null ? null : session.variable(text.substring(1));
+                value = held instanceof String ? (String) held : null;
+            } else if (tokens.get(i).getType() == FrostlakeLexer.STRING_LITERAL && text.length() >= 2
+                    && namesAnObject(tokens, i)) {
+                value = text.substring(1, text.length() - 1).replace("''", "'");
+            }
+            if (value != null && SqlIdentifiers.isIdentifierReference(value)) {
+                final String[] parts = SqlIdentifiers.canonicalTextParts(value.trim());
+                if (parts.length == 3) {
+                    named.add(parts[0]);
+                }
+            }
+        }
+        return named;
     }
 
     /**

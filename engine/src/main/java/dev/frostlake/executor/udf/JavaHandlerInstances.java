@@ -61,6 +61,9 @@ public final class JavaHandlerInstances {
         } catch (final InvocationTargetException thrown) {
             final Throwable cause = thrown.getCause() != null ? thrown.getCause() : thrown;
             throw new RuntimeException(JavaHandlerFailure.report(cause, handled, where), cause);
+        } catch (final LinkageError unusable) {
+            // The class's static initializer raised, or a class it needs is not there: no constructor ran.
+            throw new RuntimeException(JavaHandlerFailure.report(unusable, handled, where), unusable);
         } catch (final ReflectiveOperationException | RuntimeException failed) {
             throw new RuntimeException(JavaHandlerFailure.report(failed.toString(), where), failed);
         }

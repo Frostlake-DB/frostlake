@@ -343,7 +343,7 @@ public final class ScriptedStatements {
      * do everywhere; on the account or on future objects; to a user, a share, a database role or an application
      * role; nor a caller grant.
      */
-    private static boolean grantsPrivilegesToRole(final FrostlakeParser.StatementContext statement) {
+    static boolean grantsPrivilegesToRole(final FrostlakeParser.StatementContext statement) {
         final FrostlakeParser.SecurityStatementContext security = statement.securityStatement();
         final FrostlakeParser.GrantStatementContext grant = security == null ? null : security.grantStatement();
         if (grant == null || grant.privilegeList() == null || grant.grantCaller() != null
@@ -387,7 +387,7 @@ public final class ScriptedStatements {
     }
 
     /** An ALTER TASK ... SUSPEND or ... RESUME. */
-    private static boolean suspendsOrResumesTask(final FrostlakeParser.StatementContext statement) {
+    static boolean suspendsOrResumesTask(final FrostlakeParser.StatementContext statement) {
         final FrostlakeParser.DdlStatementContext ddl = statement.ddlStatement();
         final FrostlakeParser.AlterStatementContext alter = ddl == null ? null : ddl.alterStatement();
         return alter != null && alter.TASK() != null && alter.taskAction() != null

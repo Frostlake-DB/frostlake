@@ -19,6 +19,7 @@ import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.transaction.RowsToHold;
+import dev.frostlake.transaction.ScriptedRequest;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +50,7 @@ public class EngineDataLockTest {
 
     private DatabaseEngine engine;
     private ReentrantReadWriteLock all;
+    private final ReentrantReadWriteLock engineLock = new ReentrantReadWriteLock();
     private EngineDataLock data;
     private TableStorage first;
     private TableStorage second;
@@ -174,6 +176,34 @@ public class EngineDataLockTest {
     }
 
     @Test
+    public void twoStatementsThatReadEachOthersTablesUnnamedDoNotWaitForGood() throws InterruptedException {
+        data.waitForUnnamed(50);
+        assertTrue(data.take(telling(tables(first)), tables()));
+        final AtomicReference<Throwable> failed = new AtomicReference<Throwable>();
+        final CountDownLatch holding = new CountDownLatch(1);
+        final Thread other = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                data.take(telling(tables(second)), tables());
+                holding.countDown();
+                try {
+                    first.getRowCount();
+                } catch (final RuntimeException refused) {
+                    failed.set(refused);
+                } finally {
+                    data.release();
+                }
+            }
+        });
+        other.start();
+        assertTrue(holding.await(PATIENCE_SECONDS, TimeUnit.SECONDS));
+        other.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));
+        assertTrue(failed.get() instanceof IllegalStateException, String.valueOf(failed.get()));
+        assertEquals(1, second.getRowCount(), "the other statement's rows are free again");
+        data.release();
+    }
+
+    @Test
     public void aRequestThatGoesFromItsRowsToAllOfTheDataHoldsNoneAloneOnTheWay() throws InterruptedException {
         final ReentrantReadWriteLock engineLock = new ReentrantReadWriteLock();
         final EngineScriptedLocks locks = new EngineScriptedLocks(engineLock, data, new CatalogReadings(engineLock),
@@ -228,5 +258,26 @@ public class EngineDataLockTest {
         assertEquals(0, second.rowsLock().getReadLockCount());
         whole.unshare();
         assertEquals(0, all.getReadLockCount());
+    }
+
+    @Test
+    public void theFirstTableARestingRequestReadsIsShared() {
+        final EngineScriptedLocks locks = new EngineScriptedLocks(engineLock, data,
+            new CatalogReadings(engineLock),
+            new EngineDatabaseHolds(engineLock, data, new ConcurrentHashMap<String, ReentrantReadWriteLock>()));
+        engineLock.readLock().lock();
+        data.share();
+        ScriptedRequest.begin(locks);
+        try {
+            locks.rest();
+            second.scan();
+            assertEquals(1, second.rowsLock().getReadHoldCount(), "the first table it reads");
+            first.scan();
+            assertEquals(1, first.rowsLock().getReadHoldCount(), "the next");
+        } finally {
+            ScriptedRequest.end();
+            locks.release();
+        }
+        assertEquals(0, second.rowsLock().getReadLockCount());
     }
 }

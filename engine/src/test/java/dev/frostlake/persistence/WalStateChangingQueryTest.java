@@ -101,6 +101,8 @@ public class WalStateChangingQueryTest {
             "SELECT name FROM d.PUBLIC.audit_tbl",
             "SHOW SEQUENCES LIKE 'SQ' IN SCHEMA d.PUBLIC ->> SELECT \"next_value\" FROM $1",
             "SHOW TASKS LIKE 'TK%' IN SCHEMA d.PUBLIC ->> SELECT \"name\", \"state\" FROM $1 ORDER BY 1",
+            "SHOW SEQUENCES LIKE 'DRAWN' IN SCHEMA d.PUBLIC ->> SELECT \"next_value\" FROM $1",
+            "SELECT PARSE_JSON(SYSTEM$PIPE_STATUS('d.public.held')):executionState::VARCHAR",
         };
         final DatabaseEngine engine = new DatabaseEngine(walConfig());
         final String before;
@@ -119,6 +121,12 @@ public class WalStateChangingQueryTest {
                 "CREATE TASK tka WAREHOUSE = COMPUTE_WH SCHEDULE = '60 MINUTE' AS SELECT 1",
                 "CREATE TASK tkb AFTER tka AS SELECT 2",
                 "SELECT SYSTEM$TASK_DEPENDENTS_ENABLE('tka')",
+                "CREATE SEQUENCE drawn",
+                "SELECT s.NEXTVAL FROM ord, TABLE(GETNEXTVAL(drawn)) s",
+                "CREATE STAGE landing",
+                "CREATE PIPE held AS COPY INTO audit_tbl FROM @landing",
+                "ALTER PIPE held SET PIPE_EXECUTION_PAUSED = TRUE",
+                "SELECT SYSTEM$PIPE_FORCE_RESUME('held')",
             };
             for (final String sql : script) {
                 final String answered = answer(engine, sql);
@@ -130,6 +138,7 @@ public class WalStateChangingQueryTest {
         }
         assertTrue(before.contains("ORDER BY id => 1, by hand | 2, from the sequence\n"), before);
         assertTrue(before.contains("audit_tbl => ORD\n"), before);
+        assertTrue(before.contains("=> RUNNING\n"), before);
         final DatabaseEngine recovered = new DatabaseEngine(walConfig());
         try {
             assertEquals(before, answers(recovered, checks));

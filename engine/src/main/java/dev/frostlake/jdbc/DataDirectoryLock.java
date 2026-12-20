@@ -26,7 +26,9 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.UUID;
 
 /**
  * The guard that keeps two processes off one {@code jdbc:frostlake:file:} data directory.
@@ -64,6 +66,16 @@ final class DataDirectoryLock {
      * @throws IOException if another live process holds the directory, or the lock cannot be taken
      */
     static DataDirectoryLock acquire(final Path directory) throws IOException {
+        while (true) {
+            final DataDirectoryLock taken = tryAcquire(directory);
+            if (taken != null) {
+                return taken;
+            }
+        }
+    }
+
+    /** {@link #acquire} once: null where the file locked was one the holder before had just removed. */
+    private static DataDirectoryLock tryAcquire(final Path directory) throws IOException {
         final Path lockFile = directory.resolve(LOCK_FILE_NAME);
         final RandomAccessFile handle = new RandomAccessFile(lockFile.toFile(), "rw");
         final FileChannel channel = handle.getChannel();
@@ -88,12 +100,45 @@ final class DataDirectoryLock {
                 + ". A directory takes one process at a time — close the other one, or point this"
                 + " connection at a different directory.");
         }
-        writeOwner(handle);
-        return new DataDirectoryLock(lockFile, handle, channel, lock);
+        boolean owned = false;
+        try {
+            owned = owns(lockFile, writeOwner(handle));
+        } finally {
+            if (!owned) {
+                close(handle, channel);
+            }
+        }
+        return owned ? new DataDirectoryLock(lockFile, handle, channel, lock) : null;
+    }
+
+    /**
+     * Whether the path still names the file just locked. The holder before removes the file as it goes, so a file
+     * opened before that and locked after it is no longer the one the next process opens.
+     *
+     * @param lockFile the path
+     * @param written  what was written into the locked file, which no other holds
+     */
+    private static boolean owns(final Path lockFile, final String written) {
+        try {
+            return written.equals(Files.readString(lockFile, StandardCharsets.UTF_8));
+        } catch (final NoSuchFileException removed) {
+            return false;
+        } catch (final IOException unreadable) {
+            // Where a lock keeps others from reading the file, it also keeps the open file from being removed.
+            return true;
+        }
     }
 
     /** Release the directory and tidy the lock file away. */
     void release() {
+        // Removed while it is still held: removed after, it could be the file another process has locked meanwhile,
+        // and a third would lock a new one beside it.
+        boolean removed = false;
+        try {
+            removed = Files.deleteIfExists(lockFile);
+        } catch (final IOException e) {
+            logger.debug("Could not remove {} while it is held", lockFile, e);
+        }
         try {
             if (lock.isValid()) {
                 lock.release();
@@ -102,20 +147,19 @@ final class DataDirectoryLock {
             logger.debug("Could not release the lock on {}", lockFile, e);
         }
         close(handle, channel);
-        try {
-            Files.deleteIfExists(lockFile);
-        } catch (final IOException e) {
-            // Harmless: the lock is gone, and a leftover file no longer blocks anything.
-            logger.debug("Could not remove {}", lockFile, e);
+        if (!removed) {
+            // Harmless: the lock is gone, and a leftover file blocks nothing.
+            logger.debug("Left {} behind", lockFile);
         }
     }
 
     /** " (process 12345)" when the holder wrote its id, empty when it is unreadable. */
     private static String describeHolder(final Path lockFile) {
         try {
-            final String contents = Files.readString(lockFile, StandardCharsets.UTF_8).trim();
-            if (contents.startsWith("pid=")) {
-                return " (process " + contents.substring("pid=".length()).trim() + ")";
+            for (final String line : Files.readAllLines(lockFile, StandardCharsets.UTF_8)) {
+                if (line.startsWith("pid=")) {
+                    return " (process " + line.substring("pid=".length()).trim() + ")";
+                }
             }
         } catch (final IOException unreadable) {
             // The holder may not have written yet; the message is just less specific.
@@ -123,11 +167,18 @@ final class DataDirectoryLock {
         return "";
     }
 
-    private static void writeOwner(final RandomAccessFile handle) throws IOException {
+    /**
+     * Writes who holds the directory into the locked file.
+     *
+     * @return what was written: the process, for a message, and a text no other hold writes
+     */
+    private static String writeOwner(final RandomAccessFile handle) throws IOException {
+        final String owner = "pid=" + ProcessHandle.current().pid() + System.lineSeparator()
+            + "hold=" + UUID.randomUUID() + System.lineSeparator();
         handle.setLength(0);
-        handle.write(("pid=" + ProcessHandle.current().pid() + System.lineSeparator())
-            .getBytes(StandardCharsets.UTF_8));
+        handle.write(owner.getBytes(StandardCharsets.UTF_8));
         handle.getFD().sync();
+        return owner;
     }
 
     private static void close(final RandomAccessFile handle, final FileChannel channel) {

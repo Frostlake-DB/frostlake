@@ -17,6 +17,7 @@
 package dev.frostlake.storage;
 
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.metastore.HybridKeys;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
@@ -28,9 +29,11 @@ import dev.frostlake.types.VariantType;
 import dev.frostlake.values.ExactValues;
 import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.ScaledDecimalNode;
+import dev.frostlake.values.ValueRange;
 import dev.frostlake.values.VariantValue;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -85,6 +88,10 @@ public class TableStorage implements RowsLocked {
     private final AtomicLong writes = new AtomicLong();
     /** Whether a statement is part-way through applying its changes (see {@link #beginApply}). */
     private volatile boolean applying;
+    /** Each column's statistics as last drawn (see {@link #columnRange}). */
+    private final Map<Integer, StoredColumnFact<ValueRange>> columnRanges = new ConcurrentHashMap<>();
+    /** Each column's least and greatest value as last drawn (see {@link #columnBounds}). */
+    private final Map<Integer, StoredColumnFact<List<Object>>> columnBounds = new ConcurrentHashMap<>();
     private long markedWrites = -1;
     private long writeMark;
     private static final int MAX_SNAPSHOTS = 200;
@@ -153,6 +160,14 @@ public class TableStorage implements RowsLocked {
         }
     }
 
+    /** The earliest instant the table's next snapshot may carry: its creation's, or the last snapshot's. */
+    long earliestSnapshotMillis() {
+        synchronized (snapshots) {
+            return snapshots.isEmpty() ? createdMillis
+                : Math.max(createdMillis, snapshots.get(snapshots.size() - 1).epochMillis);
+        }
+    }
+
     /**
      * Force a snapshot now (called after each DML operation).
      *
@@ -160,8 +175,11 @@ public class TableStorage implements RowsLocked {
      * snapshots the original run stamped and a point read from CURRENT_TIMESTAMP() resolves the same in both. A
      * stamp is never earlier than the table's creation or than the snapshot before it: concurrent statements
      * commit in an order their instants need not follow, and the snapshots must stay in order.
+     *
+     * @param sequence the number of the commit, the same for every table it changed
+     * @param instant  its instant, the same for every one too and none's {@link #earliestSnapshotMillis} later
      */
-    public void takeSnapshot() {
+    void takeSnapshot(final long sequence, final long instant) {
         // A POINTER copy suffices: no write path mutates a stored row in place — UPDATE installs
         // replacement rows (replaceRow), INSERT/DELETE add/remove whole rows — so a snapshot's
         // rows are frozen by construction.
@@ -183,11 +201,8 @@ public class TableStorage implements RowsLocked {
         // The shape the rows are in, recorded first if a change to it went unrecorded; shared, never copied per write.
         final TableStructure layout = metadata.currentStructure();
         synchronized (snapshots) {
-            long now = Math.max(StatementClock.commitInstant().toEpochMilli(), createdMillis);
-            if (!snapshots.isEmpty()) {
-                now = Math.max(now, snapshots.get(snapshots.size() - 1).epochMillis);
-            }
-            snapshots.add(new TableSnapshot(now, SnapshotSequence.next(), taken, takenIds, layout, null));
+            final long now = Math.max(instant, earliestSnapshotMillis());
+            snapshots.add(new TableSnapshot(now, sequence, taken, takenIds, layout, null));
             snapshotCopies.add(Integer.valueOf(copied));
             retainedCopies += copied;
             StatementClock.committed(now);
@@ -662,6 +677,92 @@ public class TableStorage implements RowsLocked {
         return writes.get();
     }
 
+    /**
+     * The least and the greatest value a column's stored rows hold, and whether one is NULL: drawn from every row the
+     * first time it is asked for after a write, and kept until the next.
+     *
+     * @param column the column's position
+     * @return the interval
+     */
+    public ValueRange columnRange(final int column) {
+        StatementReadSet.note(this);
+        final StoredColumnFact<ValueRange> held = columnRanges.get(Integer.valueOf(column));
+        // Read first: a write that begins while the rows are read moves the count past it.
+        final long count = writes.get();
+        if (held != null && held.writeCount() == count) {
+            return held.fact();
+        }
+        final ValueRange range = rangeOf(new ArrayList<>(rows), column);
+        if (writes.get() == count && !applying) {
+            columnRanges.put(Integer.valueOf(column), new StoredColumnFact<>(count, range));
+        }
+        return range;
+    }
+
+    /**
+     * The least and the greatest value a column's stored rows hold as they order, whatever its type: drawn and kept
+     * as {@link #columnRange} is.
+     *
+     * @param column the column's position
+     * @return the two values; none where a row holds a NULL or there is no row
+     */
+    public List<Object> columnBounds(final int column) {
+        StatementReadSet.note(this);
+        final StoredColumnFact<List<Object>> held = columnBounds.get(Integer.valueOf(column));
+        final long count = writes.get();
+        if (held != null && held.writeCount() == count) {
+            return held.fact();
+        }
+        final List<Object> bounds = boundsOf(new ArrayList<>(rows), column);
+        if (writes.get() == count && !applying) {
+            columnBounds.put(Integer.valueOf(column), new StoredColumnFact<>(count, bounds));
+        }
+        return bounds;
+    }
+
+    /**
+     * The least and the greatest value rows hold in a column, as they order.
+     *
+     * @param rows   the rows
+     * @param column the column's position
+     * @return the two values; none where a row holds a NULL or there is no row
+     */
+    public static List<Object> boundsOf(final List<Row> rows, final int column) {
+        Object least = null;
+        Object greatest = null;
+        for (final Row row : rows) {
+            final Object value = column < row.size() ? row.getValue(column) : null;
+            if (value == null) {
+                return Collections.emptyList();
+            }
+            if (least == null || ValueComparisons.compareValues(value, least) < 0) {
+                least = value;
+            }
+            if (greatest == null || ValueComparisons.compareValues(value, greatest) > 0) {
+                greatest = value;
+            }
+        }
+        return least == null ? Collections.emptyList() : Arrays.asList(least, greatest);
+    }
+
+    /**
+     * The least and the greatest value rows hold in a column, and whether one is NULL.
+     *
+     * @param rows   the rows
+     * @param column the column's position
+     * @return the interval
+     */
+    public static ValueRange rangeOf(final List<Row> rows, final int column) {
+        ValueRange range = ValueRange.EMPTY;
+        boolean holdsNull = false;
+        for (final Row row : rows) {
+            final Object value = column < row.size() ? row.getValue(column) : null;
+            holdsNull |= value == null;
+            range = range.including(ValueRange.exactOf(value));
+        }
+        return range.withNullable(holdsNull);
+    }
+
     public List<Row> scan() {
         StatementReadSet.note(this);
         return new ArrayList<>(rows);
@@ -683,7 +784,7 @@ public class TableStorage implements RowsLocked {
     }
 
     /** Install a REPLACEMENT row at {@code index} — UPDATE never mutates a stored row in place,
-     *  which is what lets {@link #takeSnapshot()} keep pointer copies instead of deep copies. */
+     *  which is what lets {@link #takeSnapshot} keep pointer copies instead of deep copies. */
     public void replaceRow(final int index, final Row newRow) {
         writing();
         rows.set(index, inDeclaredCarriers(newRow));
@@ -920,6 +1021,31 @@ public class TableStorage implements RowsLocked {
         StatementReadSet.note(this);
         synchronized (rowIds) {
             return trackedIds.getLong(index);
+        }
+    }
+
+    /**
+     * Where the row of an identity stands now.
+     *
+     * @param id    the row's identity
+     * @param hinted where it stood when it was written: rows deleted before it since have moved it towards the start,
+     *              so it is looked for from there back first
+     * @return its position, or -1 when the table no longer holds it
+     */
+    public int positionOf(final long id, final int hinted) {
+        synchronized (rowIds) {
+            final int from = Math.min(hinted, trackedIds.size() - 1);
+            for (int i = from; i >= 0; i--) {
+                if (trackedIds.getLong(i) == id) {
+                    return i;
+                }
+            }
+            for (int i = from + 1; i < trackedIds.size(); i++) {
+                if (trackedIds.getLong(i) == id) {
+                    return i;
+                }
+            }
+            return -1;
         }
     }
 

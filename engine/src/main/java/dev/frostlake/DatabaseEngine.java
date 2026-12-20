@@ -115,6 +115,11 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class DatabaseEngine {
 
+    /** How long a shutdown lets the statements still running go on before it cancels them. */
+    private static final long SHUTDOWN_GRACE_MILLIS = 3_000L;
+    /** How long it waits for the canceled ones. */
+    private static final long SHUTDOWN_LIMIT_MILLIS = 3_000L;
+
     private static final Logger logger = LoggerFactory.getLogger(DatabaseEngine.class);
 
     /** The refusal of a statement that writes while applied work is missing from the write-ahead log. */
@@ -217,8 +222,9 @@ public class DatabaseEngine {
                 // state. A request that may wait for a table lock runs alone under its own engine's lock
                 // already, and gives that lock up while it waits: holding the monitor too, it would keep
                 // every request that takes the engine's lock meanwhile waiting for the monitor, the
-                // holder's COMMIT among them (see TableLockGate).
-                if (TableLockGate.mayWait()) {
+                // holder's COMMIT among them (see TableLockGate). One sent for a statement another thread runs is
+                // held for by that thread, which waits for it: it would wait for that thread for good.
+                if (TableLockGate.mayWait() || runsLent()) {
                     return runTaskStatement(sql);
                 }
                 // The wrapper's lock before the monitor, as every thread of the engine takes the two.
@@ -258,29 +264,38 @@ public class DatabaseEngine {
 
             @Override
             public List<ResultSet> evaluateCondition(final String sql) {
+                if (runsLent()) {
+                    return evaluateHeld(sql);
+                }
                 final ExclusiveEngineLock held = enterExclusive();
                 try {
                     synchronized (DatabaseEngine.this) {
-                        final EngineConfig displaced = RunningEngine.enter(config);
-                        try {
-                            final List<ResultSet> results = queryExecutor.executeUnrecorded(sql);
-                            transactionManager.autocommitStatementEnd();
-                            return results;
-                        } finally {
-                            RunningEngine.leave(displaced);
-                            scheduledStatementEnded();
-                        }
+                        return evaluateHeld(sql);
                     }
                 } finally {
                     leaveExclusive(held);
                 }
             }
 
+            /** {@link #evaluateCondition}'s work, under what serializes it. */
+            private List<ResultSet> evaluateHeld(final String sql) {
+                final EngineConfig displaced = RunningEngine.enter(config);
+                try {
+                    final List<ResultSet> results = queryExecutor.executeUnrecorded(sql);
+                    transactionManager.autocommitStatementEnd();
+                    return results;
+                } finally {
+                    RunningEngine.leave(displaced);
+                    scheduledStatementEnded();
+                }
+            }
+
             @Override
             public void runScheduled(final Runnable work) {
                 // A run inside a request - EXECUTE TASK - runs under what the request holds, and gives that up while
-                // it waits for a table lock: the monitor would keep every other request out meanwhile.
-                if (TableLockGate.mayWait()) {
+                // it waits for a table lock: the monitor would keep every other request out meanwhile. So does one a
+                // handler's worker thread starts, under what the handler's own thread holds while it waits.
+                if (TableLockGate.mayWait() || runsLent()) {
                     work.run();
                     return;
                 }
@@ -298,6 +313,10 @@ public class DatabaseEngine {
 
             @Override
             public void runLooking(final Runnable look) {
+                if (runsLent()) {
+                    look.run();
+                    return;
+                }
                 final ExclusiveEngineLock lock = exclusiveLock;
                 if (lock == null) {
                     // No wrapper serves requests beside this thread: the engine's monitor, as a run takes it.
@@ -370,6 +389,11 @@ public class DatabaseEngine {
         // Durability: open the write-ahead log, wire the commit-time sink, and replay any committed work
         // (last checkpoint snapshot + the transactions logged after it) from a prior run.
         this.wal = initWal();
+        if (wal != null && config.isImmediateApplyAsked()) {
+            logger.warn("{}=false is ignored while {}=true: a replay of the log could not tell what a transaction "
+                + "read of another's uncommitted changes", EngineConfig.PROP_TRANSACTION_DEFERRED_APPLY,
+                EngineConfig.PROP_DURABILITY_WAL_ENABLED);
+        }
         if (wal != null) {
             wireWalSink();
             checkpointSeq = scanMaxCheckpointSeq();
@@ -1374,6 +1398,12 @@ public class DatabaseEngine {
         if (wal == null) {
             return;
         }
+        if (runsLent()) {
+            // The thread this one runs a statement for holds the engine and waits for it: taking it here would wait
+            // for good. The checkpoint stays owed, and the statement that thread runs writes it as it ends.
+            checkpointOwed.set(true);
+            return;
+        }
         // Alone, as a request that writes runs: a commit appended between the snapshot's walk and the marker would
         // count as folded into a snapshot that never saw it. The wrapper's lock before the monitor, as everywhere.
         final ExclusiveEngineLock lock = exclusiveLock;
@@ -1404,6 +1434,14 @@ public class DatabaseEngine {
      */
     public void setExclusiveLock(final ExclusiveEngineLock lock) {
         this.exclusiveLock = lock;
+    }
+
+    /**
+     * Whether the calling thread runs a statement for one another thread runs and holds the engine for, waiting for
+     * it meanwhile (see {@link #beginLentStatement}): it runs under that thread's hold, and takes nothing itself.
+     */
+    private boolean runsLent() {
+        return lentDepth.get().intValue() > 0;
     }
 
     /** Takes the wrapper's lock for the calling thread where one is set: the lock taken, or null. */
@@ -1703,7 +1741,7 @@ public class DatabaseEngine {
      * engine alone instead; under a wrapper's own lock the wrapper decides what runs at once.
      */
     public ExecutionResult execute(final String sql) {
-        if (lentDepth.get().intValue() > 0) {
+        if (runsLent()) {
             return executeStatement(sql);
         }
         final ExclusiveEngineLock lock = exclusiveLock;
@@ -1785,7 +1823,7 @@ public class DatabaseEngine {
     public LentScope lendableScope() {
         return new LentScope(catalog.currentSessionScope(), transactionManager.isAutoCommit(),
             getQueryResultCache().boundSessionScope(), securityManager.getSessionContext().getBoundSettings(),
-            transactionManager.getCurrentTransactionId());
+            transactionManager.getCurrentTransactionId(), TableLockGate.meetsLocks());
     }
 
     /**
@@ -1799,6 +1837,9 @@ public class DatabaseEngine {
     public void beginLentStatement(final LentScope scope) {
         final int depth = lentDepth.get().intValue();
         lentDepth.set(Integer.valueOf(depth + 1));
+        if (depth == 0 && scope != null && scope.waitsForLocks()) {
+            TableLockGate.refuseHeld(true);
+        }
         if (depth == 0 && scope != null && scope.ofSession()) {
             catalog.restoreSessionScope(scope.catalogScope());
             transactionManager.beginSessionAutoCommit(scope.autoCommit());
@@ -1813,6 +1854,9 @@ public class DatabaseEngine {
     public void endLentStatement() {
         final int depth = lentDepth.get().intValue() - 1;
         lentDepth.set(Integer.valueOf(depth));
+        if (depth == 0) {
+            TableLockGate.refuseHeld(false);
+        }
         if (depth == 0 && lentBound.get() != null) {
             lentBound.remove();
             catalog.clearSessionScope();
@@ -1853,6 +1897,8 @@ public class DatabaseEngine {
         final WriteSetSavepoint[] statementSavepoint = {null};
         // Set when a stage of a ->> chain failed and undid itself: the statement's own undo then leaves be.
         final boolean[] stageUndone = {false};
+        // Set while a statement of such a request runs: an Error escapes past its failure's report.
+        final boolean[] statementOpen = {false};
         statementDepth.set(Integer.valueOf(statementDepth.get().intValue() + 1));
         if (statementDepth.get().intValue() == 1) {
             // A debt an earlier statement on this thread left unsettled is not this one's.
@@ -1860,10 +1906,11 @@ public class DatabaseEngine {
             CheckpointDebt.settleUnlogged();
         }
         final EngineConfig displacedEngine = RunningEngine.enter(config);
-        final StatementBoundaries displacedBoundaries = queryExecutor.bindStatementBoundaries(new StatementBoundaries() {
+        final StatementBoundaries boundaries = new StatementBoundaries() {
             @Override
             public void begin() {
                 statementByStatement[0] = true;
+                statementOpen[0] = true;
                 queryExecutor.takeRanInOwnSession();
                 beginWalStatement();
                 statementSavepoint[0] = config.isDeferredApply() && transactionManager.isLastingTransaction()
@@ -1879,6 +1926,7 @@ public class DatabaseEngine {
                         .endStatementSavepoint(statementSavepoint[0]);
                 }
                 statementSavepoint[0] = null;
+                statementOpen[0] = false;
             }
 
             @Override
@@ -1891,6 +1939,7 @@ public class DatabaseEngine {
                 }
                 stageUndone[0] = false;
                 statementSavepoint[0] = null;
+                statementOpen[0] = false;
             }
 
             @Override
@@ -1917,7 +1966,8 @@ public class DatabaseEngine {
                 stageUndone[0] = true;
                 statementByStatement[0] = true;
             }
-        });
+        };
+        final StatementBoundaries displacedBoundaries = queryExecutor.bindStatementBoundaries(boundaries);
 
         try {
             // Parse and execute the SQL. Dirty-mark BEFORE executing: an attempt is enough (see
@@ -2000,11 +2050,7 @@ public class DatabaseEngine {
             // one, where it escaped as an Error past both.
             final RuntimeException failure = new RuntimeException(StatementNesting.REFUSAL);
             logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), failure.getMessage());
-            if (!statementByStatement[0]) {
-                rollbackFailedStatement(stmtSavepoint, failure);
-            } else {
-                releaseRequestSavepoint(stmtSavepoint);
-            }
+            undoAfterError(failure, stmtSavepoint, statementByStatement[0], statementOpen[0] ? boundaries : null);
             oweCheckpointForFailedStatements(sql);
             throw failure;
         } catch (final OutOfMemoryError exhausted) {
@@ -2014,13 +2060,17 @@ public class DatabaseEngine {
                 + " memory. Set " + EngineConfig.PROP_QUERY_MEMORY_LIMIT_MB + " to refuse such a statement before"
                 + " the heap is full.");
             logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), failure.getMessage());
-            if (!statementByStatement[0]) {
-                rollbackFailedStatement(stmtSavepoint, failure);
-            } else {
-                releaseRequestSavepoint(stmtSavepoint);
-            }
+            undoAfterError(failure, stmtSavepoint, statementByStatement[0], statementOpen[0] ? boundaries : null);
             oweCheckpointForFailedStatements(sql);
             throw failure;
+        } catch (final Error escaped) {
+            // Anything else that is no exception - a class a handler reaches that cannot be initialized or linked -
+            // is undone as a failure is, or the transaction the statement began would hold its locks for no session.
+            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), escaped.toString());
+            undoAfterError(new RuntimeException("SQL execution error: " + escaped, escaped), stmtSavepoint,
+                statementByStatement[0], statementOpen[0] ? boundaries : null);
+            oweCheckpointForFailedStatements(sql);
+            throw escaped;
         } finally {
             RunningEngine.leave(displacedEngine);
             queryExecutor.restoreStatementBoundaries(displacedBoundaries);
@@ -2036,6 +2086,29 @@ public class DatabaseEngine {
                 queryExecutor.releaseThreadCaches();
             }
         }
+    }
+
+    /**
+     * Undoes what a statement did that an Error ended, as a failure is undone: holding the engine, the statement of
+     * a request of several that was running undone as its own failure, which the Error escaped past.
+     *
+     * @param failure              the failure the Error is
+     * @param stmtSavepoint        the request's savepoint, or null
+     * @param statementByStatement whether the request's statements end and fail each for itself
+     * @param open                 the boundaries of the request whose statement was running, or null for none
+     */
+    private void undoAfterError(final RuntimeException failure, final WriteSetSavepoint stmtSavepoint,
+                                final boolean statementByStatement, final StatementBoundaries open) {
+        OptimisticWrite.takeAll();
+        ScriptedRequest.failed();
+        if (!statementByStatement) {
+            rollbackFailedStatement(stmtSavepoint, failure);
+            return;
+        }
+        if (open != null) {
+            open.fail(failure);
+        }
+        releaseRequestSavepoint(stmtSavepoint);
     }
 
     /**
@@ -2229,14 +2302,21 @@ public class DatabaseEngine {
      * Write this engine's complete state — every database with its schemas, tables and rows, views,
      * sequences (at their current positions), functions, procedures, streams with pending records,
      * tasks, stages with the files of the internal ones, roles and policies — to {@code dir}, from which
-     * {@link #restoreStateFrom(Path)} can rebuild an equivalent engine. Holds the engine monitor, so it is
-     * mutually exclusive with statements running on direct connections. Works regardless of
+     * {@link #restoreStateFrom(Path)} can rebuild an equivalent engine. Holds the engine alone, so no statement of
+     * any connection or session runs beside it. Works regardless of
      * {@code persistence.enabled}.
      */
-    public synchronized void checkpointStateTo(final Path dir) throws IOException {
-        persistenceManager.checkpointTo(dir, catalog, storageEngine);
-        // The files of its internal stages are part of its state, as the rows of its tables are.
-        queryExecutor.copyInternalStagesTo(dir.resolve("stages"));
+    public void checkpointStateTo(final Path dir) throws IOException {
+        final ExclusiveEngineLock held = enterExclusive();
+        try {
+            synchronized (this) {
+                persistenceManager.checkpointTo(dir, catalog, storageEngine);
+                // The files of its internal stages are part of its state, as the rows of its tables are.
+                queryExecutor.copyInternalStagesTo(dir.resolve("stages"));
+            }
+        } finally {
+            leaveExclusive(held);
+        }
     }
 
     /**
@@ -2244,12 +2324,20 @@ public class DatabaseEngine {
      * freshly constructed engine (the template-clone pattern: migrate once, checkpoint, boot many);
      * restored functions and procedures recompile lazily from their stored source on first use.
      */
-    public synchronized void restoreStateFrom(final Path dir) throws IOException, ClassNotFoundException {
-        final Set<Object> ownTemporaries = TemporaryObjects.held(catalog);
-        persistenceManager.restoreFrom(dir, catalog, storageEngine);
-        queryExecutor.copyInternalStagesFrom(dir.resolve("stages"));
-        // What the snapshot holds TEMPORARY belonged to sessions of the engine that took it (see TemporaryObjects).
-        TemporaryObjects.dropAllBut(catalog, storageEngine, ownTemporaries);
+    public void restoreStateFrom(final Path dir) throws IOException, ClassNotFoundException {
+        final ExclusiveEngineLock held = enterExclusive();
+        try {
+            synchronized (this) {
+                final Set<Object> ownTemporaries = TemporaryObjects.held(catalog);
+                persistenceManager.restoreFrom(dir, catalog, storageEngine);
+                queryExecutor.copyInternalStagesFrom(dir.resolve("stages"));
+                // What the snapshot holds TEMPORARY belonged to sessions of the engine that took it (see
+                // TemporaryObjects).
+                TemporaryObjects.dropAllBut(catalog, storageEngine, ownTemporaries);
+            }
+        } finally {
+            leaveExclusive(held);
+        }
     }
 
     /**
@@ -2269,10 +2357,15 @@ public class DatabaseEngine {
         final MemoryTableDataStore tableData = new MemoryTableDataStore();
         final CatalogSnapshot state;
         final DatabaseEngine clone = new DatabaseEngine(cloneConfig());
-        synchronized (this) {
-            state = persistenceManager.buildState(catalog, storageEngine, tableData);
-            // The clone's internal stages start with copies of this engine's files, taken with its rows.
-            clone.queryExecutor.copyInternalStagesOf(queryExecutor);
+        final ExclusiveEngineLock held = enterExclusive();
+        try {
+            synchronized (this) {
+                state = persistenceManager.buildState(catalog, storageEngine, tableData);
+                // The clone's internal stages start with copies of this engine's files, taken with its rows.
+                clone.queryExecutor.copyInternalStagesOf(queryExecutor);
+            }
+        } finally {
+            leaveExclusive(held);
         }
         clone.persistenceManager.applyState(state, tableData, clone.catalog, clone.storageEngine);
         // The clone has none of this engine's sessions, so nothing created TEMPORARY comes with it.
@@ -2548,9 +2641,6 @@ public class DatabaseEngine {
     }
 
     /**
-     * Shutdown the engine and release resources
-     */
-    /**
      * The transactions write-ahead-log recovery could not re-apply when this engine started, in log order. Each was
      * rolled back and recovery went on with the rest, so the engine holds everything committed except these.
      * Empty when recovery re-applied everything, or when the log is off. With
@@ -2562,6 +2652,10 @@ public class DatabaseEngine {
         return Collections.unmodifiableList(new ArrayList<>(walReplayFailures));
     }
 
+    /**
+     * Shuts the engine down and releases its resources. Statements other threads still run may end for a few seconds
+     * and are canceled then; the rest is done holding the engine alone, so that what is saved is no statement's half.
+     */
     public void shutdown() {
         logger.info("Shutting down Frostlake SQL Engine");
         // A statement waiting for another session's table lock ends rather than waiting on (TableLockWait).
@@ -2571,7 +2665,31 @@ public class DatabaseEngine {
         if (taskScheduler.isRunning()) {
             taskScheduler.stop();
         }
+        final boolean saves = config.isPersistenceEnabled() && !config.isWalEnabled();
+        if (saves) {
+            // Before the engine is taken, which a save that still writes holds.
+            persistenceManager.stopAutoSave();
+        }
+        if (!queryExecutor.awaitStatements(SHUTDOWN_GRACE_MILLIS, SHUTDOWN_LIMIT_MILLIS)) {
+            // Nothing can be read whole beside it. The log holds every commit, and a snapshot directory its last save.
+            logger.error("A statement did not end: the engine stops without {}",
+                saves ? "saving what changed since the last save" : "a last checkpoint");
+            closeLogs();
+            return;
+        }
+        final ExclusiveEngineLock held = enterExclusive();
+        try {
+            synchronized (this) {
+                shutDownAlone(saves);
+            }
+        } finally {
+            leaveExclusive(held);
+        }
+        logger.info("Frostlake SQL Engine shut down");
+    }
 
+    /** {@link #shutdown}'s work, holding the engine. */
+    private void shutDownAlone(final boolean saves) {
         if (transactionManager.hasActiveTransaction()) {
             try {
                 transactionManager.rollback();
@@ -2583,19 +2701,15 @@ public class DatabaseEngine {
         if (wal != null) {
             // A checkpoint still owed is written now, while the log is open, unless a transaction holds it off.
             payOwedCheckpoint();
-            wal.close();
         }
-        if (pointLog != null) {
-            pointLog.close();
-        }
+        closeLogs();
 
         dropTemporaryObjects();
 
         // Save catalog before shutdown (snapshot-persistence mode only: with the WAL on, the log
         // already holds everything committed and startup ignores snapshot persistence anyway).
-        if (config.isPersistenceEnabled() && !config.isWalEnabled()) {
+        if (saves) {
             try {
-                persistenceManager.stopAutoSave();
                 persistenceManager.saveCatalog(catalog, storageEngine);
                 logger.info("Catalog saved to: {}", config.getPersistenceDirectory());
             } catch (final Exception e) {
@@ -2605,8 +2719,15 @@ public class DatabaseEngine {
 
         // An engine whose data ends with it deletes its own stage root: its stages' files and those it set aside.
         queryExecutor.releaseSetAsideStages();
+    }
 
-        logger.info("Frostlake SQL Engine shut down");
+    private void closeLogs() {
+        if (wal != null) {
+            wal.close();
+        }
+        if (pointLog != null) {
+            pointLog.close();
+        }
     }
 
 }

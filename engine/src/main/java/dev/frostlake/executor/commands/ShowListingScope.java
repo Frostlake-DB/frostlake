@@ -160,7 +160,7 @@ final class ShowListingScope {
         final List<Schema> schemas = new ArrayList<>();
         try {
             if (isAccount()) {
-                for (final Database database : catalog.getAllDatabases()) {
+                for (final Database database : catalog.readAllDatabases()) {
                     schemas.addAll(database.getAllSchemas());
                 }
             } else if (isDatabase()) {

@@ -60,6 +60,9 @@ public class ReadOnlyRequestTest {
         assertFalse(ReadOnlyRequest.reads("SELECT SYSTEM$ABORT_SESSION(1)"));
         assertFalse(ReadOnlyRequest.reads("SELECT SYSTEM$CANCEL_QUERY('q')"));
         assertFalse(ReadOnlyRequest.reads("SELECT SYSTEM$TASK_DEPENDENTS_ENABLE('t')"));
+        assertFalse(ReadOnlyRequest.reads("SELECT SYSTEM$PIPE_FORCE_RESUME('p')"));
+        assertFalse(ReadOnlyRequest.reads("SELECT s.* FROM TABLE(GETNEXTVAL (sq)) s"));
+        assertTrue(ReadOnlyRequest.reads("SELECT getnextval FROM t"));
         assertFalse(ReadOnlyRequest.reads("SELECT SYSTEM$NOT_A_FUNCTION()"));
     }
 

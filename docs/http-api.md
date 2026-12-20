@@ -476,14 +476,26 @@ value no column takes refused as the INSERT refuses it (`DML operation to table 
 and a bind that is not a whole value of the first VALUES row - `(? + 1)`, or a bind in a later row - is refused where
 it stands, `Bind variable ? not set.`. The batch of any other statement runs row by row, as against the account.
 
-PUT and GET are carried out by the driver itself: the server answers the statement with the transfer - the files, and
-the stage's own directory on this machine as the driver's local-filesystem stage type - so the driver writes a PUT's
-files into the directory the engine stages them in, compressed as it compresses them, copies a GET's files out of it,
-and builds the result rows itself, as it does against the account, the account's `encryption` column among them. The
-client and the server have to share one file system. The files move unencrypted, so the driver leaves `encryption`
-empty where the account's reads `ENCRYPTED` (PUT) or `DECRYPTED` (GET); and as against a local stage, the driver skips
-a GET whose local copy already matches, and names a stage file that other names continue (`dir` beside `dir/g`) by its
-place in the stage's directory.
+PUT and GET are carried out by the driver itself: the server answers the statement with the transfer, and the driver
+moves the files and builds the result rows, as it does against the account. Where the files go depends on the driver
+and on how it reached the server:
+
+- **Through the server's object store**: a driver that logged in over `http.tls.port`, and JDBC from version 4 over
+  plain HTTP too, sends and fetches the files through the server, under `/stage-objects/`, which speaks the part of
+  Amazon S3's interface the drivers use (path-style addresses, a HEAD before an upload, multipart uploads, listings,
+  downloads whose tag is the MD5 of the bytes sent). The client and the server need not share a file system, the files
+  travel encrypted as they do against the account (`ENCRYPTED` and `DECRYPTED`, or an empty `encryption` for a stage
+  of `ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')`), and a file enters its stage only once it has arrived whole. The address
+  holds an identifier that only the statement's answer gives away, and is forgotten an hour after its last use. The
+  driver reaches it at the host the statement was sent to: `http://<host>` over plain HTTP, the bare host over TLS,
+  which the drivers reach over HTTPS. JDBC, Go, .NET and Node.js move files this way over TLS; the Python
+  connector 5.x does not read the transfer's answer. `http.maxRequestBytes` does not bound these files.
+- **Through the stage's directory**: every other driver over plain HTTP, and any request through a proxy that says it
+  forwards (`X-Forwarded-Proto`, `X-Forwarded-Host`, `Forwarded`), whose address the server cannot vouch for. It is
+  given the stage's own directory on this machine as its local-filesystem stage type, so the client and the server
+  have to share one file system; the files move unencrypted, `encryption` is empty, a statement may meet a file that is
+  still being written, and a stage file that other names continue (`dir` beside `dir/g`) goes by its place in the
+  stage's directory.
 
 Each answer carries the statement type the driver tells a result set from an update count by, so `execute()` answers
 as against the account: rows for a query, SHOW, DESCRIBE, CALL, LIST, GET, PUT and REMOVE, an update count for DML,

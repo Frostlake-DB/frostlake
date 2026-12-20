@@ -105,7 +105,9 @@ public class Task implements Named, Taggable, ContactHolder {
     }
 
     public void recordExecution(final TaskExecution execution) {
-        executionHistory.add(execution);
+        synchronized (executionHistory) {
+            executionHistory.add(execution);
+        }
         lastRunTime = execution.getStartInstant();
 
         if (execution.getState().equals("SUCCEEDED")) {
@@ -298,8 +300,11 @@ public class Task implements Named, Taggable, ContactHolder {
         }
     }
 
+    /** The runs recorded so far, oldest first: a copy, as a run may be recorded meanwhile. */
     public List<TaskExecution> getExecutionHistory() {
-        return executionHistory;
+        synchronized (executionHistory) {
+            return new ArrayList<>(executionHistory);
+        }
     }
 
     public int getSuccessCount() {

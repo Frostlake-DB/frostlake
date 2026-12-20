@@ -153,7 +153,7 @@ public class SystemViews {
             colLtz("CREATED"), colLtz("LAST_ALTERED"), colLong("RETENTION_TIME"), colText("TYPE", 19),
             col("REPLICABLE_WITH_FAILOVER_GROUPS"), col("OWNER_ROLE_TYPE")
         ));
-        for (final Database db : catalog.getAllDatabases()) {
+        for (final Database db : catalog.readAllDatabases()) {
             if (SystemDatabase.is(db.getName())) {
                 // The account's DATABASES view leaves the SNOWFLAKE database out (live-verified).
                 continue;
@@ -1365,7 +1365,7 @@ public class SystemViews {
     private List<Database> databases(final String databaseName) {
         return databaseName != null
             ? Collections.singletonList(catalog.getDatabase(databaseName))
-            : catalog.getAllDatabases();
+            : catalog.readAllDatabases();
     }
 
     /** The schemas of a database a view walks: the named one or all of them, less those the rights do not enter. */

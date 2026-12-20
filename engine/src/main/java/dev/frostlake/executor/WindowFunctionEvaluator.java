@@ -1185,14 +1185,36 @@ final class WindowFunctionEvaluator {
     private Object evaluateOverItsRow(final String text, final Row row, final Table table) {
         final Long ordinal = row == null ? null : state().windowRowOrdinals.get(row);
         if (ordinal == null) {
-            return executor.evaluateExpression(text, row, table);
+            return evaluateRow(text, row, table, null);
         }
         final Long displaced = RowOrdinal.begin(ordinal.longValue());
         try {
-            return executor.evaluateExpression(text, row, table);
+            return evaluateRow(text, row, table, null);
         } finally {
             RowOrdinal.end(displaced);
         }
+    }
+
+    /**
+     * Evaluates a text over one row of the batch with the batch's evaluator: one evaluator reads every row of a
+     * relation, unless it is in the middle of reading one, whose value a window within a subquery goes into.
+     */
+    private Object evaluateRow(final String text, final Row row, final Table table,
+                               final Map<String, Object> lateralAliases) {
+        return rowEvaluator(table).evaluate(text, row, lateralAliases);
+    }
+
+    /** The batch's evaluator over a relation's rows. */
+    private WindowRowEvaluator rowEvaluator(final Table table) {
+        final WindowComputationState state = state();
+        WindowRowEvaluator held = state.rowEvaluator;
+        if (held == null || !held.reads(table, executor.currentWindowAliasToTable(),
+                executor.currentWindowAllTables())) {
+            held = new WindowRowEvaluator(executor.rowEvaluator(table), table, executor.currentWindowAliasToTable(),
+                executor.currentWindowAllTables());
+            state.rowEvaluator = held;
+        }
+        return held;
     }
 
     /** Make this SELECT's aliases resolvable in PARTITION BY / window ORDER BY keys for the duration of a
@@ -1637,7 +1659,7 @@ final class WindowFunctionEvaluator {
                     // The projection numbers the rows it is handed: a SEQ call reads this row's place.
                     final Long displacedOrdinal = RowOrdinal.begin(rowIdx);
                     try {
-                        value = executor.evaluateExpression(exprText, originalRow, table, lateralAliases);
+                        value = evaluateRow(exprText, originalRow, table, lateralAliases);
                     } finally {
                         RowOrdinal.end(displacedOrdinal);
                     }
@@ -2357,6 +2379,24 @@ final class WindowFunctionEvaluator {
 
     /** Which keys are VARIANTs by their declared type, and so sort in the VARIANT order (see VariantSortKeys). */
     private boolean[] keyVariants(final List<String> keyTexts, final Table table) {
+        final WindowRowEvaluator held = rowEvaluator(table);
+        final boolean[] variants = new boolean[keyTexts.size()];
+        ExpressionEvaluator evaluator = null;
+        for (int i = 0; i < variants.length; i++) {
+            Boolean variant = held.variantKey(keyTexts.get(i));
+            if (variant == null) {
+                if (evaluator == null) {
+                    evaluator = keyTypingEvaluator(table);
+                }
+                variant = Boolean.valueOf(VariantSortKeys.isVariant(evaluator, keyTexts.get(i)));
+                held.rememberVariantKey(keyTexts.get(i), variant);
+            }
+            variants[i] = variant.booleanValue();
+        }
+        return variants;
+    }
+
+    private ExpressionEvaluator keyTypingEvaluator(final Table table) {
         final Map<String, Table> aliasToTable = executor.currentWindowAliasToTable();
         final List<Table> allTables = executor.currentWindowAllTables();
         final ExpressionEvaluator evaluator = new ExpressionEvaluator(table,
@@ -2364,11 +2404,7 @@ final class WindowFunctionEvaluator {
         if (aliasToTable != null && allTables != null) {
             evaluator.setMultiTableContext(aliasToTable, allTables);
         }
-        final boolean[] variants = new boolean[keyTexts.size()];
-        for (int i = 0; i < variants.length; i++) {
-            variants[i] = VariantSortKeys.isVariant(evaluator, keyTexts.get(i));
-        }
-        return variants;
+        return evaluator;
     }
 
     // Per-batch, per-thread: the single-pass position/rank maps of each sorted partition, keyed
@@ -2584,6 +2620,7 @@ final class WindowFunctionEvaluator {
         argumentFactMemo.get().clear();
         windowKeyRules.get().clear();
         state().ratioDeclaredScales.clear();
+        state().rowEvaluator = null;
     }
 
     // Per-batch, per-thread: each sorted partition's evaluated ARGUMENT VECTORS, keyed by the
@@ -2660,6 +2697,8 @@ final class WindowFunctionEvaluator {
 
     /** Argument-vector mode: cells evaluated like ORDER BY keys (a select alias or a grouped value resolves). */
     private static final String VECTOR_MODE_ORDER_KEY = "K:";
+    /** The key of a SUM's or AVG's reading of the {@link #VECTOR_MODE_ORDER_KEY} cells. */
+    private static final String VECTOR_MODE_NUMERIC = "N:";
     /** Argument-vector mode: cells evaluated as plain expressions (CONDITIONAL_*'s rule). */
     private static final String VECTOR_MODE_EXPRESSION = "E:";
 
@@ -3197,6 +3236,23 @@ final class WindowFunctionEvaluator {
         return ratioAtDeclaredScale(funcCtx, WindowFunctionHelper.ratioToReport(curVal, allVals), table);
     }
 
+    /** {@link #foldedOverflowTexts}, read once for a partition's argument and kept beside its cells. */
+    private Object[] numericArgVector(final Object[] vector, final List<Row> partition, final String colExpr,
+                                      final Table table) {
+        if (vector == null) {
+            return foldedOverflowTexts(null, partition, colExpr, table);
+        }
+        // The cells were read through the same map (see frameArgVector), so the partition has an entry.
+        final Map<String, Object[]> byArg = frameArgVectors.get().get(partition);
+        final String key = VECTOR_MODE_NUMERIC + colExpr;
+        Object[] converted = byArg.get(key);
+        if (converted == null) {
+            converted = foldedOverflowTexts(vector, partition, colExpr, table);
+            byArg.put(key, converted);
+        }
+        return converted;
+    }
+
     /**
      * A SUM or AVG frame's argument values with a text past the double's range read as the infinity of its sign where
      * the plan folds the argument to a constant: {@code SUM('2e308') OVER ()} is inf, where a column's '5e308' is
@@ -3728,7 +3784,7 @@ final class WindowFunctionEvaluator {
             ? ParseTreeText.getOriginalText(windowArgs(funcCtx).get(0)) : null;
         final Object[] cached = frameArgVector(partition, colExpr, table, VECTOR_MODE_ORDER_KEY);
         final Object[] vector = "SUM".equals(functionName) || "AVG".equals(functionName)
-            ? foldedOverflowTexts(cached, partition, colExpr, table) : cached;
+            ? numericArgVector(cached, partition, colExpr, table) : cached;
         final boolean decfloat = ("SUM".equals(functionName) || "AVG".equals(functionName))
             && NumericType.isDecfloat(declaredArgumentType(colExpr, table));
         if (colExpr != null && funcCtx.DISTINCT() == null && !decfloat) {

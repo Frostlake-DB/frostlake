@@ -616,6 +616,9 @@ public final class PythonRuntime {
             }
         });
 
+    /** Set on a thread that has what the polyglot runtime keeps there (see {@link #prepareThread}), and lost with it. */
+    private static final ThreadLocal<Boolean> PREPARED = new ThreadLocal<>();
+
     private PythonRuntime() {
     }
 
@@ -668,13 +671,13 @@ public final class PythonRuntime {
     public static Context context() {
         Context context = CONTEXT.get();
         if (context == null) {
+            if (PREPARED.get() == null) {
+                // Before an interpreter is taken, which a failure here would lose.
+                prepareThread();
+            }
             PooledInterpreter idle = IDLE.pollFirst();
             if (idle == null && !reserved()) {
                 idle = awaited();
-                if (idle == null) {
-                    // Nothing was let go in time: one past the bound, closed as the statement ends.
-                    KEPT.incrementAndGet();
-                }
             }
             if (idle != null) {
                 context = idle.context();
@@ -696,6 +699,21 @@ public final class PythonRuntime {
         return context;
     }
 
+    /**
+     * Gives this thread what the polyglot runtime keeps on a thread. The runtime does so as a thread first enters a
+     * context and never again for that context, while a thread may lose its thread-locals in between: a worker of the
+     * JVM's common pool forgets them after each task, on which a parallel stream's statements run. An interpreter it
+     * ran before then failed there with "The TruffleSafepoint mechanism is not initialized on this thread". An empty
+     * context is always entered for the first time. Its access is the interpreters', as one engine's contexts share it.
+     */
+    private static void prepareThread() {
+        try (Context empty = Context.newBuilder().allowAllAccess(true).engine(SHARED_ENGINE).build()) {
+            empty.enter();
+            empty.leave();
+        }
+        PREPARED.set(Boolean.TRUE);
+    }
+
     /** Whether one more interpreter may be built within the bound; where it may, it is counted from here on. */
     private static boolean reserved() {
         while (true) {
@@ -710,13 +728,33 @@ public final class PythonRuntime {
     }
 
     /**
+     * Whether the interpreters are more than the bound; where they are, one is counted out, for the caller to close.
+     * Decided and counted in one step, so that statements ending at once close no more than are past the bound.
+     */
+    private static boolean releasedPastBound() {
+        while (true) {
+            final int kept = KEPT.get();
+            if (kept <= bound) {
+                return false;
+            }
+            if (KEPT.compareAndSet(kept, kept - 1)) {
+                return true;
+            }
+        }
+    }
+
+    /**
      * Waits for an interpreter another statement lets go, every one within the bound being in use. A request that
      * runs beside other sessions' lets go of everything it holds of its engine meanwhile where it can (see
      * {@code ScriptedRequest#parkToWait}), and waits as long as its statement may run. A statement that keeps what
      * it holds waits a moment only: the statements running Python may themselves be waiting for the engine it
      * holds, so past that moment it is given an interpreter of its own.
      *
-     * @return the interpreter, or null where none was let go in time
+     * <p>An interpreter thrown away is not let go to anyone, but leaves room for another within the bound, which the
+     * waiting statement then builds.
+     *
+     * @return the interpreter, or null where the statement is to build one, which is counted: within the bound, or
+     *     past it where none was let go in time, to be closed as the statement ends
      */
     private static PooledInterpreter awaited() {
         final boolean parked = ScriptedRequest.parkToWait();
@@ -730,12 +768,17 @@ public final class PythonRuntime {
                 if (idle != null) {
                     return idle;
                 }
+                if (reserved()) {
+                    return null;
+                }
                 StatementCancellation.check();
                 left = until - System.currentTimeMillis();
             }
+            KEPT.incrementAndGet();
             return null;
         } catch (final InterruptedException interrupted) {
             Thread.currentThread().interrupt();
+            KEPT.incrementAndGet();
             return null;
         } finally {
             WAITING.decrementAndGet();
@@ -888,10 +931,10 @@ public final class PythonRuntime {
             discardContext();
             return;
         }
-        if (KEPT.get() > bound) {
+        if (releasedPastBound()) {
             // One past the bound, built for a statement that could not wait: it is closed rather than kept, so
             // that the interpreters stay as many as the bound however often statements arrive at once.
-            discardContext();
+            closeContext();
             return;
         }
         // The statement is over and the interpreter is as it was before it: the next statement to run Python,
@@ -940,11 +983,16 @@ public final class PythonRuntime {
      * reused. Closing can itself block, so it runs on the watchdog thread — the caller never waits.
      */
     public static void discardContext() {
-        final Context poisoned = CONTEXT.get();
-        if (poisoned != null) {
+        if (CONTEXT.get() != null) {
             // It is neither in use nor idle from here on: another may be built in its place.
             KEPT.decrementAndGet();
         }
+        closeContext();
+    }
+
+    /** Closes this thread's context, which is no longer counted (see {@link #discardContext}). */
+    private static void closeContext() {
+        final Context poisoned = CONTEXT.get();
         CONTEXT.remove();
         RUNTIME.remove();
         MODULES.remove();

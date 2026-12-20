@@ -329,7 +329,7 @@ public class PolicyReferencesFunction extends TableFunction {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Policy",
                 QualifiedName.join(completed(written))));
         }
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema each : database.getAllSchemas()) {
                 for (final Table table : each.getTables()) {
                     appendTableRows(each, table, false, rows);
@@ -346,7 +346,7 @@ public class PolicyReferencesFunction extends TableFunction {
             }
         }
         // The tags carrying the policy follow the objects it is attached to, each as an entity of its own.
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema each : database.getAllSchemas()) {
                 for (final Tag tag : each.getTags()) {
                     appendTagRows(each, tag, rows);

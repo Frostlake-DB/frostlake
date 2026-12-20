@@ -370,7 +370,7 @@ final class ShowSecurityExecutor {
         final List<Row> rows = new ArrayList<>();
         boolean ownershipGranted = false;
         final List<Role> holders = new ArrayList<>(catalog.getAllRoles());
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             holders.addAll(database.getDatabaseRoles());
         }
         for (final Role role : holders) {

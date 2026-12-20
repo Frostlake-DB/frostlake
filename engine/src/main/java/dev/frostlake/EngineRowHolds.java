@@ -41,6 +41,12 @@ final class EngineRowHolds {
     /** What the thread's reads were told to before this engine's data was shared. */
     RowReader displaced;
 
+    /**
+     * What the thread does on meeting a table whose rows another request holds, where it may not wait for them: it
+     * holds a database alone (see {@link LocalRefusal}); null where it waits its turn.
+     */
+    LocalRefusal refusal;
+
     /** Lets go of every table's rows the thread shares. */
     void releaseShared() {
         if (shared.isEmpty()) {

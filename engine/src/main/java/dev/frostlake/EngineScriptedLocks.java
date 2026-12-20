@@ -19,6 +19,7 @@ import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.transaction.RowsToHold;
 import dev.frostlake.transaction.ScriptedLocks;
+import dev.frostlake.transaction.StaleComputation;
 
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -30,7 +31,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * still through a statement; it lets everything go only to take the engine alone, and after running alone. Between
  * two statements it rests: the engine shared and none of its data, which it takes again where it reads rows.
  */
-final class EngineScriptedLocks implements ScriptedLocks {
+final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     private static final int READ = 0;
     private static final int COMPUTE = 1;
@@ -59,6 +60,15 @@ final class EngineScriptedLocks implements ScriptedLocks {
      */
     private boolean overRows;
 
+    /**
+     * The database the request holds alone sharing the data, or null: it holds all of the data alone with its
+     * database, or no database.
+     */
+    private String sharingIn;
+
+    /** Whether the request met something held while it held one database sharing the data, since last asked. */
+    private boolean refusedSinceAsked;
+
     /** What the request holds now; other sessions' threads read it. */
     private volatile int mode = READ;
 
@@ -81,31 +91,79 @@ final class EngineScriptedLocks implements ScriptedLocks {
         } else if (mode == APPLY) {
             applied();
         }
-        // Neither is held while the request waits for the other: a statement that shares the database may wait
-        // for the data, and one that holds the data may be about to read the database. It waits for each in turn,
-        // holding nothing, and takes the other where that is free.
-        while (true) {
-            databases.takeAlone(database);
-            if (dataLock.tryTakeAll()) {
-                break;
-            }
-            databases.releaseAlone();
-            dataLock.takeAll();
-            if (databases.tryAlone(database)) {
-                break;
-            }
-            dataLock.releaseAll();
-        }
+        databases.takeWithAllData(database);
         // The database's part of the catalog changes from here: what was read of the catalog is dropped.
         readings.dropped();
         mode = LOCAL;
     }
 
+    @Override
+    public void aloneInDatabaseSharingData(final String database) {
+        if (mode == ALONE || mode == LOCAL) {
+            return;
+        }
+        if (!dataLock.byDatabase()) {
+            aloneInDatabase(database);
+            return;
+        }
+        published();
+        if (mode == READ) {
+            dataLock.unshare();
+        } else if (mode == APPLY) {
+            applied();
+        }
+        databases.takeSharingData(database);
+        // From here it waits for nothing: what another request holds is refused, and the statement runs again
+        // holding all of the data (see refused).
+        databases.refuseFurther(this);
+        dataLock.refuseFurther(this);
+        sharingIn = database;
+        // Like a statement that holds all of the data, it stores rows and changes no object: what was read of the
+        // catalog holds.
+        mode = LOCAL;
+    }
+
+    @Override
+    public void refused() {
+        final String database = sharingIn;
+        stopRefusing();
+        dataLock.unshare();
+        databases.releaseAll();
+        databases.takeWithAllData(database);
+        readings.dropped();
+        refusedSinceAsked = true;
+        throw new StaleComputation();
+    }
+
+    @Override
+    public void keepRefusal() {
+        refusedSinceAsked = true;
+    }
+
+    @Override
+    public boolean takeRefusal() {
+        final boolean refused = refusedSinceAsked;
+        refusedSinceAsked = false;
+        return refused;
+    }
+
+    /** The request waits its turn again for what it reaches. */
+    private void stopRefusing() {
+        dataLock.refuseFurther(null);
+        databases.refuseFurther(null);
+        sharingIn = null;
+    }
+
     /** Lets go of the database held alone and the data, the catalog whole again: the request rests. */
     private void leaveLocal() {
         if (mode == LOCAL) {
-            readings.dropped();
-            dataLock.releaseAll();
+            if (sharingIn != null) {
+                stopRefusing();
+                dataLock.unshare();
+            } else {
+                readings.dropped();
+                dataLock.releaseAll();
+            }
             databases.releaseAll();
             mode = REST;
         }
@@ -192,7 +250,11 @@ final class EngineScriptedLocks implements ScriptedLocks {
     @Override
     public void apply() {
         if (mode == LOCAL) {
-            // It holds the data alone already, and its database with it.
+            // It holds its database alone, and the data alone with it - or shares the data, and changes more than
+            // its database's rows from here: it runs again holding all of the data.
+            if (sharingIn != null) {
+                refused();
+            }
             return;
         }
         if (mode == ALONE) {
@@ -220,6 +282,9 @@ final class EngineScriptedLocks implements ScriptedLocks {
 
     @Override
     public void applyOver(final RowsToHold rows, final Set<RowsLocked> read) {
+        if (mode == LOCAL && sharingIn != null) {
+            refused();
+        }
         if (mode == LOCAL || mode == APPLY || mode == ALONE) {
             return;
         }
@@ -258,6 +323,22 @@ final class EngineScriptedLocks implements ScriptedLocks {
     public void publish() {
         apply();
         if (mode == APPLY && !publishing) {
+            publishing = true;
+            // What is published here is a session's own temporary table: only the tables read move.
+            readings.tablesDropped();
+        }
+    }
+
+    @Override
+    public void publishInDatabase(final String database) {
+        if (!dataLock.byDatabase() || mode == ALONE || mode == APPLY || mode == LOCAL && !(sharesDataInDatabase() && sharingIn.equals(database))) {
+            publish();
+            return;
+        }
+        if (mode != LOCAL) {
+            aloneInDatabaseSharingData(database);
+        }
+        if (!publishing) {
             publishing = true;
             // What is published here is a session's own temporary table: only the tables read move.
             readings.tablesDropped();
@@ -341,6 +422,11 @@ final class EngineScriptedLocks implements ScriptedLocks {
     @Override
     public boolean holdsDataAlone() {
         return mode == APPLY || mode == ALONE || mode == LOCAL;
+    }
+
+    @Override
+    public boolean sharesDataInDatabase() {
+        return mode == LOCAL && sharingIn != null;
     }
 
     @Override

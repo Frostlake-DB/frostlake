@@ -121,11 +121,7 @@ public final class ValueRange {
         if (value instanceof Number) {
             return DecimalText.parse(value.toString());
         }
-        try {
-            return DecimalText.parse(value.toString().trim());
-        } catch (final NumberFormatException notANumber) {
-            return null;
-        }
+        return DecimalText.spelled(value.toString().trim());
     }
 
     public boolean isEmpty() {

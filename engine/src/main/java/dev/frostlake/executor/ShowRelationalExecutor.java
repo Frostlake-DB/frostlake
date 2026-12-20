@@ -252,7 +252,7 @@ final class ShowRelationalExecutor {
         }
         final String cur = catalog.getCurrentDatabase();
         final List<Row> rows = new ArrayList<>();
-        for (final Database db : catalog.getAllDatabases()) {
+        for (final Database db : catalog.readAllDatabases()) {
             if (seenDatabase(db)) {
                 rows.add(databaseRow(db, db.getName().equals(cur), history, null));
             }
@@ -1088,7 +1088,7 @@ final class ShowRelationalExecutor {
     /** {@code SHOW COLUMNS IN ACCOUNT} — every database, every schema. */
     public ResultSet showColumnsInAccount() {
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 addSchemaColumnRows(rows, schema, database.getName());
             }

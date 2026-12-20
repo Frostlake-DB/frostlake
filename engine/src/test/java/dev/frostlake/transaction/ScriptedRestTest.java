@@ -148,6 +148,32 @@ public class ScriptedRestTest {
             }
 
             @Override
+            public void aloneInDatabaseSharingData(final String database) {
+                local = true;
+                resting = false;
+                asked.add("sharing");
+            }
+
+            @Override
+            public boolean sharesDataInDatabase() {
+                return false;
+            }
+
+            @Override
+            public boolean takeRefusal() {
+                return false;
+            }
+
+            @Override
+            public void keepRefusal() {
+            }
+
+            @Override
+            public void publishInDatabase(final String database) {
+                publish();
+            }
+
+            @Override
             public void aloneOverRows() {
                 alone = true;
                 resting = false;
@@ -271,8 +297,8 @@ public class ScriptedRestTest {
               RETURN c;
             END""");
         assertEquals(1L, ((Number) answered).longValue());
-        final int held = asked.indexOf("apply");
-        assertTrue(held >= 0, "the statement over the view's stream held the data alone: " + asked);
+        final int held = asked.indexOf("sharing");
+        assertTrue(held >= 0, "the statement over the view's stream held its database: " + asked);
         assertFalse(asked.contains("alone"), asked.toString());
         // Its rows are applied and its stream moved on as it commits, after it has ended: nothing of that is read
         // or written by a request that rests.

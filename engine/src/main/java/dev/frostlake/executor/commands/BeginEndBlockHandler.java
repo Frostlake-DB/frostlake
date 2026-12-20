@@ -66,7 +66,6 @@ import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
 
 import org.antlr.v4.runtime.CharStream;
-import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.Interval;
 import org.slf4j.Logger;
@@ -77,7 +76,6 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -106,9 +104,6 @@ public class BeginEndBlockHandler implements CommandHandler {
     private final Catalog catalog;
     private final QueryExecutor queryExecutor;
     private final SQLCommandVisitor visitor;
-
-    /** Per statement list, the results of the flow chain stages it has run so far (see BlockFlowChains). */
-    private final Map<ParserRuleContext, List<ResultSet>> runningChains = new IdentityHashMap<>();
 
     public BeginEndBlockHandler(final Catalog catalog, final QueryExecutor queryExecutor,
                                 final SQLCommandVisitor visitor) {
@@ -822,7 +817,7 @@ public class BeginEndBlockHandler implements CommandHandler {
         // A stage of a flow chain reads the results of the stages before it (see BlockFlowChains).
         final List<ResultSet> outerStages = queryExecutor.getFlowChainResults();
         final List<ResultSet> stages = BlockFlowChains.followsAStage(stmtCtx)
-            ? runningChains.get(stmtCtx.getParent()) : null;
+            ? proceduralExecutor().runningFlowChains().get(stmtCtx.getParent()) : null;
         final Object stmtResult;
         try {
             if (bindsAsAStatement(stmtCtx)) {
@@ -836,7 +831,7 @@ public class BeginEndBlockHandler implements CommandHandler {
                 apart.complete();
             }
         } catch (final RuntimeException failure) {
-            runningChains.remove(stmtCtx.getParent());
+            proceduralExecutor().runningFlowChains().remove(stmtCtx.getParent());
             queryExecutor.failChildStatement(row, text, failure);
             throw failure;
         } finally {
@@ -854,9 +849,9 @@ public class BeginEndBlockHandler implements CommandHandler {
         if (BlockFlowChains.feedsTheNext(stmtCtx)) {
             final List<ResultSet> kept = stages != null ? stages : new ArrayList<ResultSet>();
             kept.add(stmtResult instanceof ResultSet ? (ResultSet) stmtResult : status);
-            runningChains.put(stmtCtx.getParent(), kept);
+            proceduralExecutor().runningFlowChains().put(stmtCtx.getParent(), kept);
         } else {
-            runningChains.remove(stmtCtx.getParent());
+            proceduralExecutor().runningFlowChains().remove(stmtCtx.getParent());
         }
         if (stmtResult instanceof ResultSet) {
             if (row != null) {

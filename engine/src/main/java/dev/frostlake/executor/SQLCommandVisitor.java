@@ -316,7 +316,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             : ScriptedRequest.enter(needs, needs == ScriptedStep.ALONE
                 && ScriptedStatements.keepsCatalog(ctx, queryExecutor),
                 needs == ScriptedStep.ALONE_IN_DATABASE && catalog != null
-                    ? DatabaseLocalStatements.changed(ctx, queryExecutor) : null,
+                    ? DatabaseLocalStatements.changed(ctx, queryExecutor)
+                    : needs == ScriptedStep.HOLDS_DATA && catalog != null
+                        ? DatabaseLocalStatements.heldDataIn(ctx, ParseTreeText.getOriginalText(ctx), queryExecutor)
+                        : null,
                 needs == ScriptedStep.ENDS_TRANSACTION ? queryExecutor.getTransactionManager().rowsToHold(
                     queryExecutor.getTransactionManager().getCurrentTransaction()) : null);
         // On an engine that logs, such a request's statements go to the log where they ran, each for itself.
@@ -367,7 +370,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 try {
                     // A DIV call is refused once the statement has compiled, ahead of any row (see DivCalls).
                     DivCalls.requireNone(ctx, queryExecutor);
-                    final Object answer = visitChildren(ctx);
+                    if (step == ScriptedStep.ALONE_IN_DATABASE && OutsideReferences.reached(ctx,
+                            DatabaseLocalStatements.changed(ctx, queryExecutor), catalog)) {
+                        // What it changes is named from another database, which queries there read meanwhile: it
+                        // takes the engine before it changes anything.
+                        EngineDemand.demand();
+                    }
+                    final Object answer = needs == ScriptedStep.HOLDS_DATA && ctx.dmlStatement() == null
+                        ? visitedUntilItStands(ctx) : visitChildren(ctx);
                     ended = true;
                     return answer;
                 } finally {
@@ -388,16 +398,41 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 PropertyVariables.unbind(boundVariables);
             }
         } finally {
-            if (recording != null) {
-                // Logged while the statement still holds what it took: the log's order is the order of the applies.
-                queryExecutor.endScriptedRecording(recording, ctx, ended);
+            boolean settled = false;
+            try {
+                if (recording != null) {
+                    // Logged while the statement still holds what it took: the log's order is the order of the
+                    // applies. The commit there may fail.
+                    queryExecutor.endScriptedRecording(recording, ctx, ended);
+                }
+                settled = ended;
+            } finally {
+                ScriptedRequest.leave(step, settled && !queryExecutor.getTransactionManager().hasActiveTransaction(),
+                    queryExecutor.getTransactionManager().isLastingTransaction());
+                EngineDemand.end(enclosingGuard);
+                UnseenCurrentDatabase.end(displacedUnseen);
+                NoCurrentDatabaseRefusal.exit(enclosingKind);
             }
-            ScriptedRequest.leave(step, ended && !queryExecutor.getTransactionManager().hasActiveTransaction(),
-                queryExecutor.getTransactionManager().isLastingTransaction());
-            EngineDemand.end(enclosingGuard);
-            UnseenCurrentDatabase.end(displacedUnseen);
-            NoCurrentDatabaseRefusal.exit(enclosingKind);
         }
+    }
+
+    /**
+     * Runs a statement other than DML that holds the data: one that held its database alone sharing the data and met
+     * something another request holds runs again, holding all of the data by then - whether the refusal failed it or
+     * a handler of its own took it for a failure and went on. Before it changes anything it reads only what it held,
+     * and what it changes is the same when it is changed again (see DatabaseLocalStatements#heldDataIn).
+     */
+    private Object visitedUntilItStands(final FrostlakeParser.StatementContext ctx) {
+        final Object answer;
+        try {
+            answer = visitChildren(ctx);
+        } catch (final RuntimeException failed) {
+            if (!ScriptedRequest.takeRefusal()) {
+                throw failed;
+            }
+            return visitChildren(ctx);
+        }
+        return ScriptedRequest.takeRefusal() ? visitChildren(ctx) : answer;
     }
 
     /**
@@ -1108,10 +1143,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             transactions.requireOwnScope();
             // A CTAS reads its streams up to where the transaction began (see beginEndedTransactionWindow).
             queryExecutor.beginEndedTransactionWindow(transactions.getCurrentTransaction().getStartSequence());
-            transactions.commit();
         }
         final Object answer;
         try {
+            if (windowKept) {
+                // Inside, so that a commit that fails closes the window too: left open, it would end the stream
+                // reads of whichever session's statement the thread runs next.
+                transactions.commit();
+            }
             answer = visitChildren(ctx);
         } finally {
             if (windowKept) {
@@ -1263,7 +1302,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             } finally {
                 savepoint.end(completed);
             }
-            if (OptimisticWrite.gate() != null) {
+            // A statement that held its database sharing the data and met something held runs again holding all of
+            // it: what it changed is dropped first, as a stale computation's is.
+            final boolean refused = ScriptedRequest.takeRefusal();
+            if (OptimisticWrite.gate() != null || refused) {
                 // A statement that shares the engine may have computed its changes before it met the lock, or
                 // found them stale. They are dropped before it waits or runs again, with the values it drew: the
                 // transaction holds nothing of them meanwhile, or the holder it waits for would find it holding
@@ -1296,9 +1338,17 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         } catch (final TableLockWait locked) {
             throw locked;
         } catch (final RuntimeException failed) {
+            if (refusedMeanwhile()) {
+                // It met something held: whatever failed it, it runs again holding all of the data.
+                throw new StaleComputation();
+            }
             if (OptimisticWrite.settle()) {
                 throw failed;
             }
+            throw new StaleComputation();
+        }
+        if (refusedMeanwhile()) {
+            // A handler of its own took the refusal for a failure and went on: it runs again all the same.
             throw new StaleComputation();
         }
         if (!OptimisticWrite.settle(queryExecutor.rowsToHold())) {
@@ -1307,6 +1357,18 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // Each table the statement changed is the transaction's from here on, or another's it waits for.
         queryExecutor.claimWrittenTables();
         return answer;
+    }
+
+    /**
+     * Whether the statement running met something held while it held its database sharing the data: asked, and
+     * kept for the statement's run again to drop what it changed (see computedUntilItStands).
+     */
+    private static boolean refusedMeanwhile() {
+        if (!ScriptedRequest.takeRefusal()) {
+            return false;
+        }
+        ScriptedRequest.keepRefusal();
+        return true;
     }
 
     @Override

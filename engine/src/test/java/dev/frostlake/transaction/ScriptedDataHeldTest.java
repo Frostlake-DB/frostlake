@@ -156,6 +156,32 @@ public class ScriptedDataHeldTest {
             }
 
             @Override
+            public void aloneInDatabaseSharingData(final String database) {
+                local = true;
+                resting = false;
+                asked.add("sharing");
+            }
+
+            @Override
+            public boolean sharesDataInDatabase() {
+                return false;
+            }
+
+            @Override
+            public boolean takeRefusal() {
+                return false;
+            }
+
+            @Override
+            public void keepRefusal() {
+            }
+
+            @Override
+            public void publishInDatabase(final String database) {
+                publish();
+            }
+
+            @Override
             public void aloneOverRows() {
                 alone = true;
                 resting = false;
@@ -217,7 +243,8 @@ public class ScriptedDataHeldTest {
               SELECT COUNT(*) INTO :c FROM u;
               RETURN c;
             END"""));
-        assertEquals(2, count("apply"), "the INSERT and the COMMIT each held the data alone: " + asked);
+        assertEquals(1, count("sharing"), "the INSERT held its database, sharing the data: " + asked);
+        assertEquals(1, count("apply"), "the COMMIT held the data alone: " + asked);
         assertFalse(asked.contains("alone"), "neither took the engine alone: " + asked);
         ScriptedRequest.end();
         assertEquals(0L, number("SELECT COUNT(*) FROM sv"), "the COMMIT moved the view's stream on");
@@ -301,8 +328,8 @@ public class ScriptedDataHeldTest {
               SELECT COUNT(*) INTO :c FROM u;
               RETURN c;
             END"""));
-        final int held = asked.indexOf("apply");
-        assertTrue(held >= 0, "it began holding the data: " + asked);
+        final int held = asked.indexOf("sharing");
+        assertTrue(held >= 0, "it began holding its database: " + asked);
         assertTrue(asked.subList(held, asked.size()).contains("alone"),
             "and ran again holding the engine, where its text calls a procedure: " + asked);
         ScriptedRequest.end();
@@ -335,7 +362,7 @@ public class ScriptedDataHeldTest {
               SELECT COUNT(*) INTO :c FROM u;
               RETURN c;
             END"""));
-        final int held = asked.indexOf("apply");
+        final int held = asked.indexOf("sharing");
         assertTrue(held >= 0 && asked.subList(held, asked.size()).contains("alone"), asked.toString());
         ScriptedRequest.end();
         assertEquals(2L, number("SELECT COUNT(*) FROM u"), "its rows were stored once");

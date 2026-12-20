@@ -309,16 +309,7 @@ public class JoinOperator implements Operator {
         final List<List<Object>> leftVariantKeys = rightVariantKeys == null ? null : variantKeysOf(leftKeys);
         normalizeKeys(rightKeys);
         normalizeKeys(leftKeys);
-        final Map<List<Object>, List<Integer>> rightIndex = new HashMap<>();
-        for (int r = 0; r < rightRows.size(); r++) {
-            final List<Object> key = rightKeys.get(r);
-            List<Integer> bucket = rightIndex.get(key);
-            if (bucket == null) {
-                bucket = new ArrayList<>();
-                rightIndex.put(key, bucket);
-            }
-            bucket.add(r);
-        }
+        final Map<List<Object>, List<Integer>> rightIndex = indexed(rightKeys);
 
         final List<Row> resultRows = new ArrayList<>();
         final boolean[] matchedRight = new boolean[rightRows.size()];
@@ -356,6 +347,46 @@ public class JoinOperator implements Operator {
         logger.debug("{} HASH JOIN: {} (left) x {} (right) -> {} rows",
             joinType, leftRows.size(), rightRows.size(), resultRows.size());
         return resultRows;
+    }
+
+    /**
+     * The right rows each left row may join by the keys alone, as positions in their own order: left rows of one key
+     * share one list, and one whose key no right row has gets null. The condition still judges every pair.
+     *
+     * @param leftRows the left rows
+     * @return per left row its candidates, or null where the keys leave every pair to the condition
+     */
+    List<List<Integer>> candidates(final List<Row> leftRows) {
+        rightRows = rightSide.rows();
+        final List<List<Object>> rightKeys = computedKeys(rightRows, rightKeyIdx, rightKeyReaders);
+        final List<List<Object>> leftKeys = rightKeys == null ? null
+            : computedKeys(leftRows, leftKeyIdx, leftKeyReaders);
+        if (rightKeys == null || leftKeys == null || !computedKeysCompareAlike(leftKeys, rightKeys)
+                || variantKeysOf(rightKeys) != null && variantKeysOf(leftKeys) != null) {
+            return null;
+        }
+        normalizeKeys(rightKeys);
+        normalizeKeys(leftKeys);
+        final Map<List<Object>, List<Integer>> rightIndex = indexed(rightKeys);
+        final List<List<Integer>> candidates = new ArrayList<>(leftRows.size());
+        for (final List<Object> key : leftKeys) {
+            candidates.add(rightIndex.get(key));
+        }
+        return candidates;
+    }
+
+    /** The positions of the rows of each key, in their own order. */
+    private static Map<List<Object>, List<Integer>> indexed(final List<List<Object>> keys) {
+        final Map<List<Object>, List<Integer>> index = new HashMap<>();
+        for (int r = 0; r < keys.size(); r++) {
+            List<Integer> bucket = index.get(keys.get(r));
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                index.put(keys.get(r), bucket);
+            }
+            bucket.add(r);
+        }
+        return index;
     }
 
     /**
@@ -582,11 +613,31 @@ public class JoinOperator implements Operator {
 
     /** The string's numeric value, or null when it does not parse as a number. */
     private static Double parseAsDouble(final String value) {
+        final String trimmed = value.trim();
+        if (!mayParseAsDouble(trimmed)) {
+            return null;
+        }
         try {
-            return Double.parseDouble(value.trim());
+            return Double.parseDouble(trimmed);
         } catch (final NumberFormatException notNumeric) {
             return null;
         }
+    }
+
+    /**
+     * False for a text {@link Double#parseDouble} certainly refuses, so that most texts that are no number cost no
+     * exception: after a sign it reads only a digit, a point, {@code NaN} or {@code Infinity}.
+     */
+    static boolean mayParseAsDouble(final String trimmed) {
+        int i = 0;
+        if (i < trimmed.length() && (trimmed.charAt(i) == '+' || trimmed.charAt(i) == '-')) {
+            i++;
+        }
+        if (i >= trimmed.length()) {
+            return false;
+        }
+        final char first = trimmed.charAt(i);
+        return first >= '0' && first <= '9' || first == '.' || first == 'N' || first == 'I';
     }
 
     /**

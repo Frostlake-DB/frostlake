@@ -119,12 +119,11 @@ public final class ImpliedTextNumber {
      * @return the refusal, or null for a text that spells no such number
      */
     public static String overScaledRefusal(final String written) {
-        final BigDecimal spelled;
-        try {
-            spelled = DecimalText.parse(written).stripTrailingZeros();
-        } catch (final NumberFormatException notSpelled) {
+        final BigDecimal parsed = DecimalText.spelled(written);
+        if (parsed == null) {
             return null;
         }
+        final BigDecimal spelled = parsed.stripTrailingZeros();
         if (spelled.scale() <= 38) {
             return null;
         }
@@ -140,6 +139,10 @@ public final class ImpliedTextNumber {
      * @return the value at scale five
      */
     public static BigDecimal read(final CharSequence text) {
+        final BigDecimal readable = readable(text);
+        if (readable != null) {
+            return readable;
+        }
         final String trimmed = text.toString().trim();
         final Number spelled = ExpressionArithmetic.asNumber(trimmed);
         if (!(spelled instanceof BigDecimal)) {
@@ -151,6 +154,25 @@ public final class ImpliedTextNumber {
         }
         if (atScale.precision() - atScale.scale() > WHOLE_DIGITS && atScale.abs().compareTo(BigDecimal.ONE) >= 0) {
             throw new RuntimeException("Numeric value '" + trimmed + "' is out of range");
+        }
+        return atScale;
+    }
+
+    /**
+     * A text column's value read as NUMBER(18,5), or null where {@link #read} refuses it.
+     *
+     * @param text the cell
+     * @return the value at scale five, or null
+     */
+    public static BigDecimal readable(final CharSequence text) {
+        final Number spelled = ExpressionArithmetic.asNumber(text.toString().trim());
+        if (!(spelled instanceof BigDecimal)) {
+            return null;
+        }
+        final BigDecimal atScale = ((BigDecimal) spelled).setScale(SCALE, RoundingMode.HALF_UP);
+        if (atScale.unscaledValue().abs().compareTo(PARSED_LIMIT.toBigInteger()) > 0
+                || atScale.precision() - atScale.scale() > WHOLE_DIGITS && atScale.abs().compareTo(BigDecimal.ONE) >= 0) {
+            return null;
         }
         return atScale;
     }

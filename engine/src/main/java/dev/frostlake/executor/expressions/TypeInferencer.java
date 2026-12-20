@@ -1968,11 +1968,8 @@ final class TypeInferencer {
         if (value == null) {
             return null;
         }
-        try {
-            return NumericLiteralTypes.forDecimal(DecimalText.parse(String.valueOf(value)));
-        } catch (final NumberFormatException notANumber) {
-            return null;
-        }
+        final BigDecimal spelled = DecimalText.spelled(String.valueOf(value));
+        return spelled == null ? null : NumericLiteralTypes.forDecimal(spelled);
     }
 
     /**

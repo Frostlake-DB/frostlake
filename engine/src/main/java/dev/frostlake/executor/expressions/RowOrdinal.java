@@ -42,7 +42,13 @@ import java.util.Map;
  */
 public final class RowOrdinal {
 
-    private static final ThreadLocal<Long> CURRENT = new ThreadLocal<Long>();
+    /** One cell for each thread, emptied rather than removed: this runs for every row of every operator. */
+    private static final ThreadLocal<Long[]> CURRENT = new ThreadLocal<Long[]>() {
+        @Override
+        protected Long[] initialValue() {
+            return new Long[1];
+        }
+    };
     private static final ThreadLocal<Map<Row, Long>> SCAN = new ThreadLocal<Map<Row, Long>>();
 
     private RowOrdinal() {
@@ -53,23 +59,20 @@ public final class RowOrdinal {
      * evaluation — a scalar subquery runs its own operators mid-row — can put it back.
      */
     public static Long begin(final long ordinal) {
-        final Long previous = CURRENT.get();
-        CURRENT.set(Long.valueOf(ordinal));
+        final Long[] cell = CURRENT.get();
+        final Long previous = cell[0];
+        cell[0] = Long.valueOf(ordinal);
         return previous;
     }
 
     /** Put back whatever {@link #begin} displaced; null clears. */
     public static void end(final Long previous) {
-        if (previous == null) {
-            CURRENT.remove();
-        } else {
-            CURRENT.set(previous);
-        }
+        CURRENT.get()[0] = previous;
     }
 
     /** The current row's 0-based ordinal, or 0 when nothing has set one. */
     public static long current() {
-        final Long ordinal = CURRENT.get();
+        final Long ordinal = CURRENT.get()[0];
         return ordinal == null ? 0L : ordinal.longValue();
     }
 

@@ -16,11 +16,18 @@
 package dev.frostlake;
 
 import dev.frostlake.executor.CatalogReadings;
+import dev.frostlake.metastore.DatabaseReader;
+import dev.frostlake.metastore.DatabaseReads;
+import dev.frostlake.metastore.model.Database;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,13 +77,230 @@ public class EngineDatabaseLocksTest {
     }
 
     @Test
-    public void aRequestThatHoldsTheDataSharesNoDatabase() {
+    public void aRequestThatReadsHoldingTheDataSharesTheDatabasesItReads() {
         databases.reading("d1");
-        assertFalse(databaseLocks.containsKey("D1"), "a statement that changes a database holds the data alone");
+        assertEquals(1, lockOf("D1").getReadHoldCount(), "a statement may hold its database without the data alone");
+        locks.release();
+        assertEquals(0, lockOf("D1").getReadLockCount());
+    }
+
+    @Test
+    public void aRequestThatHoldsTheDataNeverQueuesBehindAStatementThatWaitsForADatabase()
+            throws InterruptedException {
+        // A statement on its way in holds the database alone; another waits to take it alone.
+        final EngineDatabaseHolds coming = new EngineDatabaseHolds(engineLock, new EngineDataLock(dataLock, false),
+            databaseLocks);
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch keep = new CountDownLatch(1);
+        final CountDownLatch end = new CountDownLatch(1);
+        final Thread onItsWay = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                coming.takeAlone("d1");
+                held.countDown();
+                try {
+                    keep.await(10, TimeUnit.SECONDS);
+                    // It found the data shared: it keeps the database shared only, as a request that read it and
+                    // now waits for the data does.
+                    lockOf("D1").readLock().lock();
+                    coming.releaseAlone();
+                    end.await(10, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                lockOf("D1").readLock().unlock();
+            }
+        });
+        onItsWay.start();
+        assertTrue(held.await(10, TimeUnit.SECONDS));
+        final EngineDatabaseHolds waiting = new EngineDatabaseHolds(engineLock, new EngineDataLock(dataLock, false),
+            databaseLocks);
+        final Thread alone = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                waiting.takeAlone("d1");
+                waiting.releaseAlone();
+            }
+        });
+        alone.setDaemon(true);
+        alone.start();
+        while (!lockOf("D1").hasQueuedThreads()) {
+            Thread.sleep(1);
+        }
+        // This request holds the data shared and reads the database while it is held alone.
+        final CountDownLatch read = new CountDownLatch(1);
+        final Thread reader = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                dataLock.readLock().lock();
+                final EngineDatabaseHolds mine = new EngineDatabaseHolds(engineLock,
+                    new EngineDataLock(dataLock, false), databaseLocks);
+                mine.reading("d1");
+                read.countDown();
+                mine.releaseAll();
+                dataLock.readLock().unlock();
+            }
+        });
+        reader.setDaemon(true);
+        reader.start();
+        Thread.sleep(200);
+        // The first lets the database go but for a share; the one waiting to take it alone still waits. A request
+        // queued behind it would wait for good, where the share's holder waits for this request's data.
+        keep.countDown();
+        assertTrue(read.await(5, TimeUnit.SECONDS), "it took the database past the statement that waits");
+        end.countDown();
+        onItsWay.join(10_000);
+        alone.join(10_000);
+        assertFalse(alone.isAlive());
+        locks.release();
+    }
+
+    @Test
+    public void aListingOverEveryDatabaseSharesEachOne() {
+        final DatabaseEngine engine = new DatabaseEngine();
+        try {
+            engine.execute("CREATE DATABASE w1");
+            engine.execute("CREATE DATABASE w2");
+            final DatabaseReader displaced = DatabaseReads.bind(databases);
+            try {
+                final List<String> names = new ArrayList<String>();
+                for (final Database database : engine.getCatalog().getAllDatabases()) {
+                    assertFalse(databaseLocks.containsKey(database.getName()), "a judging walk shares nothing");
+                }
+                for (final Database database : engine.getCatalog().readAllDatabases()) {
+                    names.add(database.getName());
+                }
+                assertTrue(names.contains("W1") && names.contains("W2"), names.toString());
+                for (final String name : names) {
+                    assertEquals(1, lockOf(name).getReadHoldCount(), name);
+                }
+            } finally {
+                DatabaseReads.restore(displaced);
+            }
+            locks.release();
+            assertEquals(0, lockOf("W1").getReadLockCount());
+        } finally {
+            engine.shutdown();
+        }
+    }
+
+    @Test
+    public void aRequestThatHoldsAllOfTheDataAloneSharesNoDatabase() {
         locks.apply();
         databases.reading("d1");
-        assertFalse(databaseLocks.containsKey("D1"));
+        assertFalse(databaseLocks.containsKey("D1"), "no other statement changes anything under it");
         locks.release();
+    }
+
+    @Test
+    public void aRequestThatWaitsItsTurnForADatabaseSharesNoOtherMeanwhile() throws InterruptedException {
+        // A request shares two databases between two of its statements, and a statement waits to take one alone.
+        final EngineDatabaseHolds other = new EngineDatabaseHolds(engineLock, new EngineDataLock(dataLock, false),
+            databaseLocks);
+        final CountDownLatch shared = new CountDownLatch(1);
+        final CountDownLatch go = new CountDownLatch(1);
+        final CountDownLatch yielded = new CountDownLatch(1);
+        final Thread sharing = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                other.reading("x1");
+                other.reading("y1");
+                shared.countDown();
+                try {
+                    go.await(10, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                other.yieldToWaiting(true);
+                yielded.countDown();
+                other.releaseAll();
+            }
+        });
+        sharing.setDaemon(true);
+        sharing.start();
+        assertTrue(shared.await(10, TimeUnit.SECONDS));
+        final EngineDatabaseHolds waiting = new EngineDatabaseHolds(engineLock, new EngineDataLock(dataLock, false),
+            databaseLocks);
+        final CountDownLatch taken = new CountDownLatch(1);
+        final CountDownLatch end = new CountDownLatch(1);
+        final Thread alone = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                waiting.takeAlone("y1");
+                taken.countDown();
+                try {
+                    end.await(10, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                waiting.releaseAlone();
+            }
+        });
+        alone.setDaemon(true);
+        alone.start();
+        while (!lockOf("Y1").hasQueuedThreads()) {
+            Thread.sleep(1);
+        }
+        go.countDown();
+        assertTrue(taken.await(10, TimeUnit.SECONDS), "the request let the database go between its statements");
+        // The request waits its turn behind that statement, and shares nothing meanwhile: a statement that waits for
+        // the other database would otherwise wait for a request that waits for this one.
+        while (!lockOf("Y1").hasQueuedThreads()) {
+            Thread.sleep(1);
+        }
+        assertEquals(0, lockOf("X1").getReadLockCount(), "the request shares no other database while it waits");
+        end.countDown();
+        assertTrue(yielded.await(10, TimeUnit.SECONDS), "it shares the database again in its turn");
+        sharing.join(10_000);
+        alone.join(10_000);
+        assertFalse(sharing.isAlive());
+    }
+
+    @Test
+    public void aRequestThatHoldsTheDataTakesADatabasePastAStatementThatWaitsForIt() throws InterruptedException {
+        // Another request shares the database between two of its statements, and a statement waits to take it alone.
+        final EngineDatabaseHolds other = new EngineDatabaseHolds(engineLock, new EngineDataLock(dataLock, false),
+            databaseLocks);
+        final CountDownLatch shared = new CountDownLatch(1);
+        final CountDownLatch done = new CountDownLatch(1);
+        final Thread sharing = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                other.reading("d1");
+                shared.countDown();
+                try {
+                    done.await(10, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                other.releaseAll();
+            }
+        });
+        sharing.start();
+        assertTrue(shared.await(10, TimeUnit.SECONDS));
+        final EngineDatabaseHolds waiting = new EngineDatabaseHolds(engineLock, new EngineDataLock(dataLock, false),
+            databaseLocks);
+        final Thread alone = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                waiting.takeAlone("d1");
+                waiting.releaseAlone();
+            }
+        });
+        alone.setDaemon(true);
+        alone.start();
+        while (!lockOf("D1").hasQueuedThreads()) {
+            Thread.sleep(1);
+        }
+        // This request holds the data shared, which that statement waits for after the database: it does not wait
+        // behind it.
+        databases.reading("d1");
+        assertEquals(1, lockOf("D1").getReadHoldCount());
+        locks.release();
+        done.countDown();
+        sharing.join(10_000);
+        alone.join(10_000);
+        assertFalse(alone.isAlive(), "the statement takes the database once both let it go");
     }
 
     @Test

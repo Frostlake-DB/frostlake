@@ -83,11 +83,7 @@ public final class ExpressionArithmetic {
         if (value instanceof CharSequence) {
             final String text = value.toString().trim();
             if (!text.isEmpty()) {
-                try {
-                    return DecimalText.parse(text);
-                } catch (final NumberFormatException notNumeric) {
-                    return null;
-                }
+                return DecimalText.spelled(text);
             }
         }
         return null;

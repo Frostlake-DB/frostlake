@@ -18,6 +18,7 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.DatabaseReads;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.MaskingPolicy;
@@ -43,6 +44,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -79,6 +81,15 @@ public final class ReadOnlyBodies {
 
     /** The names of the streams that read anything but a table they are bound to: a view, a stage, a dynamic table. */
     private final Set<String> derivedStreams = new HashSet<>();
+
+    /** The texts each name stands for in each database, by the name as the catalog keeps it. */
+    private final Map<String, Map<String, List<String>>> bodiesByDatabase = new HashMap<>();
+
+    /** The databases that hold a policy. */
+    private final Set<String> policyHomes = new HashSet<>();
+
+    /** The databases each body names, found as they are asked for. */
+    private final Map<String, Set<String>> namedInBodies = new ConcurrentHashMap<>();
 
     /** The catalog read. */
     private final Catalog catalog;
@@ -117,7 +128,7 @@ public final class ReadOnlyBodies {
         READ.incrementAndGet();
         for (final Database database : catalog.getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
-                read(schema);
+                read(schema, database.getName());
             }
         }
     }
@@ -144,6 +155,20 @@ public final class ReadOnlyBodies {
         if (policies.isEmpty()) {
             return own;
         }
+        final List<String> guarding = guardingNamed(name);
+        if (guarding.isEmpty()) {
+            return own;
+        }
+        if (own == null) {
+            return guarding;
+        }
+        final List<String> both = new ArrayList<>(own);
+        both.addAll(guarding);
+        return both;
+    }
+
+    /** The bodies of the policies guarding the tables, views and table streams of a name. */
+    private List<String> guardingNamed(final String name) {
         final TableReading read = tables();
         List<String> guarding = read.guarding(name);
         if (guarding == null) {
@@ -175,15 +200,7 @@ public final class ReadOnlyBodies {
             }
             read.keepGuarding(name, guarding);
         }
-        if (guarding.isEmpty()) {
-            return own;
-        }
-        if (own == null) {
-            return guarding;
-        }
-        final List<String> both = new ArrayList<>(own);
-        both.addAll(guarding);
-        return both;
+        return guarding;
     }
 
     /**
@@ -197,17 +214,19 @@ public final class ReadOnlyBodies {
      * @return true when a body the text reaches may write
      */
     public static boolean reachWrite(final Catalog catalog, final String sql, final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return true;
+        }
         try {
-            return CatalogReadings.bodiesOf(catalog).reaches(sql, session);
+            return read.reaches(sql, session);
         } catch (final RuntimeException unreadable) {
             return true;
         }
     }
 
     /**
-     * Whether a request's text names a stream. Inside an open transaction a read of a stream holds it, and a read that
-     * meets one another session holds waits for it, which only a request that runs alone can do (see
-     * {@code TableLockGate#requireStreamFree}). A catalog that cannot be read through is taken to name one.
+     * Whether a request's text itself names a stream, what its names stand for left unread. A catalog that cannot be read through is taken to name one.
      *
      * @param catalog the catalog, held still by the engine's shared lock
      * @param sql     the request's text
@@ -215,8 +234,12 @@ public final class ReadOnlyBodies {
      * @return true when a name of the text is a stream's
      */
     public static boolean namesStream(final Catalog catalog, final String sql, final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return true;
+        }
         try {
-            final Set<String> streams = CatalogReadings.bodiesOf(catalog).streams;
+            final Set<String> streams = read.streams;
             if (streams.isEmpty()) {
                 return false;
             }
@@ -233,7 +256,9 @@ public final class ReadOnlyBodies {
 
     /**
      * Whether a text names a stream, or reaches one through a body one of its names stands for: a view over a
-     * stream. A catalog that cannot be read through is taken to hold one.
+     * stream. Inside an open transaction a read of a stream holds it, and a read that meets one another session holds
+     * waits for it, which only a request that may give the engine up can do (see
+     * {@code TableLockGate#requireStreamFree}). A catalog that cannot be read through is taken to hold one.
      *
      * @param catalog the catalog, held still by the engine's shared lock
      * @param sql     the text
@@ -241,8 +266,11 @@ public final class ReadOnlyBodies {
      * @return true when the text reaches a stream
      */
     public static boolean reachesStream(final Catalog catalog, final String sql, final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return true;
+        }
         try {
-            final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
             return read.reachesOneOf(read.streams, sql, session);
         } catch (final RuntimeException unreadable) {
             return true;
@@ -262,12 +290,104 @@ public final class ReadOnlyBodies {
      */
     public static boolean reachesDerivedStream(final Catalog catalog, final String sql,
                                                final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return true;
+        }
         try {
-            final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
             return read.reachesOneOf(read.derivedStreams, sql, session);
         } catch (final RuntimeException unreadable) {
             return true;
         }
+    }
+
+    /**
+     * The catalog's bodies as a request judges a text by them: every database that holds a body the text reaches, or
+     * that such a body names, is shared by the request first, so that none of those bodies changes between the
+     * judgement and the request's own reading of it.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock but for the databases the request shares not
+     * @param sql     the text
+     * @param session the settings of the session the text runs in, or null
+     * @return the bodies, or null where the catalog cannot be read through
+     */
+    private static ReadOnlyBodies standing(final Catalog catalog, final String sql, final SessionSettings session) {
+        final Set<String> shared = new HashSet<>();
+        while (true) {
+            final ReadOnlyBodies read;
+            final Set<String> reached;
+            try {
+                read = CatalogReadings.bodiesOf(catalog);
+                if (!DatabaseReads.shares()) {
+                    return read;
+                }
+                reached = read.databasesReached(sql, session);
+            } catch (final RuntimeException unreadable) {
+                return null;
+            }
+            boolean more = false;
+            for (final String database : reached) {
+                if (shared.add(database)) {
+                    DatabaseReads.reading(database);
+                    more = true;
+                }
+            }
+            if (!more) {
+                return read;
+            }
+        }
+    }
+
+    /**
+     * The databases the bodies a text reaches are kept in or name, as far as the request can tell from the databases
+     * it holds: a body of one it does not hold is followed once its database is shared, not for its name alone, which
+     * another database's object may bear as well.
+     */
+    private Set<String> databasesReached(final String sql, final SessionSettings session) {
+        final Set<String> reached = new HashSet<>(ReadOnlyRequest.databasesInValues(sql, session));
+        if (bodiesByDatabase.isEmpty() && policies.isEmpty()) {
+            return reached;
+        }
+        final Set<String> followed = new HashSet<>();
+        final Deque<String> texts = new ArrayDeque<>();
+        texts.add(sql);
+        while (!texts.isEmpty()) {
+            for (final String name : ReadOnlyRequest.names(texts.poll(), session)) {
+                if (!followed.add(name)) {
+                    continue;
+                }
+                final Map<String, List<String>> kept = bodiesByDatabase.get(name);
+                if (kept != null) {
+                    for (final Map.Entry<String, List<String>> in : kept.entrySet()) {
+                        if (DatabaseReads.holds(in.getKey())) {
+                            follow(in.getValue(), texts, reached);
+                        }
+                    }
+                }
+                final List<String> guarding = policies.isEmpty() ? null : guardingNamed(name);
+                if (guarding != null && !guarding.isEmpty()) {
+                    reached.addAll(policyHomes);
+                    follow(guarding, texts, reached);
+                }
+            }
+        }
+        return reached;
+    }
+
+    private void follow(final List<String> held, final Deque<String> texts, final Set<String> reached) {
+        for (final String body : held) {
+            reached.addAll(databasesNamedIn(body));
+            texts.add(body);
+        }
+    }
+
+    private Set<String> databasesNamedIn(final String body) {
+        Set<String> named = namedInBodies.get(body);
+        if (named == null) {
+            named = DatabaseLocalStatements.databasesNamed(body);
+            namedInBodies.put(body, named);
+        }
+        return named;
     }
 
     private boolean reachesOneOf(final Set<String> named, final String sql, final SessionSettings session) {
@@ -308,8 +428,11 @@ public final class ReadOnlyBodies {
      */
     public static boolean namesProcedureHandledAlone(final Catalog catalog, final String sql,
                                                 final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return true;
+        }
         try {
-            final ReadOnlyBodies read = CatalogReadings.bodiesOf(catalog);
             for (final String name : ReadOnlyRequest.names(sql, session)) {
                 if (read.handledAlone.contains(name)) {
                     return true;
@@ -334,8 +457,12 @@ public final class ReadOnlyBodies {
      * @return true when nothing the text reaches changes the catalog unseen
      */
     public static boolean keepsCatalog(final Catalog catalog, final String sql, final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return false;
+        }
         try {
-            return CatalogReadings.bodiesOf(catalog).keeps(sql, session, true);
+            return read.keeps(sql, session, true);
         } catch (final RuntimeException unreadable) {
             return false;
         }
@@ -353,8 +480,12 @@ public final class ReadOnlyBodies {
      */
     static boolean keepsCatalogBesideQueryTexts(final Catalog catalog, final String sql,
                                                 final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return false;
+        }
         try {
-            return CatalogReadings.bodiesOf(catalog).keeps(sql, session, false);
+            return read.keeps(sql, session, false);
         } catch (final RuntimeException unreadable) {
             return false;
         }
@@ -455,10 +586,10 @@ public final class ReadOnlyBodies {
     }
 
     /** Takes in a schema's routines, views and policies, and the tables and views a policy may guard. */
-    private void read(final Schema schema) {
+    private void read(final Schema schema, final String database) {
         for (final Function function : schema.allFunctions()) {
             if (function.getUdfLanguage() == UdfLanguage.SQL && function.getBody() != null) {
-                add(bodies, function.getName(), function.getBody());
+                addBody(database, function.getName(), function.getBody());
             }
         }
         for (final Procedure procedure : schema.allProcedures()) {
@@ -469,19 +600,22 @@ public final class ReadOnlyBodies {
                     handledAlone.add(procedure.getName());
                 }
             } else if (procedure.getBody() != null) {
-                add(bodies, procedure.getName(), procedure.getBody());
+                addBody(database, procedure.getName(), procedure.getBody());
             }
         }
         for (final View view : schema.allViews()) {
             if (view.getDefinition() != null) {
-                add(bodies, view.getName(), view.getDefinition());
+                addBody(database, view.getName(), view.getDefinition());
             }
             add(viewsByName, view.getName(), view);
         }
         for (final MaterializedView view : schema.getMaterializedViews()) {
             if (view.getDefinition() != null) {
-                add(bodies, view.getName(), view.getDefinition());
+                addBody(database, view.getName(), view.getDefinition());
             }
+        }
+        if (!schema.getMaskingPolicies().isEmpty() || !schema.getRowAccessPolicies().isEmpty()) {
+            policyHomes.add(database);
         }
         for (final MaskingPolicy policy : schema.getMaskingPolicies()) {
             if (policy.getBody() != null) {
@@ -537,6 +671,16 @@ public final class ReadOnlyBodies {
         if (held != null) {
             into.addAll(held);
         }
+    }
+
+    private void addBody(final String database, final String name, final String body) {
+        add(bodies, name, body);
+        Map<String, List<String>> kept = bodiesByDatabase.get(name);
+        if (kept == null) {
+            kept = new HashMap<>();
+            bodiesByDatabase.put(name, kept);
+        }
+        add(kept, database, body);
     }
 
     private static <T> void add(final Map<String, List<T>> into, final String name, final T value) {

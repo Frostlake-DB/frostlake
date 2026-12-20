@@ -682,12 +682,11 @@ public class SnowflakeDriverProtocolTest {
                  Statement statement = connection.createStatement()) {
                 statement.execute("CREATE STAGE st");
                 try (ResultSet rs = statement.executeQuery("PUT 'file://" + source + "' @st/sub/")) {
-                    // The account's columns, the encryption marker among them; a local stage's files move
-                    // unencrypted, so the driver leaves the marker empty.
+                    // The account's columns, the encryption marker among them: the driver encrypts what it sends.
                     assertEquals("source|target|source_size|target_size|source_compression|target_compression|status"
                         + "|encryption|message", labels(rs));
                     assertTrue(rs.next());
-                    assertEquals("", rs.getString("encryption"));
+                    assertEquals("ENCRYPTED", rs.getString("encryption"));
                     assertEquals("p4.csv", rs.getString("source"));
                     assertEquals("p4.csv.gz", rs.getString("target"));
                     assertEquals("GZIP", rs.getString("target_compression"));
@@ -705,6 +704,7 @@ public class SnowflakeDriverProtocolTest {
                     assertTrue(rs.next());
                     assertEquals("sub/p4.csv.gz", rs.getString("file"));
                     assertEquals("DOWNLOADED", rs.getString("status"));
+                    assertEquals("DECRYPTED", rs.getString("encryption"));
                 }
                 try (InputStream in = new GZIPInputStream(Files.newInputStream(out.resolve("p4.csv.gz")))) {
                     assertEquals("1,a\n2,b\n", new String(in.readAllBytes(), StandardCharsets.UTF_8));

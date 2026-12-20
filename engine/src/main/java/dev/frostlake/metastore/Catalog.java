@@ -517,8 +517,29 @@ public class Catalog {
         return PolicyReferences.names(this, attached, where, home, policyName);
     }
 
+    /**
+     * Every database, as a judging walk sees them: nothing is shared by it, so a walk that only weighs what a
+     * statement reaches (stream sources, temporary objects, view bodies) keeps no database from a statement that
+     * takes one alone. A walk that lists what it finds to the user reads them with {@link #readAllDatabases()}.
+     *
+     * @return the databases
+     */
     public List<Database> getAllDatabases() {
         return new ArrayList<>(databases.values());
+    }
+
+    /**
+     * Every database, each shared by the request running on this thread from here on, as a database it names is
+     * (see {@link DatabaseReads}): a listing over all of them reads each one as it stands.
+     *
+     * @return the databases
+     */
+    public List<Database> readAllDatabases() {
+        final List<Database> all = new ArrayList<>(databases.values());
+        for (final Database database : all) {
+            DatabaseReads.reading(database.getName());
+        }
+        return all;
     }
 
     /**
@@ -1694,7 +1715,8 @@ public class Catalog {
      */
     private void forgetDroppedUnder(final String container, final DroppedVersionPurge purge) {
         final String[] parts = QualifiedName.parse(container.substring(0, container.length() - 1)).parts();
-        final Database live = findDatabase(parts[0]);
+        // Without a share of the database: it is waited for by nobody that holds the store's lock.
+        final Database live = databases.get(NameKeys.keyFor(databases, parts[0]));
         if (live != null && (parts.length == 1 || live.hasSchema(parts[1]))) {
             return;
         }
@@ -2216,7 +2238,7 @@ public class Catalog {
      * @param policyName the policy's own name
      */
     public boolean isJoinPolicyInUse(final Schema home, final String policyName) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     if (holds(table.getJoinPolicyName(), schema, home, policyName)) {
@@ -2264,7 +2286,7 @@ public class Catalog {
      */
     public boolean isPrivacyOrLifecyclePolicyInUse(final Schema home, final String policyName,
                                                    final boolean storage) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     if (holds(storage ? table.getStorageLifecyclePolicyName() : table.getPrivacyPolicyName(),
@@ -2313,7 +2335,7 @@ public class Catalog {
      * @param policyName the policy's own name
      */
     public boolean isAggregationPolicyInUse(final Schema home, final String policyName) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     if (holds(table.getAggregationPolicyName(), schema, home, policyName)) {
@@ -2360,7 +2382,7 @@ public class Catalog {
      * @param policyName the policy's own name
      */
     public boolean isProjectionPolicyInUse(final Schema home, final String policyName) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     for (final TableColumn column : table.getColumns()) {

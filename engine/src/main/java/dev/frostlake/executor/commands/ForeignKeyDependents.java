@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.EngineDemand;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Database;
@@ -45,18 +46,6 @@ final class ForeignKeyDependents {
         this.catalog = catalog;
     }
 
-    /**
-     * Whether another table holds a foreign key that references a table.
-     *
-     * @param database the database the table lives in
-     * @param schema   its schema
-     * @param table    the table
-     * @return whether the table is referenced from another one
-     */
-    boolean references(final String database, final Schema schema, final Table table) {
-        return sweep(database, schema, table, true, false);
-    }
-
     /** Whether a schema holds a table that another table, inside the schema or outside it, references. */
     boolean referencesInto(final String database, final Schema schema) {
         return sweep(database, schema, null, true, false);
@@ -69,7 +58,8 @@ final class ForeignKeyDependents {
 
     /**
      * A table is about to lose a foreign key on the target: where it is another database's, more changes than the
-     * target's database, and a statement that holds that database alone takes the engine first.
+     * target's database, and a statement that holds that database alone takes the engine first. Such a statement
+     * has looked for these keys before it changed anything and holds the engine by now (see OutsideReferences).
      */
     private static void changing(final String childDatabase, final String database) {
         if (!childDatabase.equals(database)) {
@@ -82,9 +72,64 @@ final class ForeignKeyDependents {
         return sweep(database, null, null, false, false);
     }
 
-    /** Drops every foreign key another table holds on a table, leaving the referencing columns in place. */
-    void release(final String database, final Schema schema, final Table table) {
-        sweep(database, schema, table, true, true);
+    /**
+     * The foreign keys other tables hold on a table about to be dropped or replaced, found before anything is changed.
+     * Where a table of another database holds one, a statement that holds its own database alone runs again holding
+     * the engine (see {@link EngineDemand}): the keys are looked for once, by the walk that finds what to drop.
+     *
+     * @param database the database the table lives in
+     * @param schema   its schema
+     * @param table    the table
+     * @return the keys, for {@link #drop}
+     */
+    List<HeldForeignKey> find(final String database, final Schema schema, final Table table) {
+        final List<HeldForeignKey> found = keysOn(database, schema, table);
+        if (anyOutside(found)) {
+            EngineDemand.demand();
+        }
+        return found;
+    }
+
+    /**
+     * Drops the foreign keys {@link #find} found, leaving the referencing columns in place. A statement that could not
+     * be run again takes the engine here, ahead of the first one, and looks for them anew.
+     */
+    void drop(final List<HeldForeignKey> found, final String database, final Schema schema, final Table table) {
+        List<HeldForeignKey> keys = found;
+        if (anyOutside(found)) {
+            ScriptedRequest.needsEngine();
+            keys = keysOn(database, schema, table);
+        }
+        for (final HeldForeignKey key : keys) {
+            key.drop();
+        }
+    }
+
+    private static boolean anyOutside(final List<HeldForeignKey> keys) {
+        for (final HeldForeignKey key : keys) {
+            if (key.isOutside()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<HeldForeignKey> keysOn(final String database, final Schema schema, final Table table) {
+        final List<HeldForeignKey> found = new ArrayList<HeldForeignKey>();
+        for (final Database holder : catalog.getAllDatabases()) {
+            for (final Schema holding : holder.getAllSchemas()) {
+                final List<Table> children = new ArrayList<>(holding.getTables());
+                children.addAll(holding.getShadowedTables());
+                for (final Table child : children) {
+                    for (final ForeignKeyColumns reference : referencing(child, holder.getName(), holding, database,
+                            schema, table)) {
+                        found.add(new HeldForeignKey(child, reference.columns(),
+                            !holder.getName().equals(database)));
+                    }
+                }
+            }
+        }
+        return found;
     }
 
     /**

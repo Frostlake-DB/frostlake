@@ -30,7 +30,13 @@ import java.util.List;
  */
 public final class OuterFilters {
 
-    private static final ThreadLocal<Expression> CURRENT = new ThreadLocal<Expression>();
+    /** One cell for each thread, emptied rather than removed: a filter names its condition for every row. */
+    private static final ThreadLocal<Expression[]> CURRENT = new ThreadLocal<Expression[]>() {
+        @Override
+        protected Expression[] initialValue() {
+            return new Expression[1];
+        }
+    };
     /** The WHERE of the query whose select list is computing, as a one-element list holding null for none. */
     private static final ThreadLocal<List<Expression>> SELECTED = new ThreadLocal<List<Expression>>();
 
@@ -44,8 +50,9 @@ public final class OuterFilters {
      * @return the condition named before it, to give back to {@link #end}
      */
     public static Expression begin(final Expression condition) {
-        final Expression displaced = CURRENT.get();
-        CURRENT.set(condition);
+        final Expression[] cell = CURRENT.get();
+        final Expression displaced = cell[0];
+        cell[0] = condition;
         return displaced;
     }
 
@@ -55,16 +62,12 @@ public final class OuterFilters {
      * @param displaced what {@link #begin} answered
      */
     public static void end(final Expression displaced) {
-        if (displaced == null) {
-            CURRENT.remove();
-        } else {
-            CURRENT.set(displaced);
-        }
+        CURRENT.get()[0] = displaced;
     }
 
     /** @return the condition the innermost filter on this thread is evaluating, or null outside any */
     static Expression current() {
-        return CURRENT.get();
+        return CURRENT.get()[0];
     }
 
     /**
@@ -74,8 +77,8 @@ public final class OuterFilters {
      * @return what was named before, to give back to {@link #endSelectList}
      */
     public static Object[] beginSelectList(final Expression where) {
-        final Object[] displaced = {CURRENT.get(), SELECTED.get()};
-        CURRENT.remove();
+        final Object[] displaced = {CURRENT.get()[0], SELECTED.get()};
+        CURRENT.get()[0] = null;
         SELECTED.set(Collections.singletonList(where));
         return displaced;
     }
@@ -86,8 +89,8 @@ public final class OuterFilters {
      * @return what was named before, to give back to {@link #endSelectList}
      */
     public static Object[] beginSubquery() {
-        final Object[] displaced = {CURRENT.get(), SELECTED.get()};
-        CURRENT.remove();
+        final Object[] displaced = {CURRENT.get()[0], SELECTED.get()};
+        CURRENT.get()[0] = null;
         SELECTED.remove();
         return displaced;
     }

@@ -50,7 +50,7 @@ public final class StatementCanceledException extends RuntimeException {
     }
 
     /** A statement a cancel ended. */
-    static StatementCanceledException canceled() {
+    public static StatementCanceledException canceled() {
         return new StatementCanceledException(CANCELED, CANCEL_CODE);
     }
 

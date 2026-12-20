@@ -265,7 +265,7 @@ public class CreateTableHandler implements CommandHandler {
             // engine alone from here on, or its data alone where the table is the session's own (see
             // ScriptedRequest).
             ScriptedRequest.publish(SessionOnlyCreate.holds(ctx, isTemporary, catalog, databaseName, schema,
-                tableName), queryExecutor.getEngineConfig().isWalEnabled() ? null : databaseName);
+                tableName), queryExecutor.getEngineConfig().isWalEnabled() ? null : databaseName, databaseName);
 
             // CLONE and LIKE read their source before anything changes, so a temporary table that takes
             // its source's name copies the permanent table it is about to hide (live-verified).
@@ -327,6 +327,12 @@ public class CreateTableHandler implements CommandHandler {
 
             // A temporary table may take a permanent table's name, and a permanent table may be created
             // under a temporary one's; each create meets only the tables of its own persistence.
+            // The foreign keys other tables hold on a table to replace are found ahead of the first change: one of
+            // another database's takes the engine first. A temporary table replaces no permanent one.
+            final Table standingTable = orReplace ? schema.tableExact(tableName) : null;
+            final ForeignKeyDependents dependents = new ForeignKeyDependents(catalog);
+            final List<HeldForeignKey> heldKeys = standingTable == null || isTemporary && !standingTable.isTemporary()
+                ? null : dependents.find(databaseName, schema, standingTable);
             createdIn = schema;
             createdInDatabase = databaseName;
             createdName = tableName;
@@ -346,7 +352,9 @@ public class CreateTableHandler implements CommandHandler {
                     final Table existingTable = schema.tableExact(tableName);
                     if (existingTable != null) {
                         // A replaced table loses the foreign keys other tables hold on it, as a dropped one does.
-                        new ForeignKeyDependents(catalog).release(databaseName, schema, existingTable);
+                        dependents.drop(heldKeys != null ? heldKeys
+                            : dependents.find(databaseName, schema, existingTable), databaseName, schema,
+                            existingTable);
                         if (copyGrants) {
                             // OR REPLACE ... COPY GRANTS: every privilege but OWNERSHIP passes to the new table.
                             grantsSetAside = schema.qualifiedName(existingTable.getName());

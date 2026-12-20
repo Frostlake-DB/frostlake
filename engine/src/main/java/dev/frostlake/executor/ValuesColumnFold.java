@@ -188,12 +188,8 @@ final class ValuesColumnFold {
     private static NumericType spelledNumber(final Expression cell) {
         if (cell instanceof LiteralExpression && ((LiteralExpression) cell).getType() == LiteralType.STRING
                 && ((LiteralExpression) cell).getValue() != null) {
-            try {
-                return NumericLiteralTypes.forDecimal(
-                    DecimalText.parse(String.valueOf(((LiteralExpression) cell).getValue())));
-            } catch (final NumberFormatException notANumber) {
-                return UNSPELLED_STRING_NUMBER;
-            }
+            final BigDecimal spelled = DecimalText.spelled(String.valueOf(((LiteralExpression) cell).getValue()));
+            return spelled == null ? UNSPELLED_STRING_NUMBER : NumericLiteralTypes.forDecimal(spelled);
         }
         return UNSPELLED_STRING_NUMBER;
     }

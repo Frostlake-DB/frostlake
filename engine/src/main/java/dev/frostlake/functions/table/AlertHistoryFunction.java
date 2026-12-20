@@ -87,7 +87,7 @@ public class AlertHistoryFunction extends TableFunction {
         final int limit = limit(namedArgs.get("RESULT_LIMIT"));
         final List<Object[]> entries = new ArrayList<>();
         final Instant horizon = Instant.now().plus(LOOK_AHEAD);
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Alert alert : schema.getAlerts()) {
                     if (alertName != null && !alertName.equalsIgnoreCase(alert.getName())) {

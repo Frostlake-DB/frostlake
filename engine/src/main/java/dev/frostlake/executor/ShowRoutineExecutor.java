@@ -208,7 +208,7 @@ final class ShowRoutineExecutor {
      */
     public ResultSet showProceduresInAccount(final boolean userOnly) {
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 appendUserProcedureRows(schema, database.getName(), rows);
             }
@@ -432,7 +432,7 @@ final class ShowRoutineExecutor {
      */
     public ResultSet showFunctionsInAccount(final boolean userOnly) {
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 appendUserFunctionRows(schema, database.getName(), rows);
             }

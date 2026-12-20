@@ -93,7 +93,6 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -104,6 +103,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -154,14 +154,14 @@ public final class CopyCommandExecutor {
     // skips them unless FORCE = TRUE (matching Snowflake). A permanent table's live in the catalog, which a snapshot,
     // a clone and a restored state carry; a temporary table keeps a history apart from a permanent table of its name,
     // here, which ends with its session.
-    private final Map<String, Set<String>> temporaryLoadHistory = new HashMap<>();
+    private final Map<String, Set<String>> temporaryLoadHistory = new ConcurrentHashMap<>();
 
     // The files the loads of transactions still open have read, one entry per COPY statement, by transaction. The
     // load history holds committed loads alone: a file another transaction loaded is not loaded yet, so a COPY that
     // meets it waits for that transaction rather than skip it, and loads it once that one rolls back. Kept in the
     // shared history straight away, another session's COPY answered "0 files processed" for a file whose load then
-    // rolled back, and nothing loaded it. Read and written under the engine's write lock, as every COPY into a table
-    // runs.
+    // rolled back, and nothing loaded it. Read and written under this executor's monitor: statements of different
+    // tables, and the ends of their transactions, reach it at once.
     private final Map<Transaction, List<UncommittedLoad>> uncommittedLoads = new IdentityHashMap<>();
 
     // The tables whose load history a transaction's TRUNCATE forgot, by table key, until the transaction ends: for its
@@ -171,9 +171,10 @@ public final class CopyCommandExecutor {
     // for what they do to either.
     private final Map<Transaction, Set<String>> pendingResets = new IdentityHashMap<>();
 
-    // Set while ALTER PIPE … REFRESH runs its COPY, which loads in a session of its own inside the refreshing
-    // statement and so does not wait for another session's transaction (see executeCopyRefresh).
-    private boolean refreshing;
+    // The ALTER PIPE … REFRESH whose COPY the thread runs, or null: the COPY loads in a session of its own inside the
+    // refreshing statement and so does not wait for another session's transaction, and it loads only the files the
+    // refresh names (see executeCopyRefresh). Each thread's own: the other sessions' COPYs are no refresh.
+    private final ThreadLocal<PipeRefresh> refreshing = new ThreadLocal<PipeRefresh>();
 
     /** How a load key names a file under the engine's internal stage root, which a copy of the engine moves. */
     private static final String INTERNAL_ROOT = "@internal/";
@@ -270,7 +271,7 @@ public final class CopyCommandExecutor {
     }
 
     /** Whether a transaction's TRUNCATE forgot a table's load history, which it then reads as empty. */
-    private boolean resetBy(final Transaction transaction, final String history) {
+    private synchronized boolean resetBy(final Transaction transaction, final String history) {
         final Set<String> forgotten = transaction == null ? null : pendingResets.get(transaction);
         return forgotten != null && forgotten.contains(history);
     }
@@ -297,7 +298,7 @@ public final class CopyCommandExecutor {
      * @param newStage  its stage's directory after
      * @param temporary whether the table is temporary
      */
-    public void followMovedTable(final String oldTable, final String newTable, final Path oldStage,
+    public synchronized void followMovedTable(final String oldTable, final String newTable, final Path oldStage,
                                  final Path newStage, final boolean temporary) {
         final Map<String, Set<String>> histories = loadHistory(temporary);
         final Set<String> loaded = histories.remove(oldTable);
@@ -326,7 +327,8 @@ public final class CopyCommandExecutor {
      * @param fileKey     the file's load key
      * @return whether one did
      */
-    private boolean loadedUncommitted(final Transaction transaction, final String history, final String fileKey) {
+    private synchronized boolean loadedUncommitted(final Transaction transaction, final String history,
+                                                   final String fileKey) {
         final List<UncommittedLoad> loads = uncommittedLoads.get(transaction);
         if (loads != null) {
             for (final UncommittedLoad load : loads) {
@@ -346,7 +348,7 @@ public final class CopyCommandExecutor {
      * @param fileKey the file's load key
      * @return that transaction, or null
      */
-    private Transaction otherLoaderOf(final Transaction own, final String history, final String fileKey) {
+    private synchronized Transaction otherLoaderOf(final Transaction own, final String history, final String fileKey) {
         for (final Transaction other : uncommittedLoads.keySet()) {
             if (other != own && loadedUncommitted(other, history, fileKey)) {
                 return other;
@@ -362,7 +364,7 @@ public final class CopyCommandExecutor {
      * @param load        the load
      * @return whether the load was still there: a TRUNCATE or a DROP of the table since forgot it
      */
-    private boolean endUncommittedLoad(final Transaction transaction, final UncommittedLoad load) {
+    private synchronized boolean endUncommittedLoad(final Transaction transaction, final UncommittedLoad load) {
         final List<UncommittedLoad> loads = uncommittedLoads.get(transaction);
         if (loads == null) {
             return false;
@@ -387,13 +389,6 @@ public final class CopyCommandExecutor {
         final String root = executor.internalStageRootPath().toAbsolutePath().normalize() + File.separator;
         return path.startsWith(root) ? INTERNAL_ROOT + path.substring(root.length()) : path;
     }
-
-    // ALTER PIPE … REFRESH [PREFIX=…] [MODIFIED_AFTER=…] file filters. Set ONLY for the duration of the
-    // pipe's COPY execution (executeCopyRefresh) and consulted by the COPY-into-table load loop; a plain
-    // COPY leaves them null. Not thread-safe by design — a REFRESH is DDL and holds the engine write lock,
-    // so no concurrent COPY observes them.
-    private String copyRefreshPrefix;
-    private Instant copyRefreshModifiedAfter;
 
     public CopyCommandExecutor(final QueryExecutor executor) {
         this.executor = executor;
@@ -906,7 +901,7 @@ public final class CopyCommandExecutor {
                     continue;
                 }
                 final Transaction loader = force ? null : otherLoaderOf(running, history, fileKey);
-                if (loader != null && !refreshing) {
+                if (loader != null && refreshing.get() == null) {
                     // Another session's open transaction loaded the file: the COPY waits for it, as a writer waits
                     // for a table's holder, and runs again over what it left (see TableLockGate). Raised before
                     // anything is read or kept. Where the statement may not wait it loads the file itself, since the
@@ -1129,23 +1124,27 @@ public final class CopyCommandExecutor {
             final Transaction own = executor.getTransactionManager().getCurrentTransaction();
             final boolean temporary = table.isTemporary();
             final UncommittedLoad load = new UncommittedLoad(history, addedKeys);
-            List<UncommittedLoad> ownLoads = uncommittedLoads.get(own);
-            if (ownLoads == null) {
-                ownLoads = new ArrayList<>();
-                uncommittedLoads.put(own, ownLoads);
+            synchronized (this) {
+                List<UncommittedLoad> ownLoads = uncommittedLoads.get(own);
+                if (ownLoads == null) {
+                    ownLoads = new ArrayList<>();
+                    uncommittedLoads.put(own, ownLoads);
+                }
+                ownLoads.add(load);
             }
-            ownLoads.add(load);
             own.onOutcome(new TransactionOutcome() {
                 @Override
                 public void committed() {
-                    if (endUncommittedLoad(own, load)) {
-                        final Map<String, Set<String>> committed = loadHistory(temporary);
-                        Set<String> keys = committed.get(fullyQualifiedTableName);
-                        if (keys == null) {
-                            keys = new HashSet<>();
-                            committed.put(fullyQualifiedTableName, keys);
+                    synchronized (CopyCommandExecutor.this) {
+                        if (endUncommittedLoad(own, load)) {
+                            final Map<String, Set<String>> committed = loadHistory(temporary);
+                            Set<String> keys = committed.get(fullyQualifiedTableName);
+                            if (keys == null) {
+                                keys = new HashSet<>();
+                                committed.put(fullyQualifiedTableName, keys);
+                            }
+                            keys.addAll(addedKeys);
                         }
-                        keys.addAll(addedKeys);
                     }
                     executor.getCatalog().getLoadHistory().add(completedLoads);
                     purgeLoadedFiles(purgeCandidates);
@@ -1604,9 +1603,10 @@ public final class CopyCommandExecutor {
      * null (absent). The filters are scoped to this single COPY and cleared afterwards.
      */
     public Object executeCopyRefresh(final String copyStatement, final String prefix, final String modifiedAfter) {
-        this.copyRefreshPrefix = prefix;
-        this.copyRefreshModifiedAfter = modifiedAfter != null ? parseRefreshTimestamp(modifiedAfter) : null;
-        this.refreshing = true;
+        final PipeRefresh refresh = new PipeRefresh(prefix,
+            modifiedAfter != null ? parseRefreshTimestamp(modifiedAfter) : null);
+        final PipeRefresh outer = refreshing.get();
+        refreshing.set(refresh);
         try {
             // Snowpipe loads serverlessly: the load is no statement of the caller's session. It runs in a session
             // of its own, outside the caller's transaction, takes no query ID and commits by itself.
@@ -1620,9 +1620,11 @@ public final class CopyCommandExecutor {
             });
             return loaded[0];
         } finally {
-            this.refreshing = false;
-            this.copyRefreshPrefix = null;
-            this.copyRefreshModifiedAfter = null;
+            if (outer == null) {
+                refreshing.remove();
+            } else {
+                refreshing.set(outer);
+            }
         }
     }
 
@@ -1631,14 +1633,16 @@ public final class CopyCommandExecutor {
      * PREFIX is matched against the file's name relative to the pipe's own COPY location.
      */
     private boolean passesRefreshFilters(final Path file, final String relative) {
-        if (copyRefreshPrefix != null) {
-            if (!relative.startsWith(copyRefreshPrefix)) {
-                return false;
-            }
+        final PipeRefresh refresh = refreshing.get();
+        if (refresh == null) {
+            return true;
         }
-        if (copyRefreshModifiedAfter != null) {
+        if (refresh.prefix() != null && !relative.startsWith(refresh.prefix())) {
+            return false;
+        }
+        if (refresh.modifiedAfter() != null) {
             try {
-                if (!Files.getLastModifiedTime(file).toInstant().isAfter(copyRefreshModifiedAfter)) {
+                if (!Files.getLastModifiedTime(file).toInstant().isAfter(refresh.modifiedAfter())) {
                     return false;
                 }
             } catch (final IOException e) {

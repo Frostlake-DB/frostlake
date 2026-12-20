@@ -67,6 +67,8 @@ public final class EngineAccess {
         new ConcurrentHashMap<String, ReentrantReadWriteLock>();
     /** What the request running on a thread holds of the databases. */
     private final ThreadLocal<EngineDatabaseHolds> databaseHolds = new ThreadLocal<EngineDatabaseHolds>();
+    /** What a look the engine takes on a thread of its own displaced of the databases a thread reads (see run). */
+    private final ThreadLocal<DatabaseReader> lookingDisplaced = new ThreadLocal<DatabaseReader>();
     /** Whether sessions compute their statements beside each other (see {@code OptimisticWrite}). */
     private final boolean parallelWrites;
 
@@ -106,11 +108,24 @@ public final class EngineAccess {
                     return false;
                 }
                 lockShared();
+                if (parallelWrites) {
+                    // It reads as a request does: each database it reaches is shared until it lets go.
+                    final EngineDatabaseHolds databases = new EngineDatabaseHolds(engineLock, dataLock, databaseLocks);
+                    lookingDisplaced.set(DatabaseReads.bind(databases));
+                    databaseHolds.set(databases);
+                }
                 return true;
             }
 
             @Override
             public void releaseShared() {
+                final EngineDatabaseHolds databases = databaseHolds.get();
+                if (databases != null) {
+                    databaseHolds.remove();
+                    DatabaseReads.restore(lookingDisplaced.get());
+                    lookingDisplaced.remove();
+                    databases.releaseAll();
+                }
                 unlockShared();
             }
 
@@ -342,61 +357,80 @@ public final class EngineAccess {
             // So is a cancel of a running statement, which holds the engine until it ends.
             canceledBefore = RequestQueryCancels.carryOut(sql);
         }
+        final int aloneBefore = engineLock.getWriteHoldCount();
+        final int sharedBefore = engineLock.getReadHoldCount();
         try {
-            if (reading != null) {
-                engineLock.readLock().lock();
-                // Judged under the shared lock, which holds the catalog still - and sharing the databases the
-                // request names, which a statement of another session may be changing one at a time.
-                DatabaseLocalStatements.readNamed(sql, session.getCurrentDatabase());
-                if (!ParallelReadRequest.reachesRowsOnly(engine.getCatalog(), sql, session.getSettings(),
-                        session.getCurrentDatabase(), session.getCurrentSchema())) {
-                    dataLock.share();
-                    reading = null;
-                }
-            } else if (rowless) {
-                engineLock.readLock().lock();
-            } else if (readOnly) {
-                lockShared();
-            }
-            if (readOnly) {
-                // Judged under the shared lock, which holds the catalog still: a body one of the request's
-                // names stands for may write, and then the request runs alone, before anything of it has
-                // run. So does a read of a stream inside an open transaction, which may wait for another
-                // session's transaction that holds the stream (see TableLockGate#requireStreamFree).
-                if (ReadOnlyBodies.reachWrite(engine.getCatalog(), sql, session.getSettings())
-                        || session.isInTransaction()
-                            && ReadOnlyBodies.namesStream(engine.getCatalog(), sql, session.getSettings())) {
-                    if (reading != null || rowless) {
-                        engineLock.readLock().unlock();
+            try {
+                if (reading != null) {
+                    engineLock.readLock().lock();
+                    // Judged under the shared lock, which holds the catalog still - and sharing the databases the
+                    // request names, which a statement of another session may be changing one at a time.
+                    DatabaseLocalStatements.readNamed(sql, session.getCurrentDatabase());
+                    if (!ParallelReadRequest.reachesRowsOnly(engine.getCatalog(), sql, session.getSettings(),
+                            session.getCurrentDatabase(), session.getCurrentSchema())) {
+                        dataLock.share();
                         reading = null;
-                    } else {
-                        unlockShared();
                     }
-                    lockAlone();
-                    readOnly = false;
+                } else if (rowless) {
+                    engineLock.readLock().lock();
+                } else if (readOnly) {
+                    lockShared();
                 }
-            } else if (computing != null) {
-                engineLock.readLock().lock();
-                DatabaseLocalStatements.readNamed(sql, session.getCurrentDatabase());
-                // Judged under the shared lock, which holds the catalog still: a statement that reaches more
-                // than tables' rows runs alone, before anything of it has run.
-                if (endsRows) {
-                    if (engine.getTransactionManager().endsOverRowsOnly(session.getTransactionId())) {
-                        computing.takeExclusive();
-                    } else {
+                if (readOnly) {
+                    // Judged under the shared lock, which holds the catalog still: a body one of the request's
+                    // names stands for may write, and then the request runs alone, before anything of it has
+                    // run. So does a read of a stream inside an open transaction, which may wait for another
+                    // session's transaction that holds the stream (see TableLockGate#requireStreamFree).
+                    if (ReadOnlyBodies.reachWrite(engine.getCatalog(), sql, session.getSettings())
+                            || session.isInTransaction()
+                                && ReadOnlyBodies.reachesStream(engine.getCatalog(), sql, session.getSettings())) {
+                        if (reading != null || rowless) {
+                            engineLock.readLock().unlock();
+                            reading = null;
+                        } else {
+                            unlockShared();
+                        }
+                        lockAlone();
+                        readOnly = false;
+                    }
+                } else if (computing != null) {
+                    engineLock.readLock().lock();
+                    DatabaseLocalStatements.readNamed(sql, session.getCurrentDatabase());
+                    // Judged under the shared lock, which holds the catalog still: a statement that reaches more
+                    // than tables' rows runs alone, before anything of it has run.
+                    if (endsRows) {
+                        if (engine.getTransactionManager().endsOverRowsOnly(session.getTransactionId())) {
+                            computing.takeExclusive();
+                        } else {
+                            engineLock.readLock().unlock();
+                            lockAlone();
+                            computing = null;
+                        }
+                    } else if (!ParallelDmlRequest.reachesRowsOnly(engine.getCatalog(), sql, session.getSettings())) {
                         engineLock.readLock().unlock();
                         lockAlone();
                         computing = null;
                     }
-                } else if (!ParallelDmlRequest.reachesRowsOnly(engine.getCatalog(), sql, session.getSettings())) {
-                    engineLock.readLock().unlock();
+                } else if (scripted != null) {
+                    lockShared();
+                } else {
                     lockAlone();
-                    computing = null;
                 }
-            } else if (scripted != null) {
-                lockShared();
-            } else {
-                lockAlone();
+            } catch (final RuntimeException | Error unjudged) {
+                // Judging the request failed holding what it was judged under, which no one else would let go.
+                if (engineLock.getWriteHoldCount() > aloneBefore) {
+                    engineLock.writeLock().unlock();
+                } else if (engineLock.getReadHoldCount() > sharedBefore) {
+                    if (computing != null && computing.isExclusive()) {
+                        dataLock.releaseAll();
+                    }
+                    if (computing != null || reading != null || rowless) {
+                        engineLock.readLock().unlock();
+                    } else {
+                        unlockShared();
+                    }
+                }
+                throw unjudged;
             }
             try {
                 return request.run(readOnly, computing, scripted, reading);
@@ -498,9 +532,26 @@ public final class EngineAccess {
             private int held;
             private boolean heldData;
             private String heldDatabase;
+            private int sharedData;
+            private LocalRefusal refusal;
 
             @Override
             public void release() {
+                final EngineDatabaseHolds holds = databaseHolds.get();
+                if (holds != null && holds.refusal() != null && holds.alone() != null) {
+                    // It holds one database alone sharing the data: it lets both go while it waits, and takes
+                    // them again as it took them (see EngineScriptedLocks#aloneInDatabaseSharingData).
+                    refusal = holds.refusal();
+                    heldDatabase = holds.alone();
+                    sharedData = dataLock.sharesHeld();
+                    dataLock.refuseFurther(null);
+                    for (int i = 0; i < sharedData; i++) {
+                        dataLock.unshare();
+                    }
+                    holds.releaseAll();
+                    engineLock.readLock().unlock();
+                    return;
+                }
                 heldData = dataLock.holdsAll();
                 if (heldData) {
                     dataLock.releaseAll();
@@ -526,26 +577,24 @@ public final class EngineAccess {
 
             @Override
             public void reacquire() {
+                if (refusal != null) {
+                    engineLock.readLock().lock();
+                    databaseHolds.get().takeSharingData(heldDatabase);
+                    for (int i = 1; i < sharedData; i++) {
+                        dataLock.share();
+                    }
+                    dataLock.refuseFurther(refusal);
+                    return;
+                }
                 if (heldData) {
                     engineLock.readLock().lock();
                     if (heldDatabase == null) {
                         dataLock.takeAll();
                         return;
                     }
-                    // Neither held while the other is waited for (see EngineScriptedLocks#aloneInDatabase).
-                    final EngineDatabaseHolds databases = databaseHolds.get();
-                    while (true) {
-                        databases.takeAlone(heldDatabase);
-                        if (dataLock.tryTakeAll()) {
-                            return;
-                        }
-                        databases.releaseAlone();
-                        dataLock.takeAll();
-                        if (databases.tryAlone(heldDatabase)) {
-                            return;
-                        }
-                        dataLock.releaseAll();
-                    }
+                    // Neither held while the other is waited for (see EngineDatabaseHolds#takeWithAllData).
+                    databaseHolds.get().takeWithAllData(heldDatabase);
+                    return;
                 }
                 for (int i = 0; i < held; i++) {
                     lockAlone();

@@ -94,6 +94,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(SnowflakeProtocolHandler.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** The first version of the JDBC driver that moves files through the server's object store. */
+    private static final int OBJECT_STORE_JDBC = 4;
     private static final String TOKEN_TAG = "Token=\"";
     /** How many asynchronous statements' refusals are kept for a status asked after the statement ended. */
     private static final int KEPT_RESULTS = 256;
@@ -112,6 +114,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private static final int ACCOUNT_JSON_INDENT = 2;
 
     private final ConcurrentDatabaseEngine engine;
+    private final StageTransfers transfers;
+    /** The sessions whose driver moves files through the server's object store (see {@link StageObjectHandler}). */
+    private final Set<String> objectClients = ConcurrentHashMap.newKeySet();
     /** The most bytes a request body may hold, as sent and once unzipped; 0 for no bound. */
     private final long maxRequestBytes;
     /** The client each session logged in as, its CLIENT_APP_ID, by session ID. */
@@ -153,6 +158,18 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      *                        larger one is answered 413
      */
     SnowflakeProtocolHandler(final ConcurrentDatabaseEngine engine, final long maxRequestBytes) {
+        this(engine, maxRequestBytes, null);
+    }
+
+    /**
+     * @param engine          the engine the endpoints answer for
+     * @param maxRequestBytes the most bytes a request body may hold, or 0 for no bound
+     * @param transfers       what carries a driver's files to and from the stages, or null where the driver reaches
+     *                        the stages' directories only
+     */
+    SnowflakeProtocolHandler(final ConcurrentDatabaseEngine engine, final long maxRequestBytes,
+                             final StageTransfers transfers) {
+        this.transfers = transfers;
         this.engine = engine;
         this.maxRequestBytes = maxRequestBytes;
         // How many requests' results are kept is the server's to set (http.snowflake.keptRequests).
@@ -186,7 +203,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                 return httpRefusal(405, "Method " + request.method() + " is not allowed on " + path + "; use POST.");
             }
             if ("/session/v1/login-request".equals(path)) {
-                return ok(login(readJson(request), query));
+                return ok(login(readJson(request), query, request.overTls()));
             } else if ("/queries/v1/query-request".equals(path)) {
                 return ok(query(request, readJson(request)));
             } else if ("/session".equals(path) && "true".equalsIgnoreCase(query.get("delete"))) {
@@ -237,8 +254,31 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             || "/queries/v1/abort-request".equals(path) || "/telemetry/send".equals(path);
     }
 
+    /**
+     * Whether a login's driver moves files through the server's object store: any driver that logged in over TLS, and
+     * Snowflake's JDBC driver from its version 4 over plain HTTP too. The other drivers reach an object store over
+     * HTTPS only. A request that came through a proxy is still given the stage's directory (see
+     * {@link SnowflakeRequest#clientAddress}).
+     */
+    private boolean movesObjects(final JsonNode data, final boolean overTls) {
+        if (transfers == null) {
+            return false;
+        }
+        if (overTls) {
+            return true;
+        }
+        final String version = data.path("CLIENT_APP_VERSION").asString("");
+        final int dot = version.indexOf('.');
+        try {
+            return "JDBC".equals(data.path("CLIENT_APP_ID").asString(""))
+                && Integer.parseInt(dot < 0 ? version : version.substring(0, dot)) >= OBJECT_STORE_JDBC;
+        } catch (final NumberFormatException unnumbered) {
+            return false;
+        }
+    }
+
     /** Opens a session for a login, in the namespace the connection names. */
-    private ObjectNode login(final JsonNode body, final Map<String, String> query) {
+    private ObjectNode login(final JsonNode body, final Map<String, String> query, final boolean overTls) {
         final JsonNode data = body.path("data");
         final SessionContext session = engine.createSession();
         // A server that asks who a session is for signs the login's user in by name and password, and refuses a
@@ -255,6 +295,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         // sets none.
         session.getSettings().setDefaultJsonIndent(Integer.valueOf(ACCOUNT_JSON_INDENT));
         clients.put(session.getSessionId(), data.path("CLIENT_APP_ID").asString(""));
+        if (movesObjects(data, overTls)) {
+            objectClients.add(session.getSessionId());
+        }
         final String user = engine.requiresSignIn() ? engine.sessionUser(session)
             : data.path("LOGIN_NAME").isMissingNode() ? engine.currentUser() : data.path("LOGIN_NAME").asString();
         // The namespace the connection names, set as a USE sets it; a database, schema or warehouse that reaches
@@ -390,7 +433,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (session == null) {
             return expired();
         }
-        return body.path("asyncExec").asBoolean() ? runAsync(session, body) : query(session, body);
+        return body.path("asyncExec").asBoolean() ? runAsync(session, body, request.clientAddress())
+            : query(session, body, request.clientAddress());
     }
 
     /**
@@ -399,7 +443,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      * {@code /monitoring/queries/<id>} and reads its rows with RESULT_SCAN. The session's other requests wait for it,
      * as each request of a session waits for the one before.
      */
-    private ObjectNode runAsync(final SessionContext session, final JsonNode body) {
+    private ObjectNode runAsync(final SessionContext session, final JsonNode body, final String address) {
         final String queryId = QueryResultCache.newQueryId();
         owners.put(queryId, engine.sessionUser(session));
         asyncRunning.add(queryId);
@@ -408,7 +452,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             public void run() {
                 QueryResultCache.assignNextQueryId(queryId);
                 try {
-                    final ObjectNode answer = query(session, body);
+                    final ObjectNode answer = query(session, body, address);
                     if (!answer.path("success").asBoolean()) {
                         asyncRefusals.put(queryId, answer);
                     } else if (answer.path("data").isObject()) {
@@ -447,7 +491,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     }
 
     /** Runs a statement, or a text of several, in a session. */
-    private ObjectNode query(final SessionContext session, final JsonNode body) {
+    private ObjectNode query(final SessionContext session, final JsonNode body, final String address) {
         final String written = body.path("sqlText").asString();
         final JsonNode bindings = body.path("bindings");
         final JsonNode count = body.path("parameters").path("MULTI_STATEMENT_COUNT");
@@ -479,7 +523,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (only != null && SnowflakeFileTransfer.isTransfer(only)) {
             // The driver moves a PUT's or a GET's files itself: it is answered with the transfer, not run.
             try {
-                return success(SnowflakeFileTransfer.describe(engine, session, only, QueryResultCache.newQueryId()));
+                return success(SnowflakeFileTransfer.describe(engine, session, only, QueryResultCache.newQueryId(),
+                    objectClients.contains(session.getSessionId()) ? transfers : null, address));
             } catch (final IOException | RuntimeException refused) {
                 return refusal(refused.getMessage(), refused);
             }
@@ -502,7 +547,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         final ExecutionResult result;
         final Integer displacedCount = DynamicStatementCount.beginRequest(desired, actual);
         final StatementCancellation token = new StatementCancellation(0);
-        session.setRunning(token);
+        session.requestCame(token);
         StatementCancellation.offer(token);
         try {
             result = engine.execute(sql, session);
@@ -510,7 +555,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             return refusal(statementFailure.getMessage(), statementFailure);
         } finally {
             StatementCancellation.offer(null);
-            session.setRunning(null);
+            session.requestEnded(token);
             DynamicStatementCount.endRequest(displacedCount);
         }
         if (!result.isSuccess()) {
@@ -764,6 +809,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         final SessionContext session = sessionOf(request);
         if (session != null) {
             clients.remove(session.getSessionId());
+            objectClients.remove(session.getSessionId());
             engine.endSession(session);
         }
         return success(null);
@@ -798,10 +844,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (session == null) {
             return expired();
         }
-        final StatementCancellation running = session.getRunning();
-        if (running != null) {
-            running.cancel();
-        }
+        session.cancelRunning();
         return success(null);
     }
 

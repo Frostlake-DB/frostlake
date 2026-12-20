@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.operators;
 
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.Expression;
@@ -24,9 +25,15 @@ import dev.frostlake.storage.Row;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Snowflake {@code ASOF JOIN}: for every left row, the single CLOSEST right row that satisfies the
@@ -57,6 +64,12 @@ public class AsofJoinOperator implements Operator {
     private final Expression rightMatchExpression;
     private final RowExpressionEvaluator rightMatchEvaluator;
     private final JoinConditionEvaluator partitionEvaluator;
+    private JoinOperator buckets;
+
+    private static final int KIND_OTHER = 0;
+    private static final int KIND_EXACT = 1;
+    private static final int KIND_DATE = 2;
+    private static final int KIND_MOMENT = 3;
 
     /**
      * @param leftTable            left input metadata
@@ -87,6 +100,15 @@ public class AsofJoinOperator implements Operator {
         this.partitionEvaluator = partitionEvaluator;
     }
 
+    /**
+     * Look for a left row's match among the right rows of its ON / USING keys alone.
+     *
+     * @param keyed a join of the same two sides with those keys set
+     */
+    public void bucketedBy(final JoinOperator keyed) {
+        this.buckets = keyed;
+    }
+
     @Override
     public List<Row> execute(final List<Row> leftRows, final OperatorContext context) {
         logger.debug("Executing ASOF JOIN: {} rows (left) x {} rows (right)",
@@ -100,27 +122,30 @@ public class AsofJoinOperator implements Operator {
 
         final boolean preferGreater = matchOperator == BinaryOperator.GREATER_THAN
             || matchOperator == BinaryOperator.GREATER_THAN_OR_EQUAL;
+        final List<List<Integer>> candidates = buckets == null ? null : buckets.candidates(leftRows);
+        final List<Integer> everyRight = new ArrayList<>(rightRows.size());
+        for (int i = 0; i < rightRows.size(); i++) {
+            everyRight.add(i);
+        }
+        final Map<List<Integer>, int[]> sorted = new IdentityHashMap<>();
 
         final List<Row> result = new ArrayList<>(leftRows.size());
-        for (final Row leftRow : leftRows) {
+        for (int l = 0; l < leftRows.size(); l++) {
+            StatementCancellation.check();
+            final Row leftRow = leftRows.get(l);
             final Object leftKey = leftMatchEvaluator.evaluate(leftMatchExpression, leftRow);
+            final List<Integer> bucket = candidates == null ? everyRight : candidates.get(l);
             Row best = null;
-            Object bestKey = null;
-            if (leftKey != null) {
-                for (int i = 0; i < rightRows.size(); i++) {
-                    final Object rightKey = rightKeys[i];
-                    if (rightKey == null || !satisfies(leftKey, rightKey)) {
-                        continue;
-                    }
-                    final Row candidate = rightRows.get(i);
-                    if (partitionEvaluator != null && !partitionEvaluator.matches(leftRow, candidate)) {
-                        continue;
-                    }
-                    if (best == null || closer(rightKey, bestKey, preferGreater)) {
-                        best = candidate;
-                        bestKey = rightKey;
-                    }
+            if (leftKey != null && bucket != null) {
+                int[] order = sorted.get(bucket);
+                if (order == null) {
+                    order = byMatchValue(bucket, rightKeys);
+                    sorted.put(bucket, order);
                 }
+                best = order.length > 0 && kindOf(leftKey) != KIND_OTHER
+                        && kindOf(leftKey) == kindOf(rightKeys[order[0]])
+                    ? closestOfSorted(leftRow, leftKey, order, rightKeys, preferGreater)
+                    : closestOfAll(leftRow, leftKey, bucket, rightKeys, preferGreater);
             }
             final List<Object> combined = new ArrayList<>(leftRow.getValues());
             if (best != null) {
@@ -133,6 +158,112 @@ public class AsofJoinOperator implements Operator {
             result.add(new Row(combined));
         }
         return result;
+    }
+
+    /**
+     * A bucket's rows with a match value from the least value to the greatest, rows of one value in their own order;
+     * empty where the values are not all of one kind whose order a search can rely on.
+     */
+    private static int[] byMatchValue(final List<Integer> bucket, final Object[] rightKeys) {
+        final List<Integer> valued = new ArrayList<>(bucket.size());
+        int kind = KIND_OTHER;
+        for (final Integer index : bucket) {
+            final Object key = rightKeys[index];
+            if (key == null) {
+                continue;
+            }
+            final int next = kindOf(key);
+            if (next == KIND_OTHER || !valued.isEmpty() && next != kind) {
+                return new int[0];
+            }
+            kind = next;
+            valued.add(index);
+        }
+        valued.sort(new Comparator<Integer>() {
+            @Override
+            public int compare(final Integer one, final Integer other) {
+                return ValueComparisons.compareValues(rightKeys[one], rightKeys[other]);
+            }
+        });
+        final int[] order = new int[valued.size()];
+        for (int i = 0; i < order.length; i++) {
+            order[i] = valued.get(i);
+        }
+        return order;
+    }
+
+    /** The kind of a match value: exact numbers, dates and unzoned timestamps each have one order of their own. */
+    private static int kindOf(final Object key) {
+        if (key instanceof Long || key instanceof Integer || key instanceof BigDecimal) {
+            return KIND_EXACT;
+        }
+        if (key instanceof LocalDate) {
+            return KIND_DATE;
+        }
+        return key instanceof LocalDateTime ? KIND_MOMENT : KIND_OTHER;
+    }
+
+    /** The closest right row of a sorted bucket that meets the condition and the ON clause, or null. */
+    private Row closestOfSorted(final Row leftRow, final Object leftKey, final int[] order, final Object[] rightKeys,
+                                final boolean preferGreater) {
+        // The rows that meet the condition are the first ones where it looks back, the last ones where it looks on.
+        int low = 0;
+        int high = order.length;
+        while (low < high) {
+            final int middle = (low + high) >>> 1;
+            if (satisfies(leftKey, rightKeys[order[middle]]) == preferGreater) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if (!preferGreater) {
+            // Ascending, the rows of one value in their own order.
+            for (int i = low; i < order.length; i++) {
+                if (joins(leftRow, order[i])) {
+                    return rightRows.get(order[i]);
+                }
+            }
+            return null;
+        }
+        int end = low;
+        while (end > 0) {
+            // The rows of the greatest value left, the first of them first.
+            int start = end - 1;
+            while (start > 0 && ValueComparisons.compareValues(rightKeys[order[start - 1]],
+                    rightKeys[order[end - 1]]) == 0) {
+                start--;
+            }
+            for (int i = start; i < end; i++) {
+                if (joins(leftRow, order[i])) {
+                    return rightRows.get(order[i]);
+                }
+            }
+            end = start;
+        }
+        return null;
+    }
+
+    /** The closest right row of a bucket in any order, the first among equals, or null. */
+    private Row closestOfAll(final Row leftRow, final Object leftKey, final List<Integer> bucket,
+                             final Object[] rightKeys, final boolean preferGreater) {
+        Row best = null;
+        Object bestKey = null;
+        for (final Integer index : bucket) {
+            final Object rightKey = rightKeys[index];
+            if (rightKey == null || !satisfies(leftKey, rightKey) || !joins(leftRow, index)) {
+                continue;
+            }
+            if (best == null || closer(rightKey, bestKey, preferGreater)) {
+                best = rightRows.get(index);
+                bestKey = rightKey;
+            }
+        }
+        return best;
+    }
+
+    private boolean joins(final Row leftRow, final int index) {
+        return partitionEvaluator == null || partitionEvaluator.matches(leftRow, rightRows.get(index));
     }
 
     /** The MATCH_CONDITION comparison itself, over two non-NULL values. */

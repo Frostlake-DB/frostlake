@@ -21,7 +21,9 @@ import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
 import dev.frostlake.security.SessionSettings;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -50,9 +52,10 @@ public class SessionContext implements RequestSession {
     // Whether the session was opened read-only: its requests may only read, whatever each one says.
     private volatile boolean readOnly;
     private volatile Long transactionId;
-    // The token of the request running in the session now, which a cancel reaches without waiting for the request;
-    // null between requests.
-    private volatile StatementCancellation running;
+    // The tokens of the session's requests, in the order they came, which a cancel reaches without waiting for them;
+    // and which of them runs, the others waiting for the session, or null when none does. Guarded by the list.
+    private final List<StatementCancellation> requests = new ArrayList<StatementCancellation>();
+    private StatementCancellation running;
 
     // Session-specific variables (for stored procedures)
     private final Map<String, Object> sessionVariables;
@@ -219,12 +222,67 @@ public class SessionContext implements RequestSession {
         this.readOnly = readOnly;
     }
 
-    /** The token of the request running in the session now, or null between requests. */
-    public StatementCancellation getRunning() {
-        return running;
+    /**
+     * A request of the session came: a cancel reaches it from here to {@link #requestEnded}, once none that came
+     * before it runs.
+     *
+     * @param token its token
+     */
+    public void requestCame(final StatementCancellation token) {
+        synchronized (requests) {
+            requests.add(token);
+        }
     }
 
-    public void setRunning(final StatementCancellation running) {
-        this.running = running;
+    /**
+     * A request runs, no other of the session beside it.
+     *
+     * @param token its token; one no {@link #requestCame} told of is not followed
+     */
+    public void requestRuns(final StatementCancellation token) {
+        synchronized (requests) {
+            if (holds(token)) {
+                running = token;
+            }
+        }
+    }
+
+    /**
+     * A request is answered.
+     *
+     * @param token its token
+     */
+    public void requestEnded(final StatementCancellation token) {
+        synchronized (requests) {
+            for (int i = 0; i < requests.size(); i++) {
+                if (requests.get(i) == token) {
+                    requests.remove(i);
+                    break;
+                }
+            }
+            if (running == token) {
+                running = null;
+            }
+        }
+    }
+
+    /** Cancels the statement the session runs, or the first that waits to run; nothing where it has no request. */
+    public void cancelRunning() {
+        final StatementCancellation token;
+        synchronized (requests) {
+            token = running != null ? running : requests.isEmpty() ? null : requests.get(0);
+        }
+        if (token != null) {
+            token.cancel();
+        }
+    }
+
+    private boolean holds(final StatementCancellation token) {
+        for (final StatementCancellation request : requests) {
+            if (request == token) {
+                return true;
+            }
+        }
+        return false;
     }
 }

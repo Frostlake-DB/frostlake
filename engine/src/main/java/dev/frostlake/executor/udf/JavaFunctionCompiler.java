@@ -386,6 +386,10 @@ public class JavaFunctionCompiler {
         } catch (final InvocationTargetException thrown) {
             final Throwable cause = thrown.getCause() != null ? thrown.getCause() : thrown;
             throw new RuntimeException(JavaHandlerFailure.report(cause, handled, where), cause);
+        } catch (final LinkageError unusable) {
+            // The handler's class cannot be initialized - its static initializer raised - or linked: the method never
+            // ran, and the error is no InvocationTargetException's cause.
+            throw new RuntimeException(JavaHandlerFailure.report(unusable, handled, where), unusable);
         } catch (final IllegalAccessException | IllegalArgumentException failed) {
             throw new RuntimeException("Failed to invoke Java function method: " + failed.getMessage(), failed);
         }

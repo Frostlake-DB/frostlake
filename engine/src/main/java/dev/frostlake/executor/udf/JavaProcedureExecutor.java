@@ -142,6 +142,9 @@ public final class JavaProcedureExecutor {
             // a statement it ran through its session that failed included.
             final Throwable cause = e.getCause() != null ? e.getCause() : e;
             throw new RuntimeException(JavaHandlerFailure.report(cause, clazz, where), cause);
+        } catch (final LinkageError unusable) {
+            // The handler's class cannot be initialized or linked: the method never ran.
+            throw new RuntimeException(JavaHandlerFailure.report(unusable, clazz, where), unusable);
         } finally {
             UdfConsoleCapture.exit();
         }

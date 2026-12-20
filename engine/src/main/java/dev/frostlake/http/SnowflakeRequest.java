@@ -16,6 +16,7 @@
 package dev.frostlake.http;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpsExchange;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -40,6 +41,7 @@ final class SnowflakeRequest {
     private final Map<String, List<String>> headers;
     private final InputStream source;
     private byte[] body;
+    private boolean plainSocket;
 
     private SnowflakeRequest(final String method, final URI uri, final Map<String, List<String>> headers,
                              final InputStream source) {
@@ -70,8 +72,10 @@ final class SnowflakeRequest {
      * @return the request
      */
     static SnowflakeRequest of(final HttpExchange exchange) {
-        return new SnowflakeRequest(exchange.getRequestMethod(), exchange.getRequestURI(),
+        final SnowflakeRequest request = new SnowflakeRequest(exchange.getRequestMethod(), exchange.getRequestURI(),
             exchange.getRequestHeaders(), exchange.getRequestBody());
+        request.plainSocket = !(exchange instanceof HttpsExchange);
+        return request;
     }
 
     /**
@@ -106,6 +110,26 @@ final class SnowflakeRequest {
     String header(final String name) {
         final List<String> values = headers.get(name);
         return values == null || values.isEmpty() ? null : values.get(0);
+    }
+
+    /**
+     * The address the client reached this server at, for an answer that names another address of the server's: the
+     * host the request names, {@code http://<host>} where it came over plain HTTP and the bare host over TLS, which a
+     * client then reaches over HTTPS, as an address without a scheme is reached.
+     *
+     * @return the address, or null where the client reached the server in process or through a proxy that speaks for
+     *     it, so that a request to that host may not arrive here
+     */
+    String clientAddress() {
+        final String host = header("Host");
+        return host == null || host.isEmpty() || header("X-Forwarded-Proto") != null
+            || header("X-Forwarded-Host") != null || header("Forwarded") != null ? null
+            : plainSocket ? "http://" + host : host;
+    }
+
+    /** Whether the request came over TLS. */
+    boolean overTls() {
+        return !plainSocket;
     }
 
     /**

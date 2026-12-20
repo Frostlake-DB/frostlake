@@ -18,6 +18,7 @@ package dev.frostlake.storage;
 
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.SqlCompilationError;
+import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StatementSession;
 import dev.frostlake.metastore.model.Table;
@@ -213,8 +214,16 @@ public class StorageEngine {
         if (dirty.isEmpty()) {
             return;
         }
+        // One place and one instant for all of them, drawn once every table stands as the commit left it: with a
+        // number for each, a statement of another session that ended between two of them would be a point holding
+        // half of the commit.
+        long instant = StatementClock.commitInstant().toEpochMilli();
         for (final TableStorage table : dirty) {
-            table.takeSnapshot();
+            instant = Math.max(instant, table.earliestSnapshotMillis());
+        }
+        final long sequence = SnapshotSequence.next();
+        for (final TableStorage table : dirty) {
+            table.takeSnapshot(sequence, instant);
         }
         dirty.clear();
     }
@@ -284,7 +293,8 @@ public class StorageEngine {
         if (held != null) {
             held.remove(qualifiedName);
             if (held.isEmpty()) {
-                sessionTables.remove(session);
+                // Only the map found empty: another thread of the session may have put a fresh one since.
+                sessionTables.remove(session, held);
             }
         }
     }
@@ -329,7 +339,7 @@ public class StorageEngine {
         final Map<String, TableStorage> own = session == null ? null : sessionTables.get(session);
         final TableStorage storage = own == null ? null : own.remove(qualifiedName);
         if (own != null && own.isEmpty()) {
-            sessionTables.remove(session);
+            sessionTables.remove(session, own);
         }
         return storage;
     }

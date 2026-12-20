@@ -152,6 +152,13 @@ import org.slf4j.LoggerFactory;
 
 public class ProceduralExecutor {
 
+    /**
+     * Per statement list, the results of the flow chain stages it has run so far (see BlockFlowChains). Kept here, with
+     * the blocks of one request: sessions that run the same body share its parse tree.
+     */
+    private final Map<ParserRuleContext, List<ResultSet>> runningFlowChains =
+        new IdentityHashMap<ParserRuleContext, List<ResultSet>>();
+
     /** A time as TO_OBJECT's refusal echoes it, its fraction only where it has one: 10:00:00. */
     private static final DateTimeFormatter ECHO_TIME = new DateTimeFormatterBuilder().appendPattern("HH:mm:ss")
         .appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true).toFormatter();
@@ -4921,4 +4928,9 @@ public class ProceduralExecutor {
         returnTableFlag = false;
     }
 
+
+    /** The results of the flow chain stages run so far, by the statement list the stages stand in. */
+    public Map<ParserRuleContext, List<ResultSet>> runningFlowChains() {
+        return runningFlowChains;
+    }
 }

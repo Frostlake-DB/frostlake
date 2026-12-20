@@ -523,9 +523,18 @@ public class EngineConfig {
      * When true (the default), DML buffers into a per-transaction write set and applies it on COMMIT
      * (deferred apply), giving real atomicity + READ COMMITTED across INSERT/UPDATE/DELETE/MERGE. Set to
      * false to use the legacy immediate-apply + undo-log path. See docs/acid-snowflake-plan.md.
+     *
+     * <p>Always true while the write-ahead log is on: the log holds the transactions in the order they commit, and
+     * immediate apply lets a transaction read what another has written and not committed, which a replay in that
+     * order answers otherwise.
      */
     public boolean isDeferredApply() {
-        return getBooleanProperty(PROP_TRANSACTION_DEFERRED_APPLY, true);
+        return isWalEnabled() || !isImmediateApplyAsked();
+    }
+
+    /** Whether {@code transaction.deferredApply} is set to false, followed or not (see {@link #isDeferredApply}). */
+    public boolean isImmediateApplyAsked() {
+        return !getBooleanProperty(PROP_TRANSACTION_DEFERRED_APPLY, true);
     }
 
     /**

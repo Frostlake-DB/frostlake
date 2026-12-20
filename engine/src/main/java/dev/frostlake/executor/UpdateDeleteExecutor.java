@@ -522,7 +522,8 @@ final class UpdateDeleteExecutor {
                         // Log transaction
                         if (executor.getTransactionManager().hasActiveTransaction()) {
                             executor.getTransactionManager().getCurrentTransaction()
-                                .logUpdate(fullyQualifiedName, rowIndex, oldRow, updatedRow);
+                                .logUpdate(fullyQualifiedName, rowIndex, updateStorage.getRowId(rowIndex), oldRow,
+                                    updatedRow);
                         }
                         // Track stream changes with fully qualified name
                         if (executor.getStreamManager() != null) {
@@ -679,7 +680,7 @@ final class UpdateDeleteExecutor {
                     final Row deletedRow = rows.get(index);
                     if (executor.getTransactionManager().hasActiveTransaction()) {
                         executor.getTransactionManager().getCurrentTransaction()
-                            .logDelete(fullyQualifiedName, index, deletedRow);
+                            .logDelete(fullyQualifiedName, index, storage.getRowId(index), deletedRow);
                     }
                 }
                 storage.deleteAll(indicesToDelete);
@@ -1081,7 +1082,8 @@ final class UpdateDeleteExecutor {
                         tableStorage.update(base.intValue(), updatedRow);
                         if (executor.getTransactionManager().hasActiveTransaction()) {
                             executor.getTransactionManager().getCurrentTransaction()
-                                .logUpdate(targetFqn, base.intValue(), oldRow, updatedRow);
+                                .logUpdate(targetFqn, base.intValue(), baseIds.get(base.intValue()).longValue(),
+                                    oldRow, updatedRow);
                         }
                         if (executor.getStreamManager() != null) {
                             executor.getStreamManager().trackUpdate(targetFqn, oldRow, updatedRow,
@@ -1197,7 +1199,7 @@ final class UpdateDeleteExecutor {
                     for (final int idx : immediateDeletes) {
                         if (executor.getTransactionManager().hasActiveTransaction()) {
                             executor.getTransactionManager().getCurrentTransaction()
-                                .logDelete(targetFqn, idx, baseRows.get(idx));
+                                .logDelete(targetFqn, idx, baseIds.get(idx).longValue(), baseRows.get(idx));
                         }
                     }
                     tableStorage.deleteAll(immediateDeletes);

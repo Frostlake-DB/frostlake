@@ -121,7 +121,7 @@ final class ExecuteSqlHandler implements HttpHandler {
             }
             // The statement runs under a token a cancel reaches through the session, and the query timeout bounds.
             final StatementCancellation token = new StatementCancellation(queryTimeoutOf(request));
-            session.setRunning(token);
+            session.requestCame(token);
             StatementCancellation.offer(token);
             try {
                 final ExecutionResult result = engine.execute(request.getSql(), session, request.getAutoCommit());
@@ -146,7 +146,7 @@ final class ExecuteSqlHandler implements HttpHandler {
                 response = SqlResponse.error(session.getSessionId(), messageOf(statementFailure), statementFailure);
             } finally {
                 StatementCancellation.offer(null);
-                session.setRunning(null);
+                session.requestEnded(token);
                 if (readOnly) {
                     ReadOnlyRequest.exit();
                 }

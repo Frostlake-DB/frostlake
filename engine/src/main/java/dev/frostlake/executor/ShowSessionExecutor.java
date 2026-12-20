@@ -1373,7 +1373,7 @@ final class ShowSessionExecutor {
 
     /** The database a scope schema belongs to — Schema itself carries no back-reference to its database. */
     private String databaseNameOf(final Schema schema) {
-        for (final Database db : catalog.getAllDatabases()) {
+        for (final Database db : catalog.readAllDatabases()) {
             for (final Schema candidate : db.getAllSchemas()) {
                 if (candidate == schema) {
                     return db.getName();
@@ -1428,7 +1428,7 @@ final class ShowSessionExecutor {
     private List<Schema> schemasInScope(final String scopeKind, final String scopeName) {
         final List<Schema> schemas = new ArrayList<>();
         if ("ACCOUNT".equals(scopeKind)) {
-            for (final Database db : catalog.getAllDatabases()) {
+            for (final Database db : catalog.readAllDatabases()) {
                 schemas.addAll(db.getAllSchemas());
             }
         } else if ("DATABASE".equals(scopeKind)) {

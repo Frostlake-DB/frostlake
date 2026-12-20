@@ -110,6 +110,13 @@ public final class ImportDirectory {
      */
     public static ImportDirectory prepare(final Object routine, final List<String> imports) {
         final Path directory = directoryOf(routine);
+        // Calls of one routine that run beside each other share its directory.
+        synchronized (directory) {
+            return filled(directory, imports);
+        }
+    }
+
+    private static ImportDirectory filled(final Path directory, final List<String> imports) {
         final List<Path> modules = new ArrayList<>();
         if (imports == null || imports.isEmpty()) {
             return new ImportDirectory(directory, modules);
@@ -259,8 +266,11 @@ public final class ImportDirectory {
                 return;
             }
             Files.createDirectories(copy.getParent());
-            Files.copy(source, copy, StandardCopyOption.REPLACE_EXISTING);
-            Files.setLastModifiedTime(copy, modified);
+            // Moved into place whole: a call of the routine that still runs may be reading the file it replaces.
+            final Path arriving = Files.createTempFile(copy.getParent(), ".arriving", null);
+            Files.copy(source, arriving, StandardCopyOption.REPLACE_EXISTING);
+            Files.setLastModifiedTime(arriving, modified);
+            Files.move(arriving, copy, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (final IOException failed) {
             throw new RuntimeException("Cannot copy the import " + source + ": " + failed.getMessage(), failed);
         }

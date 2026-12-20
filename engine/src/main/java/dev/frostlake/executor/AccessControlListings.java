@@ -216,7 +216,7 @@ public final class AccessControlListings {
                 listed.add(row.getValue(2) + "|" + row.getValue(3));
             }
         }
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             owned(rows, listed, owner, granteeKind, shown, "DATABASE", database.getName(), database.getOwner(),
                 database.getCreatedTime());
             for (final Schema schema : database.getAllSchemas()) {
@@ -539,7 +539,7 @@ public final class AccessControlListings {
             grantees.add(grantee);
         } else {
             grantees.addAll(catalog.getAllRoles());
-            for (final Database database : catalog.getAllDatabases()) {
+            for (final Database database : catalog.readAllDatabases()) {
                 grantees.addAll(database.getDatabaseRoles());
             }
         }

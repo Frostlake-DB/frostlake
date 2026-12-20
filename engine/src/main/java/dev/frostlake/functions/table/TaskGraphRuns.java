@@ -165,7 +165,7 @@ public final class TaskGraphRuns {
                              final TaskSight sight) {
         final List<Row> rows = new ArrayList<>();
         final Instant horizon = Instant.now().plus(Duration.ofDays(LOOK_AHEAD_DAYS));
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Task root : schema.getTasks()) {
                     if (!TaskGraphs.isRoot(root) || !named(root, rootTaskName) || !root.isActive()
@@ -187,7 +187,7 @@ public final class TaskGraphRuns {
     static List<Row> complete(final Catalog catalog, final String rootTaskName, final boolean errorOnly,
                               final int limit, final TaskSight sight) {
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Task root : schema.getTasks()) {
                     // A graph is read about through its root (see TaskSight).

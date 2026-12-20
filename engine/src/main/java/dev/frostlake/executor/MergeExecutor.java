@@ -597,6 +597,11 @@ final class MergeExecutor {
                                 executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
                             final Row oldRow = written.getRow(position).copy();
                             written.update(position, updatedRow);
+                            if (executor.getTransactionManager().hasActiveTransaction()) {
+                                executor.getTransactionManager().getCurrentTransaction().logUpdate(
+                                    fullyQualifiedTargetName, position, written.getRowId(position), oldRow,
+                                    updatedRow);
+                            }
                             if (executor.getStreamManager() != null) {
                                 executor.getStreamManager().trackUpdate(fullyQualifiedTargetName, oldRow, updatedRow,
                                     written.getRowId(position));
@@ -631,6 +636,10 @@ final class MergeExecutor {
                             final TableStorage written =
                                 executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
                             final long deletedId = written.getRowId(position);
+                            if (executor.getTransactionManager().hasActiveTransaction()) {
+                                executor.getTransactionManager().getCurrentTransaction().logDelete(
+                                    fullyQualifiedTargetName, position, deletedId, written.getRow(position));
+                            }
                             written.delete(position);
                             // Track stream changes
                             if (executor.getStreamManager() != null) {
@@ -785,6 +794,11 @@ final class MergeExecutor {
                                     final TableStorage written =
                                         executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
                                     written.insert(newRow);
+                                    if (executor.getTransactionManager().hasActiveTransaction()) {
+                                        final int stored = written.getRowCount() - 1;
+                                        executor.getTransactionManager().getCurrentTransaction().logInsert(
+                                            fullyQualifiedTargetName, stored, written.getRowId(stored), newRow);
+                                    }
                                     if (executor.getStreamManager() != null) {
                                         executor.getStreamManager().trackInsert(fullyQualifiedTargetName, newRow,
                                             written.getRowId(written.getRowCount() - 1));

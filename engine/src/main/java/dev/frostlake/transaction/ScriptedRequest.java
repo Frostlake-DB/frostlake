@@ -463,6 +463,11 @@ public final class ScriptedRequest {
         }
         if (step == ScriptedStep.ENDS_TRANSACTION && rows != null) {
             locks.applyOver(rows, Collections.<RowsLocked>emptySet());
+        } else if (step == ScriptedStep.HOLDS_DATA && database != null) {
+            // A DML statement that changes rows of one database and names no other holds that database alone and
+            // shares the data: it runs again holding all of it where it meets anything held (see
+            // takeRefusal).
+            locks.aloneInDatabaseSharingData(database);
         } else if (step == ScriptedStep.ENDS_TRANSACTION || step == ScriptedStep.HOLDS_DATA) {
             locks.apply();
         }
@@ -648,6 +653,19 @@ public final class ScriptedRequest {
      * @param database the database the statement changes, or null for one that takes the engine
      */
     public static void publish(final boolean ownOnly, final String database) {
+        publish(ownOnly, database, null);
+    }
+
+    /**
+     * {@link #publish(boolean, String)} for a statement of which the database its table is in is known where the
+     * table is its session's own: it is stored holding that database alone, the data shared (see
+     * {@link ScriptedLocks#publishInDatabase}).
+     *
+     * @param ownOnly     whether what the statement changes from here on is reached by its own session alone
+     * @param database    the database the statement changes, or null for one that takes the engine
+     * @param ownDatabase the database the session's own table is in, or null
+     */
+    public static void publish(final boolean ownOnly, final String database, final String ownDatabase) {
         final ScriptedRequest request = REQUESTS.get();
         if (request == null || !request.publishPending) {
             return;
@@ -673,7 +691,11 @@ public final class ScriptedRequest {
             StatementReadSet.end();
         }
         if (whole && ownOnly) {
-            request.locks.publish();
+            if (ownDatabase != null) {
+                request.locks.publishInDatabase(ownDatabase);
+            } else {
+                request.locks.publish();
+            }
             request.publishedBeside = true;
             return;
         }
@@ -757,6 +779,25 @@ public final class ScriptedRequest {
                 // A statement that ran alone has committed: the request rests.
                 request.locks.rest();
             }
+        }
+    }
+
+    /**
+     * Whether the statement running met something another request held while it held its database sharing the
+     * data: it holds all of the data alone since, and runs again once what it changed is dropped. Asking forgets it.
+     *
+     * @return true once for each such meeting
+     */
+    public static boolean takeRefusal() {
+        final ScriptedRequest request = REQUESTS.get();
+        return request != null && request.locks.takeRefusal();
+    }
+
+    /** Keeps a refusal {@link #takeRefusal} answered for the next to ask it. */
+    public static void keepRefusal() {
+        final ScriptedRequest request = REQUESTS.get();
+        if (request != null) {
+            request.locks.keepRefusal();
         }
     }
 

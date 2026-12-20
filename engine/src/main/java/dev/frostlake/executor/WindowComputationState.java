@@ -48,6 +48,8 @@ final class WindowComputationState {
      * an alias reads the value the projection shows. Null where the items are computed again.
      */
     WhereAliasValues aliasValues;
+    /** What the batch evaluates its rows with, or null before the first. */
+    WindowRowEvaluator rowEvaluator;
 
     /** The outer row a correlated query's windows are computed for, which an item may read beside them; or null. */
     Map<String, Object> outerRow;

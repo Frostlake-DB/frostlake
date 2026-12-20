@@ -57,10 +57,8 @@ final class PlanTextNumber {
         if (text == null || text.isEmpty()) {
             return null;
         }
-        final BigDecimal number;
-        try {
-            number = DecimalText.parse(text);
-        } catch (final NumberFormatException notSpelled) {
+        final BigDecimal number = DecimalText.spelled(text);
+        if (number == null) {
             return null;
         }
         final BigDecimal stripped = number.signum() == 0 ? BigDecimal.ZERO : number.stripTrailingZeros();
@@ -211,10 +209,6 @@ final class PlanTextNumber {
             // 1e2 is the 100 it spells, at no scale below zero.
             return number.scale() < 0 ? number.setScale(0) : number;
         }
-        try {
-            return ImpliedTextNumber.read(text);
-        } catch (final RuntimeException unreadable) {
-            return null;
-        }
+        return ImpliedTextNumber.readable(text);
     }
 }

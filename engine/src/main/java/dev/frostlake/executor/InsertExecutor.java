@@ -1060,14 +1060,15 @@ final class InsertExecutor {
             // An INSERT takes the table's lock where the table holds committed rows, and none on an empty one.
             writeSet.recordInsert(fullyQualifiedName, row, base != null && base.holdsRowsNow());
         } else {
-            final int insertIndex = executor.getStorageEngine().getTableStorage(fullyQualifiedName).getRowCount();
-            executor.getStorageEngine().getTableStorage(fullyQualifiedName).insert(row);
+            final TableStorage stored = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
+            final int insertIndex = stored.getRowCount();
+            stored.insert(row);
             if (executor.getTransactionManager().hasActiveTransaction()) {
-                executor.getTransactionManager().getCurrentTransaction().logInsert(fullyQualifiedName, insertIndex, row);
+                executor.getTransactionManager().getCurrentTransaction().logInsert(fullyQualifiedName, insertIndex,
+                    stored.getRowId(insertIndex), row);
             }
             if (executor.getStreamManager() != null) {
-                executor.getStreamManager().trackInsert(fullyQualifiedName, row,
-                    executor.getStorageEngine().getTableStorage(fullyQualifiedName).getRowId(insertIndex));
+                executor.getStreamManager().trackInsert(fullyQualifiedName, row, stored.getRowId(insertIndex));
             }
         }
     }

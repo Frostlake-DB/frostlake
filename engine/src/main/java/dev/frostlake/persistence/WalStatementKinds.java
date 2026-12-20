@@ -70,8 +70,8 @@ public final class WalStatementKinds {
 
     /**
      * Whether a statement of a family the log leaves out writes what it must carry all the same: a sequence's
-     * NEXTVAL, however it is spelled, moves the sequence; a TO_QUERY may run a CALL; and SYSTEM$TASK_DEPENDENTS_ENABLE
-     * resumes a task graph. Read off the statement's tokens, as {@code ReadOnlyRequest} judges a read-only request.
+     * NEXTVAL, however it is spelled, moves the sequence; a GETNEXTVAL draws from it too; a TO_QUERY may run
+     * a CALL; SYSTEM$TASK_DEPENDENTS_ENABLE resumes a task graph and SYSTEM$PIPE_FORCE_RESUME a pipe. Read off the statement's tokens, as {@code ReadOnlyRequest} judges a read-only request.
      *
      * @param sql the statement's text
      * @return true when it writes durable state
@@ -80,9 +80,10 @@ public final class WalStatementKinds {
         for (final Token token : tokens(sql)) {
             final String text = token.getText();
             if (token.getType() == FrostlakeLexer.NEXTVAL || "\"NEXTVAL\"".equalsIgnoreCase(text)
-                    || "TO_QUERY".equalsIgnoreCase(text) || "\"TO_QUERY\"".equalsIgnoreCase(text)
+                    || "GETNEXTVAL".equalsIgnoreCase(text) || "TO_QUERY".equalsIgnoreCase(text) || "\"TO_QUERY\"".equalsIgnoreCase(text)
                     || token.getType() == FrostlakeLexer.SYSTEM_FUNC
-                        && "SYSTEM$TASK_DEPENDENTS_ENABLE".equalsIgnoreCase(text)) {
+                        && ("SYSTEM$TASK_DEPENDENTS_ENABLE".equalsIgnoreCase(text)
+                            || "SYSTEM$PIPE_FORCE_RESUME".equalsIgnoreCase(text))) {
                 return true;
             }
         }

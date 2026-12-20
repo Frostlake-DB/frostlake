@@ -183,7 +183,7 @@ public class DataMetricReferencesFunction extends TableFunction {
                 + "' does not exist or not authorized."));
         }
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     appendRows(schema, table.getName(), DOMAIN, table.dataMetricAttachments(), table,

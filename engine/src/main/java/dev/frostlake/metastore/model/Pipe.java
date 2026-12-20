@@ -29,7 +29,7 @@ public class Pipe extends SqlObject {
     private final String copyStatement;
     private final boolean autoIngest;
     private final String notificationChannel;
-    private boolean paused;
+    private volatile boolean paused;
     private String errorIntegration;
     private String awsSnsTopicArn;
     private String integration;

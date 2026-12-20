@@ -124,6 +124,30 @@ public class ScriptedPublishTest {
             }
 
             @Override
+            public void aloneInDatabaseSharingData(final String database) {
+                aloneInDatabase(database);
+            }
+
+            @Override
+            public boolean sharesDataInDatabase() {
+                return false;
+            }
+
+            @Override
+            public boolean takeRefusal() {
+                return false;
+            }
+
+            @Override
+            public void keepRefusal() {
+            }
+
+            @Override
+            public void publishInDatabase(final String database) {
+                publish();
+            }
+
+            @Override
             public void aloneOverRows() {
                 alone = true;
             }

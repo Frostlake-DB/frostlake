@@ -33,6 +33,7 @@ import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.TableStorage;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.DateTimeType;
 import dev.frostlake.types.NumericType;
@@ -40,7 +41,6 @@ import dev.frostlake.types.StringType;
 import dev.frostlake.values.RelationStatistics;
 import dev.frostlake.values.ValueRange;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -469,21 +469,9 @@ final class CountStatisticsBound {
      * the statistics then prove no comparison over it.
      */
     private List<Object> boundsOf(final int index) {
-        Object least = null;
-        Object greatest = null;
-        for (final Row row : tableRows()) {
-            final Object value = valueAt(row, index);
-            if (value == null) {
-                return null;
-            }
-            if (least == null || ValueComparisons.compareValues(value, least) < 0) {
-                least = value;
-            }
-            if (greatest == null || ValueComparisons.compareValues(value, greatest) > 0) {
-                greatest = value;
-            }
-        }
-        return least == null ? null : Arrays.asList(least, greatest);
+        final List<Object> bounds = sourceRows != null ? TableStorage.boundsOf(sourceRows, index)
+            : executor.columnBounds(table.getQualifiedName(), index);
+        return bounds.isEmpty() ? null : bounds;
     }
 
     /** The table column a plain reference names, or -1 for anything else. */

@@ -136,7 +136,7 @@ public class TransactionWriteSet {
      * another's is running — a statement of a block, of a procedure's body, one a handler issues — is a statement
      * of its own: it alone is undone when it fails, and the statement that runs it undoes nothing afterwards.
      */
-    public WriteSetSavepoint beginStatementSavepoint() {
+    public synchronized WriteSetSavepoint beginStatementSavepoint() {
         if (activeSavepoint != null) {
             activeSavepoint.markSuperseded();
             enclosing.addLast(activeSavepoint);
@@ -150,7 +150,7 @@ public class TransactionWriteSet {
      *
      * @param savepoint what {@link #beginStatementSavepoint} returned for the statement
      */
-    public void endStatementSavepoint(final WriteSetSavepoint savepoint) {
+    public synchronized void endStatementSavepoint(final WriteSetSavepoint savepoint) {
         if (!unwindTo(savepoint)) {
             return;
         }
@@ -203,7 +203,7 @@ public class TransactionWriteSet {
      *
      * @return the ordinal, from 1, or -1 when the statement runs under no savepoint
      */
-    public long activeOrdinal() {
+    public synchronized long activeOrdinal() {
         return activeSavepoint == null ? -1L : activeSavepoint.ordinal();
     }
 
@@ -219,7 +219,7 @@ public class TransactionWriteSet {
      * @param before  whether the view leaves the statement's own changes out
      * @return the rows, or null when the savepoints the point needs are no longer kept
      */
-    public List<Row> overlayRowsAsOf(final String table, final TableStorage base, final long ordinal,
+    public synchronized List<Row> overlayRowsAsOf(final String table, final TableStorage base, final long ordinal,
                                      final boolean before) {
         // What the statement changed includes what the statements it ran changed.
         final Long last = lastRunBy.get(Long.valueOf(ordinal));
@@ -247,7 +247,7 @@ public class TransactionWriteSet {
      * @param savepoint what {@link #beginStatementSavepoint} returned for the statement
      * @return whether the statement's own changes were undone
      */
-    public boolean rollbackToSavepoint(final WriteSetSavepoint savepoint) {
+    public synchronized boolean rollbackToSavepoint(final WriteSetSavepoint savepoint) {
         if (!unwindTo(savepoint)) {
             return false;
         }
@@ -305,7 +305,7 @@ public class TransactionWriteSet {
             del == null ? null : new HashSet<>(del));
     }
 
-    public void recordInsert(final String table, final Row row) {
+    public synchronized void recordInsert(final String table, final Row row) {
         recordInsert(table, row, true);
     }
 
@@ -317,7 +317,7 @@ public class TransactionWriteSet {
      * @param locksTable whether the INSERT takes the table's lock: it does where the table holds committed rows, and
      *                   takes none on an empty one (live-verified)
      */
-    public void recordInsert(final String table, final Row row, final boolean locksTable) {
+    public synchronized void recordInsert(final String table, final Row row, final boolean locksTable) {
         snapshotForSavepoint(table);
         List<Row> list = inserts.get(table);
         if (list == null) {
@@ -332,7 +332,7 @@ public class TransactionWriteSet {
     }
 
     /** Record a new value for an existing base row (by stable id). No-op if this txn already deleted it. */
-    public void recordUpdate(final String table, final long rowId, final Row newValue) {
+    public synchronized void recordUpdate(final String table, final long rowId, final Row newValue) {
         snapshotForSavepoint(table);
         final Set<Long> del = deletes.get(table);
         if (del != null && del.contains(rowId)) {
@@ -349,7 +349,7 @@ public class TransactionWriteSet {
     }
 
     /** Record deletion of an existing base row (by stable id); supersedes any pending update of that row. */
-    public void recordDelete(final String table, final long rowId) {
+    public synchronized void recordDelete(final String table, final long rowId) {
         snapshotForSavepoint(table);
         final Map<Long, Row> upd = updates.get(table);
         if (upd != null) {
@@ -414,7 +414,7 @@ public class TransactionWriteSet {
      * @param table the table, fully qualified
      * @param kind  INSERT, UPDATE, DELETE or MERGE
      */
-    public void noteStatementTarget(final String table, final StreamVersionKind kind) {
+    public synchronized void noteStatementTarget(final String table, final StreamVersionKind kind) {
         noteStatementTarget(table, kind, false);
     }
 
@@ -425,7 +425,7 @@ public class TransactionWriteSet {
      * @param kind      INSERT, UPDATE, DELETE or MERGE
      * @param rewritten whether the statement rewrote the table though it may have changed no row
      */
-    public void noteStatementTarget(final String table, final StreamVersionKind kind, final boolean rewritten) {
+    public synchronized void noteStatementTarget(final String table, final StreamVersionKind kind, final boolean rewritten) {
         final StatementTableChange change = statementChange(table);
         change.noteKind(kind);
         if (rewritten) {
@@ -461,8 +461,9 @@ public class TransactionWriteSet {
     }
 
     /** The tables this write set wrote, each with the lock its first write acquired. */
-    public Map<String, TableLock> getTableLocks() {
-        return tableLocks;
+    public synchronized Map<String, TableLock> getTableLocks() {
+        // A copy: another session's statement reads it (SHOW LOCKS) while the transaction writes on.
+        return new LinkedHashMap<>(tableLocks);
     }
 
     /**
@@ -472,7 +473,7 @@ public class TransactionWriteSet {
      * committed rows — the base store is cleared only when these deletes are applied at commit. Clearing
      * the base store directly instead would let this transaction's buffered inserts reappear on next read.
      */
-    public void recordTruncate(final String table, final List<Long> committedRowIds) {
+    public synchronized void recordTruncate(final String table, final List<Long> committedRowIds) {
         snapshotForSavepoint(table);
         statementChange(table).addTruncated(committedRowIds.size() + rowDelta(table));
         inserts.remove(table);
@@ -487,7 +488,7 @@ public class TransactionWriteSet {
      * flushing these buffered writes would fail against missing storage; dropping them here also stops a
      * drop-then-recreate of the same name in one transaction from resurrecting the pre-drop rows.
      */
-    public void forgetTable(final String table) {
+    public synchronized void forgetTable(final String table) {
         inserts.remove(table);
         updates.remove(table);
         deletes.remove(table);
@@ -509,7 +510,7 @@ public class TransactionWriteSet {
      * @param table the table whose column was dropped, fully qualified
      * @param index the dropped column's position before the drop
      */
-    public void dropColumnSlot(final String table, final int index) {
+    public synchronized void dropColumnSlot(final String table, final int index) {
         for (final Map.Entry<String, List<Row>> pending : inserts.entrySet()) {
             if (!pending.getKey().equalsIgnoreCase(table)) {
                 continue;
@@ -537,7 +538,7 @@ public class TransactionWriteSet {
      * @param width the table's column count after the add
      * @param value the value the new column takes in rows that already exist
      */
-    public void appendColumnSlot(final String table, final int width, final Object value) {
+    public synchronized void appendColumnSlot(final String table, final int width, final Object value) {
         for (final Map.Entry<String, List<Row>> pending : inserts.entrySet()) {
             if (!pending.getKey().equalsIgnoreCase(table)) {
                 continue;
@@ -578,26 +579,26 @@ public class TransactionWriteSet {
     }
 
     /** True if this transaction has deleted the base row with the given stable id. */
-    public boolean isDeleted(final String table, final long rowId) {
+    public synchronized boolean isDeleted(final String table, final long rowId) {
         final Set<Long> del = deletes.get(table);
         return del != null && del.contains(rowId);
     }
 
     /** The pending new value for the base row with this stable id, or null if it isn't updated here. */
-    public Row pendingUpdate(final String table, final long rowId) {
+    public synchronized Row pendingUpdate(final String table, final long rowId) {
         final Map<Long, Row> upd = updates.get(table);
         return upd == null ? null : upd.get(rowId);
     }
 
     /** A snapshot of the rows this transaction has inserted into {@code table} (empty if none); the indices
      *  line up with {@link #setPendingInsert}/{@link #removePendingInsert}. */
-    public List<Row> pendingInserts(final String table) {
+    public synchronized List<Row> pendingInserts(final String table) {
         final List<Row> ins = inserts.get(table);
         return ins == null ? Collections.<Row>emptyList() : new ArrayList<>(ins);
     }
 
     /** Replace a not-yet-committed inserted row (in-transaction UPDATE of a row this txn just inserted). */
-    public void setPendingInsert(final String table, final int index, final Row newRow) {
+    public synchronized void setPendingInsert(final String table, final int index, final Row newRow) {
         snapshotForSavepoint(table);
         final List<Row> ins = inserts.get(table);
         if (ins != null && index >= 0 && index < ins.size()) {
@@ -607,7 +608,7 @@ public class TransactionWriteSet {
     }
 
     /** Drop a not-yet-committed inserted row (in-transaction DELETE of a row this txn just inserted). */
-    public void removePendingInsert(final String table, final int index) {
+    public synchronized void removePendingInsert(final String table, final int index) {
         snapshotForSavepoint(table);
         final List<Row> ins = inserts.get(table);
         if (ins != null && index >= 0 && index < ins.size()) {
@@ -621,8 +622,21 @@ public class TransactionWriteSet {
      * and deletes removed, then this write set's inserts appended. {@code base} is read once; callers hold
      * the engine lock so {@code scan()} and {@code getRowIds()} stay index-aligned.
      */
-    public List<Row> overlayRows(final String table, final TableStorage base) {
+    public synchronized List<Row> overlayRows(final String table, final TableStorage base) {
         return overlay(base, inserts.get(table), updates.get(table), deletes.get(table));
+    }
+
+    /**
+     * Whether this transaction changed nothing in a table, so it sees the rows as committed.
+     *
+     * @param table the table's stored name
+     * @return true where {@link #overlayRows} answers the committed rows alone
+     */
+    public synchronized boolean leavesUntouched(final String table) {
+        final List<Row> ins = inserts.get(table);
+        final Map<Long, Row> upd = updates.get(table);
+        final Set<Long> del = deletes.get(table);
+        return (ins == null || ins.isEmpty()) && (upd == null || upd.isEmpty()) && (del == null || del.isEmpty());
     }
 
     /** A table's committed rows under one set of pending changes: updates applied, deletes removed, inserts last. */
@@ -656,7 +670,7 @@ public class TransactionWriteSet {
     }
 
     /** Flush this write set to the base store (the COMMIT step). */
-    public void applyTo(final StorageEngine storage) {
+    public synchronized void applyTo(final StorageEngine storage) {
         applyTo(storage, null);
     }
 
@@ -666,7 +680,7 @@ public class TransactionWriteSet {
      * time, not at DML time — so streams observe only committed changes and a rolled-back write set emits
      * nothing. Pre-change values for updates/deletes are read before the row is mutated.
      */
-    public void applyTo(final StorageEngine storage, final StreamManager streamManager) {
+    public synchronized void applyTo(final StorageEngine storage, final StreamManager streamManager) {
         final Set<String> tables = new LinkedHashSet<>();
         tables.addAll(updates.keySet());
         tables.addAll(deletes.keySet());
@@ -690,11 +704,13 @@ public class TransactionWriteSet {
         for (final TableStorage base : bases.values()) {
             base.beginApply();
         }
+        final long number = SnapshotSequence.beginCommit();
         try {
             for (final Map.Entry<String, TableStorage> base : bases.entrySet()) {
-                applyTo(base.getValue(), base.getKey(), streamManager);
+                applyTo(base.getValue(), base.getKey(), streamManager, number);
             }
         } finally {
+            SnapshotSequence.endCommit();
             for (final TableStorage base : bases.values()) {
                 base.endApply();
             }
@@ -702,7 +718,8 @@ public class TransactionWriteSet {
     }
 
     /** Applies the changes buffered for one table to its rows: updates, then deletes, then inserts. */
-    private void applyTo(final TableStorage base, final String table, final StreamManager streamManager) {
+    private void applyTo(final TableStorage base, final String table, final StreamManager streamManager,
+                         final long number) {
         // Resolve stable ids to positions in ONE pass (O(n)) instead of an O(n) scan per changed row,
         // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2). Built only when there are updates or
         // deletes to apply (inserts just append). Updates set-in-place, so the map stays valid for the
@@ -785,7 +802,7 @@ public class TransactionWriteSet {
                 if (!change.getTable().equals(table)) {
                     continue;
                 }
-                final StreamVersion version = change.version(rows, SnapshotSequence.mark());
+                final StreamVersion version = change.version(rows, number);
                 rows = change.rowsAfter(rows);
                 if (version == null) {
                     continue;
@@ -804,7 +821,7 @@ public class TransactionWriteSet {
      *
      * @param moved the old key of each moved table, mapped to its new one
      */
-    public void retarget(final Map<String, String> moved) {
+    public synchronized void retarget(final Map<String, String> moved) {
         for (final String target : moved.values()) {
             concern(target);
         }
@@ -838,7 +855,7 @@ public class TransactionWriteSet {
      * @param table the table's fully-qualified name
      * @return the difference, negative where it deleted more than it inserted
      */
-    public int rowDelta(final String table) {
+    public synchronized int rowDelta(final String table) {
         final List<Row> ins = inserts.get(table);
         final Set<Long> del = deletes.get(table);
         return (ins == null ? 0 : ins.size()) - (del == null ? 0 : del.size());
@@ -851,7 +868,7 @@ public class TransactionWriteSet {
      *
      * @return the tables
      */
-    public Set<String> takeWrittenTables() {
+    public synchronized Set<String> takeWrittenTables() {
         final Set<String> taken = new LinkedHashSet<>(writtenTables);
         writtenTables.clear();
         return taken;
@@ -863,7 +880,7 @@ public class TransactionWriteSet {
      *
      * @param tables the tables, by fully-qualified name
      */
-    public void noteWrittenTables(final Set<String> tables) {
+    public synchronized void noteWrittenTables(final Set<String> tables) {
         for (final String table : tables) {
             concern(table);
         }
@@ -876,7 +893,7 @@ public class TransactionWriteSet {
      * statement that failed, whose lock stays; a statement that only lost its turn to another session's and runs
      * again holds nothing meanwhile.
      */
-    public void forgetEmptyTables() {
+    public synchronized void forgetEmptyTables() {
         final Iterator<Map.Entry<String, List<Row>>> inserted = inserts.entrySet().iterator();
         while (inserted.hasNext()) {
             if (inserted.next().getValue().isEmpty()) {
@@ -898,7 +915,7 @@ public class TransactionWriteSet {
     }
 
     /** The fully-qualified names of every table this write set holds a buffered insert, update, or delete for. */
-    public Set<String> changedTables() {
+    public synchronized Set<String> changedTables() {
         final Set<String> out = new LinkedHashSet<>();
         out.addAll(inserts.keySet());
         out.addAll(updates.keySet());
@@ -912,7 +929,7 @@ public class TransactionWriteSet {
      *
      * @return the names
      */
-    public Set<String> appliedTables() {
+    public synchronized Set<String> appliedTables() {
         final Set<String> out = changedTables();
         for (final StatementTableChange change : statementChanges.values()) {
             out.add(change.getTable());
@@ -920,7 +937,7 @@ public class TransactionWriteSet {
         return out;
     }
 
-    public boolean isEmpty() {
+    public synchronized boolean isEmpty() {
         return inserts.isEmpty() && updates.isEmpty() && deletes.isEmpty();
     }
 
@@ -930,11 +947,11 @@ public class TransactionWriteSet {
      *
      * @return whether one did
      */
-    public boolean notesStatements() {
+    public synchronized boolean notesStatements() {
         return !statementChanges.isEmpty();
     }
 
-    public void clear() {
+    public synchronized void clear() {
         inserts.clear();
         updates.clear();
         deletes.clear();
@@ -957,7 +974,7 @@ public class TransactionWriteSet {
      * per change and never mutated in place). Pairs with {@link #restoreFrom} for statement-level rollback
      * (a failed statement inside an explicit transaction undoes only itself and keeps the txn open).
      */
-    public TransactionWriteSet copy() {
+    public synchronized TransactionWriteSet copy() {
         final TransactionWriteSet c = new TransactionWriteSet();
         for (final Map.Entry<String, List<Row>> e : inserts.entrySet()) {
             c.inserts.put(e.getKey(), new ArrayList<>(e.getValue()));
@@ -976,7 +993,7 @@ public class TransactionWriteSet {
     }
 
     /** Restore this write set's contents from a {@link #copy} savepoint (statement-level rollback). */
-    public void restoreFrom(final TransactionWriteSet savepoint) {
+    public synchronized void restoreFrom(final TransactionWriteSet savepoint) {
         clear();
         for (final Map.Entry<String, List<Row>> e : savepoint.inserts.entrySet()) {
             inserts.put(e.getKey(), new ArrayList<>(e.getValue()));

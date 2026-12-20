@@ -26,8 +26,10 @@ import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Whether a statement changes the objects of one database and nothing else, so that a request running beside other
@@ -253,6 +255,112 @@ public final class DatabaseLocalStatements {
         return made != null ? made : executor.getCatalog().getCurrentDatabase();
     }
 
+    /**
+     * The database a statement that holds the data changes, where it may hold that database alone and share the data
+     * (see {@code ScriptedLocks#aloneInDatabaseSharingData}), on an engine that keeps no write-ahead log, naming no
+     * other database and no name through a variable:
+     * <ul>
+     *     <li>an INSERT, UPDATE, DELETE or MERGE of a session that stands in a database - and only where what it
+     *     changed can be dropped for it to run again: it opens its own transaction, or stands in one whose changes
+     *     are applied as it commits;</li>
+     *     <li>an ALTER TASK that suspends or resumes a task of the session's database: it reads that database's part
+     *     of the catalog and changes the task's state, before which it changes nothing;</li>
+     *     <li>a grant of privileges to a role on a database, on a schema, or on all objects of a kind in either: it
+     *     reads that database's part of the catalog, and what a role holds is kept under its own monitor, where a
+     *     grant made again changes nothing.</li>
+     * </ul>
+     *
+     * @param statement the statement
+     * @param text      its text
+     * @param executor  the executor running it
+     * @return the database, as the catalog holds its name, or null where the statement holds all of the data
+     */
+    static String heldDataIn(final FrostlakeParser.StatementContext statement, final String text,
+                             final QueryExecutor executor) {
+        if (executor.getEngineConfig().isWalEnabled()) {
+            return null;
+        }
+        final TransactionManager transactions = executor.getTransactionManager();
+        if (transactions.inAtomicSection()
+                || transactions.hasActiveTransaction()
+                    && !(executor.isDeferredApply() && transactions.isLastingTransaction())) {
+            return null;
+        }
+        final String current = executor.getCatalog().getCurrentDatabase();
+        final FrostlakeParser.DmlStatementContext dml = statement.dmlStatement();
+        final String database;
+        if (dml != null) {
+            database = dml.copyIntoStatement() == null ? current : null;
+        } else if (ScriptedStatements.suspendsOrResumesTask(statement)) {
+            database = transactions.hasActiveTransaction() ? null : current;
+        } else if (ScriptedStatements.grantsPrivilegesToRole(statement)) {
+            database = transactions.hasActiveTransaction() ? null : grantedIn(statement, current);
+        } else {
+            database = null;
+        }
+        return database != null && namesNoOtherDatabase(text, database) ? database : null;
+    }
+
+    /**
+     * The database a grant of privileges names: the database it grants on or grants all objects in, or the one of
+     * the schema it grants on or grants all objects in. Null for a grant on any other object.
+     */
+    private static String grantedIn(final FrostlakeParser.StatementContext statement, final String current) {
+        final FrostlakeParser.GrantStatementContext grant = statement.securityStatement().grantStatement();
+        final FrostlakeParser.BulkScopeContext scope = grant.bulkScope();
+        if (scope != null) {
+            return databaseIn(nameParts(scope.referencedName()), scope.SCHEMA() != null, current);
+        }
+        final FrostlakeParser.ObjectTypeContext kind = grant.objectType();
+        if (kind == null || grant.grantedObjectName() == null) {
+            return null;
+        }
+        final String word = kind.getText().toUpperCase(Locale.ROOT);
+        if (!"DATABASE".equals(word) && !"SCHEMA".equals(word)) {
+            return null;
+        }
+        return databaseIn(nameParts(grant.grantedObjectName()), "SCHEMA".equals(word), current);
+    }
+
+    /** The database of a database's name, or of a schema's name of one part (the current one) or two. */
+    private static String databaseIn(final List<Token> parts, final boolean schema, final String current) {
+        if (parts == null) {
+            return null;
+        }
+        if (schema) {
+            return parts.size() == 1 ? current : parts.size() == 2 ? databaseOf(parts.get(0)) : null;
+        }
+        return parts.size() == 1 ? databaseOf(parts.get(0)) : null;
+    }
+
+    /** The parts of a name written plainly, part DOT part ..., or null for anything else. */
+    private static List<Token> nameParts(final ParseTree name) {
+        final List<Token> tokens = new ArrayList<Token>();
+        terminals(name, tokens);
+        final List<Token> parts = new ArrayList<Token>();
+        for (int i = 0; i < tokens.size(); i++) {
+            final Token token = tokens.get(i);
+            if (i % 2 == 1 ? token.getType() != FrostlakeLexer.DOT : !isName(token)
+                    || "IDENTIFIER".equalsIgnoreCase(token.getText())) {
+                return null;
+            }
+            if (i % 2 == 0) {
+                parts.add(token);
+            }
+        }
+        return tokens.size() % 2 == 1 ? parts : null;
+    }
+
+    private static void terminals(final ParseTree tree, final List<Token> into) {
+        if (tree instanceof TerminalNode) {
+            into.add(((TerminalNode) tree).getSymbol());
+            return;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            terminals(tree.getChild(i), into);
+        }
+    }
+
     /** Whether a text reads no name from a variable or through IDENTIFIER( … ). */
     static boolean namesNoVariable(final String text) {
         final List<Token> spoken = spoken(text);
@@ -307,12 +415,21 @@ public final class DatabaseLocalStatements {
      */
     public static void readNamed(final String text, final String current) {
         DatabaseReads.reading(current);
+        for (final String named : databasesNamed(text)) {
+            DatabaseReads.reading(named);
+        }
+    }
+
+    /** The databases a name of a text is written with. */
+    static Set<String> databasesNamed(final String text) {
+        final Set<String> named = new LinkedHashSet<String>();
         final List<Token> spoken = spoken(text);
         for (int i = 0; i < spoken.size(); i++) {
             if (opensDatabaseName(spoken, i)) {
-                DatabaseReads.reading(databaseOf(spoken.get(i)));
+                named.add(databaseOf(spoken.get(i)));
             }
         }
+        return named;
     }
 
     /** A text's tokens but for its comments and its spaces. */

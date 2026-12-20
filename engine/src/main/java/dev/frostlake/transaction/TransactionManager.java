@@ -46,6 +46,8 @@ public class TransactionManager {
     // thread's session holds: every statement of that session is refused until it issues a COMMIT or a ROLLBACK.
     private final Map<Long, Transaction> abortedTransactions = new ConcurrentHashMap<>();
     private final ThreadLocal<Transaction> abortedCurrent = new ThreadLocal<>();
+    /** The transactions set aside on this thread, whose statements go on once the work that runs now ends. */
+    private final ThreadLocal<List<Transaction>> asideHere = new ThreadLocal<List<Transaction>>();
     private final Catalog catalog;
     private final StorageEngine storageEngine;
 
@@ -326,7 +328,8 @@ public class TransactionManager {
 
     /**
      * Follows tables whose storage moved to another key in every open transaction's buffered changes, whichever
-     * session's they are (see {@link TransactionWriteSet#retarget}).
+     * session's they are (see {@link TransactionWriteSet#retarget}). Another session's transaction is reached under
+     * its own monitor, and its write set under the write set's: it may be writing changes to other tables meanwhile.
      *
      * @param moved the old key of each moved table, mapped to its new one
      */
@@ -344,10 +347,14 @@ public class TransactionManager {
             if (!holds) {
                 continue;
             }
-            txn.getWriteSet().retarget(moved);
-            txn.retargetClaims(moved);
-            txn.retargetTableLocks(moved);
-            txn.retargetLogs(moved);
+            // In one step under the transaction's monitor: the transaction may be writing changes to tables of
+            // another database at this moment, and its lock and log entries follow the write set's together.
+            synchronized (txn) {
+                txn.getWriteSet().retarget(moved);
+                txn.retargetClaims(moved);
+                txn.retargetTableLocks(moved);
+                txn.retargetLogs(moved);
+            }
         }
     }
 
@@ -716,12 +723,29 @@ public class TransactionManager {
         final Transaction held = currentTransaction.get() != null ? currentTransaction.get() : abortedCurrent.get();
         final SetAsideTransaction aside = new SetAsideTransaction(held, sessionAutoCommit.get(),
             atomicSectionDepth.get(), scopeDepth.get().intValue());
+        if (held != null) {
+            if (asideHere.get() == null) {
+                asideHere.set(new ArrayList<Transaction>());
+            }
+            asideHere.get().add(held);
+        }
         currentTransaction.remove();
         abortedCurrent.remove();
         sessionAutoCommit.set(Boolean.TRUE);
         atomicSectionDepth.set(0);
         scopeDepth.set(Integer.valueOf(0));
         return aside;
+    }
+
+    /**
+     * The transactions {@link #setAsideTransaction} set aside on this thread and nothing has put back yet. None of
+     * them can end before the work running now does.
+     *
+     * @return the transactions, the outermost first
+     */
+    List<Transaction> setAsideHere() {
+        final List<Transaction> here = asideHere.get();
+        return here != null ? here : Collections.<Transaction>emptyList();
     }
 
     /**
@@ -744,6 +768,10 @@ public class TransactionManager {
         // An aborted transaction the work left unacknowledged goes with the work.
         acknowledgeAbortedUnrecorded();
         if (aside.transaction() != null) {
+            final List<Transaction> here = asideHere.get();
+            if (here != null && here.remove(aside.transaction()) && here.isEmpty()) {
+                asideHere.remove();
+            }
             bind(aside.transaction());
         }
         if (aside.sessionAutoCommit() != null) {

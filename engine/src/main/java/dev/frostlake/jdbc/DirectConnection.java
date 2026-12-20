@@ -22,6 +22,7 @@ import dev.frostlake.ExecutionResult;
 import dev.frostlake.HeldRequest;
 import dev.frostlake.RequestSession;
 import dev.frostlake.executor.SessionZone;
+import dev.frostlake.executor.StatementCanceledException;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.security.AbortableSession;
 import dev.frostlake.security.SessionContext;
@@ -77,7 +78,7 @@ public class DirectConnection extends AbstractFrostlakeConnection
      * apart, so the id is held here and rebound before every statement — the same mechanism the HTTP
      * front-end uses to isolate its sessions.
      */
-    private Long sessionTransactionId;
+    private volatile Long sessionTransactionId;
     /** Whether the connection's last statement left a transaction open, or one that was aborted. */
     private boolean sessionInTransaction;
     /**
@@ -158,6 +159,8 @@ public class DirectConnection extends AbstractFrostlakeConnection
     private volatile Thread runningOn;
     /** Set when the session was aborted while its statement ran: the statement ends the session as it ends. */
     private volatile boolean endWhenOver;
+    /** Set once the session has ended and what it left open was taken back: none of its statements begins any more. */
+    private boolean ended;
 
     public DirectConnection(final DatabaseEngine engine) {
         this(engine, true);
@@ -215,6 +218,7 @@ public class DirectConnection extends AbstractFrostlakeConnection
                 endWhenOver = true;
                 return;
             }
+            ended = true;
         }
         if (sessionSettings != null) {
             sessionSettings.markAborted();
@@ -321,6 +325,11 @@ public class DirectConnection extends AbstractFrostlakeConnection
                                         final ScriptedLocks scripted, final OptimisticReadGate reading) {
         final Thread outer;
         synchronized (lifecycle) {
+            if (ended && runningOn == null) {
+                // It waited for the engine while the connection was closed or its session aborted: what it began now
+                // would be nobody's to end.
+                throw StatementCanceledException.canceled();
+            }
             outer = runningOn;
             runningOn = Thread.currentThread();
         }
@@ -463,6 +472,7 @@ public class DirectConnection extends AbstractFrostlakeConnection
                 endWhenOver = true;
                 return;
             }
+            ended = true;
         }
         endOwnTransaction();
         dropOwnTemporaryObjects();

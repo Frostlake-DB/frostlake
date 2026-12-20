@@ -23,9 +23,11 @@ import dev.frostlake.transaction.StreamReadScope;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What a {@link QueryExecutor} keeps about the statement a thread is running: statements of several sessions run
@@ -93,6 +95,29 @@ final class ExecutorThreadState {
 
     /** The streams the running statement read and found free without taking them, to look for again. */
     final List<RequiredStream> requiredStreams = new ArrayList<RequiredStream>();
+
+    // What the bodies being planned are read for. The statements of several sessions over one view or one procedure
+    // share its parse tree, so a mark another thread could see would drop that session's DISTINCT too.
+
+    /** The derived tables' bodies planned for a select counting their rows (see GeneratorRowReads#countsThrough). */
+    final Set<FrostlakeParser.SelectStatementContext> countedThroughBodies = Collections.newSetFromMap(
+        new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>());
+
+    /** The relation bodies planned for a reader that cannot tell duplicate rows apart (see DuplicateBlindReading). */
+    final Set<FrostlakeParser.SelectStatementContext> duplicateBlindBodies = Collections.newSetFromMap(
+        new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>());
+
+    /** The SELECT DISTINCT blocks planned without their DISTINCT for such a reader (see DuplicateBlindReading). */
+    final Set<FrostlakeParser.SelectClauseContext> redundantDistincts = Collections.newSetFromMap(
+        new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
+
+    /** The grouped blocks planned without their grouping for such a reader (see DuplicateBlindReading). */
+    final Set<FrostlakeParser.SelectClauseContext> redundantGroupings = Collections.newSetFromMap(
+        new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
+
+    /** The blocks passing their rows through to such a reader, readers of the same kind (see DuplicateBlindReading). */
+    final Set<FrostlakeParser.SelectClauseContext> blindReaders = Collections.newSetFromMap(
+        new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
 
     ExecutorThreadState() {
     }

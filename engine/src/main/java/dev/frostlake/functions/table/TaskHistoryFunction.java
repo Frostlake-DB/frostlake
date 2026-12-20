@@ -95,7 +95,7 @@ public class TaskHistoryFunction extends TableFunction {
         // filter with database_name/schema_name predicates while sitting in another schema, so scan
         // every schema and stamp each row with its owning database and schema.
         try {
-            for (final Database database : catalog.getAllDatabases()) {
+            for (final Database database : catalog.readAllDatabases()) {
                 for (final Schema schema : database.getAllSchemas()) {
                     final TaskRoots roots = new TaskRoots(schema);
                     for (final Task task : schema.getTasks()) {

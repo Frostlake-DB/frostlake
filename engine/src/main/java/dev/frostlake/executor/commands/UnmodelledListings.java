@@ -276,7 +276,7 @@ final class UnmodelledListings {
         final String wanted = primary == null || primary.objectName() == null ? null
             : QualifiedName.join(queryExecutor.resolveObjectNameParts(primary.objectName()));
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             if (database.getReplicaOf() == null || wanted != null && !wanted.equals(database.getReplicaOf())) {
                 continue;
             }

@@ -81,6 +81,11 @@ public final class StatementCancellation {
         canceled = true;
     }
 
+    /** Whether the statement was canceled, rather than out of its time (see {@link #isOver}). */
+    public boolean isCanceled() {
+        return canceled;
+    }
+
     /**
      * Hand the next statement this thread runs a driver's token; null takes an offer back.
      *
@@ -92,6 +97,15 @@ public final class StatementCancellation {
         } else {
             OFFERED.set(token);
         }
+    }
+
+    /**
+     * The token {@link #offer} handed the next statement of this thread.
+     *
+     * @return the token, or null
+     */
+    public static StatementCancellation offered() {
+        return OFFERED.get();
     }
 
     /**

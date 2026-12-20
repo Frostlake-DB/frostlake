@@ -57,6 +57,22 @@ public final class DatabaseReads {
         }
     }
 
+    /** Whether the request running on this thread shares the databases it reads. */
+    public static boolean shares() {
+        return READERS.get() != null;
+    }
+
+    /**
+     * Whether a database stands still for the request running on this thread.
+     *
+     * @param database the database's name
+     * @return true when the request holds it, or shares no databases
+     */
+    public static boolean holds(final String database) {
+        final DatabaseReader reader = READERS.get();
+        return reader == null || reader.holds(database);
+    }
+
     /**
      * The calling thread is about to read a database's part of the catalog.
      *

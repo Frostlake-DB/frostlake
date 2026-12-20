@@ -27,4 +27,13 @@ public interface DatabaseReader {
      * @param database the database's name, as the caller names it
      */
     void reading(String database);
+
+    /**
+     * Whether a database's part of the catalog stands still for the request: it shares the database, or holds it or
+     * everything alone.
+     *
+     * @param database the database's name
+     * @return true when no other request changes it meanwhile
+     */
+    boolean holds(String database);
 }

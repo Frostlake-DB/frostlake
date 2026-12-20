@@ -174,6 +174,10 @@ public final class StatementReadSet {
         if (reads == null) {
             // A request between two of its statements holds the data from here on (see ScriptedRequest).
             ScriptedRequest.readsRows();
+            if (storage != null) {
+                // It may have held nothing until now, and then nothing took this first table's rows above.
+                RowReads.reading(storage);
+            }
             return;
         }
         if (storage != null && !reads.containsKey(storage)) {

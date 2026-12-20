@@ -21,6 +21,7 @@ import dev.frostlake.executor.ClonePoint;
 import dev.frostlake.executor.ClusteringKeySpelling;
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.DynamicTableRefreshOutcome;
+import dev.frostlake.executor.EngineDemand;
 import dev.frostlake.executor.ExpressionColumns;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.ParseTreeText;
@@ -737,7 +738,13 @@ public class DDLCommandHandler implements CommandHandler {
                 start.forDynamicTable(stream, sourceSchema, sourceDynamicTable, ctx.streamPoint(), showInitialRows);
             } else if (sourceView != null) {
                 // A stream on a view turns change tracking on for the view, for the views below it and for the
-                // tables it reads (live-verified), each read where the view lives.
+                // tables it reads (live-verified), each read where the view lives. A table of another database is
+                // read there meanwhile by its queries: a statement that holds its own database alone takes the
+                // engine before it changes anything.
+                if (readsAnotherDatabase(StreamSources.viewBases(catalog, sourceSchema, viewBaseTables),
+                        queryExecutor.viewStreamInnerViews(sourceView, sourceSchema), sourceSchema.getDatabaseName())) {
+                    EngineDemand.demand();
+                }
                 sourceView.setChangeTracking(true);
                 for (final View inner : queryExecutor.viewStreamInnerViews(sourceView, sourceSchema)) {
                     inner.setChangeTracking(true);
@@ -2642,4 +2649,41 @@ public class DDLCommandHandler implements CommandHandler {
         return extractComment(commentClauses.get(0));
     }
 
+
+    /**
+     * Whether a stream on a view may reach into another database than its view's: a table the view reads, or a view
+     * below it, is another database's, or a name the view reads finds no table where the view lives, which is then
+     * looked for as the session reads it.
+     */
+    private boolean readsAnotherDatabase(final List<Table> bound, final List<View> inner, final String database) {
+        if (bound == null) {
+            return true;
+        }
+        for (final Table table : bound) {
+            final Schema holder = StreamSources.holderOf(catalog, table);
+            if (holder != null && !holder.getDatabaseName().equals(database)) {
+                return true;
+            }
+        }
+        if (inner.isEmpty()) {
+            return false;
+        }
+        if (!catalog.hasDatabaseExact(database)) {
+            return true;
+        }
+        final Database home = catalog.databaseExact(database);
+        for (final View view : inner) {
+            boolean held = false;
+            for (final Schema schema : home.getAllSchemas()) {
+                if (schema.getViews().contains(view)) {
+                    held = true;
+                    break;
+                }
+            }
+            if (!held) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

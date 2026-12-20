@@ -20,6 +20,7 @@ import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.AccountParameters;
 import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.executor.RelationShapeOnly;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.functions.scalar.file.NamedStage;
 import dev.frostlake.http.ExpiredSessionListener;
 import dev.frostlake.http.SessionContext;
@@ -230,6 +231,7 @@ public class ConcurrentDatabaseEngine {
         session.touch();
         final SessionState state = stateOf(session);
         synchronized (state) {
+            session.requestRuns(StatementCancellation.offered());
             CatalogReadings.bind(catalogReadings);
             // Under the session's lock, so the mode applied below is the one this request declared.
             session.followClientAutoCommit(clientAutoCommit);
@@ -312,6 +314,10 @@ public class ConcurrentDatabaseEngine {
                 // it, and SHOW TRANSACTIONS listed it for the server's lifetime under no session.
                 captureSessionContext(session);
                 throw failed;
+            } catch (final Error escaped) {
+                // So does one an Error ends: the transaction is the session's still, and holds its locks.
+                captureSessionContext(session);
+                throw escaped;
             }
             final long duration = System.currentTimeMillis() - startTime;
 

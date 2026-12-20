@@ -23,6 +23,7 @@ import dev.frostlake.transaction.RowsToHold;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -41,7 +42,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  *
  * <p>The rows of several tables are taken all at once or not at all: a statement waits for one of them holding
  * none, and takes the others where they are free. So a thread that holds a table's rows alone waits for no
- * other's, and one that shares some and waits for more waits only for a statement that is on its way.
+ * other's - but for a table it had not named, and then not for good - and one that shares some and waits for more waits only for a statement that is on its way.
  */
 final class EngineDataLock implements RowReader {
 
@@ -51,7 +52,12 @@ final class EngineDataLock implements RowReader {
     /** How often a statement took the rows of the tables it named, rather than all of the data. */
     private static final AtomicLong ROW_TAKES = new AtomicLong();
 
+    /** How long a statement that holds rows alone waits for the rows of a table it had not named. */
+    private static final long UNNAMED_PATIENCE_MILLIS = 60_000L;
+
     private final ReentrantReadWriteLock all;
+
+    private volatile long unnamedPatienceMillis = UNNAMED_PATIENCE_MILLIS;
 
     /** Whether statements take the rows of single tables: otherwise this is the lock over everything alone. */
     private final boolean byDatabase;
@@ -66,6 +72,15 @@ final class EngineDataLock implements RowReader {
     EngineDataLock(final ReentrantReadWriteLock all, final boolean byDatabase) {
         this.all = all;
         this.byDatabase = byDatabase;
+    }
+
+    /**
+     * How long a statement that holds rows alone waits for a table's it had not named, before it fails.
+     *
+     * @param millis the milliseconds
+     */
+    void waitForUnnamed(final long millis) {
+        unnamedPatienceMillis = millis;
     }
 
     /**
@@ -100,10 +115,51 @@ final class EngineDataLock implements RowReader {
     /** Shares all of the data: nothing of the catalog changes, and no rows the thread goes on to read. */
     void share() {
         all.readLock().lock();
+        bindRows();
+    }
+
+    /**
+     * Shares all of the data where no request holds it alone now, without waiting - past a request that waits to
+     * take it alone.
+     *
+     * @return whether the thread shares it now
+     */
+    boolean tryShare() {
+        if (!all.readLock().tryLock()) {
+            return false;
+        }
+        bindRows();
+        return true;
+    }
+
+    /** What the thread holds of the tables' rows begins with its first share of the data. */
+    private void bindRows() {
         if (byDatabase && all.getReadHoldCount() == 1) {
             final EngineRowHolds held = new EngineRowHolds();
             held.displaced = RowReads.bind(this);
             holds.set(held);
+        }
+    }
+
+    /**
+     * How many times the calling thread shares the data.
+     *
+     * @return its read holds of the lock over everything
+     */
+    int sharesHeld() {
+        return all.getReadHoldCount();
+    }
+
+    /**
+     * Has the calling thread, which shares the data, refuse to wait for a table's rows another request holds (see
+     * {@link LocalRefusal}), or wait its turn again.
+     *
+     * @param refusal what it does instead of waiting, or null
+     */
+    void refuseFurther(final LocalRefusal refusal) {
+        final EngineRowHolds held = holds.get();
+        if (held != null) {
+            held.refusal = refusal;
         }
     }
 
@@ -262,6 +318,15 @@ final class EngineDataLock implements RowReader {
             return;
         }
         final ReentrantReadWriteLock lock = table.rowsLock();
+        if (held.refusal != null) {
+            // It holds a database alone and waits for nothing: rows another request holds are refused.
+            if (!lock.readLock().tryLock()) {
+                held.refusal.refused();
+                return;
+            }
+            held.shared.add(table);
+            return;
+        }
         if (held.shared.isEmpty() && held.alone.isEmpty()) {
             // Its first: it waits its turn behind a statement that waits to change the table's rows.
             lock.readLock().lock();
@@ -272,10 +337,31 @@ final class EngineDataLock implements RowReader {
             if (!lock.readLock().tryLock()) {
                 // One more, while it holds another: taken past the statements that wait, where none holds the
                 // rows now. Two threads that each held one table and waited behind such a statement for the
-                // other's would wait for good; a statement that holds rows alone waits for no other's.
-                lock.readLock().lock();
+                // other's would wait for good.
+                if (held.alone.isEmpty()) {
+                    lock.readLock().lock();
+                } else {
+                    awaitUnnamed(lock);
+                }
             }
         }
         held.shared.add(table);
+    }
+
+    /**
+     * Waits for the rows of a table a statement that holds others alone had not named. The thread that holds them may
+     * be waiting for this statement's, so the statement fails rather than wait for good.
+     */
+    private void awaitUnnamed(final ReentrantReadWriteLock lock) {
+        boolean taken = false;
+        try {
+            taken = lock.readLock().tryLock(unnamedPatienceMillis, TimeUnit.MILLISECONDS);
+        } catch (final InterruptedException interruption) {
+            Thread.currentThread().interrupt();
+        }
+        if (!taken) {
+            throw new IllegalStateException("The rows of a table the statement reads are held by another statement, "
+                + "which may be waiting for this one.");
+        }
     }
 }

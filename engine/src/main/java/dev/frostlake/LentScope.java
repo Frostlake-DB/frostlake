@@ -31,14 +31,16 @@ public final class LentScope {
     private final String historySession;
     private final SessionSettings settings;
     private final Long transactionId;
+    private final boolean waitsForLocks;
 
     LentScope(final String[] catalogScope, final boolean autoCommit, final String historySession,
-              final SessionSettings settings, final Long transactionId) {
+              final SessionSettings settings, final Long transactionId, final boolean waitsForLocks) {
         this.catalogScope = catalogScope == null ? null : catalogScope.clone();
         this.autoCommit = autoCommit;
         this.historySession = historySession;
         this.settings = settings;
         this.transactionId = transactionId;
+        this.waitsForLocks = waitsForLocks;
     }
 
     /** Whether the lending thread ran in a session: an engine used on its own binds none. */
@@ -64,5 +66,10 @@ public final class LentScope {
 
     Long transactionId() {
         return transactionId;
+    }
+
+    /** Whether the lending thread's own statements wait for a lock another session's transaction holds. */
+    boolean waitsForLocks() {
+        return waitsForLocks;
     }
 }

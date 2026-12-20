@@ -107,6 +107,22 @@ public class AlterPipeRefreshFilterTest {
     }
 
     @Test
+    public void aRefusedRefreshLeavesItsPrefixToNoLaterLoad() throws IOException {
+        writeStageFile("data_1.csv", "1,login\n", NEW);
+        writeStageFile("other_1.csv", "2,logout\n", NEW);
+
+        assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.execute("ALTER PIPE evt_pipe REFRESH PREFIX='data' MODIFIED_AFTER='yesterday'");
+            }
+        });
+        engine.execute("COPY INTO events FROM @data_stage FILE_FORMAT = (TYPE = 'CSV')");
+
+        assertEquals(2, eventCount());
+    }
+
+    @Test
     public void prefixAndModifiedAfterCombine() throws IOException {
         writeStageFile("data_new.csv", "1,keep\n", NEW);    // right prefix + newer  → loaded
         writeStageFile("data_old.csv", "2,skip\n", OLD);    // right prefix but older → skipped

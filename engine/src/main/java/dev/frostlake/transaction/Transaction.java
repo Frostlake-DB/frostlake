@@ -345,7 +345,7 @@ public class Transaction {
      *
      * @return whether a COMMIT or a ROLLBACK only applies or drops rows
      */
-    public boolean holdsRowsOnly() {
+    public synchronized boolean holdsRowsOnly() {
         return outcomes.isEmpty() && consumesTableStreamsOnly() && logs.isEmpty() && outer == null;
     }
 
@@ -356,7 +356,7 @@ public class Transaction {
      *
      * @return whether a COMMIT or a ROLLBACK reaches nothing but what the transaction changed
      */
-    public boolean endsHoldingRows() {
+    public synchronized boolean endsHoldingRows() {
         if (outcomes.size() > 1 || outcomes.size() == 1 && !(outcomes.get(0) instanceof RowsHeldOutcome)) {
             return false;
         }
@@ -373,7 +373,7 @@ public class Transaction {
      *
      * @return whether a COMMIT or a ROLLBACK only applies or drops rows and streams' records
      */
-    public boolean endsOverRowsAndStreams() {
+    public synchronized boolean endsOverRowsAndStreams() {
         for (final TransactionOutcome outcome : outcomes) {
             if (!(outcome instanceof DataHeldOutcome)) {
                 return false;
@@ -562,9 +562,10 @@ public class Transaction {
         this.outer = outer;
     }
 
-    public void logInsert(final String tableName, final int rowIndex, final Row row) {
+    public synchronized void logInsert(final String tableName, final int rowIndex, final long rowId,
+                                       final Row row) {
         writeSet.concern(tableName);
-        logs.add(new InsertLog(tableName, rowIndex, row));
+        logs.add(new InsertLog(tableName, rowIndex, rowId, row));
         // An INSERT takes the table's lock where the table holds rows, and none on an empty one (live-verified).
         final String key = tableName.toUpperCase(Locale.ROOT);
         Boolean locks = insertLocks.get(key);
@@ -577,15 +578,17 @@ public class Transaction {
         }
     }
 
-    public void logUpdate(final String tableName, final int rowIndex, final Row oldRow, final Row newRow) {
+    public synchronized void logUpdate(final String tableName, final int rowIndex, final long rowId,
+                                       final Row oldRow, final Row newRow) {
         writeSet.concern(tableName);
-        logs.add(new UpdateLog(tableName, rowIndex, oldRow, newRow));
+        logs.add(new UpdateLog(tableName, rowIndex, rowId, oldRow, newRow));
         recordTableWrite(tableName);
     }
 
-    public void logDelete(final String tableName, final int rowIndex, final Row row) {
+    public synchronized void logDelete(final String tableName, final int rowIndex, final long rowId,
+                                       final Row row) {
         writeSet.concern(tableName);
-        logs.add(new DeleteLog(tableName, rowIndex, row));
+        logs.add(new DeleteLog(tableName, rowIndex, rowId, row));
         recordTableWrite(tableName);
     }
 
@@ -620,7 +623,7 @@ public class Transaction {
         return writeSet.concerns(fullyQualifiedName);
     }
 
-    public boolean hasWritten(final String fullyQualifiedName) {
+    public synchronized boolean hasWritten(final String fullyQualifiedName) {
         for (final String changed : writeSet.changedTables()) {
             if (changed.equalsIgnoreCase(fullyQualifiedName)) {
                 return true;
@@ -759,7 +762,7 @@ public class Transaction {
      *
      * @param tableName the table's storage name
      */
-    public void recordTableTouch(final String tableName) {
+    public synchronized void recordTableTouch(final String tableName) {
         writeSet.concern(tableName);
         final String key = tableName.toUpperCase(Locale.ROOT);
         if (!tableLocks.containsKey(key)) {
@@ -771,7 +774,7 @@ public class Transaction {
      * Register the lock an immediate-apply write of a row takes on a table: acquired at the table's first touch, and
      * named by the latest statement that changed a row of it.
      */
-    private void recordTableWrite(final String tableName) {
+    private synchronized void recordTableWrite(final String tableName) {
         writeSet.concern(tableName);
         final String key = tableName.toUpperCase(Locale.ROOT);
         final TableLock held = tableLocks.get(key);
@@ -796,7 +799,7 @@ public class Transaction {
      *
      * @param moved the old storage name of each moved table, mapped to its new one
      */
-    void retargetTableLocks(final Map<String, String> moved) {
+    synchronized void retargetTableLocks(final Map<String, String> moved) {
         final Map<String, String> upper = MovedTables.upperCased(moved);
         MovedTables.rekey(tableLocks, upper);
         MovedTables.rekey(insertLocks, upper);
@@ -810,7 +813,7 @@ public class Transaction {
      *
      * @param moved the old storage name of each moved table, mapped to its new one
      */
-    void retargetLogs(final Map<String, String> moved) {
+    synchronized void retargetLogs(final Map<String, String> moved) {
         for (final TransactionLog log : logs) {
             for (final Map.Entry<String, String> entry : moved.entrySet()) {
                 if (entry.getKey().equalsIgnoreCase(log.getTableName())) {
@@ -825,9 +828,9 @@ public class Transaction {
      * Every table lock this transaction holds, whichever apply path recorded it: a lock both recorded is acquired
      * at the earlier touch and named by the statement the write set names, the latest that changed a row.
      */
-    public Map<String, TableLock> getAllTableLocks() {
+    public synchronized Map<String, TableLock> getAllTableLocks() {
         if (writeSet.getTableLocks().isEmpty()) {
-            return tableLocks;
+            return new LinkedHashMap<>(tableLocks);
         }
         final Map<String, TableLock> merged = new LinkedHashMap<>(tableLocks);
         for (final Map.Entry<String, TableLock> written : writeSet.getTableLocks().entrySet()) {
@@ -878,7 +881,7 @@ public class Transaction {
         insertLocks.clear();
     }
 
-    public void rollback() {
+    public synchronized void rollback() {
         if (writeSet.isEmpty()) {
             // Legacy immediate-apply path: undo each logged operation in reverse.
             for (int i = logs.size() - 1; i >= 0; i--) {
@@ -901,11 +904,11 @@ public class Transaction {
         return startSequence;
     }
 
-    public int getLogCount() {
+    public synchronized int getLogCount() {
         return logs.size();
     }
 
-    public void createSavepoint(final String name) {
+    public synchronized void createSavepoint(final String name) {
         if (name == null || name.trim().isEmpty()) {
             throw new IllegalArgumentException("Savepoint name cannot be null or empty");
         }
@@ -913,7 +916,7 @@ public class Transaction {
         savepoints.put(name, logs.size());
     }
 
-    public void rollbackToSavepoint(final String name) {
+    public synchronized void rollbackToSavepoint(final String name) {
         final Integer logIndex = savepoints.get(name);
         if (logIndex == null) {
             throw new RuntimeException("Savepoint not found: " + name);
@@ -944,15 +947,13 @@ public class Transaction {
 
     private void undoOperation(final TransactionLog log) {
         if (log instanceof InsertLog) {
-            // Undo INSERT: delete the row at the logged index
+            // Undo INSERT: delete the row, by its identity - another session may have written or deleted rows since,
+            // and the place this one was stored at may be that session's row's.
             final InsertLog insertLog = (InsertLog) log;
             try {
                 final TableStorage storage = storageEngine.getTableStorage(insertLog.getTableName());
-                // The row was inserted at this index, so delete it
-                // Note: if multiple operations occurred, indices may have shifted
-                // For now, we'll delete at the logged index
-                final int rowIndex = insertLog.getRowIndex();
-                if (rowIndex >= 0 && rowIndex < storage.getRowCount()) {
+                final int rowIndex = storage.positionOf(insertLog.getRowId(), insertLog.getRowIndex());
+                if (rowIndex >= 0) {
                     storage.delete(rowIndex);
                 }
             } catch (final Exception e) {
@@ -965,8 +966,8 @@ public class Transaction {
             final UpdateLog updateLog = (UpdateLog) log;
             try {
                 final TableStorage storage = storageEngine.getTableStorage(updateLog.getTableName());
-                final int rowIndex = updateLog.getRowIndex();
-                if (rowIndex >= 0 && rowIndex < storage.getRowCount()) {
+                final int rowIndex = storage.positionOf(updateLog.getRowId(), updateLog.getRowIndex());
+                if (rowIndex >= 0) {
                     storage.update(rowIndex, updateLog.getOldRow());
                 }
             } catch (final Exception e) {
@@ -975,15 +976,12 @@ public class Transaction {
                 logger.warn("Error undoing a logged operation during rollback: {}", e.getMessage(), e);
             }
         } else if (log instanceof DeleteLog) {
-            // Undo DELETE: reinsert the row at the original position
+            // Undo DELETE: store the row again under the identity it had, which the changes made to it before the
+            // delete are undone by; it stands last.
             final DeleteLog deleteLog = (DeleteLog) log;
             try {
                 final TableStorage storage = storageEngine.getTableStorage(deleteLog.getTableName());
-                // Need to insert at original position
-                // But TableStorage.insert() doesn't support specifying an index
-                // We'll need to directly access the internal list
-                // For now, just insert at the end
-                storage.insert(deleteLog.getRow());
+                storage.insertRestored(deleteLog.getRow(), deleteLog.getRowId());
             } catch (final Exception e) {
                 // Continue undoing the remaining operations, but log it — a rollback-undo failure can
                 // leave inconsistent state and must not be silently swallowed.

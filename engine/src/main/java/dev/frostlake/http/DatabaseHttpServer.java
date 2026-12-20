@@ -71,6 +71,8 @@ public class DatabaseHttpServer {
     private final EngineConfig config;
     private final RestResults restResults;
     private final SnowflakeProtocolHandler snowflake;
+    /** The files moving between Snowflake's driver and the stages. */
+    private final StageTransfers transfers;
     /** The HTTPS listener, or null where http.tls.port names none. */
     private final HttpsServer tlsServer;
     /** The threads that serve requests, the HTTPS listener's included, shut down when the server stops. */
@@ -127,7 +129,8 @@ public class DatabaseHttpServer {
         this.restResults = new RestResults(config.getRestSyncWaitMs(), config.getRestResultRetentionMs());
         // The Snowflake JDBC driver's own endpoints, so that driver connects here unchanged; one handler serves both
         // listeners, so a query run over one is followed by its ID over the other.
-        this.snowflake = new SnowflakeProtocolHandler(engine, config.getMaxRequestBytes());
+        this.transfers = new StageTransfers(engine);
+        this.snowflake = new SnowflakeProtocolHandler(engine, config.getMaxRequestBytes(), transfers);
         registerContexts(server, host, config);
         // The engine names this server in the presigned and file URLs it hands out.
         engine.getEngine().getConfig().setProperty(EngineConfig.PROP_HTTP_HOST, host);
@@ -186,9 +189,17 @@ public class DatabaseHttpServer {
         for (final String context : SnowflakeProtocolHandler.CONTEXTS) {
             target.createContext(context, counted(snowflake, guard, true));
         }
+        // A staged file may be larger than the largest request; only a transfer the server opened is received at all.
+        target.createContext(StageObjectHandler.CONTEXT, new CountedHandler(
+            new ErrorAnsweringHandler(new StageObjectHandler(transfers), guard, false, 0L), inFlight));
         if (config.isHttpUiEnabled()) {
             target.createContext(WorkbenchHandler.CONTEXT, counted(new WorkbenchHandler(), guard, false));
         }
+    }
+
+    /** Where the files on their way to and from the stages are kept, or null before the first. */
+    Path transferDirectory() {
+        return transfers.directory();
     }
 
     /** A handler wrapped to answer its faults and pass the guard (see ErrorAnsweringHandler), and counted. */
@@ -263,6 +274,7 @@ public class DatabaseHttpServer {
         if (tlsServer != null) {
             tlsServer.stop(0);
         }
+        transfers.close();
         // A listener's stop leaves the threads it was given; ended here, they no longer keep the JVM alive.
         for (final ExecutorService pool : executors) {
             pool.shutdown();

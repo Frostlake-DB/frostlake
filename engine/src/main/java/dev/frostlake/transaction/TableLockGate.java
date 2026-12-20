@@ -35,6 +35,9 @@ public final class TableLockGate {
 
     private static final ThreadLocal<EngineLockRelease> RELEASES = new ThreadLocal<EngineLockRelease>();
 
+    /** Set on a thread whose statements meet others' locks but cannot wait for them (see {@link #refuseHeld}). */
+    private static final ThreadLocal<Boolean> REFUSES = new ThreadLocal<Boolean>();
+
     private TableLockGate() {
     }
 
@@ -78,6 +81,30 @@ public final class TableLockGate {
         return RELEASES.get() != null;
     }
 
+    /**
+     * The statements the calling thread sends run under what another thread holds, which waits for them: one that
+     * meets a lock of another session's transaction is refused at once, since the holder could not end while the
+     * statement waited.
+     *
+     * @param refuses whether such statements begin, or have ended
+     */
+    public static void refuseHeld(final boolean refuses) {
+        if (refuses) {
+            REFUSES.set(Boolean.TRUE);
+        } else {
+            REFUSES.remove();
+        }
+    }
+
+    /**
+     * Whether a statement of the calling thread regards other sessions' locks: it waits for them, or is refused.
+     *
+     * @return whether it does
+     */
+    public static boolean meetsLocks() {
+        return RELEASES.get() != null || REFUSES.get() != null;
+    }
+
     /** What the request running on this thread gives up while it waits, or null when it may not wait. */
     static EngineLockRelease release() {
         return RELEASES.get();
@@ -106,6 +133,33 @@ public final class TableLockGate {
     }
 
     /**
+     * The part of {@link #requireFree} that regards the enclosing scopes' transactions, which hold the session's own
+     * temporary tables as any other.
+     *
+     * @param transactions       the engine's transactions
+     * @param fullyQualifiedName the table's storage name
+     * @param tableName          the table's name as the refusal names it
+     */
+    public static void requireFreeOfOuter(final TransactionManager transactions, final String fullyQualifiedName,
+                                          final String tableName) {
+        for (Transaction outer = outerOf(transactions.getCurrentTransaction()); outer != null;
+                outer = outer.getOuter()) {
+            if (outer.hasWritten(fullyQualifiedName)) {
+                throw new TableLockWait(outer, fullyQualifiedName, tableName);
+            }
+        }
+    }
+
+    /**
+     * The enclosing scope's transaction a procedure's or a block's own one was begun beside. It waits until that one
+     * ends, so a lock of it is never let go meanwhile: what meets one is refused as a deadlock at once, whether or
+     * not the request may wait for others' (see {@link TableLockWait}).
+     */
+    private static Transaction outerOf(final Transaction own) {
+        return own == null ? null : own.getOuter();
+    }
+
+    /**
      * Refuses to let the running statement write a table another session's open transaction holds - one a BEGIN
      * opened, or the implicit one of a session with AUTOCOMMIT off: the statement is to wait for the holder and run
      * again (see {@link TableLockWait}).
@@ -122,7 +176,8 @@ public final class TableLockGate {
     public static void requireFree(final TransactionManager transactions, final Long ownSession,
                                    final String fullyQualifiedName, final String tableName,
                                    final Set<Long> temporaryHolders) {
-        if (RELEASES.get() == null || ownSession == null) {
+        requireFreeOfOuter(transactions, fullyQualifiedName, tableName);
+        if (!meetsLocks() || ownSession == null) {
             return;
         }
         final Transaction own = transactions.getCurrentTransaction();
@@ -156,10 +211,15 @@ public final class TableLockGate {
      */
     public static void requireStreamFree(final TransactionManager transactions, final Long ownSession,
                                          final Stream stream, final String resource, final String streamName) {
-        if (RELEASES.get() == null || ownSession == null) {
+        final Transaction own = transactions.getCurrentTransaction();
+        for (Transaction outer = outerOf(own); outer != null; outer = outer.getOuter()) {
+            if (outer.holdsStreamLock(stream)) {
+                throw TableLockWait.onStream(outer, stream, resource, streamName);
+            }
+        }
+        if (!meetsLocks() || ownSession == null) {
             return;
         }
-        final Transaction own = transactions.getCurrentTransaction();
         for (final Transaction other : transactions.getActiveTransactions()) {
             if (other != own && other.isLasting() && other.getSessionNumber() != null
                     && !ownSession.equals(other.getSessionNumber()) && other.holdsStreamLock(stream)) {
@@ -183,7 +243,7 @@ public final class TableLockGate {
     public static void requireLoadFree(final TransactionManager transactions, final Transaction loader,
                                        final Long ownSession, final String fullyQualifiedName,
                                        final String tableName, final Set<Long> temporaryHolders) {
-        if (RELEASES.get() == null || ownSession == null || loader.getSessionNumber() == null
+        if (!meetsLocks() || ownSession == null || loader.getSessionNumber() == null
                 || ownSession.equals(loader.getSessionNumber())
                 || temporaryHolders.contains(loader.getSessionNumber())
                 || !transactions.getActiveTransactions().contains(loader)) {

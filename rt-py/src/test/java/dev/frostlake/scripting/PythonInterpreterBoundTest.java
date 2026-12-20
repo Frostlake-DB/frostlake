@@ -24,6 +24,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -31,6 +33,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -190,6 +193,43 @@ public class PythonInterpreterBoundTest {
             assertEquals(100L + i, heldAnswers[i].get());
         }
         assertEquals(built, PythonRuntime.builtInterpreters(), "the procedure that waited built no interpreter");
+    }
+
+    @Test
+    public void aProcedureThatWaitsIsToldWhenNoInterpreterIsLeft() throws InterruptedException {
+        engine.execute("""
+            CREATE PROCEDURE ends(n INT) RETURNS NUMBER LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'run' AS $$
+            import os
+            def run(session, n):
+                session.sql('SELECT hold(' + str(n) + ')').collect()
+                os._exit(1)
+            $$
+            """, first);
+        final int idle = PythonRuntime.idleInterpreters();
+        reached = new CountDownLatch(idle);
+        final Thread[] holders = new Thread[idle];
+        final List<AtomicReference<Throwable>> ended = new ArrayList<AtomicReference<Throwable>>();
+        for (int i = 0; i < idle; i++) {
+            final SessionContext session = engine.createSession();
+            engine.execute("USE d.PUBLIC", session);
+            ended.add(new AtomicReference<Throwable>());
+            holders[i] = running(session, "CALL ends(" + i + ")", new AtomicLong(), ended.get(i));
+        }
+        assertTrue(reached.await(PATIENCE_SECONDS, TimeUnit.SECONDS), "every interpreter is in use");
+        final AtomicReference<Throwable> failed = new AtomicReference<Throwable>();
+        final AtomicLong answer = new AtomicLong();
+        final Thread waiting = running(second, "CALL total(7)", answer, failed);
+        awaitWaiting(waiting);
+        // An interpreter its routine ended is thrown away: none comes back, and one may be built in its place.
+        release.countDown();
+        waiting.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS / 2));
+        assertNull(failed.get(), String.valueOf(failed.get()));
+        assertEquals(13L, answer.get(), "it was given an interpreter well before its patience ran out");
+        for (int i = 0; i < idle; i++) {
+            holders[i].join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));
+            assertNotNull(ended.get(i).get());
+        }
     }
 
     @Test
