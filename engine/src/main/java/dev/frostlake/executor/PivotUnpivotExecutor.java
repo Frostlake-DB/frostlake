@@ -218,7 +218,7 @@ final class PivotUnpivotExecutor {
         final DataType defaultType = pivotCtx.DEFAULT() != null ? constantType(pivotCtx.expression()) : null;
         // Get all non-pivot/non-agg columns for grouping
         final List<Integer> groupByColIndices = new ArrayList<>();
-        for (int i = 0; i < table.getColumns().size(); i++) {
+        for (int i = 0; i < table.columnCount(); i++) {
             if (i != aggColIndex && i != pivotColIndex) {
                 groupByColIndices.add(i);
             }
@@ -228,7 +228,7 @@ final class PivotUnpivotExecutor {
         final boolean declared = table.residentSource() != null;
         final List<ResultSetColumn> resultColumns = new ArrayList<>();
         for (final int idx : groupByColIndices) {
-            final TableColumn col = table.getColumns().get(idx);
+            final TableColumn col = table.columnsView().get(idx);
             resultColumns.add(withPolicy(new ResultSetColumn(col.getName(), col.getDataType(), null,
                 declared || col.isStaticallyTyped() ? col.getDataType() : null), col.getProjectionPolicyName()));
         }
@@ -236,8 +236,8 @@ final class PivotUnpivotExecutor {
         // the aggregate only counts them (live-verified: MAX(ssn) is refused by the pivoted columns, COUNT(ssn) is
         // not).
         final String pivotedPolicy = aggColIndex < 0 || COUNTING.contains(aggFuncName.toUpperCase(Locale.ROOT)) ? null
-            : table.getColumns().get(aggColIndex).getProjectionPolicyName();
-        final DataType aggregated = aggColIndex >= 0 ? table.getColumns().get(aggColIndex).getDataType() : null;
+            : table.columnsView().get(aggColIndex).getProjectionPolicyName();
+        final DataType aggregated = aggColIndex >= 0 ? table.columnsView().get(aggColIndex).getDataType() : null;
         requireAggregable(aggFuncName, aggregated);
         final DataType aggregateType = pivotColumnType(aggFuncName, aggregated, aggregateText, table,
             inList.pivotValueList() != null);
@@ -245,7 +245,7 @@ final class PivotUnpivotExecutor {
         // A default that widens the columns' type widens every cell's value to it.
         final boolean widened = pivotedType != aggregateType;
         final boolean aggregatedKnown = aggColIndex < 0 || declared
-            || table.getColumns().get(aggColIndex).isStaticallyTyped();
+            || table.columnsView().get(aggColIndex).isStaticallyTyped();
         boolean rowValued = false;
         for (final PivotValue pivotValue : pivotValues) {
             resultColumns.add(withPolicy(new ResultSetColumn(pivotValue.name(aggregateAlias), pivotedType, null,
@@ -396,7 +396,7 @@ final class PivotUnpivotExecutor {
         }
         // Get indices of columns to preserve
         final List<Integer> preserveColIndices = new ArrayList<>();
-        for (int i = 0; i < table.getColumns().size(); i++) {
+        for (int i = 0; i < table.columnCount(); i++) {
             if (!unpivotColIndices.contains(i)) {
                 preserveColIndices.add(i);
             }
@@ -408,11 +408,11 @@ final class PivotUnpivotExecutor {
         final boolean declared = table.residentSource() != null;
         boolean unpivotedKnown = true;
         for (final int idx : unpivotColIndices) {
-            final TableColumn col = table.getColumns().get(idx);
+            final TableColumn col = table.columnsView().get(idx);
             unpivotedKnown &= declared || col.isStaticallyTyped();
         }
         for (final int idx : preserveColIndices) {
-            final TableColumn col = table.getColumns().get(idx);
+            final TableColumn col = table.columnsView().get(idx);
             resultColumns.add(withPolicy(new ResultSetColumn(col.getName(), col.getDataType(), null,
                 declared || col.isStaticallyTyped() ? col.getDataType() : null), col.getProjectionPolicyName()));
         }
@@ -424,7 +424,7 @@ final class PivotUnpivotExecutor {
         String valuePolicy = null;
         for (final int idx : unpivotColIndices) {
             if (valuePolicy == null) {
-                valuePolicy = table.getColumns().get(idx).getProjectionPolicyName();
+                valuePolicy = table.columnsView().get(idx).getProjectionPolicyName();
             }
         }
         resultColumns.add(withPolicy(new ResultSetColumn(valueColumn, valueType, null,
@@ -503,9 +503,9 @@ final class PivotUnpivotExecutor {
     private static DataType unpivotedType(final Table table, final List<Integer> indices) {
         final List<Integer> inColumnOrder = new ArrayList<>(indices);
         Collections.sort(inColumnOrder);
-        DataType shared = table.getColumns().get(inColumnOrder.get(0)).getDataType();
+        DataType shared = table.columnsView().get(inColumnOrder.get(0)).getDataType();
         for (int i = 1; i < inColumnOrder.size(); i++) {
-            final TableColumn column = table.getColumns().get(inColumnOrder.get(i));
+            final TableColumn column = table.columnsView().get(inColumnOrder.get(i));
             final DataType type = column.getDataType();
             if (shared instanceof StringType && type instanceof StringType) {
                 if (((StringType) type).getMaxLength() > ((StringType) shared).getMaxLength()) {

@@ -2172,7 +2172,7 @@ public final class CorrelationPlanJudgement {
                     continue;
                 }
                 final Object value = new ExpressionEvaluator(table, executor.getFunctionRegistry(), executor.getCatalog(),
-                    executor).evaluate(folded, new Row(new Object[table.getColumns().size()]));
+                    executor).evaluate(folded, new Row(new Object[table.columnCount()]));
                 if (Boolean.FALSE.equals(value)) {
                     return true;
                 }

@@ -26,6 +26,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -140,5 +143,94 @@ public class PythonBackendPerEngineTest {
         // the sweep runs, every earlier one's by now.
         final int after = backend.runningWorkers();
         assertTrue(after <= before + 1, "workers running: " + before + " before the threads, " + after + " after");
+    }
+
+    private static final String PLUS_ONE = """
+        CREATE OR REPLACE FUNCTION pf(x INT) RETURNS INT LANGUAGE PYTHON RUNTIME_VERSION = '3.12' HANDLER = 'h'
+        AS $$
+        def h(x):
+            return x + 1
+        $$""";
+
+    /** Run {@code statements} statements on each of {@code threads} threads that outlive them, all at once. */
+    private static List<Object> onLivingThreads(final DatabaseEngine engine, final int threads, final int statements)
+        throws InterruptedException {
+        final List<Object> answers = Collections.synchronizedList(new ArrayList<Object>());
+        final ExecutorService pool = Executors.newFixedThreadPool(threads);
+        final CountDownLatch start = new CountDownLatch(1);
+        final CountDownLatch done = new CountDownLatch(threads);
+        try {
+            for (int t = 0; t < threads; t++) {
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            start.await();
+                            for (int i = 0; i < statements; i++) {
+                                answers.add(cell(engine, "SELECT pf(1)"));
+                            }
+                        } catch (final InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        } finally {
+                            done.countDown();
+                        }
+                    }
+                });
+            }
+            start.countDown();
+            assertTrue(done.await(120, TimeUnit.SECONDS), "the statements did not end");
+            return answers;
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    @Test
+    public void threadsThatLiveOnLetTheirWorkersGoAsTheirStatementsEnd() throws InterruptedException {
+        assumeTrue(cpythonRuns(), "needs the CPython interpreter " + EXECUTABLE);
+        final EngineConfig config = config("cpython");
+        config.setProperty(EngineConfig.PROP_PYTHON_MAX_INTERPRETERS, "2");
+        final DatabaseEngine engine = engine(config);
+        engine.execute(PLUS_ONE);
+        assertEquals("2", String.valueOf(cell(engine, "SELECT pf(1)")));
+        final CPythonBackend backend = (CPythonBackend) PythonInterpreter.backendOf(config);
+
+        // A request thread of a server lives as long as the server: eight of them, each running Python, while all
+        // of them are still alive.
+        final List<Object> answers = onLivingThreads(engine, 8, 5);
+
+        assertEquals(40, answers.size());
+        for (final Object answer : answers) {
+            assertEquals("2", String.valueOf(answer));
+        }
+        // Each kept a worker of its own for good; now no statement holds one, and the bound's two wait for the next.
+        final int running = backend.runningWorkers();
+        assertTrue(running <= 2, "workers running after the statements ended: " + running);
+    }
+
+    @Test
+    public void aWorkerLetGoServesTheNextStatementOnAnotherThread() throws InterruptedException {
+        assumeTrue(cpythonRuns(), "needs the CPython interpreter " + EXECUTABLE);
+        final EngineConfig config = config("cpython");
+        config.setProperty(EngineConfig.PROP_PYTHON_MAX_INTERPRETERS, "1");
+        final DatabaseEngine engine = engine(config);
+        engine.execute("""
+            CREATE OR REPLACE FUNCTION pid() RETURNS INT LANGUAGE PYTHON RUNTIME_VERSION = '3.12' HANDLER = 'h'
+            AS $$
+            import os
+            def h():
+                return os.getpid()
+            $$""");
+        final Object first = cell(engine, "SELECT pid()");
+        final List<Object> answers = Collections.synchronizedList(new ArrayList<Object>());
+        final Thread other = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                answers.add(cell(engine, "SELECT pid()"));
+            }
+        });
+        other.start();
+        other.join();
+        assertEquals(String.valueOf(first), String.valueOf(answers.get(0)), "the second statement started a worker");
     }
 }

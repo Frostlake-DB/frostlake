@@ -50,7 +50,7 @@ public final class RelationSlot {
      * @return the slot
      */
     public static RelationSlot column(final Table relation, final int column) {
-        return new RelationSlot(relation, column, relation.getColumns().get(column).getName(),
+        return new RelationSlot(relation, column, relation.columnsView().get(column).getName(),
             Collections.<RelationSlot>emptyList());
     }
 
@@ -65,7 +65,7 @@ public final class RelationSlot {
      */
     public static RelationSlot at(final Table relation, final int position) {
         final StagePositions staged = relation.getStagePositions();
-        final int fields = staged == null ? relation.getColumns().size() : staged.fields();
+        final int fields = staged == null ? relation.columnCount() : staged.fields();
         final int positions = staged == null ? fields : staged.positions();
         if (position < 1 || position > positions) {
             return null;
@@ -136,7 +136,7 @@ public final class RelationSlot {
             return relation.getStagePositions().fieldType();
         }
         if (relation != null) {
-            return relation.getColumns().get(column).getDataType();
+            return relation.columnsView().get(column).getDataType();
         }
         return copies.isEmpty() ? null : copies.get(0).getDataType();
     }

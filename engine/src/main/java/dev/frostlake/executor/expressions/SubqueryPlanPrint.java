@@ -474,7 +474,7 @@ final class SubqueryPlanPrint {
             final Table table = relation.getValue();
             if ((qualifier == null || relation.getKey().equalsIgnoreCase(qualifier))
                     && table.hasColumn(reference.getColumnName())) {
-                return table.getColumns().get(table.getColumnIndex(reference.getColumnName()));
+                return table.columnsView().get(table.getColumnIndex(reference.getColumnName()));
             }
         }
         return null;
@@ -798,7 +798,7 @@ final class SubqueryPlanPrint {
             final Table table = relation.getValue();
             if ((qualifier == null || relation.getKey().equalsIgnoreCase(qualifier))
                     && table.hasColumn(column.getColumnName())) {
-                return table.getColumns().get(table.getColumnIndex(column.getColumnName())).getDataType();
+                return table.columnsView().get(table.getColumnIndex(column.getColumnName())).getDataType();
             }
         }
         return outerPrinter != null ? outerPrinter.typeOf(item) : outer.getQueryExecutor() == null ? null

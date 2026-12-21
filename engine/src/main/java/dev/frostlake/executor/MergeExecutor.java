@@ -110,7 +110,7 @@ final class MergeExecutor {
         boolean[] nullable = null;
         for (int i = 0; i < columnNames.size() && i < nullableValues.size(); i++) {
             if (nullableValues.get(i).booleanValue() && targetTable.hasColumn(columnNames.get(i))) {
-                nullable = nullable != null ? nullable : new boolean[targetTable.getColumns().size()];
+                nullable = nullable != null ? nullable : new boolean[targetTable.columnCount()];
                 nullable[targetTable.getColumnIndex(columnNames.get(i))] = true;
             }
         }
@@ -491,9 +491,9 @@ final class MergeExecutor {
                                             final List<Object> newValues = new ArrayList<>(targetRow.getValues());
                                             final List<Integer> writtenColumns = new ArrayList<>();
                                             final boolean[] nullableWritten =
-                                                new boolean[targetTable.getColumns().size()];
+                                                new boolean[targetTable.columnCount()];
                                             final boolean[] foldedWritten =
-                                                new boolean[targetTable.getColumns().size()];
+                                                new boolean[targetTable.columnCount()];
                                             if (MergeByName.isByName(matchedClause)) {
                                                 // Every target column takes the source column of its name.
                                                 for (int c = 0; c < byNamePositions.length; c++) {
@@ -527,7 +527,7 @@ final class MergeExecutor {
                                                 newValues.set(colIndex, jsonValues.contains(assign.booleanExpr())
                                                     ? JsonTextWrites.storedOnColumn(newValue,
                                                         executor.getFunctionRegistry(), targetTableName,
-                                                        targetTable.getColumns().get(colIndex).getName())
+                                                        targetTable.columnsView().get(colIndex).getName())
                                                     : decfloatValues.containsKey(assign.booleanExpr())
                                                     ? DecfloatWrites.stored(newValue,
                                                         decfloatValues.get(assign.booleanExpr()))
@@ -776,10 +776,10 @@ final class MergeExecutor {
                                 }
                                 final Row newRow = new Row(orderedValues);
                                 boolean[] jsonRead = null;
-                                for (int c = 0; c < targetTable.getColumns().size(); c++) {
-                                    if (jsonInserted.contains(targetTable.getColumns().get(c).getName())) {
+                                for (int c = 0; c < targetTable.columnCount(); c++) {
+                                    if (jsonInserted.contains(targetTable.columnsView().get(c).getName())) {
                                         jsonRead = jsonRead != null ? jsonRead
-                                            : new boolean[targetTable.getColumns().size()];
+                                            : new boolean[targetTable.columnCount()];
                                         jsonRead[c] = true;
                                     }
                                 }
@@ -1086,7 +1086,7 @@ final class MergeExecutor {
             if (jsonValues.contains(assign.booleanExpr())) {
                 final int index = targetTable.getColumnIndex(ParseTreeText.namePartText(assign.namePart()));
                 if (index >= 0) {
-                    json = json != null ? json : new boolean[targetTable.getColumns().size()];
+                    json = json != null ? json : new boolean[targetTable.columnCount()];
                     json[index] = true;
                 }
             }
@@ -1158,8 +1158,8 @@ final class MergeExecutor {
         if (written != null) {
             return index < written.size() ? written.get(index) : "?";
         }
-        return index < targetTable.getColumns().size()
-            ? targetTable.getColumns().get(index).getName() : "?";
+        return index < targetTable.columnCount()
+            ? targetTable.columnsView().get(index).getName() : "?";
     }
 
     private Object evaluateMergeValue(final String expr, final Row targetRow, final Row sourceRow,

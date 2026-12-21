@@ -53,7 +53,7 @@ final class FoldedAggregateSources {
             if (index == null || !foldsWithItsConversion(executor, assignment.getValue())) {
                 continue;
             }
-            folded = folded != null ? folded : new boolean[target.getColumns().size()];
+            folded = folded != null ? folded : new boolean[target.columnCount()];
             folded[index.intValue()] = true;
         }
         return folded;
@@ -72,7 +72,7 @@ final class FoldedAggregateSources {
         if (query == null || !aggregatesNoTable(query, executor.getFunctionRegistry())) {
             return null;
         }
-        final boolean[] folded = new boolean[target.getColumns().size()];
+        final boolean[] folded = new boolean[target.columnCount()];
         for (int i = 0; i < folded.length; i++) {
             folded[i] = true;
         }

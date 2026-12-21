@@ -295,7 +295,7 @@ final class CountStatisticsBound {
      */
     private Boolean verdict(final Expression predicate) {
         if (isConstant(predicate)) {
-            return truthOf(evaluator().evaluate(predicate, new Row(new Object[table.getColumns().size()])));
+            return truthOf(evaluator().evaluate(predicate, new Row(new Object[table.columnCount()])));
         }
         if (predicate instanceof UnaryOperationExpression
                 && ((UnaryOperationExpression) predicate).getOperator() == UnaryOperator.NOT) {
@@ -443,7 +443,7 @@ final class CountStatisticsBound {
      * collated string and every other family stay unproven.
      */
     private boolean orderedAsCompared(final int index, final Expression constant) {
-        final TableColumn column = table.getColumns().get(index);
+        final TableColumn column = table.columnsView().get(index);
         final DataType declared = column.getDataType();
         if (declared instanceof NumericType) {
             return !NumericType.isApproximate(declared);
@@ -458,9 +458,9 @@ final class CountStatisticsBound {
     /** The comparison where the column holds {@code value}: TRUE, FALSE, or null. */
     private Boolean holdsAt(final int index, final Object value, final BinaryOperator op,
                             final Expression constant) {
-        final Object[] values = new Object[table.getColumns().size()];
+        final Object[] values = new Object[table.columnCount()];
         values[index] = value;
-        final Expression column = new ColumnReferenceExpression(table.getColumns().get(index).getName());
+        final Expression column = new ColumnReferenceExpression(table.columnsView().get(index).getName());
         return truthOf(evaluator().evaluate(new BinaryOperationExpression(column, op, constant), new Row(values)));
     }
 

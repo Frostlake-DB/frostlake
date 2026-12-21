@@ -1782,7 +1782,7 @@ public final class CopyCommandExecutor {
             }
         }
         return new CopyFileError(copyErrorMessage(rowError), lineNumber, character,
-            errorColumnName(table.getName(), table.getColumns().get(colIdx).getName(), colIdx + 1));
+            errorColumnName(table.getName(), table.columnsView().get(colIdx).getName(), colIdx + 1));
     }
 
     /**
@@ -2290,7 +2290,7 @@ public final class CopyCommandExecutor {
         if (!SEMI_STRUCTURED_LOAD_FORMATS.contains(type)) {
             return;
         }
-        final int targetColumns = columns != null ? columns.size() : table.getColumns().size();
+        final int targetColumns = columns != null ? columns.size() : table.columnCount();
         if (targetColumns <= 1) {
             return;
         }

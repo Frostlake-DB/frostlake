@@ -165,7 +165,7 @@ public final class JoinedRelations {
         }
         final List<RelationSlot> layout = new ArrayList<>();
         // A staged-file query offers its fields by position, never the METADATA$ columns after them.
-        final int positional = input.getStagePositions() == null ? input.getColumns().size()
+        final int positional = input.getStagePositions() == null ? input.columnCount()
             : input.getStagePositions().fields();
         for (int i = 0; i < positional; i++) {
             layout.add(RelationSlot.column(input, i));

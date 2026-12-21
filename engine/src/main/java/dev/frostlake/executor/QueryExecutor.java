@@ -7718,17 +7718,17 @@ public class QueryExecutor implements ImportLocalizer {
                         final int positional = positionalOrdinalOf(baseColName);
                         if (table.hasColumn(baseColName)) {
                             final int colIndex = table.getColumnIndex(baseColName);
-                            colType = table.getColumns().get(colIndex).getDataType();
+                            colType = table.columnsView().get(colIndex).getDataType();
                             // A qualified name reads its own relation's column, which the same-named column of
                             // another relation of the join does not answer for.
                             final TableColumn own = qualifiedRelationColumn(columnExpr, table, aliasToTable);
-                            colNullable = (own != null ? own : table.getColumns().get(colIndex)).isNullable();
+                            colNullable = (own != null ? own : table.columnsView().get(colIndex)).isNullable();
                             colNullabilityKnown = true;
                             // An unaliased, unqualified simple column takes the table's properly-cased name.
                             final boolean unqualified = ((FrostlakeParser.QualifiedNameExprContext) columnExpr)
                                 .qualifiedName().namePart().isEmpty();
                             if (!hasAlias && unqualified) {
-                                colName = table.getColumns().get(colIndex).getName();
+                                colName = table.columnsView().get(colIndex).getName();
                             }
                         } else if (positional > 0 && (allTables == null || allTables.size() <= 1)
                                 && RelationSlot.at(table, positional) != null) {
@@ -7738,7 +7738,7 @@ public class QueryExecutor implements ImportLocalizer {
                             // fields it reads NULL, typed as the fields are.
                             final RelationSlot own = RelationSlot.at(table, positional);
                             colType = own.getDataType();
-                            colNullable = own.isPastFields() || table.getColumns().get(own.getColumn()).isNullable();
+                            colNullable = own.isPastFields() || table.columnsView().get(own.getColumn()).isNullable();
                             colNullabilityKnown = true;
                         } else if (positional > 0 && allTables != null && allTables.size() > 1) {
                             // Over several relations $N (or t.$N) is typed as the column it reads there.
@@ -8233,7 +8233,7 @@ public class QueryExecutor implements ImportLocalizer {
                     aheadEval.setOuterLateralContext(lateralContext);
                 }
                 final List<Object> noValues = new ArrayList<>();
-                for (int i = 0; table != null && i < table.getColumns().size(); i++) {
+                for (int i = 0; table != null && i < table.columnCount(); i++) {
                     noValues.add(null);
                 }
                 SubqueryAhead.computeAhead(QueryExecutor.this, ctx.selectList(), aheadEval, new Row(noValues),
@@ -15967,8 +15967,8 @@ public class QueryExecutor implements ImportLocalizer {
                 hashable = false;
                 continue;
             }
-            final TableColumn leftColumn = leftTable.getColumns().get(leftIdx[i]);
-            final TableColumn rightColumn = rightTable.getColumns().get(rightIdx[i]);
+            final TableColumn leftColumn = leftTable.columnsView().get(leftIdx[i]);
+            final TableColumn rightColumn = rightTable.columnsView().get(rightIdx[i]);
             collations[i] = ExpressionCollation.combine(keyCollation(rightColumn), keyCollation(leftColumn))
                 .toRules();
             // Keys hash alike only where equality is the values' own: no collation, and one family of types.
@@ -19340,8 +19340,8 @@ public class QueryExecutor implements ImportLocalizer {
             }
             int slot = -1;
             if (i >= leadingKeys && !projected.isReplaced() && countNamed(starColumns, column.getName()) > 1) {
-                for (int at = 0; at < table.getColumns().size(); at++) {
-                    if (table.getColumns().get(at) == column) {
+                for (int at = 0; at < table.columnCount(); at++) {
+                    if (table.columnsView().get(at) == column) {
                         slot = at;
                         break;
                     }
@@ -19381,9 +19381,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
         int width = 0;
         for (final Table each : allTables) {
-            width += each.getColumns().size();
+            width += each.columnCount();
         }
-        if (table != null && width != table.getColumns().size()) {
+        if (table != null && width != table.columnCount()) {
             return -1;
         }
         int at = 0;
@@ -19391,7 +19391,7 @@ public class QueryExecutor implements ImportLocalizer {
             if (each == relation) {
                 return at;
             }
-            at += each.getColumns().size();
+            at += each.columnCount();
         }
         return -1;
     }
@@ -19504,7 +19504,7 @@ public class QueryExecutor implements ImportLocalizer {
                             offset = at;
                             break;
                         }
-                        at += relation.getColumns().size();
+                        at += relation.columnCount();
                     }
                     break;
                 }
@@ -19784,7 +19784,7 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 itemEval.setOuterLateralContext(lateralContext);
                 final List<Object> noValues = new ArrayList<>();
-                for (int i = 0; table != null && i < table.getColumns().size(); i++) {
+                for (int i = 0; table != null && i < table.columnCount(); i++) {
                     noValues.add(null);
                 }
                 SubqueryAhead.computeAhead(QueryExecutor.this, ctx.selectList(), itemEval,
@@ -31269,8 +31269,8 @@ public class QueryExecutor implements ImportLocalizer {
         for (final Map.Entry<String, Table> entry : scope.entrySet()) {
             final String alias = entry.getKey();
             final Table t = entry.getValue();
-            for (int i = 0; i < t.getColumns().size(); i++) {
-                final String colName = t.getColumns().get(i).getName();
+            for (int i = 0; i < t.columnCount(); i++) {
+                final String colName = t.columnsView().get(i).getName();
                 nullContext.put(colName.toUpperCase(Locale.ROOT), null);
                 nullContext.put((t.getName() + "." + colName).toUpperCase(Locale.ROOT), null);
                 nullContext.put((alias + "." + colName).toUpperCase(Locale.ROOT), null);
@@ -31451,7 +31451,7 @@ public class QueryExecutor implements ImportLocalizer {
                     // null-extended over the lateral's columns — LEFT JOIN LATERAL (...) ON TRUE must never drop
                     // left rows (12-month trend queries rely on zero-count rows surviving).
                     if (condition != null) {
-                        final int rightWidth = rightData.table != null ? rightData.table.getColumns().size() : 0;
+                        final int rightWidth = rightData.table != null ? rightData.table.columnCount() : 0;
                         resultRows.addAll(condition.rowsFor(leftRow, rightData.rows, rightWidth, lateralContext));
                         continue;
                     }
@@ -31535,8 +31535,8 @@ public class QueryExecutor implements ImportLocalizer {
         for (int pass = 0; pass < 2; pass++) {
             int offset = 0;
             for (final Table t : scopeTables) {
-                for (int i = 0; i < t.getColumns().size() && offset + i < leftRow.getValues().size(); i++) {
-                    final TableColumn column = t.getColumns().get(i);
+                for (int i = 0; i < t.columnCount() && offset + i < leftRow.getValues().size(); i++) {
+                    final TableColumn column = t.columnsView().get(i);
                     final String colName = column.getName();
                     final Object value = leftRow.getValue(offset + i);
                     bindLateral(lateralContext, colName, value, pass);
@@ -31551,7 +31551,7 @@ public class QueryExecutor implements ImportLocalizer {
                         }
                     }
                 }
-                offset += t.getColumns().size();
+                offset += t.columnCount();
             }
         }
         OuterNameBindings.recordCollations(lateralContext, collated, null);
@@ -31569,8 +31569,8 @@ public class QueryExecutor implements ImportLocalizer {
         int offset = 0;
         for (final Table t : scopeTables) {
             final Set<String> own = new HashSet<>();
-            for (int i = 0; i < t.getColumns().size(); i++) {
-                final String colName = t.getColumns().get(i).getName();
+            for (int i = 0; i < t.columnCount(); i++) {
+                final String colName = t.columnsView().get(i).getName();
                 if (own.add(colName)) {
                     final Integer before = carriers.get(colName);
                     carriers.put(colName, Integer.valueOf(before == null ? 1 : before.intValue() + 1));
@@ -31579,7 +31579,7 @@ public class QueryExecutor implements ImportLocalizer {
                     merged.put(colName, leftRow.getValue(offset + i));
                 }
             }
-            offset += t.getColumns().size();
+            offset += t.columnCount();
         }
         for (final Map.Entry<String, Integer> carried : carriers.entrySet()) {
             final String colName = carried.getKey();
@@ -31647,8 +31647,8 @@ public class QueryExecutor implements ImportLocalizer {
         }
 
         // Search in left table first
-        for (int i = 0; i < leftTable.getColumns().size(); i++) {
-            final TableColumn col = leftTable.getColumns().get(i);
+        for (int i = 0; i < leftTable.columnCount(); i++) {
+            final TableColumn col = leftTable.columnsView().get(i);
             if (col.getName().toUpperCase(Locale.ROOT).equals(columnName)) {
                 if (tableName == null || leftTable.getName().toUpperCase(Locale.ROOT).contains(tableName)) {
                     return combinedRow.getValue(i);
@@ -31657,9 +31657,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
 
         // Search in right table
-        final int offset = leftTable.getColumns().size();
-        for (int i = 0; i < rightTable.getColumns().size(); i++) {
-            final TableColumn col = rightTable.getColumns().get(i);
+        final int offset = leftTable.columnCount();
+        for (int i = 0; i < rightTable.columnCount(); i++) {
+            final TableColumn col = rightTable.columnsView().get(i);
             if (col.getName().toUpperCase(Locale.ROOT).equals(columnName)) {
                 if (tableName == null || rightTable.getName().toUpperCase(Locale.ROOT).contains(tableName)) {
                     return combinedRow.getValue(offset + i);
@@ -31926,7 +31926,7 @@ public class QueryExecutor implements ImportLocalizer {
             if (existing == rightTable) {
                 // Columns of its own too, each a copy with every attribute: a star finds a name held twice by its
                 // column's identity (see bareStarSlots), and shared instances read the first alias's twice.
-                final List<TableColumn> columns = new ArrayList<>(rightTable.getColumns().size());
+                final List<TableColumn> columns = new ArrayList<>(rightTable.columnCount());
                 for (final TableColumn column : rightTable.getColumns()) {
                     columns.add(column.copy());
                 }
@@ -32754,7 +32754,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final List<FrostlakeParser.SelectItemContext> items =
             body.selectOperand(0).selectClause().selectList().selectItem();
-        if (items.size() != derived.getColumns().size()) {
+        if (items.size() != derived.columnCount()) {
             return;
         }
         for (int i = 0; i < items.size(); i++) {
@@ -32767,7 +32767,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final Expression item = ExpressionEvaluator.parse(
                     ParseTreeText.getOriginalText(SelectItemAccessors.getItemExpression(items.get(i))));
                 if (VolatileCalls.writes(item)) {
-                    derived.getColumns().get(i).setVolatileDraw(true);
+                    derived.columnsView().get(i).setVolatileDraw(true);
                 }
             } catch (final RuntimeException unparsed) {
                 // An item the expression parser does not take draws nothing it can tell.
@@ -33582,7 +33582,7 @@ public class QueryExecutor implements ImportLocalizer {
             if (column == null) {
                 return -1;
             }
-            final TableColumn read = (column[0] == 0 ? lt : rt).getColumns().get(column[1]);
+            final TableColumn read = (column[0] == 0 ? lt : rt).columnsView().get(column[1]);
             return read.getCollation() != null && !read.getCollation().isEmpty() ? -1 : column[0];
         }
         if (kind == LiteralExpression.class) {

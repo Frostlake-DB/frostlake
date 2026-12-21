@@ -213,6 +213,8 @@ logging.level=INFO
 # How many GraalPy interpreters the JVM keeps for Python routines (default 4). Each keeps the modules its routines
 # imported - tens of megabytes with numpy and pandas - for the JVM's lifetime, so this bounds what Python holds of
 # the heap. With every one in use, a statement that runs Python waits for one to be let go.
+# With python.runtime=cpython it is how many CPython worker processes wait for the next statement: a statement
+# takes one as it first runs Python and lets it go as it ends, and the workers let go past this many are stopped.
 # python.maxInterpreters=4
 
 # Cortex AI (frostlake-ai module only)

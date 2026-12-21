@@ -1754,7 +1754,7 @@ final class GroupByAggregateEvaluator {
             // beside it answers no row (live-verified). What a subquery raises ahead of the rows is raised here
             // (see SubqueryAhead).
             final List<Object> noValues = new ArrayList<>();
-            for (int i = 0; table != null && i < table.getColumns().size(); i++) {
+            for (int i = 0; table != null && i < table.columnCount(); i++) {
                 noValues.add(null);
             }
             final SourcePosition displacedItem = placeOf(item);
@@ -2026,8 +2026,8 @@ final class GroupByAggregateEvaluator {
                 case "SUM": case "AVG":
                     // A column carrying a folded text out of a derived relation reads it as the plan folds it, on
                     // the per-group path (see foldedOverflowTexts).
-                    return idx >= 0 && !NumericType.isDecfloat(table.getColumns().get(idx).getDataType())
-                            && !table.getColumns().get(idx).isFoldedText()
+                    return idx >= 0 && !NumericType.isDecfloat(table.columnsView().get(idx).getDataType())
+                            && !table.columnsView().get(idx).isFoldedText()
                         ? new AggregatePlan("SUM".equals(funcName) ? AggregateKind.SUM : AggregateKind.AVG, idx, distinct)
                         : null;
                 case "MIN":
@@ -3414,7 +3414,7 @@ final class GroupByAggregateEvaluator {
         if (index < 0 || table.getJoinKeyNames() == null) {
             return index;
         }
-        final String name = table.getColumns().get(index).getName();
+        final String name = table.columnsView().get(index).getName();
         if (!table.getJoinKeyNames().contains(name)) {
             return index;
         }

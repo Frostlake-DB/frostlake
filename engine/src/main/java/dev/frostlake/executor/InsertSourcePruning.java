@@ -430,7 +430,7 @@ final class InsertSourcePruning {
 
     /** Whether an equality compares a column of whole numbers with a value that has a fraction, which none equals. */
     private boolean fractionOfWhole(final Table table, final int column, final Expression operand) {
-        final DataType type = table.getColumns().get(column).getDataType();
+        final DataType type = table.columnsView().get(column).getDataType();
         if (!(type instanceof NumericType) || ((NumericType) type).getScale() != 0
                 || !ConstantHaving.isConstant(operand, executor.getFunctionRegistry(), true)) {
             return false;

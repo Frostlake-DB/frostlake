@@ -13,6 +13,11 @@ import java.util.List;
 }
 
 @lexer::members {
+    // Every token keeps its text once read (see TextKeepingToken).
+    {
+        _factory = TextKeepingTokenFactory.INSTANCE;
+    }
+
     /** Tokens already read past an IDENTIFIER keyword to classify it, handed out before the lexer reads on. */
     private final List<Token> tokensAhead = new ArrayList<Token>();
 

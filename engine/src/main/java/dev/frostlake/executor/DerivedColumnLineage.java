@@ -69,10 +69,10 @@ public final class DerivedColumnLineage {
             }
             final String item = statistics.columnSource(index);
             if (item == null) {
-                if (!statistics.passesStoredColumn(index) || index >= source.getColumns().size()) {
+                if (!statistics.passesStoredColumn(index) || index >= source.columnCount()) {
                     return null;
                 }
-                name = source.getColumns().get(index).getName();
+                name = source.columnsView().get(index).getName();
             } else {
                 final Expression parsed = parsed(item);
                 if (parsed instanceof LiteralExpression) {
@@ -109,7 +109,7 @@ public final class DerivedColumnLineage {
         final ColumnReferenceExpression reference = (ColumnReferenceExpression) item;
         final int ordinal = reference.getPositionalOrdinal();
         if (ordinal > 0) {
-            return ordinal <= source.getColumns().size() ? source.getColumns().get(ordinal - 1).getName() : null;
+            return ordinal <= source.columnCount() ? source.columnsView().get(ordinal - 1).getName() : null;
         }
         if (ordinal != 0 || reference.getColumnName() == null || !source.hasColumn(reference.getColumnName())) {
             return null;

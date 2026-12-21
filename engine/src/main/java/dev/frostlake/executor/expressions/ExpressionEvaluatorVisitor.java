@@ -228,26 +228,26 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /** The judge of whether a value may be NULL, made on first use (see mayBeNull). */
     private ResultNullability valueNullability;
     /** Whether each AND or OR is settled by its right side while its left holds a subquery. */
-    private final Map<BinaryOperationExpression, Boolean> rightSettledOperations = new IdentityHashMap<>();
+    private final Map<BinaryOperationExpression, Boolean> rightSettledOperations = new LazyIdentityMap<>();
     /** Whether each operation read so far is one the plan folds to NULL beside a subquery (see NullFoldedOperation). */
     private final Map<BinaryOperationExpression, Boolean> nullFoldedOperations =
-        new IdentityHashMap<BinaryOperationExpression, Boolean>();
+        new LazyIdentityMap<BinaryOperationExpression, Boolean>();
     /** Whether each product read so far multiplies two constants the planner folds (see ConstantProductFold). */
     private final Map<BinaryOperationExpression, Boolean> foldedProducts =
-        new IdentityHashMap<BinaryOperationExpression, Boolean>();
+        new LazyIdentityMap<BinaryOperationExpression, Boolean>();
     /** The constant arithmetic trees the planner folds and converts at their roots (see ConstantArithmeticFold). */
     private final ConstantArithmeticFold arithmeticFold = new ConstantArithmeticFold(this);
     /** How many folded roots are being computed by the row's own arithmetic, inside out. */
     private int foldedRootDepth;
     /** Whether each operation read so far has a DECFLOAT operand (see isDecfloatOperation). */
     private final Map<BinaryOperationExpression, Boolean> decfloatOperations =
-        new IdentityHashMap<BinaryOperationExpression, Boolean>();
+        new LazyIdentityMap<BinaryOperationExpression, Boolean>();
     /** Whether each cast read so far turns a DECFLOAT into text (see isDecfloatText). */
-    private final Map<CastExpression, Boolean> decfloatTextCasts = new IdentityHashMap<CastExpression, Boolean>();
+    private final Map<CastExpression, Boolean> decfloatTextCasts = new LazyIdentityMap<CastExpression, Boolean>();
     /** The conditions known to be predicates — a searched CASE's WHEN, a DML filter — see {@link #predicateNot}. */
-    private final Map<Expression, Boolean> predicateRoots = new IdentityHashMap<Expression, Boolean>();
+    private final Map<Expression, Boolean> predicateRoots = new LazyIdentityMap<Expression, Boolean>();
     /** The fraction scale of each time or timestamp expression read so far (see FractionScale), -1 for none. */
-    private final Map<Expression, Integer> fractionScales = new IdentityHashMap<Expression, Integer>();
+    private final Map<Expression, Integer> fractionScales = new LazyIdentityMap<Expression, Integer>();
     /**
      * The relation a reference's DECLARED type is read from when this evaluator's own table cannot
      * say — a window stage over grouped rows evaluates against the projected shape, whose slots
@@ -260,7 +260,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /** The values the row's calls of ENCRYPT drew, shared by the calls written alike. */
     private final SharedRowDraws sharedRowDraws = new SharedRowDraws();
     /** Per scalar subquery, the item {@link #bareSharedDrawItem} folds it to, or FALSE where it folds to none. */
-    private final Map<SubqueryExpression, Object> bareSharedDrawItems = new IdentityHashMap<>();
+    private final Map<SubqueryExpression, Object> bareSharedDrawItems = new LazyIdentityMap<>();
     /**
      * Whether the relation a reference reads is read once in its FROM clause: a CTE the query reads under two names is
      * computed once for both, so its draws are its own rows' (live-verified).
@@ -283,14 +283,14 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /** Per column reference, the relation it was judged over and its merged drawing item, or null for none. */
-    private final Map<ColumnReferenceExpression, Object[]> mergedDrawItems = new IdentityHashMap<>();
+    private final Map<ColumnReferenceExpression, Object[]> mergedDrawItems = new LazyIdentityMap<>();
     /** Per quantified comparison over a query folded to its item, that comparison with the item. */
-    private final Map<QuantifiedComparisonExpression, Expression> foldedQuantified = new IdentityHashMap<>();
+    private final Map<QuantifiedComparisonExpression, Expression> foldedQuantified = new LazyIdentityMap<>();
     /** Each long IN list read so far to its hashed members, or to {@link #NOT_PREPARED} (see PreparedLiteralIn). */
-    private final Map<InExpression, Object> preparedInLists = new IdentityHashMap<InExpression, Object>();
+    private final Map<InExpression, Object> preparedInLists = new LazyIdentityMap<InExpression, Object>();
     private static final Object NOT_PREPARED = new Object();
     /** The collation each IN list read so far compares under, or {@link #NOT_PREPARED} for none. */
-    private final Map<InExpression, Object> inListCollations = new IdentityHashMap<InExpression, Object>();
+    private final Map<InExpression, Object> inListCollations = new LazyIdentityMap<InExpression, Object>();
     /** The intervals scalar subqueries' items were planned to lie in, keyed by the subquery node. */
     private final Map<SubqueryExpression, ValueRange> subqueryRanges = new HashMap<>();
     private final ValueRangeInferencer valueRangeInferencer = new ValueRangeInferencer(this);
@@ -316,7 +316,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     // joined tables do not carry. Keyed by node IDENTITY (the cached expression AST is shared) and
     // cleared whenever a different table list arrives. Resolution caching only — never an index.
     private final Map<ColumnReferenceExpression, Object> multiTableRefMemo =
-        new IdentityHashMap<ColumnReferenceExpression, Object>();
+        new LazyIdentityMap<ColumnReferenceExpression, Object>();
     private static final Object MULTI_TABLE_DYNAMIC = new Object();
     /** The widest NUMBER's precision, which a value the plan knows no interval of is tagged by. */
     private static final int WIDEST_PRECISION = 38;
@@ -325,12 +325,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     // splicedLoneStar): the star's columns are the same on every row, so the spliced call is built once and
     // its column references keep their resolution memo. Keyed by node identity; cleared with the relations.
     private final Map<FunctionCallExpression, FunctionCallExpression> loneStarSplices =
-        new IdentityHashMap<FunctionCallExpression, FunctionCallExpression>();
+        new LazyIdentityMap<FunctionCallExpression, FunctionCallExpression>();
     // Canonical prints are PURE node functions, but the resultContext lookups re-rendered the same
     // nodes per ROW. Bounded wholesale-clear keeps nodes of evicted cached ASTs from lingering in
     // long-lived visitors.
     private final Map<Expression, String> canonicalPrintMemo =
-        new IdentityHashMap<Expression, String>();
+        new LazyIdentityMap<Expression, String>();
 
     private String canonicalPrintOf(final Expression expr) {
         String print = canonicalPrintMemo.get(expr);
@@ -2275,7 +2275,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final RelationSlot singleSlot = positionalOrdinal > 0 && table != null
             && (multiTableAllTables == null || multiTableAllTables.size() <= 1)
             && !table.hasColumn(columnName)
-            && row.getValues().size() == table.getColumns().size()
+            && row.getValues().size() == table.columnCount()
             && (!expr.isQualified() || fromClauseKeys == null || fromClauseKeys.isEmpty()
                 || qualifierIsAFromClauseKey(lastQualifierPart(expr.getTableName())))
             ? RelationSlot.at(table, positionalOrdinal) : null;
@@ -3237,11 +3237,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * Whether each SPLIT_PART part judged so far reads as the empty text on every row (see judgeFractionalSplitPart),
      * by node identity: the plan judges a part once, by its statistics, whichever row is read.
      */
-    private final Map<Expression, Boolean> splitPartsReadEmpty = new IdentityHashMap<Expression, Boolean>();
+    private final Map<Expression, Boolean> splitPartsReadEmpty = new LazyIdentityMap<Expression, Boolean>();
 
     /** Whether each call read so far is a math function over a DECFLOAT (see decfloatMath). */
     private final Map<FunctionCallExpression, Boolean> decfloatMathCalls =
-        new IdentityHashMap<FunctionCallExpression, Boolean>();
+        new LazyIdentityMap<FunctionCallExpression, Boolean>();
 
     /** Whether a call is SQRT, CBRT, LN, LOG, EXP, POWER, SQUARE, DIV0 or DIV0NULL with a DECFLOAT argument. */
     private boolean isDecfloatMathCall(final String funcName, final FunctionCallExpression expr) {
@@ -6808,7 +6808,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     /** The scale each SQL function call of this scope is typed with, or -1 for a call that is no exact number. */
     private final Map<FunctionCallExpression, Integer> typedCallScales =
-        new IdentityHashMap<FunctionCallExpression, Integer>();
+        new LazyIdentityMap<FunctionCallExpression, Integer>();
 
     /**
      * A SQL function's number as its call is typed. The call is typed by the body over its arguments' own types,
@@ -13422,9 +13422,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (!table.getJoinedRelations().includes(relation) || relation.getJoinedRelations() != null) {
                 return null;
             }
-            offsets[r + 1] = offsets[r] + relation.getColumns().size();
+            offsets[r + 1] = offsets[r] + relation.columnCount();
         }
-        if (table.getColumns().size() != offsets[count]) {
+        if (table.columnCount() != offsets[count]) {
             return null;
         }
         // The view is the run of relations a USING or NATURAL join keys - each holds the key it merged, hidden from
@@ -13434,7 +13434,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         for (int r = 1; r < count; r++) {
             boolean keyed = false;
             for (int i = offsets[r]; i < offsets[r + 1]; i++) {
-                keyed = keyed || table.getColumns().get(i).isHiddenFromStar();
+                keyed = keyed || table.columnsView().get(i).isHiddenFromStar();
             }
             if (keyed) {
                 if (last >= 0 && last != r - 1) {
@@ -13452,7 +13452,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final Map<Integer, String> viewNames = new HashMap<>();
         final Map<String, Integer> met = new HashMap<>();
         for (int i = offsets[first]; i < offsets[last + 1]; i++) {
-            final TableColumn column = table.getColumns().get(i);
+            final TableColumn column = table.columnsView().get(i);
             final String name = column.getName();
             if (column.isHiddenFromStar()) {
                 viewNames.put(i, name);
@@ -13497,7 +13497,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private void addViewColumns(final List<String> columns, final int from, final int to,
                                 final Map<Integer, String> viewNames, final StarArgument star, final Pattern kept) {
         for (int i = from; i < to; i++) {
-            final TableColumn column = table.getColumns().get(i);
+            final TableColumn column = table.columnsView().get(i);
             final String name = column.getName();
             if (star.getQualifier() == null && column.isHiddenFromStar()
                     || star.getExcludes() != null && star.getExcludes().contains(name)
@@ -13537,8 +13537,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                                        final List<String> excludes, final Pattern kept) {
         final String qualifier = printableRelationName(relation);
         final List<String> planNames = source.getPlanColumnNames();
-        for (int i = 0; i < source.getColumns().size(); i++) {
-            final TableColumn column = source.getColumns().get(i);
+        for (int i = 0; i < source.columnCount(); i++) {
+            final TableColumn column = source.columnsView().get(i);
             final String name = column.getName();
             if (column.isHiddenFromStar() || excludes != null && excludes.contains(name)
                     || kept != null && !kept.matcher(name).matches()) {
@@ -14583,8 +14583,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (table == null) {
             return -1;
         }
-        for (int i = 0; i < table.getColumns().size(); i++) {
-            if (ConnectByExpander.PATH_COLUMN.equals(table.getColumns().get(i).getName())) {
+        for (int i = 0; i < table.columnCount(); i++) {
+            if (ConnectByExpander.PATH_COLUMN.equals(table.columnsView().get(i).getName())) {
                 return i;
             }
         }
@@ -18170,7 +18170,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 if (own == null || own.isPastFields()) {
                     return null;
                 }
-                final TableColumn positional = table.getColumns().get(own.getColumn());
+                final TableColumn positional = table.columnsView().get(own.getColumn());
                 return hasTrustedType(table, positional.getName()) ? positional : null;
             }
             final RelationScopes scopes = new RelationScopes(table, multiTableAllTables);
@@ -18188,7 +18188,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (slot == null || slot.isPastFields()) {
                 return null;
             }
-            final TableColumn positional = slot.getRelation().getColumns().get(slot.getColumn());
+            final TableColumn positional = slot.getRelation().columnsView().get(slot.getColumn());
             return hasTrustedType(slot.getRelation(), positional.getName()) ? positional : null;
         }
         final Table owner = resolveDeclaredOwner(ref);
@@ -18357,7 +18357,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 return false;
             }
             final RelationSlot own = RelationSlot.at(table, ref.getPositionalOrdinal());
-            return own != null && !own.isPastFields() && isMarked(table.getColumns().get(own.getColumn()), nullText);
+            return own != null && !own.isPastFields() && isMarked(table.columnsView().get(own.getColumn()), nullText);
         }
         final String columnName = ref.getColumnName();
         if (columnName == null) {
@@ -19459,7 +19459,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return;
         }
         final Table qualified = qualifiedRelationFor(relationPart);
-        if (qualified == null || qualified.getColumns() == null || qualified.getColumns().isEmpty()) {
+        if (qualified == null || qualified.getColumns() == null || qualified.columnCount() == 0) {
             return;
         }
         // A relation that carries the name twice cannot say which column is meant, qualified or not.
@@ -19506,7 +19506,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (each == relation) {
                 at = width;
             }
-            width += each.getColumns().size();
+            width += each.columnCount();
         }
         return combined != null && combined.getValues().size() == width ? at : -1;
     }

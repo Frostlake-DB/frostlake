@@ -3268,14 +3268,14 @@ final class SubqueryEvaluator {
                     if (t == entry.getValue()) {
                         break;
                     }
-                    offset += t.getColumns().size();
+                    offset += t.columnCount();
                 }
                 final Table aliased = entry.getValue();
-                for (int i = 0; i < aliased.getColumns().size() && offset + i < row.getValues().size(); i++) {
-                    context.put(entry.getKey() + "." + aliased.getColumns().get(i).getName(),
+                for (int i = 0; i < aliased.columnCount() && offset + i < row.getValues().size(); i++) {
+                    context.put(entry.getKey() + "." + aliased.columnsView().get(i).getName(),
                         row.getValue(offset + i));
-                    noteCollation(collated, bound, entry.getKey() + "." + aliased.getColumns().get(i).getName(),
-                        aliased.getColumns().get(i));
+                    noteCollation(collated, bound, entry.getKey() + "." + aliased.columnsView().get(i).getName(),
+                        aliased.columnsView().get(i));
                 }
             }
         }

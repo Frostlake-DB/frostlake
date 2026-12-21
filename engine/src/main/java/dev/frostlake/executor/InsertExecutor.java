@@ -472,7 +472,7 @@ final class InsertExecutor {
         for (int i = 0; i < sourceColumns.size(); i++) {
             final TableColumn target = columnNames != null
                 ? (i < columnNames.size() ? table.getColumn(columnNames.get(i)) : null)
-                : (i < table.getColumns().size() ? table.getColumns().get(i) : null);
+                : (i < table.columnCount() ? table.columnsView().get(i) : null);
             if (target != null && DecfloatWrites.reshapes(sourceColumns.get(i).getDataType(), target.getDataType())) {
                 marked[i] = target.getDataType();
             }
@@ -507,15 +507,15 @@ final class InsertExecutor {
         boolean[] fit = null;
         final int pairs = columnNames != null
             ? Math.min(columnNames.size(), sourceColumns.size())
-            : Math.min(table.getColumns().size(), sourceColumns.size());
+            : Math.min(table.columnCount(), sourceColumns.size());
         for (int i = 0; i < pairs; i++) {
             final TableColumn target = columnNames != null
-                ? table.getColumn(columnNames.get(i)) : table.getColumns().get(i);
+                ? table.getColumn(columnNames.get(i)) : table.columnsView().get(i);
             final DataType source = sourceColumns.get(i).getStaticType();
             if (target != null && target.getDataType() instanceof StringType && source instanceof StringType
                     && !((StringType) source).isUnsized()
                     && ((StringType) source).getMaxLength() <= ((StringType) target.getDataType()).getMaxLength()) {
-                fit = fit != null ? fit : new boolean[table.getColumns().size()];
+                fit = fit != null ? fit : new boolean[table.columnCount()];
                 fit[table.getColumns().indexOf(target)] = true;
             }
         }
@@ -541,7 +541,7 @@ final class InsertExecutor {
                 final TableColumn target = cells.get(position) instanceof SubqueryExpression
                     ? valuesTarget(table, columnNames, position) : null;
                 if (target != null) {
-                    nullable = nullable != null ? nullable : new boolean[table.getColumns().size()];
+                    nullable = nullable != null ? nullable : new boolean[table.columnCount()];
                     nullable[table.getColumns().indexOf(target)] = true;
                 }
             }
@@ -554,12 +554,12 @@ final class InsertExecutor {
         boolean[] nullable = null;
         final int pairs = columnNames != null
             ? Math.min(columnNames.size(), sourceColumns.size())
-            : Math.min(table.getColumns().size(), sourceColumns.size());
+            : Math.min(table.columnCount(), sourceColumns.size());
         for (int i = 0; i < pairs; i++) {
             final TableColumn target = columnNames != null
-                ? table.getColumn(columnNames.get(i)) : table.getColumns().get(i);
+                ? table.getColumn(columnNames.get(i)) : table.columnsView().get(i);
             if (target != null && sourceColumns.get(i).canBeNull()) {
-                nullable = nullable != null ? nullable : new boolean[table.getColumns().size()];
+                nullable = nullable != null ? nullable : new boolean[table.columnCount()];
                 nullable[table.getColumns().indexOf(target)] = true;
             }
         }
@@ -570,10 +570,10 @@ final class InsertExecutor {
                                                    final List<ResultSetColumn> sourceColumns) {
         final int pairs = columnNames != null
             ? Math.min(columnNames.size(), sourceColumns.size())
-            : Math.min(table.getColumns().size(), sourceColumns.size());
+            : Math.min(table.columnCount(), sourceColumns.size());
         for (int i = 0; i < pairs; i++) {
             final TableColumn target = columnNames != null
-                ? table.getColumn(columnNames.get(i)) : table.getColumns().get(i);
+                ? table.getColumn(columnNames.get(i)) : table.columnsView().get(i);
             if (target == null) {
                 continue;
             }
@@ -773,7 +773,7 @@ final class InsertExecutor {
             return position < columnNames.size() && table.hasColumn(columnNames.get(position))
                 ? table.getColumn(columnNames.get(position)) : null;
         }
-        return position < table.getColumns().size() ? table.getColumns().get(position) : null;
+        return position < table.columnCount() ? table.columnsView().get(position) : null;
     }
 
     /**
@@ -1587,8 +1587,8 @@ final class InsertExecutor {
         final String column;
         if (columnNames != null && !columnNames.isEmpty() && slot < columnNames.size()) {
             column = columnNames.get(slot);
-        } else if (slot < table.getColumns().size()) {
-            column = table.getColumns().get(slot).getName();
+        } else if (slot < table.columnCount()) {
+            column = table.columnsView().get(slot).getName();
         } else {
             return failed;
         }

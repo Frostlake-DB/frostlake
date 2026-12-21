@@ -113,7 +113,7 @@ public class AsofJoinOperator implements Operator {
     public List<Row> execute(final List<Row> leftRows, final OperatorContext context) {
         logger.debug("Executing ASOF JOIN: {} rows (left) x {} rows (right)",
             leftRows.size(), rightRows.size());
-        final int rightWidth = rightTable.getColumns().size();
+        final int rightWidth = rightTable.columnCount();
         // The right operand depends only on the right row, so evaluate it once per right row.
         final Object[] rightKeys = new Object[rightRows.size()];
         for (int i = 0; i < rightRows.size(); i++) {

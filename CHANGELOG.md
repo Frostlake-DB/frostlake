@@ -372,6 +372,11 @@ for exactly that reason.
 
 ### Fixed
 
+- **A server on CPython no longer keeps a Python process for every request thread** (`python.runtime=cpython`): a
+  statement takes a worker process as it first runs Python and lets it go as it ends, and at most
+  `python.maxInterpreters` (default 4) wait for the next statement. Each request thread that ever ran Python kept one
+  for good, up to `http.maxConnections` processes of about 60 MB each, which ran a 12 GB server out of memory under
+  six clients.
 - **A statement waiting for a Python interpreter notices when one is thrown away**: at `python.maxInterpreters` it
   waited up to two minutes where the interpreters in use were closed rather than let go, as after a failed routine.
 - **Python runs on the workers of the JVM's common pool**: a statement sent from a parallel stream could fail with
@@ -846,6 +851,9 @@ for exactly that reason.
 
 ### Changed
 
+- **Statements allocate about a quarter less memory**: an expression evaluator makes its lookup tables only when it
+  first stores something, reading a table's columns no longer copies the column list, and a parsed token keeps its
+  text once read. A pass of a 207-test client suite against the server allocated 34 GB and allocates 25 GB.
 - **An ASOF JOIN no longer compares every pair of rows**: a left row looks among the right rows of its `ON` keys, sorted
   by their match value. Joining 8,000 rows to 8,000 took 3 s and takes 5 ms.
 - **`SUM` and `AVG` windows no longer read the whole partition for every row**: `SUM(i) OVER ()` over 20,000 rows took

@@ -67,7 +67,6 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -128,7 +127,7 @@ final class TypeInferencer {
     // Memoized by node IDENTITY (the cached expression AST is shared across rows); cleared when
     // the visitor's multi-table context changes — the single-table context is fixed at
     // construction. UNDETERMINED caches the null verdict so misses stop re-walking too.
-    private final Map<Expression, Object> memo = new IdentityHashMap<Expression, Object>();
+    private final Map<Expression, Object> memo = new LazyIdentityMap<Expression, Object>();
     /** The types a lambda's parameters take while its body is typed, innermost lambda first. */
     private final Deque<Map<String, DataType>> lambdaTypes = new ArrayDeque<>();
     /** The width a text or VARIANT value is converted to by the interpolating and picking percentiles, live: NUMBER(9,0). */

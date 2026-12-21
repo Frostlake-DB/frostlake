@@ -28,7 +28,6 @@ import dev.frostlake.values.ValueRange;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -70,13 +69,13 @@ final class ConstantArithmeticFold {
 
     private final ExpressionEvaluatorVisitor visitor;
     /** Each fold node read so far to its folded tree, or to {@link #ABANDONED} where it folds to none. */
-    private final Map<Expression, FoldedArithmetic> trees = new IdentityHashMap<Expression, FoldedArithmetic>();
+    private final Map<Expression, FoldedArithmetic> trees = new LazyIdentityMap<Expression, FoldedArithmetic>();
     /** As {@link #trees}, for a select item's nodes, which fold through its relation-less scalar subqueries. */
-    private final Map<Expression, FoldedArithmetic> itemTrees = new IdentityHashMap<Expression, FoldedArithmetic>();
+    private final Map<Expression, FoldedArithmetic> itemTrees = new LazyIdentityMap<Expression, FoldedArithmetic>();
     /** The roots read so far whose parent consumes the exact value instead of converting it. */
-    private final Map<Expression, Boolean> unconverted = new IdentityHashMap<Expression, Boolean>();
+    private final Map<Expression, Boolean> unconverted = new LazyIdentityMap<Expression, Boolean>();
     /** The comparisons judged so far, by their left operand: what a comparison folds to is the same for every row. */
-    private final Map<Expression, Boolean> judgedComparisons = new IdentityHashMap<Expression, Boolean>();
+    private final Map<Expression, Boolean> judgedComparisons = new LazyIdentityMap<Expression, Boolean>();
     /** Whether the expression being judged is a select item, whose relation-less scalar subqueries fold with it. */
     private boolean selectItem;
 

@@ -126,6 +126,9 @@ public final class PythonInterpreter {
                     PythonRuntime.requireVenv(venvOf(running));
                     PythonRuntime.bound(running.getPythonMaxInterpreters());
                 }
+                if (own instanceof CPythonBackend) {
+                    ((CPythonBackend) own).bound(running.getPythonMaxInterpreters());
+                }
                 return own;
             }
         }
@@ -235,7 +238,8 @@ public final class PythonInterpreter {
 
     /**
      * A block on this thread is between two of its statements: the GraalPy interpreter it holds is let go where
-     * another statement waits for one (see {@link PythonRuntime#handOver}). A CPython worker is a thread's own.
+     * another statement waits for one (see {@link PythonRuntime#handOver}). A CPython worker stays with the block
+     * to its end.
      */
     static void handOver() {
         PythonRuntime.handOver();

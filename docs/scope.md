@@ -156,16 +156,19 @@ statement escape or catches a pure-Python exception, and a JavaScript handler un
 Evaluating both languages in one polyglot context, or a nested Python evaluation on a thread of its own with the
 session's state carried over, would lift it; neither is done, since both reach deep into how a routine runs.
 
-## Python routines on one thread share one interpreter — module state can cross them, by design
+## Python routines share interpreters — module state can cross them, by design
 
-Python keeps one interpreter per thread (a GraalPy context, or a CPython worker process with `python.runtime`),
-and every engine and every routine that runs on that thread uses it. A routine's own names never reach another:
+A statement that runs Python holds one interpreter (a GraalPy context, or a CPython worker process with
+`python.runtime`) from its first Python call to its end, taken from those the JVM keeps (`python.maxInterpreters`)
+and let go for a later statement, on any thread, as it ends. Every engine and every routine the statement runs
+uses that interpreter. A routine's own names never reach another:
 each call starts with an empty module namespace. When an outermost statement ends, the runtime puts back what
 the interpreter shares between calls: the built-in names, the environment, the working directory, the decimal
 context, `sys.path`, `sys.meta_path`, `sys.path_hooks`, the importer cache, the recursion limit, its own modules
 and classes, and the members a routine replaced or deleted on the standard-library modules imported by then.
 
-Some state is not put back, and the next statement's routines on that thread see it, whichever engine runs them:
+Some state is not put back, and the routines of a later statement given that interpreter see it, whichever engine
+runs them:
 
 - a member a routine **adds** to a module (`json.SECRET = 1` after `import json`), and any change to a module
   first imported after the runtime started, such as a package's;

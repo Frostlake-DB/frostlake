@@ -919,7 +919,7 @@ final class OrderByExecutor {
                 continue;
             }
             final List<StarColumn> starColumns = executor.starItemColumns(item, table, aliasToTable);
-            if (starColumns.isEmpty() && table.getColumns().isEmpty()) {
+            if (starColumns.isEmpty() && table.columnCount() == 0) {
                 return null;
             }
             // A star over columns it does not read — a named stage's fields — projects nothing, so an ordinal past

@@ -375,7 +375,7 @@ final class UpdateDeleteExecutor {
                 ? ScalarSubqueryNullability.of(executor, (SubqueryExpression) value)
                 : !(value instanceof DefaultMarkerExpression) && judge.of(value);
             if (canBeNull) {
-                nullable = nullable != null ? nullable : new boolean[target.getColumns().size()];
+                nullable = nullable != null ? nullable : new boolean[target.columnCount()];
                 nullable[index.intValue()] = true;
             }
         }
@@ -785,7 +785,7 @@ final class UpdateDeleteExecutor {
         boolean[] json = null;
         ExpressionEvaluator scope = null;
         for (final Map.Entry<String, String> assignment : assignments.entrySet()) {
-            final TableColumn column = table.getColumns().get(setIndexes.get(assignment.getKey()).intValue());
+            final TableColumn column = table.columnsView().get(setIndexes.get(assignment.getKey()).intValue());
             if (!JsonTextWrites.semiStructured(column.getDataType())) {
                 continue;
             }
@@ -794,7 +794,7 @@ final class UpdateDeleteExecutor {
             }
             final int index = setIndexes.get(assignment.getKey()).intValue();
             if (readAsJson(table, index, ExpressionEvaluator.parse(assignment.getValue()), scope)) {
-                json = json != null ? json : new boolean[table.getColumns().size()];
+                json = json != null ? json : new boolean[table.columnCount()];
                 json[index] = true;
             }
         }
@@ -810,7 +810,7 @@ final class UpdateDeleteExecutor {
                                        final Map<String, Integer> setIndexes) {
         final Map<Integer, Expression> setByColumn = new HashMap<>();
         for (final Map.Entry<String, String> assignment : assignments.entrySet()) {
-            final TableColumn column = table.getColumns().get(setIndexes.get(assignment.getKey()).intValue());
+            final TableColumn column = table.columnsView().get(setIndexes.get(assignment.getKey()).intValue());
             if (DecfloatWrites.receives(column.getDataType())) {
                 setByColumn.put(setIndexes.get(assignment.getKey()), ExpressionEvaluator.parse(assignment.getValue()));
             }
@@ -826,7 +826,7 @@ final class UpdateDeleteExecutor {
         DataType[] decfloat = null;
         for (final Map.Entry<Integer, Expression> set : setByColumn.entrySet()) {
             final int index = set.getKey().intValue();
-            final DataType target = table.getColumns().get(index).getDataType();
+            final DataType target = table.columnsView().get(index).getDataType();
             if (set.getValue() instanceof DefaultMarkerExpression) {
                 continue;
             }
@@ -837,7 +837,7 @@ final class UpdateDeleteExecutor {
                 continue;
             }
             if (DecfloatWrites.reshapes(source, target)) {
-                decfloat = decfloat != null ? decfloat : new DataType[table.getColumns().size()];
+                decfloat = decfloat != null ? decfloat : new DataType[table.columnCount()];
                 decfloat[index] = target;
             }
         }
@@ -859,7 +859,7 @@ final class UpdateDeleteExecutor {
     /** Whether the value a SET writes to the column at {@code index} is a text read as JSON (see JsonTextWrites). */
     private boolean readAsJson(final Table table, final int index, final Expression value,
                                final ExpressionEvaluator scope) {
-        final TableColumn column = index >= 0 ? table.getColumns().get(index) : null;
+        final TableColumn column = index >= 0 ? table.columnsView().get(index) : null;
         if (column == null || !JsonTextWrites.semiStructured(column.getDataType())) {
             return false;
         }
@@ -954,7 +954,7 @@ final class UpdateDeleteExecutor {
         }
         // A SET value read from a source hands that value to the target: UPDATE t SET x = s.p FROM s.
         executor.rejectRestrictedAssignments(assignedValues, combined, aliasToTable, allTables);
-        final int sourceWidth = combined.getColumns().size() - target.getColumns().size();
+        final int sourceWidth = combined.columnCount() - target.columnCount();
         final ExpressionEvaluator ev = new ExpressionEvaluator(combined, executor.getFunctionRegistry(), executor.getCatalog(), executor);
         ev.setMultiTableContext(aliasToTable, allTables);
         final Expression wherePred = whereExpr != null
@@ -971,7 +971,7 @@ final class UpdateDeleteExecutor {
             setByColumn.put(index, parsed);
             setOrigins.put(index, assignmentOrigins.get(e.getKey()));
             if (readAsJson(target, index.intValue(), parsed, ev)) {
-                jsonColumns = jsonColumns != null ? jsonColumns : new boolean[target.getColumns().size()];
+                jsonColumns = jsonColumns != null ? jsonColumns : new boolean[target.columnCount()];
                 jsonColumns[index.intValue()] = true;
             }
         }
@@ -1453,7 +1453,7 @@ final class UpdateDeleteExecutor {
             }
             newRow.setValue(index, jsonColumns != null && jsonColumns[index]
                 ? JsonTextWrites.storedOnColumn(computed, executor.getFunctionRegistry(), writtenName,
-                    target.getColumns().get(index).getName())
+                    target.columnsView().get(index).getName())
                 : DecfloatWrites.stored(computed, decfloatColumns, index));
         }
         // UPDATE … FROM: a SET value that cannot be computed stays bare (live); the WRITE is enveloped, and so is a

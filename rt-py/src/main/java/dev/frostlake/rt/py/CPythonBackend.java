@@ -16,6 +16,7 @@
 
 package dev.frostlake.rt.py;
 
+import dev.frostlake.config.EngineConfig;
 import dev.frostlake.metastore.model.Parameter;
 import tools.jackson.databind.JsonNode;
 
@@ -24,13 +25,20 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.LinkedBlockingDeque;
 
 /**
- * CPython in worker processes, one per engine thread that runs Python (as GraalPy keeps one context per thread).
- * Real CPython means the packages a venv installs work as they do on Snowflake, native extensions included, on
- * every platform the interpreter runs on. A worker whose thread has ended is stopped when the next worker starts,
- * and by a sweep every {@link #SWEEP_SECONDS} seconds in between, so a server that runs its statements on threads
- * that come and go keeps no process for a thread that is gone.
+ * CPython in worker processes. Real CPython means the packages a venv installs work as they do on Snowflake, native
+ * extensions included, on every platform the interpreter runs on.
+ *
+ * <p>A thread takes a worker as its statement first runs Python and lets it go as its outermost statement ends (see
+ * {@link #restoreShared}), as the GraalPy path takes and lets go of its interpreters: there are as many workers as
+ * statements run Python at once, not as many as threads ever did. A server's request threads live as long as it
+ * does, and each kept a process of its own, with every module it had imported, for good. Of the workers let go, at
+ * most {@code python.maxInterpreters} wait for the next statement; the others are stopped.
+ *
+ * <p>A worker whose thread ended while it held one is stopped when the next worker starts, and by a sweep every
+ * {@link #SWEEP_SECONDS} seconds in between.
  */
 final class CPythonBackend implements PythonBackend {
 
@@ -41,6 +49,10 @@ final class CPythonBackend implements PythonBackend {
     private final ThreadLocal<CPythonWorker> workers = new ThreadLocal<>();
     /** Each worker started and not stopped, with the thread it serves: only that thread can reach it. */
     private final Map<CPythonWorker, Thread> owners = new IdentityHashMap<>();
+    /** The workers no statement runs on now, the one let go last first (see {@link #restoreShared}). */
+    private final LinkedBlockingDeque<CPythonWorker> idle = new LinkedBlockingDeque<>();
+    /** How many workers wait for a statement at most (see {@link #bound}). */
+    private volatile int bound = EngineConfig.DEFAULT_PYTHON_MAX_INTERPRETERS;
     private volatile String version;
     private volatile int minor = -1;
 
@@ -64,16 +76,64 @@ final class CPythonBackend implements PythonBackend {
             if (worker != null) {
                 release(worker);
             }
-            sweep();
-            worker = CPythonWorker.start(executable);
+            worker = idleWorker();
+            if (worker == null) {
+                sweep();
+                worker = CPythonWorker.start(executable);
+                version = worker.version();
+                minor = worker.minor();
+            }
             synchronized (owners) {
                 owners.put(worker, Thread.currentThread());
             }
             workers.set(worker);
-            version = worker.version();
-            minor = worker.minor();
         }
         return worker;
+    }
+
+    /** A worker another statement let go, or null where none waits; one that has died meanwhile is stopped. */
+    private CPythonWorker idleWorker() {
+        CPythonWorker waiting = idle.pollFirst();
+        while (waiting != null && !waiting.isAlive()) {
+            waiting.close();
+            waiting = idle.pollFirst();
+        }
+        return waiting;
+    }
+
+    /**
+     * How many workers let go wait for the next statement: the {@code python.maxInterpreters} of the engine whose
+     * statement runs. One setting a backend, the last one given.
+     *
+     * @param most the bound, at least 1
+     */
+    void bound(final int most) {
+        bound = Math.max(1, most);
+    }
+
+    /** Let this thread's worker go, to wait for the next statement within the bound, or else to be stopped. */
+    private void letGo() {
+        final CPythonWorker worker = workers.get();
+        if (worker == null) {
+            return;
+        }
+        workers.remove();
+        synchronized (owners) {
+            owners.remove(worker);
+        }
+        if (!worker.isAlive()) {
+            worker.close();
+            return;
+        }
+        idle.offerFirst(worker);
+        // The longest waiting go first, where statements ending at once let go more than the bound keeps.
+        while (idle.size() > bound) {
+            final CPythonWorker past = idle.pollLast();
+            if (past == null) {
+                break;
+            }
+            past.close();
+        }
     }
 
     /** Stop the workers whose threads have ended: no call can reach them again. */
@@ -102,9 +162,14 @@ final class CPythonBackend implements PythonBackend {
         worker.close();
     }
 
-    /** How many of the workers started are running. */
+    /** How many of the workers started are running: those statements hold and those waiting for one. */
     int runningWorkers() {
         int running = 0;
+        for (final CPythonWorker waiting : idle) {
+            if (waiting.isAlive()) {
+                running++;
+            }
+        }
         synchronized (owners) {
             for (final CPythonWorker worker : owners.keySet()) {
                 if (worker.isAlive()) {
@@ -239,6 +304,7 @@ final class CPythonBackend implements PythonBackend {
     /**
      * Only a worker that ran a request since the last statement ended has anything to put back; one that cannot put
      * it back is thrown away, as the GraalPy path discards its context, so the next statement starts a clean one.
+     * The worker is then let go (see {@link #letGo}).
      */
     @Override
     public void restoreShared() {
@@ -250,6 +316,7 @@ final class CPythonBackend implements PythonBackend {
                 discard();
             }
         }
+        letGo();
     }
 
     @Override

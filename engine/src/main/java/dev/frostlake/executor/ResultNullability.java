@@ -339,7 +339,7 @@ public final class ResultNullability {
         final ColumnReferenceExpression reference = (ColumnReferenceExpression) operand;
         TableColumn column = qualifiedColumn(reference, aliasToTable);
         if (column == null && !reference.isQualified() && table != null && table.hasColumn(reference.getColumnName())) {
-            column = table.getColumns().get(table.getColumnIndex(reference.getColumnName()));
+            column = table.columnsView().get(table.getColumnIndex(reference.getColumnName()));
         }
         return column != null && column.getDataType() instanceof StringType;
     }
@@ -354,7 +354,7 @@ public final class ResultNullability {
             final Table relation = relationNamed(aliasToTable, reference.getTableName());
             if (relation != null && relation.hasColumn(name)) {
                 final JoinedRelations joined = table == null ? null : table.getJoinedRelations();
-                return nullable(relation, relation.getColumns().get(relation.getColumnIndex(name)))
+                return nullable(relation, relation.columnsView().get(relation.getColumnIndex(name)))
                     || joined != null && joined.includes(relation) && joined.isNullExtended(relation);
             }
         }
@@ -362,7 +362,7 @@ public final class ResultNullability {
         if (table == null || !table.hasColumn(name)) {
             return false;
         }
-        final TableColumn column = table.getColumns().get(table.getColumnIndex(name));
+        final TableColumn column = table.columnsView().get(table.getColumnIndex(name));
         // A column judged unable to hold NULL, a derived relation's or a VALUES clause's, still may on a side an
         // outer join extends.
         return nullable(ownerOf(name), column) || table.getJoinedRelations() != null
@@ -434,7 +434,7 @@ public final class ResultNullability {
         }
         final Table relation = relationNamed(aliasToTable, reference.getTableName());
         final String name = reference.getColumnName();
-        return relation != null && relation.hasColumn(name) ? relation.getColumns().get(relation.getColumnIndex(name))
+        return relation != null && relation.hasColumn(name) ? relation.columnsView().get(relation.getColumnIndex(name))
             : null;
     }
 

@@ -227,8 +227,8 @@ final class CreateOrAlterTable {
     private static void dropColumn(final Table existing, final QueryExecutor queryExecutor,
                                    final String fullyQualifiedName, final String name) {
         int at = -1;
-        for (int i = 0; i < existing.getColumns().size(); i++) {
-            if (existing.getColumns().get(i).getName().equals(name)) {
+        for (int i = 0; i < existing.columnCount(); i++) {
+            if (existing.columnsView().get(i).getName().equals(name)) {
                 at = i;
                 break;
             }
