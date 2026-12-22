@@ -82,12 +82,31 @@ public class EngineDataLockTest {
     }
 
     private static RowsToHold telling(final Set<RowsLocked> written) {
+        return telling(written, tables());
+    }
+
+    private static RowsToHold telling(final Set<RowsLocked> written, final Set<RowsLocked> readToCommit) {
         return new RowsToHold() {
             @Override
             public Set<RowsLocked> written() {
                 return written;
             }
+
+            @Override
+            public Set<RowsLocked> readToCommit() {
+                return readToCommit;
+            }
         };
+    }
+
+    @Test
+    public void whatAStatementReadsToCommitIsSharedWithWhatItRead() {
+        assertTrue(data.take(telling(tables(first), tables(first, second)), tables()));
+        assertTrue(first.rowsLock().isWriteLockedByCurrentThread(), "the table it changes, alone");
+        assertEquals(1, second.rowsLock().getReadHoldCount(), "the table its COMMIT reads, shared");
+        data.release();
+        assertFalse(first.rowsLock().isWriteLocked());
+        assertEquals(0, second.rowsLock().getReadLockCount());
     }
 
     @Test

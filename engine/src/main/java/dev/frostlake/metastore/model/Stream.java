@@ -213,10 +213,11 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
      * single INSERT of its final image (ISUPDATE false); inserted then deleted cancels out
      * entirely; a pre-existing row updated repeatedly nets to one DELETE(original)+INSERT(final)
      * pair (ISUPDATE true); updated then deleted nets to a plain DELETE of the original image.
-     * Logical rows are chained by value image (an update pair's DELETE half matches the entry
-     * whose current image it removes), since change records carry per-operation — not per-row —
-     * ids; a dynamic table's row known by an identity keeps one id, so its INSERT after its DELETE is
-     * the row coming back, an update of it or no change at all. APPEND_ONLY streams record only true
+     * A table's rows, a view's tables' among them, are chained by their row id, which every change of
+     * a row carries. A stage's files and a dynamic table's rows known by no identity take an id per
+     * change, so where no change has the id they are chained by value image (an update pair's DELETE
+     * half matches the entry whose current image it removes). A row's INSERT after its DELETE under
+     * one id is the row coming back, an update of it or no change at all. APPEND_ONLY streams record only true
      * INSERTs, so they are returned as-is.
      */
     public List<StreamRecord> getUnconsumedNetRecords() {
@@ -316,7 +317,8 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
         // identical duplicate rows is exactly the scan's.
         final Map<List<Object>, List<StreamNetChange>> byImage = new HashMap<>();
         final Map<StreamNetChange, Integer> creationSeq = new IdentityHashMap<>();
-        // A deleted row by its id, which an INSERT of the same id brings back.
+        // Each row there is a change of, by its id, and a deleted one, which an INSERT of the same id brings back.
+        final Map<List<Object>, StreamNetChange> openById = new HashMap<>();
         final Map<List<Object>, StreamNetChange> deletedById = new HashMap<>();
         int nextSeq = 0;
         for (int i = 0; i < raw.size(); i++) {
@@ -333,7 +335,7 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
                 final List<Object> oldImage = record.getValues();
                 final List<Object> newImage = raw.get(i + 1).getValues();
                 i++;
-                final StreamNetChange existing = firstByImage(byImage, oldImage, record.getSourceTable());
+                final StreamNetChange existing = openOf(record, openById, byImage);
                 if (existing != null) {
                     unindexImage(byImage, existing);
                     existing.setNewValues(newImage);
@@ -343,12 +345,14 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
                         new StreamNetChange(oldImage, newImage, record.getRowId(), record.getSourceTable());
                     creationSeq.put(change, Integer.valueOf(nextSeq++));
                     net.add(change);
+                    openById.put(idKey(record), change);
                     indexImage(byImage, creationSeq, change);
                 }
             } else if (record.getChangeType() == ChangeType.INSERT) {
                 final StreamNetChange back = deletedById.remove(idKey(record));
                 if (back != null) {
                     back.setNewValues(record.getValues());
+                    openById.put(idKey(record), back);
                     indexImage(byImage, creationSeq, back);
                     continue;
                 }
@@ -356,11 +360,13 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
                     new StreamNetChange(null, record.getValues(), record.getRowId(), record.getSourceTable());
                 creationSeq.put(change, Integer.valueOf(nextSeq++));
                 net.add(change);
+                openById.put(idKey(record), change);
                 indexImage(byImage, creationSeq, change);
             } else {
                 // Plain DELETE: cancel a row born in this window, close out an updated row, or
                 // record the delete of a pre-existing row.
-                final StreamNetChange existing = firstByImage(byImage, record.getValues(), record.getSourceTable());
+                final StreamNetChange existing = openOf(record, openById, byImage);
+                openById.remove(idKey(record));
                 if (existing == null) {
                     final StreamNetChange change =
                         new StreamNetChange(record.getValues(), null, record.getRowId(), record.getSourceTable());
@@ -396,6 +402,16 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
             }
         }
         return out;
+    }
+
+    /** The open change of the row a DELETE or an update's DELETE half is of, or null when the window has none. */
+    private StreamNetChange openOf(final StreamRecord record, final Map<List<Object>, StreamNetChange> openById,
+                                   final Map<List<Object>, List<StreamNetChange>> byImage) {
+        final StreamNetChange known = openById.get(idKey(record));
+        final boolean everyChangeNamesItsRow = sourceType == StreamSourceType.TABLE
+            || sourceType == StreamSourceType.VIEW;
+        return known != null || everyChangeNamesItsRow ? known
+            : firstByImage(byImage, record.getValues(), record.getSourceTable());
     }
 
     /** A record's row id with the table it is of, which another record of the row shares. */
@@ -485,6 +501,23 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
     public synchronized void addVersion(final StreamVersion version) {
         changeCount++;
         versions.add(version);
+    }
+
+    /**
+     * A COMMIT begins to capture its changes in the stream.
+     *
+     * @return what takes them back where the COMMIT does not complete
+     */
+    public synchronized StreamCapture beginCapture() {
+        return new StreamCapture(this, captured(), versions.size());
+    }
+
+    /** Drops the records and the versions captured past a place {@link #beginCapture} noted. */
+    synchronized void dropCapturedPast(final long recordsBefore, final int versionsBefore) {
+        changeCount++;
+        listedChanges++;
+        records.subList(held(recordsBefore), records.size()).clear();
+        versions.subList(versionsBefore, versions.size()).clear();
     }
 
     /** @return the versions past the stream's offset, the oldest first, as SYSTEM$STREAM_BACKLOG lists them */

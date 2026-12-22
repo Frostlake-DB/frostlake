@@ -27,27 +27,45 @@ public class NestedCallArgumentLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anEmptyNamePartAndARetriedArgument() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE T (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO T VALUES (1, 2)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected ')'. | syntax error line "
+                + "1 at position 12 unexpected 'T'. | syntax error line 1 at position 13 unexpected '.'.",
             "SELECT ABS((T..x)) FROM T");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected ')'. | syntax error line "
+                + "1 at position 25 unexpected ')'.",
             "SELECT CAST((T..x) AS INT) FROM T");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected ')'. | syntax error line "
+                + "1 at position 30 unexpected ')'.",
             "SELECT IFF(ABS(T..x) > 0, 1, 2) FROM T");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected ')'. | syntax error line "
+                + "1 at position 25 unexpected ')'. | syntax error line 1 at position 31 unexpected 'THEN'.",
             "SELECT CASE WHEN ABS(T..x) = 1 THEN 1 END FROM T");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 18 unexpected '('.",
             "SELECT (SELECT ABS(T..x) FROM T)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 45 unexpected 'FROM'.",
             "SELECT 1 FROM T WHERE x IN (SELECT ABS(T..x) FROM T)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 2 at position 14 unexpected 'SELECT'. | syntax error "
+                + "line 2 at position 26 unexpected 'FROM'.",
             "EXECUTE IMMEDIATE $$BEGIN\nLET x INT := (SELECT T..x FROM T);\nEND$$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected ')'. | syntax error line "
+                + "1 at position 14 unexpected '.'.",
             "SELECT COUNT(T..x) FROM");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '.'. | syntax error line "
+                + "1 at position 21 unexpected 'y'.",
             "SHOW TABLES IN a...c y");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected 'y'. | syntax error "
@@ -61,7 +79,9 @@ public class NestedCallArgumentLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected 'y'. | syntax error "
                 + "line 1 at position 24 unexpected ')'.",
             "SELECT ABS(ABS(ABS(x y))) FROM T");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected ')'. | syntax error line "
+                + "1 at position 18 unexpected '.'.",
             "SELECT ABS(ABS(T.x.)) FROM T");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected 'y'. | syntax error "
@@ -81,9 +101,9 @@ public class NestedCallArgumentLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anArgumentThatOpensWithALiteral() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE T (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO T VALUES (1, 2)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'y'. | syntax error "
@@ -152,9 +172,9 @@ public class NestedCallArgumentLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCallInsideAnotherCall() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE T (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO T VALUES (1, 2)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'y'.",
@@ -189,7 +209,9 @@ public class NestedCallArgumentLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'y'. | syntax error "
                 + "line 1 at position 29 unexpected ')'.",
             "SELECT IFF(ABS(x y) > 0, 1, 2) FROM T");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected 'y'. | syntax error line "
+                + "1 at position 12 unexpected 'x'. | syntax error line 1 at position 14 unexpected 'y'.",
             "SELECT ABS((x y)) FROM T");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'y'. | syntax error "
@@ -237,15 +259,19 @@ public class NestedCallArgumentLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aScopeNameWithEmptyParts() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE T (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO T VALUES (1, 2)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected 'IN'.",
             "SELECT SHOW TABLES IN a...c");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '.'.",
             "SHOW TABLES IN a...c");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '.'. | syntax error line "
+                + "1 at position 22 unexpected 'y'.",
             "SHOW TABLES IN a....c y");
         assertAnswer(
             "REFUSED syntax error line 1 at position 15 unexpected 'a'.",

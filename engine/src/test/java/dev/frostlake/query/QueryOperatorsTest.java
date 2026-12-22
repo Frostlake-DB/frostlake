@@ -21,6 +21,7 @@ import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,6 +55,9 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, result.getRowCount(), "Should return 3 Engineering employees");
+        assertEquals("1|Alice|Engineering|90000|30 ;; 3|Charlie|Engineering|95000|28 ;; "
+            + "5|Eve|Engineering|85000|29",
+            rowsInAnyOrder(result));
     }
 
     @Test
@@ -63,6 +67,9 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, result.getRowCount(), "Should return 3 employees with salary > 80000");
+        assertEquals("1|Alice|Engineering|90000|30 ;; 3|Charlie|Engineering|95000|28 ;; "
+            + "5|Eve|Engineering|85000|29",
+            rowsInAnyOrder(result));
     }
 
     @Test
@@ -72,6 +79,9 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, result.getRowCount(), "Should return 3 employees with age <= 30");
+        assertEquals("1|Alice|Engineering|90000|30 ;; 3|Charlie|Engineering|95000|28 ;; "
+            + "5|Eve|Engineering|85000|29",
+            rowsInAnyOrder(result));
     }
 
     @Test
@@ -81,6 +91,7 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(2, result.getRowCount(), "Should return 2 employees");
+        assertEquals("1|Alice|Engineering|90000|30 ;; 3|Charlie|Engineering|95000|28", rowsInAnyOrder(result));
     }
 
     @Test
@@ -90,6 +101,7 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(2, result.getRowCount(), "Should return 2 employees (Frank from HR + Bob with age >= 35)");
+        assertEquals("2|Bob|Sales|70000|35 ;; 6|Frank|HR|65000|40", rowsInAnyOrder(result));
     }
 
     @Test
@@ -99,6 +111,7 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, result.getRowCount(), "Should return 3 non-Engineering employees");
+        assertEquals("2|Bob|Sales|70000|35 ;; 4|Diana|Sales|75000|32 ;; 6|Frank|HR|65000|40", rowsInAnyOrder(result));
     }
 
     @Test
@@ -206,6 +219,7 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, result.getRowCount(), "Should have 3 departments");
+        assertEquals("Engineering|28|30 ;; HR|40|40 ;; Sales|32|35", rowsInAnyOrder(result));
     }
 
     @Test
@@ -215,6 +229,10 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, result.getRowCount(), "Should return only 3 rows");
+        // Which 3 of them is not defined; each is one of the six rows of the table, and none comes twice.
+        final List<String> kept = List.of(rowsInAnyOrder(result).split(" ;; "));
+        assertTrue(List.of("1|Alice|Engineering|90000|30", "2|Bob|Sales|70000|35", "3|Charlie|Engineering|95000|28", "4|Diana|Sales|75000|32", "5|Eve|Engineering|85000|29", "6|Frank|HR|65000|40").containsAll(kept), kept.toString());
+        assertEquals(3, new HashSet<>(kept).size(), kept.toString());
     }
 
     @Test
@@ -237,7 +255,7 @@ public class QueryOperatorsTest extends BaseDatabaseTest {
         );
 
         // Should only group employees with salary > 70000
-        assertTrue(result.getRowCount() >= 1, "Should have at least 1 department");
+        assertEquals("Engineering|3 ;; Sales|1", rowsInAnyOrder(result));
     }
 
     @Test

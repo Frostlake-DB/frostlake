@@ -19,11 +19,9 @@ package dev.frostlake.task;
 import dev.frostlake.functions.scalar.WideOffsetZone;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -156,40 +154,53 @@ public final class CronSchedule {
 
     /**
      * The first whole minute strictly after {@code from} that the schedule names, read in the
-     * schedule's own zone.
+     * schedule's own zone. Where the clock is set back, every minute of the repeated hour is on the calendar twice
+     * and the schedule fires at both; a minute skipped where it is set forward fires as the clock then reads it.
      *
      * @param from the instant to search after
      * @return the next fire, or null when none exists within the search window — which means none
      *     ever will
      */
     public ZonedDateTime nextFireAfter(final ZonedDateTime from) {
-        final LocalDateTime start = from.withZoneSameInstant(zone).toLocalDateTime()
-            .truncatedTo(ChronoUnit.MINUTES).plusMinutes(1);
-        LocalDate date = start.toLocalDate();
+        LocalDate date = from.withZoneSameInstant(zone).toLocalDate();
         final LocalDate limit = date.plusDays(SEARCH_DAYS);
-        boolean firstDay = true;
         while (!date.isAfter(limit)) {
-            if (dayMatches(date)) {
-                for (int hour = firstDay ? start.getHour() : 0; hour < 24; hour++) {
-                    if (!hours[hour]) {
-                        continue;
-                    }
-                    final int firstMinute = firstDay && hour == start.getHour() ? start.getMinute() : 0;
-                    for (int minute = firstMinute; minute < 60; minute++) {
-                        if (!minutes[minute]) {
-                            continue;
-                        }
-                        final ZonedDateTime candidate = ZonedDateTime.of(date, LocalTime.of(hour, minute), zone);
-                        if (candidate.isAfter(from)) {
-                            return candidate;
-                        }
-                    }
-                }
+            final ZonedDateTime fire = dayMatches(date) ? firstFireOn(date, from) : null;
+            if (fire != null) {
+                return fire;
             }
             date = date.plusDays(1);
-            firstDay = false;
         }
         return null;
+    }
+
+    /** The earliest instant after {@code from} the schedule names on a day, or null when the day holds none. */
+    private ZonedDateTime firstFireOn(final LocalDate date, final ZonedDateTime from) {
+        ZonedDateTime repeated = null;
+        for (int hour = 0; hour < 24; hour++) {
+            if (!hours[hour]) {
+                continue;
+            }
+            for (int minute = 0; minute < 60; minute++) {
+                if (!minutes[minute]) {
+                    continue;
+                }
+                final ZonedDateTime candidate = ZonedDateTime.of(date, LocalTime.of(hour, minute), zone);
+                // The minutes of a repeated hour come round again once the whole hour has passed, before the later
+                // hours of the day.
+                if (repeated != null && !repeated.isAfter(candidate)) {
+                    return repeated;
+                }
+                if (candidate.isAfter(from)) {
+                    return candidate;
+                }
+                final ZonedDateTime again = candidate.withLaterOffsetAtOverlap();
+                if (repeated == null && again.isAfter(from) && !again.equals(candidate)) {
+                    repeated = again;
+                }
+            }
+        }
+        return repeated;
     }
 
     private boolean dayMatches(final LocalDate date) {

@@ -102,10 +102,13 @@ public class CallableStatementTest extends BaseJdbcTest {
         final CallableStatement cstmt = connection.prepareCall("CALL get_constant()");
         cstmt.registerOutParameter(1, Types.INTEGER);
 
-        cstmt.execute();
-
-        // Note: In this implementation, OUT parameters would need to be extracted from the result
-        // The implementation supports registering OUT parameters but extraction depends on result set
+        // The driver takes the registration; the value itself comes back as the call's one row.
+        assertTrue(cstmt.execute());
+        try (ResultSet rs = cstmt.getResultSet()) {
+            assertTrue(rs.next());
+            assertEquals(42, rs.getInt(1));
+            assertFalse(rs.next());
+        }
 
         cstmt.close();
     }
@@ -201,13 +204,13 @@ public class CallableStatementTest extends BaseJdbcTest {
         final CallableStatement cstmt = connection.prepareCall("SELECT :param1");
 
         // Try to set a parameter that doesn't exist
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Parameter not found: nonexistent", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 cstmt.setString("nonexistent", "value");
                 
             }
-        });
+        }).getMessage());
 
         cstmt.close();
     }
@@ -276,10 +279,15 @@ public class CallableStatementTest extends BaseJdbcTest {
         statement.execute("CREATE PROCEDURE check_threshold(x INTEGER) RETURNS VARCHAR AS $$" + procBody + "$$");
 
         final CallableStatement cstmt = connection.prepareCall("CALL check_threshold(?)");
-        cstmt.setInt(1, 15);
-
-        final boolean hasResults = cstmt.execute();
-        // Procedure execution should complete
+        for (final int x : new int[] {15, 10}) {
+            cstmt.setInt(1, x);
+            assertTrue(cstmt.execute());
+            try (ResultSet rs = cstmt.getResultSet()) {
+                assertTrue(rs.next());
+                assertEquals(x > 10 ? "HIGH" : "LOW", rs.getString(1));
+                assertFalse(rs.next());
+            }
+        }
 
         cstmt.close();
     }

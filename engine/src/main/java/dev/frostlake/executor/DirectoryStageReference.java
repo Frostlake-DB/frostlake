@@ -16,7 +16,6 @@
 
 package dev.frostlake.executor;
 
-import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
@@ -48,9 +47,9 @@ final class DirectoryStageReference {
      * Refuse the stage a DIRECTORY() call cannot read, in live's order.
      *
      * @param ctx the stage reference inside DIRECTORY()
-     * @param catalog the catalog the stage resolves in
+     * @param executor the executor whose catalog the stage resolves in, for a stage its session does not know
      */
-    static void refuse(final FrostlakeParser.StageRefContext ctx, final Catalog catalog) {
+    static void refuse(final FrostlakeParser.StageRefContext ctx, final QueryExecutor executor) {
         if (ctx.stagePath() != null) {
             final Token at = ctx.AT().getSymbol();
             final int[] shown = LeadingCommentOffset.rebase(at.getLine(), at.getCharPositionInLine());
@@ -79,14 +78,21 @@ final class DirectoryStageReference {
         final String written = StageReferenceShape.writtenName(ctx);
         final Stage stage;
         try {
-            stage = StageReferenceShape.namedStage(ctx, catalog);
+            stage = StageReferenceShape.namedStage(ctx, executor.getCatalog());
         } catch (final RuntimeException missing) {
-            throw new RuntimeException(SqlCompilationError.inline("Stage '@" + written
-                + "' provided to the function 'DIRECTORY' does not exist or is not authorized."));
+            throw unknown(written);
+        }
+        if (executor.isHidden("STAGE", StageReferenceShape.nameParts(ctx).toArray(new String[0]))) {
+            throw unknown(written);
         }
         if (!stage.isDirectoryEnabled()) {
             throw new RuntimeException("DIRECTORY not enabled for the stage " + written);
         }
+    }
+
+    private static RuntimeException unknown(final String written) {
+        return new RuntimeException(SqlCompilationError.inline("Stage '@" + written
+            + "' provided to the function 'DIRECTORY' does not exist or is not authorized."));
     }
 
     /** The dot that ENDS the reference, when the last thing written in it is a dot; null otherwise. */

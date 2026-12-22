@@ -28,11 +28,11 @@ public class CallBuiltInColumnsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theColumnOfTheCall() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE cb (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
         assertShape(
             "UPPER:VARCHAR(3)",
@@ -83,11 +83,11 @@ public class CallBuiltInColumnsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void refusalsOfTheCall() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE cb (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 0 at position -1 | not enough arguments for function "

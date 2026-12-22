@@ -15,6 +15,7 @@
  */
 package dev.frostlake.transaction;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -78,7 +79,7 @@ public class FlowChainSessionsTest {
             @Override
             public void run() {
                 try {
-                    start.await();
+                    BoundedWait.await(start);
                     for (int call = 0; call < CALLS && failed.get() == null; call++) {
                         final int given = number * 100000 + call;
                         final String answered = String.valueOf(engine.executeQuery("CALL chained(" + given + ")",

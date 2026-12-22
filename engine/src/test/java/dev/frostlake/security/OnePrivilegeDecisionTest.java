@@ -96,8 +96,8 @@ public class OnePrivilegeDecisionTest {
                 engine.execute("DROP TABLE t");
             }
         });
-        assertEquals("SQL access control error:\nInsufficient privileges to operate on table 'T'. "
-            + "Your primary role SYSADMIN must have OWNERSHIP granted on TABLE OD.PUBLIC.T.", refused.getMessage());
+        assertEquals("SQL compilation error:\nTable 'OD.PUBLIC.T' does not exist or not authorized. Your primary "
+            + "role SYSADMIN or one of your secondary roles must have at least one privilege granted on TABLE OD.PUBLIC.T.", refused.getMessage());
         // The owner's role granted to the administrative role is what lets it drop the table.
         asSystem();
         engine.execute("GRANT ROLE owner_role TO ROLE SYSADMIN");
@@ -131,6 +131,7 @@ public class OnePrivilegeDecisionTest {
         engine.execute("INSERT INTO s1 VALUES (1)");
         engine.execute("CREATE TABLE d1 (a INT)");
         engine.execute("GRANT SELECT ON TABLE s1 TO ROLE app_role");
+        engine.execute("GRANT SELECT ON TABLE d1 TO ROLE app_role");
         asRole("app_role");
         final String refused = refusal("INSERT ALL INTO d1 SELECT a FROM s1");
         assertTrue(refused.contains("must have INSERT granted on TABLE OD.PUBLIC.D1"), refused);

@@ -33,6 +33,7 @@ import java.sql.Statement;
 import java.util.Calendar;
 import java.util.TimeZone;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -72,48 +73,54 @@ public class GetterRefusalTest extends BaseDatabaseTest {
         final Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
         try (Statement statement = connection.createStatement(); ResultSet rows = statement.executeQuery(QUERY)) {
             rows.next();
-            assertThrows(SQLException.class, new Executable() {
+            assertEquals("Column not found: nope", assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     rows.getTimestamp("nope");
                 }
-            });
-            assertThrows(SQLException.class, new Executable() {
+            }).getMessage());
+            assertEquals("Column not found: nope", assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     rows.getTimestamp("nope", utc);
                 }
-            });
-            assertThrows(SQLException.class, new Executable() {
+            }).getMessage());
+            assertEquals("Column not found: nope", assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     rows.getTime("nope", utc);
                 }
-            });
-            assertThrows(SQLException.class, new Executable() {
+            }).getMessage());
+            assertEquals("Column not found: nope", assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     rows.getString("nope");
                 }
-            });
-            assertThrows(SQLException.class, new Executable() {
+            }).getMessage());
+            final SQLException refused = assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     rows.getTimestamp(0);
                 }
             });
-            assertThrows(SQLException.class, new Executable() {
+            assertEquals("Invalid column index: 0", refused.getMessage());
+            assertEquals(200032, refused.getErrorCode());
+            final SQLException refused2 = assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     rows.getString(9);
                 }
             });
-            assertThrows(SQLException.class, new Executable() {
+            assertEquals("Invalid column index: 9", refused2.getMessage());
+            assertEquals(200032, refused2.getErrorCode());
+            final SQLException refused3 = assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws Throwable {
                     rows.getObject(3);
                 }
             });
+            assertEquals("Invalid column index: 3", refused3.getMessage());
+            assertEquals(200032, refused3.getErrorCode());
         }
     }
 }

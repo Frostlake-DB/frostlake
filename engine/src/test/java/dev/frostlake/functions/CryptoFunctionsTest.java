@@ -30,6 +30,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CryptoFunctionsTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object q(final String sql) {
         final ResultSet rs = engine.executeQuery(sql);
         return rs.getRows().get(0).getValue(0);
@@ -147,15 +158,12 @@ public class CryptoFunctionsTest extends BaseDatabaseTest {
     }
     @Test
     public void testDecryptWrongKeyThrows() {
-        final String cipher = q("SELECT ENCRYPT('secret', 'rightkey')").toString();
-        engine.execute("CREATE TABLE enc_test (c VARCHAR)");
-        engine.execute("INSERT INTO enc_test VALUES ('" + cipher + "')");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT DECRYPT(c, 'wrongkey') FROM enc_test");
-            }
-        });
+        // The ciphertext is kept BINARY, as ENCRYPT returns it, so DECRYPT reaches the key check.
+        engine.execute("CREATE TABLE enc_test (c BINARY)");
+        engine.execute("INSERT INTO enc_test SELECT ENCRYPT('secret', 'rightkey')");
+        assertEquals("secret", q("SELECT TO_VARCHAR(DECRYPT(c, 'rightkey'), 'UTF-8') FROM enc_test"));
+        assertEquals("Decryption failed. Check encrypted data, key, AAD, or AEAD tag.",
+            refusal("SELECT DECRYPT(c, 'wrongkey') FROM enc_test"));
     }
 
     /**
@@ -165,14 +173,7 @@ public class CryptoFunctionsTest extends BaseDatabaseTest {
      */
     @Test
     public void hmacIsNotASnowflakeFunction() {
-        for (final String sql : new String[] {
-                "SELECT HMAC('msg', 'key')", "SELECT HMAC_HEX('msg', 'key')" }) {
-            assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(sql);
-                }
-            }, sql);
-        }
+        assertEquals("SQL compilation error:\nUnknown function HMAC.", refusal("SELECT HMAC('msg', 'key')"));
+        assertEquals("SQL compilation error:\nUnknown function HMAC_HEX.", refusal("SELECT HMAC_HEX('msg', 'key')"));
     }
 }

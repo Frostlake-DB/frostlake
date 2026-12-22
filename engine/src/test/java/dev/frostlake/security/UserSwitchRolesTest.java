@@ -93,7 +93,7 @@ public class UserSwitchRolesTest {
         // SYSADMIN, the former session's role, is neither available nor in use.
         assertEquals("[\"PUBLIC\",\"R1\",\"R2\"]", cell("SELECT CURRENT_AVAILABLE_ROLES()"));
         engine.execute("USE SECONDARY ROLES NONE");
-        assertTrue(refusal("SELECT COUNT(*) FROM t").contains("SELECT"), refusal("SELECT COUNT(*) FROM t"));
+        assertTrue(refusal("SELECT COUNT(*) FROM t").contains("Object 'T' does not exist"), refusal("SELECT COUNT(*) FROM t"));
         engine.execute("USE SECONDARY ROLES ALL");
         assertEquals("0", cell("SELECT COUNT(*) FROM t"));
     }
@@ -106,7 +106,7 @@ public class UserSwitchRolesTest {
         // R2 is available to U2, granted to it, but not in use: () puts no secondary role in use.
         assertEquals("[\"PUBLIC\",\"R1\",\"R2\"]", cell("SELECT CURRENT_AVAILABLE_ROLES()"));
         assertEquals("{\"roles\":\"\",\"value\":\"\"}", cell("SELECT CURRENT_SECONDARY_ROLES()"));
-        assertTrue(refusal("SELECT COUNT(*) FROM t").contains("SELECT"), refusal("SELECT COUNT(*) FROM t"));
+        assertTrue(refusal("SELECT COUNT(*) FROM t").contains("Object 'T' does not exist"), refusal("SELECT COUNT(*) FROM t"));
     }
 
     @Test

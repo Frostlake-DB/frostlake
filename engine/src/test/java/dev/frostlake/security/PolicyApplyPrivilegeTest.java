@@ -35,10 +35,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class PolicyApplyPrivilegeTest {
 
-    private static final String MASKING = "SQL access control error:\nInsufficient privileges to operate on"
-        + " masking_policy 'MP'. Your primary role R1 must have APPLY granted on POLICY P.PUBLIC.MP.";
-    private static final String ROW_ACCESS = "SQL access control error:\nInsufficient privileges to operate on"
-        + " row_access_policy 'RP'. Your primary role R1 must have APPLY granted on POLICY P.PUBLIC.RP.";
+    private static final String MASKING = "SQL compilation error:\nMasking policy 'P.PUBLIC.MP' does not"
+        + " exist or not authorized. Your primary role R1 must have at least one privilege granted on POLICY "
+        + "P.PUBLIC.MP.";
+    private static final String ROW_ACCESS = "SQL compilation error:\nRow access policy 'P.PUBLIC.RP' does not"
+        + " exist or not authorized. Your primary role R1 must have at least one privilege granted on POLICY "
+        + "P.PUBLIC.RP.";
 
     private DatabaseEngine engine;
     private String systemRole;

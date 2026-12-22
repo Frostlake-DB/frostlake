@@ -69,7 +69,11 @@ import static org.junit.jupiter.api.Assertions.fail;
  * {@code -Dtestkit.suites=a,b} (or {@code TESTKIT_SUITES}) only the suites whose name contains one of the listed
  * words run — a live replay of the whole corpus takes hours.
  *
- * <p>A check the transport cannot express, such as an error code over HTTP, is skipped and summarized at
+ * <p>A suite file is held to the format as it loads, and every cell to its exact text, so a misspelt key, a value of
+ * the wrong type or a number of another scale fails here even where a driver's runner would read past it (see
+ * {@link SuiteFormat} and {@link Compare}).
+ *
+ * <p>A check the transport cannot express is skipped and summarized at
  * the end rather than failed — that summary is the transport's missing-API list.
  *
  * <p>A case whose {@code skip} names the backend is replayed anyway on {@code engine}, {@code jdbc} and
@@ -86,6 +90,9 @@ public class JsonSuiteTest {
      * time and can leave account state behind.
      */
     private static final Set<String> REPLAYED_SKIPS = new HashSet<>(Arrays.asList("engine", "jdbc", "http"));
+    /** What Snowflake's driver reports on the JSON results its sessions ask for. */
+    private static final Set<Capability> SNOWFLAKE_DRIVER =
+        Collections.unmodifiableSet(EnumSet.complementOf(EnumSet.of(Capability.FLOAT_DIGITS)));
     private static Backend backend;
     private static String backendName;
     /** The live account's connection, unobserved, for the cleanup's own statements; null on every other backend. */
@@ -101,7 +108,8 @@ public class JsonSuiteTest {
         final List<String> wanted = wantedSuites();
         final List<DynamicNode> containers = new ArrayList<>();
         for (final Path file : suiteFiles()) {
-            final Map<String, Object> suite = Json.obj(Json.parse(
+            // Every file is held to the format, whichever suites run: a fault anywhere fails the run as a whole.
+            final Map<String, Object> suite = SuiteFormat.require(file.getFileName().toString(), Json.parse(
                 new String(Files.readAllBytes(file), StandardCharsets.UTF_8)));
             final String suiteName = Json.getStr(suite, "suite");
             if (!isWanted(wanted, suiteName)) {
@@ -351,7 +359,7 @@ public class JsonSuiteTest {
                 liveConnection = LiveSnowflake.open();
                 LiveAccountObjects.captureBaseline(liveConnection);
                 return new JdbcBackend("snowflake", LiveAccountObjects.observing(liveConnection),
-                    EnumSet.allOf(Capability.class));
+                    SNOWFLAKE_DRIVER);
             default:
                 throw new IllegalArgumentException("unknown testkit backend: " + kind
                     + " (engine|jdbc|http|sfjdbc|snowflake)");
@@ -365,10 +373,10 @@ public class JsonSuiteTest {
      * @return the backend
      * @throws Exception when the driver cannot connect
      */
-    private static Backend jdbcBackend(final String directName) throws Exception {
+    static Backend jdbcBackend(final String directName) throws Exception {
         Class.forName("dev.frostlake.jdbc.DatabaseDriver");
         return new JdbcBackend("jdbc", DriverManager.getConnection("jdbc:frostlake:direct:" + directName),
-            EnumSet.of(Capability.UPDATE_COUNT, Capability.COLUMN_NAMES, Capability.SESSION));
+            EnumSet.allOf(Capability.class));
     }
 
     /**
@@ -381,7 +389,7 @@ public class JsonSuiteTest {
     private static Backend sfjdbcBackend() throws Exception {
         sfjdbcName = "testkit_sf_" + System.nanoTime();
         sfjdbcEndpoint = SnowflakeEndpoint.start(sfjdbcName);
-        return new JdbcBackend("sfjdbc", SnowflakeJdbcFl.connect(sfjdbcEndpoint), EnumSet.allOf(Capability.class));
+        return new JdbcBackend("sfjdbc", SnowflakeJdbcFl.connect(sfjdbcEndpoint), SNOWFLAKE_DRIVER);
     }
 
     @AfterAll

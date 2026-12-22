@@ -89,4 +89,21 @@ public class ListAggTest extends BaseDatabaseTest {
         // Proves the values are reordered (insertion order is a,b,c) rather than concatenated as-scanned.
         assertEquals("c|b|a", agg("SELECT LISTAGG(v, '|') WITHIN GROUP (ORDER BY v DESC) AS r FROM la"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [LISTAGG()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT LISTAGG()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [LISTAGG('a', ',', 'x')] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT LISTAGG('a', ',', 'x')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'LISTAGG': (ARRAY, VARCHAR(1))",
+            StatementAnswers.refusalOf(engine, "SELECT LISTAGG([1], ',')"));
+    }
 }

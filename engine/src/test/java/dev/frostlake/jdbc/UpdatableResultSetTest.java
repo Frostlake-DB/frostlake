@@ -314,12 +314,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         assertTrue(rs.next());
 
         // Try to call updateRow() without any updates
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("No values updated", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.updateRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -333,12 +333,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         rs.moveToInsertRow();
 
         // Try to insert without setting values
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("No values set for insert", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.insertRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -354,12 +354,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         rs.updateString("name", "Test");
 
         // Try to call updateRow() while on insert row
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Cannot call updateRow() when on insert row", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.updateRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -373,12 +373,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         rs.moveToInsertRow();
 
         // Try to call deleteRow() while on insert row
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Cannot call deleteRow() when on insert row", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.deleteRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -393,12 +393,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         assertTrue(rs.next());
 
         // Try to call insertRow() without moveToInsertRow()
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Not on insert row", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.insertRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -416,30 +416,30 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         assertTrue(rs.next());
 
         // Try to update on non-updatable ResultSet
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("ResultSet is not updatable", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.updateString("name", "Updated");
             }
-        });
-        assertThrows(SQLException.class, new Executable() {
+        }).getMessage());
+        assertEquals("ResultSet is not updatable", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.updateRow();
             }
-        });
-        assertThrows(SQLException.class, new Executable() {
+        }).getMessage());
+        assertEquals("ResultSet is not updatable", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.deleteRow();
             }
-        });
-        assertThrows(SQLException.class, new Executable() {
+        }).getMessage());
+        assertEquals("ResultSet is not updatable", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.moveToInsertRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }

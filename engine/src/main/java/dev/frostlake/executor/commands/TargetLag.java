@@ -84,6 +84,32 @@ public final class TargetLag {
         return canonical.toString();
     }
 
+    /**
+     * A lag in seconds, as written or as {@link #canonicalize} spells it: {@code 1 minute, 30 seconds} is 90.
+     *
+     * @param lag the lag, or null
+     * @return the seconds, or -1 for DOWNSTREAM and for text that is no lag
+     */
+    public static long seconds(final String lag) {
+        if (lag == null) {
+            return -1L;
+        }
+        long total = 0L;
+        for (final String part : lag.split(",")) {
+            final String[] words = part.trim().split("\\s+");
+            final long unit = words.length == 2 ? unitSeconds(words[1]) : -1L;
+            if (unit < 0) {
+                return -1L;
+            }
+            try {
+                total += Long.parseLong(words[0]) * unit;
+            } catch (final NumberFormatException notACount) {
+                return -1L;
+            }
+        }
+        return total;
+    }
+
     private static long appendUnit(final StringBuilder canonical, final long remaining,
             final long unitSeconds, final String unit) {
         final long count = remaining / unitSeconds;

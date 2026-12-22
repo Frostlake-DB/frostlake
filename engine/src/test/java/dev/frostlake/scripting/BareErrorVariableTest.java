@@ -20,6 +20,7 @@ import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -81,21 +82,24 @@ public class BareErrorVariableTest extends BaseDatabaseTest {
     @Test
     public void bareErrorVariableInsideSqlStatementIsRejected() {
         engine.execute("CREATE TABLE err_sink (msg VARCHAR)");
+        // LET, so the block runs and its handler is reached: a bare `r :=` would be refused for the
+        // undeclared R before the handler's INSERT is ever looked at.
         engine.execute("""
             CREATE OR REPLACE PROCEDURE p_bare_sql() RETURNS VARCHAR LANGUAGE SQL AS
             $$ BEGIN
-                 r := (SELECT 1 / 0);
+                 LET r := (SELECT 1 / 0);
                  RETURN 'x';
                EXCEPTION WHEN OTHER THEN
                  INSERT INTO err_sink VALUES (SQLERRM);
                  RETURN 'logged';
                END $$
             """);
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Uncaught exception of type 'STATEMENT_ERROR' on line 5 at position 5 : SQL compilation error: "
+            + "error line 5 at position 34\ninvalid identifier 'SQLERRM'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("CALL p_bare_sql()");
             }
-        });
+        }).getMessage());
     }
 }

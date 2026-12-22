@@ -26,16 +26,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The details of the VECTOR refusals, and of the date/time-component refusal beside them. VECTOR_TRUNC
- * compiles a dimension of -1 and fails each row it reads, and positions a dimension too large at the
+ * compiles a dimension of -1 and refuses each row it reads, and positions a dimension too large at the
  * dimension; a vector cast to another vector type is refused at the cast, and a source with no conversion
  * to a vector is an unsupported data type, over an empty table too. A whole-day unit asked of a TIME, or a
- * word that is no unit, is refused on one line after the prefix. Each expected answer is the account's own.
+ * word that is no unit, is refused on one line after the prefix. Each expected answer is the account's own, but
+ * the refusal of a row read under a dimension of -1 (live answers an internal error here).
  */
 public class VectorRefusalDetailTest extends BaseDatabaseTest {
 
-    /** How each row fails under a dimension of -1; the account's incident number follows it. */
+    /** How each row is refused under a dimension of -1. */
     private static final String ROW_FAILURE =
-        "SQL execution internal error:|Processing aborted due to error 300010:2086363262";
+        "Requested truncation dimension -1 for VECTOR_TRUNC should be greater than or equal to 0.";
+
+    /** How the account fails such a row: an internal error, which the engine does not imitate. */
+    private static final String LIVE_INCIDENT = "SQL execution internal error:";
 
     @Override
     protected void setupTest() {
@@ -64,7 +68,15 @@ public class VectorRefusalDetailTest extends BaseDatabaseTest {
         }
     }
 
-    /** -1 compiles, however it is written, and each row read under it fails. */
+    private void assertRowRefused(final String answer) {
+        if (isLiveSnowflake()) {
+            assertTrue(answer.startsWith(LIVE_INCIDENT), answer);
+        } else {
+            assertEquals(ROW_FAILURE, answer);
+        }
+    }
+
+    /** -1 compiles, however it is written, and each row read under it is refused. */
     @Test
     public void aDimensionOfMinusOneCompilesAndFailsEachRow() {
         assertEquals("ACCEPTED:",
@@ -94,11 +106,11 @@ public class VectorRefusalDetailTest extends BaseDatabaseTest {
         assertEquals("SQL compilation error:|argument 1 to function VECTOR_TRUNC needs to be constant, found 'CAST(-1.5 AS NUMBER(9,0))'",
             answer("SELECT VECTOR_TRUNC(v, -1.5) FROM vec_store"));
         final String everyRow = answer("SELECT VECTOR_TRUNC(v, -1) FROM vec_rows");
-        assertTrue(everyRow.startsWith(ROW_FAILURE), everyRow);
+        assertRowRefused(everyRow);
         final String inAnExpression = answer("SELECT VECTOR_TRUNC(v, -1) IS NULL FROM vec_rows");
-        assertTrue(inAnExpression.startsWith(ROW_FAILURE), inAnExpression);
+        assertRowRefused(inAnExpression);
         final String withoutFrom = answer("SELECT VECTOR_TRUNC([1,2,3]::VECTOR(FLOAT,3), -1)");
-        assertTrue(withoutFrom.startsWith(ROW_FAILURE), withoutFrom);
+        assertRowRefused(withoutFrom);
     }
 
     /** A dimension too large is refused at the dimension itself, wherever the call stands. */

@@ -15,6 +15,7 @@
  */
 package dev.frostlake.transaction;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -72,7 +73,7 @@ public class ParallelWritesTest {
             thread.start();
         }
         for (final Thread thread : threads) {
-            thread.join();
+            BoundedWait.join(thread);
         }
     }
 

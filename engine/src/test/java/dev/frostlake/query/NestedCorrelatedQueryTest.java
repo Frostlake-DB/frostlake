@@ -105,6 +105,7 @@ public class NestedCorrelatedQueryTest extends BaseDatabaseTest {
 
         // Expected: rows from t1 where i is in (1, 2, 3)
         assertEquals(3, result.getRowCount(), "Should return 3 rows");
+        assertEquals("1 ;; 2 ;; 3", rowsInAnyOrder(result));
 
         logger.info("Simple correlated EXISTS query works correctly");
     }
@@ -198,6 +199,7 @@ public class NestedCorrelatedQueryTest extends BaseDatabaseTest {
         // Expected result: {1, 2}
 
         assertEquals(2, result.getRowCount(), "Expected 2 rows");
+        assertEquals("1 ;; 2", rowsInAnyOrder(result));
     }
 
     @Test
@@ -246,5 +248,6 @@ public class NestedCorrelatedQueryTest extends BaseDatabaseTest {
         }
 
         assertEquals(2, result.getRowCount());
+        assertEquals("1 ;; 2", rowsInAnyOrder(result));
     }
 }

@@ -23,6 +23,7 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Task;
 import dev.frostlake.metastore.model.TaskExecution;
+import dev.frostlake.metastore.model.TaskExecutionState;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
@@ -49,8 +50,13 @@ public class TaskHistoryFunction extends TableFunction {
 
     /** How far ahead a pending fire is listed — measured to the hour on the account. */
     private static final int LOOK_AHEAD_DAYS = 8;
+    /** The state of a failed run that suspended its task: "task failed, and was automatically suspended". */
+    private static final String AUTO_SUSPENDED = "FAILED_AND_AUTO_SUSPENDED";
 
     private final Catalog catalog;
+
+    /** Where SCHEDULED_TIME stands among the columns. */
+    private static final int SCHEDULED_TIME = 9;
 
     /** Which tasks the session may read about (see TaskSight); null reads about every one. */
     private final TaskSight sight;
@@ -88,6 +94,10 @@ public class TaskHistoryFunction extends TableFunction {
         final String filterTaskName = namedArgs.containsKey("TASK_NAME")
             ? namedArgs.get("TASK_NAME").toString().toUpperCase(Locale.ROOT).replaceAll("^'|'$", "") : null;
         final int resultLimit = TaskGraphRuns.limit(namedArgs.get("RESULT_LIMIT"), 100);
+        final HistoryTimeRange range = new HistoryTimeRange("TASK_HISTORY", "SCHEDULED_TIME_RANGE", namedArgs,
+            HistoryTimeRange.TASKS_KEPT_FOR);
+        final boolean errorOnly = TaskGraphRuns.flag(namedArgs.get("ERROR_ONLY"), false);
+        final String rootTaskId = TaskGraphRuns.text(namedArgs.get("ROOT_TASK_ID"));
 
         final List<Row> rows = new ArrayList<>();
 
@@ -108,45 +118,41 @@ public class TaskHistoryFunction extends TableFunction {
                         final boolean lists = task.isActive() && task.getSchedule() != null
                             || !task.getRunningRuns().isEmpty() || !task.getExecutionHistory().isEmpty();
                         final Task root = lists ? roots.of(task) : null;
+                        if (!lists || rootTaskId != null && (root == null || !rootTaskId.equals(root.getId()))) {
+                            continue;
+                        }
                         // Live lists the next fire of every STARTED task as a SCHEDULED row, for as
                         // long as that fire is within EIGHT DAYS of now — measured to the hour: a fire
                         // 7 days 23 hours out is listed and one 8 days out is not.
-                        if (rows.size() < resultLimit && task.isActive() && task.getSchedule() != null
-                                && task.getNextRunTime() != null
-                                && !task.getNextRunTime().isAfter(Instant.now().plus(Duration.ofDays(
-                                    LOOK_AHEAD_DAYS)))) {
-                            rows.add(row(task, schema, "SCHEDULED", null, task.getNextRunTime(), null, null, root,
-                                task.getNextRunTime(), TaskTrigger.SCHEDULE.reported(), 1, null,
-                                task.getResumedBy()));
+                        final Instant next = task.getNextRunTime();
+                        if (!errorOnly && task.isActive() && task.getSchedule() != null && next != null
+                                && !next.isAfter(Instant.now().plus(Duration.ofDays(LOOK_AHEAD_DAYS)))
+                                && range.holds(next)) {
+                            rows.add(row(task, schema, "SCHEDULED", null, next, null, null, root, next,
+                                TaskTrigger.SCHEDULE.reported(), 1, null, task.getResumedBy()));
                         }
-                        for (final TaskExecution running : task.getRunningRuns()) {
-                            if (rows.size() >= resultLimit) break;
-                            rows.add(row(task, schema, running.getState(), null, running.getScheduledInstant(),
-                                running.getStartInstant(), null, root, graphRunTime(root, task, running),
-                                running.getScheduledFrom(), running.getAttempt(), running,
-                                running.getScheduledByUser()));
+                        final List<TaskExecution> runs = new ArrayList<>(task.getExecutionHistory());
+                        runs.addAll(task.getRunningRuns());
+                        for (int i = runs.size() - 1; i >= 0; i--) {
+                            final TaskExecution run = runs.get(i);
+                            if (!range.holds(run.getScheduledInstant())
+                                    || errorOnly && !TaskExecutionState.FAILED.name().equals(run.getState())) {
+                                continue;
+                            }
+                            rows.add(row(task, schema, run.isAutoSuspended() ? AUTO_SUSPENDED : run.getState(),
+                                run.getErrorMessage(),
+                                run.getScheduledInstant(), run.getStartInstant(), run.getEndInstant(), root,
+                                graphRunTime(root, task, run), run.getScheduledFrom(), run.getAttempt(), run,
+                                run.getScheduledByUser()));
                         }
-                        final List<TaskExecution> history = task.getExecutionHistory();
-                        for (int i = 0; i < history.size(); i++) {
-                            if (rows.size() >= resultLimit) break;
-                            final TaskExecution exec = history.get(i);
-                            rows.add(row(task, schema, exec.getState(), exec.getErrorMessage(),
-                                exec.getScheduledInstant(), exec.getStartInstant(), exec.getEndInstant(), root,
-                                graphRunTime(root, task, exec), exec.getScheduledFrom(), exec.getAttempt(),
-                                exec,
-                                exec.getScheduledByUser()));
-                        }
-                        if (rows.size() >= resultLimit) break;
                     }
-                    if (rows.size() >= resultLimit) break;
                 }
-                if (rows.size() >= resultLimit) break;
             }
         } catch (final Exception e) {
             // Return empty on any catalog inconsistency
         }
 
-        return new ResultSet(columns, rows);
+        return new ResultSet(columns, TaskGraphRuns.newestFirst(rows, SCHEDULED_TIME, resultLimit));
     }
 
     /**
@@ -193,8 +199,8 @@ public class TaskHistoryFunction extends TableFunction {
      * graph functions name it. A run that ran tells the query that ran the task's statement — its id, the code of
      * the error it failed with, and the hashes QUERY_HISTORY gives the statement — and the user it was scheduled by;
      * a scheduled run tells no query, the user who resumed the task, and the fire after its own (live-verified). The
-     * engine keeps one version of a graph and records no configuration, container job or graph object, so those
-     * cells are NULL.
+     * run that ran tells the configuration it used, NULL when none was set (documented). The engine keeps one version
+     * of a graph and records no container job or graph object, so those cells are NULL.
      */
     private static Row row(final Task task, final Schema schema, final String state, final String errorMessage,
                            final Instant scheduled, final Instant started, final Instant ended,
@@ -220,10 +226,10 @@ public class TaskHistoryFunction extends TableFunction {
             root == null ? null : root.getId(),
             Long.valueOf(1L),
             runId,
-            null,
+            ran == null ? null : ran.getReturnValue(),
             scheduledFrom,
             Long.valueOf(attempt),
-            null,
+            ran == null ? null : ran.getConfig(),
             hash, hash == null ? null : Long.valueOf(2L), hash, hash == null ? null : Long.valueOf(1L),
             runId == null ? null : TaskGraphs.graphRunGroupId(root, runId),
             null, null, scheduledBy, null));

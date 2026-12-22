@@ -219,12 +219,12 @@ public class WindowFrameTest extends BaseDatabaseTest {
     public void rangeOffsetRequiresNumericOrderByColumn() {
         engine.execute("CREATE TABLE s (id INTEGER, name VARCHAR)");
         engine.execute("INSERT INTO s VALUES (1, 'a'), (2, 'b')");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nORDER BY clause is invalid: The ORDER BY clause for window frame 'RANGE BETWEEN 1 PRECEDING AND CURRENT ROW' must have a numeric, date, or timestamp expression.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(
                     "SELECT id, COUNT(*) OVER (ORDER BY name RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS c FROM s");
             }
-        });
+        }).getMessage());
     }
 }

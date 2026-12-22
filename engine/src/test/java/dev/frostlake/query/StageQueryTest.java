@@ -151,10 +151,10 @@ public class StageQueryTest extends BaseDatabaseTest {
 
     @Test
     public void bareTrailingSlashAndValuesListsCoexist() {
-        assertEquals(3, q("SELECT $1 FROM @q_stage/ (PATTERN => '.*[.]csv')").getRowCount());
+        assertEquals("1 ;; 2 ;; 3", rowsInAnyOrder(q("SELECT $1 FROM @q_stage/ (PATTERN => '.*[.]csv')")));
         // The vendor idiom a quoted-source grammar once broke: a VALUES list of string tuples.
         // The quoted form is now predicate-gated to '@…' strings, so both must coexist.
-        assertEquals(2, q("SELECT t.tag FROM (VALUES ('a', 'x'), ('b', 'y')) as t (tag, source)").getRowCount());
+        assertEquals("a ;; b", rowsInAnyOrder(q("SELECT t.tag FROM (VALUES ('a', 'x'), ('b', 'y')) as t (tag, source)")));
     }
 
     @Test
@@ -162,7 +162,7 @@ public class StageQueryTest extends BaseDatabaseTest {
         // Path segments that lex as keyword tokens (some, to) must stay valid stage-path words.
         final Path sub = Files.createDirectories(stageDir.resolve("some/path/to"));
         Files.writeString(sub.resolve("deep.csv"), "9\n");
-        assertEquals(1, q("SELECT $1 FROM @q_stage/some/path/to/deep.csv").getRowCount());
+        assertEquals("9", rowsInAnyOrder(q("SELECT $1 FROM @q_stage/some/path/to/deep.csv")));
     }
 
     @Test

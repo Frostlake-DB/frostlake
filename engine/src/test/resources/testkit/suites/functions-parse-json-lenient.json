@@ -89,7 +89,7 @@
         {
           "sql": "SELECT PARSE_JSON('{ not json at all')",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "Error parsing JSON: missing colon, pos 7"}
           }
         }
       ]

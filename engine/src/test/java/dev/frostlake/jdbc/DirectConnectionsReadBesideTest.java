@@ -15,6 +15,7 @@
  */
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.http.SessionContext;
@@ -119,7 +120,7 @@ public class DirectConnectionsReadBesideTest {
         }
         answered = true;
         released.countDown();
-        running.join();
+        BoundedWait.join(running);
         assertNull(failure[0]);
         assertTrue(answeredWhileStopped, "the second connection's query waited for the first one's");
     }
@@ -135,7 +136,7 @@ public class DirectConnectionsReadBesideTest {
                 .get(0).getValues().get(0)).longValue());
             answered = true;
             released.countDown();
-            running.join();
+            BoundedWait.join(running);
             assertNull(failure[0]);
             assertTrue(answeredWhileStopped, "the session's query waited for the connection's");
         } finally {

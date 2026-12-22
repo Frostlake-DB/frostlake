@@ -7,7 +7,7 @@
       {"sql": "CREATE TABLE t (id INTEGER, name VARCHAR)"},
       {"sql": "INSERT INTO t VALUES (1, 'Alice'), (2, 'Bob')"},
       {"sql": "DROP TABLE t"},
-      {"sql": "SELECT * FROM t", "expect": {"error": {}}},
+      {"sql": "SELECT * FROM t", "expect": {"error": {"messageContains": "T' does not exist or not authorized"}}},
       {"sql": "UNDROP TABLE t"},
       {"sql": "SELECT COUNT(*) FROM t", "expect": {"value": "2"}},
       {"sql": "SELECT name FROM t WHERE id = 2", "expect": {"value": "Bob"}}
@@ -31,7 +31,7 @@
       {"sql": "DROP DATABASE dbx"}
     ]},
     {"name": "undrop-nonexistent-fails", "steps": [
-      {"sql": "UNDROP TABLE never_existed", "expect": {"error": {}}}
+      {"sql": "UNDROP TABLE never_existed", "expect": {"error": {"messageContains": "Table NEVER_EXISTED did not exist or was purged"}}}
     ]}
   ]
 }

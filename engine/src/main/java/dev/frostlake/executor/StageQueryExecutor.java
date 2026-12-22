@@ -116,7 +116,7 @@ final class StageQueryExecutor {
         final Map<String, String> kept = arguments.formatWritten() ? new HashMap<String, String>()
             : executor.stageFileFormat(location);
         if (named == null && kept.get("FORMAT_NAME") != null) {
-            named = InferSchemaArguments.resolveFileFormat(executor.getCatalog(), kept.get("FORMAT_NAME"));
+            named = InferSchemaArguments.resolveFileFormat(executor, kept.get("FORMAT_NAME"));
         }
         if (named != null) {
             options.takeFormat(named);
@@ -311,7 +311,7 @@ final class StageQueryExecutor {
      * listing stores the texts as VARCHAR(16777216)).
      */
     TableData directoryTable(final FrostlakeParser.StageRefContext stageRef, final String alias) {
-        DirectoryStageReference.refuse(stageRef, executor.getCatalog());
+        DirectoryStageReference.refuse(stageRef, executor);
         final List<TableColumn> columns = directoryColumns();
         final List<Row> rows = registeredFiles(StageReferenceShape.namedStage(stageRef, executor.getCatalog()),
             executor.stageRefToLocation(stageRef));

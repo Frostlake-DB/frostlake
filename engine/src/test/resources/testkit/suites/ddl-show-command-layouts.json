@@ -29,7 +29,7 @@
       {"sql": "SHOW SCHEMAS",
        "expect": {"columns": ["created_on", "name", "is_default", "is_current", "database_name", "owner", "comment", "options", "retention_time", "owner_role_type", "classification_profile_database", "classification_profile_schema", "classification_profile", "object_visibility", "is_nested"]}},
       {"sql": "SELECT \"retention_time\", \"object_visibility\", \"is_nested\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) LIMIT 1",
-       "expect": {"rows": [["1", "NULL", "false"]]}},
+       "expect": {"rows": [["1", null, "false"]]}},
       {"sql": "SHOW SCHEMAS"},
       {"sql": "SELECT \"owner_role_type\", LENGTH(\"owner\") > 0 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'TEST_SCHEMA'",
        "expect": {"rows": [["ROLE", "true"]]}},
@@ -100,7 +100,7 @@
       {"sql": "SHOW TAGS",
        "expect": {"columns": ["created_on", "name", "database_name", "schema_name", "owner", "comment", "allowed_values", "owner_role_type", "propagate", "on_conflict", "multi_value"]}},
       {"sql": "SELECT \"owner_role_type\", \"propagate\", \"multi_value\", \"on_conflict\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) LIMIT 1",
-       "expect": {"rows": [["ROLE", "NONE", "false", "NULL"]]}}
+       "expect": {"rows": [["ROLE", "NONE", "false", null]]}}
     ]},
     {"name": "show-pipes-carries-live-column-layout", "steps": [
       {"sql": "CREATE TABLE pipe_target (k INTEGER)"},
@@ -170,7 +170,7 @@
       {"sql": "CREATE TASK child_probe AFTER parent_probe AS INSERT INTO child_sink VALUES (2)"},
       {"sql": "SHOW TASKS"},
       {"sql": "SELECT \"allow_overlapping_execution\", \"overlap_policy\", \"schedule\", \"predecessors\", \"task_relations\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'CHILD_PROBE'",
-       "expect": {"rows": [["null", "NULL", "NULL", "[\"TEST_DB.TEST_SCHEMA.PARENT_PROBE\"]", "{\"Predecessors\":[\"TEST_DB.TEST_SCHEMA.PARENT_PROBE\"]}"]]}}
+       "expect": {"rows": [["null", null, null, "[\"TEST_DB.TEST_SCHEMA.PARENT_PROBE\"]", "{\"Predecessors\":[\"TEST_DB.TEST_SCHEMA.PARENT_PROBE\"]}"]]}}
     ]},
     {"name": "show-users-carries-live-column-layout", "steps": [
       {"sql": "CREATE OR REPLACE USER user_probe COMMENT = 'uc' DEFAULT_ROLE = PUBLIC"},
@@ -196,8 +196,8 @@
       {"sql": "ALTER USER svc_probe SET MUST_CHANGE_PASSWORD = TRUE",
        "expect": {"error": {"messageContains": "SQL execution error: Cannot set MUST_CHANGE_PASSWORD on users with TYPE=SERVICE."}}},
       {"sql": "ALTER USER svc_probe SET EMAIL = 'svc@example.com' DISPLAY_NAME = 'Svc' COMMENT = 'c' DISABLED = TRUE"},
-      {"sql": "CREATE USER svc_probe2 TYPE = SERVICE FIRST_NAME = 'F'", "expect": {"error": {}}},
-      {"sql": "CREATE USER svc_probe3 FIRST_NAME = 'F' TYPE = SERVICE", "expect": {"error": {}}},
+      {"sql": "CREATE USER svc_probe2 TYPE = SERVICE FIRST_NAME = 'F'", "expect": {"error": {"messageContains": "Cannot set FIRST_NAME on users with TYPE=SERVICE"}}},
+      {"sql": "CREATE USER svc_probe3 FIRST_NAME = 'F' TYPE = SERVICE", "expect": {"error": {"messageContains": "Cannot set FIRST_NAME on users with TYPE=SERVICE"}}},
       {"sql": "DROP USER svc_probe"}
     ]},
     {"name": "middle-name-round-trips-through-describe", "steps": [

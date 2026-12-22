@@ -61,7 +61,8 @@ public class ToDecfloat extends BuiltInFunction {
     @Override
     public Object evaluate(final List<Object> args) {
         final Object value = args.get(0);
-        if (value == null) return null;
+        // A NULL format answers NULL as a NULL value does, the bare NULL literal being refused at compile time.
+        if (anyNull(args)) return null;
         if (value instanceof Boolean) {
             return ((Boolean) value).booleanValue() ? BigDecimal.ONE : BigDecimal.ZERO;
         }
@@ -71,7 +72,7 @@ public class ToDecfloat extends BuiltInFunction {
         if (value instanceof VariantValue) {
             return fromVariant((VariantValue) value);
         }
-        if (args.size() > 1 && args.get(1) != null) {
+        if (args.size() > 1) {
             final Double formatted = ToDouble.formatted(value.toString(), args.get(1).toString(),
                 NumericFormatModel.DECFLOAT);
             // The model reads the text as a double; its shortest text is the decimal the text wrote.

@@ -70,7 +70,7 @@
     {"name": "an-all-binary-call-is-still-accepted", "steps": [
       {"sql": "CREATE TABLE qx (b BINARY(4), s VARCHAR(10), n NUMBER, d DATE, bo BOOLEAN, v VARIANT)"},
       {"sql": "INSERT INTO qx SELECT TO_BINARY('4142'), 'abc', 1, '2026-01-01', TRUE, TO_VARIANT(1)"},
-      {"sql": "CREATE OR REPLACE VIEW bx_v AS SELECT CONCAT(b, s) AS c FROM qx", "expect": {"error": {}}},
+      {"sql": "CREATE OR REPLACE VIEW bx_v AS SELECT CONCAT(b, s) AS c FROM qx", "expect": {"error": {"messageContains": "Invalid argument types for function 'CONCAT': (BINARY(4), VARCHAR(10))"}}},
       {"sql": "CREATE OR REPLACE VIEW qx_v AS SELECT CONCAT(b, b) AS c FROM qx"},
       {"sql": "CREATE OR REPLACE VIEW qx_v AS SELECT IFF(n = 1, b, b) AS c FROM qx"}
     ]},

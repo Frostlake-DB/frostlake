@@ -123,32 +123,4 @@ public class SumAccumulator implements AggregateFunction.Accumulator, Approximat
         }
         return anyVariant || anyApproximate ? Double.valueOf(approximate.correctedValue()) : sum;
     }
-
-    @Override
-    public void reset() {
-        intervals = null;
-        sum = BigDecimal.ZERO;
-        hasValue = false;
-        anyVariant = false;
-        anyApproximate = false;
-        approximate.reset();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final SumAccumulator o = (SumAccumulator) other;
-        if (o.intervals != null) {
-            intervals = intervals == null ? o.intervals : intervals.plus(o.intervals);
-        }
-        sum = sum.add(o.sum);
-        if (!decfloat) {
-            requireSumFits(sum);
-        }
-        if (o.approximate.isSeeded()) {
-            approximate.add(o.approximate.value());
-        }
-        hasValue = hasValue || o.hasValue;
-        anyVariant = anyVariant || o.anyVariant;
-        anyApproximate = anyApproximate || o.anyApproximate;
-    }
 }

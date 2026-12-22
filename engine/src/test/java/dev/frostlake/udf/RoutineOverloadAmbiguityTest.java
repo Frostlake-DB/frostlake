@@ -286,7 +286,9 @@ public class RoutineOverloadAmbiguityTest extends MeasuredCellsTestSupport {
                 + "overloading.",
             "BEGIN CREATE FUNCTION dfo(a NUMBER, b NUMBER DEFAULT 0) RETURNS VARCHAR AS $$ 'two' $$; RETURN "
                 + "'made'; EXCEPTION WHEN OTHER THEN RETURN SQLCODE || ' ' || SQLSTATE || ' ' || SQLERRM; END;");
-        answer(
+        assertEngineListing(
+            "<TIME>|DFO|TEST_SCHEMA|N|N|N|1|1|DFO(NUMBER) RETURN VARCHAR|user-defined "
+                + "function|TEST_DB|N|N|N|||N|SQL|N|N|N",
             "SHOW USER FUNCTIONS LIKE 'DFO' IN SCHEMA test_db.test_schema");
     }
 

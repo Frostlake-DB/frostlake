@@ -23,15 +23,19 @@
     ]},
     {"name": "a-wrong-tag-fails-authentication", "steps": [
       {"sql": "WITH e AS (SELECT ENCRYPT_RAW(TO_BINARY('data','UTF-8'), TO_BINARY('000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F','HEX'), TO_BINARY('0102030405060708090A0B0C','HEX')) AS o) SELECT DECRYPT_RAW(TO_BINARY(o:ciphertext::VARCHAR,'HEX'), TO_BINARY('000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F','HEX'), TO_BINARY('0102030405060708090A0B0C','HEX'), TO_BINARY('','HEX'), 'AES-GCM', TO_BINARY(LEFT(o:tag::VARCHAR, 31) || IFF(RIGHT(o:tag::VARCHAR, 1) = '0', '1', '0'), 'HEX')) FROM e",
-       "expect": {"error": {}}}
+       "expect": {"error": {"messageContains": "Decryption failed. Check encrypted data, key, AAD, or AEAD tag"}}}
     ]},
     {"name": "a-wrong-key-fails-authentication", "steps": [
       {"sql": "WITH e AS (SELECT ENCRYPT_RAW(TO_BINARY('data','UTF-8'), TO_BINARY('000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F','HEX'), TO_BINARY('0102030405060708090A0B0C','HEX')) AS o) SELECT DECRYPT_RAW(TO_BINARY(o:ciphertext::VARCHAR,'HEX'), TO_BINARY('FF0102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F','HEX'), TO_BINARY('0102030405060708090A0B0C','HEX'), TO_BINARY('','HEX'), 'AES-GCM', TO_BINARY(o:tag::VARCHAR,'HEX')) FROM e",
-       "expect": {"error": {}}}
+       "expect": {"error": {"messageContains": "Decryption failed. Check encrypted data, key, AAD, or AEAD tag"}}}
     ]},
-    {"name": "a-non-gcm-method-is-rejected", "steps": [
+    {"name": "text-arguments-are-rejected", "steps": [
       {"sql": "SELECT ENCRYPT_RAW('64617461','000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F','0102030405060708090A0B0C','','AES-CBC')",
-       "expect": {"error": {}}}
+       "expect": {"error": {"messageContains": "Invalid argument types for function 'ENCRYPT_RAW': (VARCHAR(8), VARCHAR(64), VARCHAR(24)"}}}
+    ]},
+    {"name": "cipher-block-chaining-carries-no-tag", "steps": [
+      {"sql": "WITH e AS (SELECT ENCRYPT_RAW(TO_BINARY('data','UTF-8'), TO_BINARY('000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F','HEX'), TO_BINARY('0102030405060708090A0B0C0D0E0F10','HEX'), NULL, 'AES-CBC') AS o) SELECT o:ciphertext::VARCHAR, o:iv::VARCHAR, o:tag IS NULL FROM e",
+       "expect": {"rows": [["11E90F35513176FBC4ACFCEA388BC843", "0102030405060708090A0B0C0D0E0F10", "true"]]}}
     ]},
     {"name": "a-null-value-yields-null", "steps": [
       {"sql": "SELECT ENCRYPT_RAW(NULL, TO_BINARY('000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F','HEX'), TO_BINARY('0102030405060708090A0B0C','HEX'))",

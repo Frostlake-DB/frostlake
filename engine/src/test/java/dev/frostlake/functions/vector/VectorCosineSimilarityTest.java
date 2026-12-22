@@ -68,10 +68,14 @@ public class VectorCosineSimilarityTest extends BaseVectorFunctionTest {
         // Live: all four are the compile error "Invalid argument types for function
         // 'VECTOR_COSINE_SIMILARITY': (…)" — a dimension mismatch, mixed element types, a plain
         // ARRAY and an untyped NULL.
-        assertRejected("SELECT VECTOR_COSINE_SIMILARITY([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
-        assertRejected("SELECT VECTOR_COSINE_SIMILARITY(" + V123 + ", " + I123 + ")");
-        assertRejected("SELECT VECTOR_COSINE_SIMILARITY([1,2,3], " + V123 + ")");
-        assertRejected("SELECT VECTOR_COSINE_SIMILARITY(" + V123 + ", NULL)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_COSINE_SIMILARITY': (VECTOR(FLOAT, 2), VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_COSINE_SIMILARITY([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_COSINE_SIMILARITY': (VECTOR(FLOAT, 3), VECTOR(INT, 3))",
+            "SELECT VECTOR_COSINE_SIMILARITY(" + V123 + ", " + I123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_COSINE_SIMILARITY': (ARRAY, VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_COSINE_SIMILARITY([1,2,3], " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_COSINE_SIMILARITY': (VECTOR(FLOAT, 3), NULL)",
+            "SELECT VECTOR_COSINE_SIMILARITY(" + V123 + ", NULL)");
     }
 
     @Test
@@ -80,6 +84,7 @@ public class VectorCosineSimilarityTest extends BaseVectorFunctionTest {
         // Live: the rejection is COMPILE-time, so it fires over an empty table too —
         // "SELECT ... FROM vv WHERE VECTOR_L2_DISTANCE(v, [1,2]::VECTOR(FLOAT,2)) < 1" errors on an
         // empty table on the account.
-        assertRejected("SELECT VECTOR_COSINE_SIMILARITY(v, [1,2]::VECTOR(FLOAT,2)) FROM cos_empty");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_COSINE_SIMILARITY': (VECTOR(FLOAT, 3), VECTOR(FLOAT, 2))",
+            "SELECT VECTOR_COSINE_SIMILARITY(v, [1,2]::VECTOR(FLOAT,2)) FROM cos_empty");
     }
 }

@@ -34,8 +34,12 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -139,21 +143,30 @@ public class WalProcedureStatementsTest {
             """, session);
         final SessionContext other = engine.createSession();
         engine.execute("USE d.PUBLIC", other);
+        final AtomicReference<String> missed = new AtomicReference<String>();
         final Thread beside = new Thread(new Runnable() {
             @Override
             public void run() {
                 // Once the procedure has stored its first row, another session commits and lets it go on.
+                final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
                 while (((Number) engine.executeQuery("SELECT COUNT(*) FROM signal", other).getRows().get(0)
                         .getValues().get(0)).longValue() < 1) {
+                    if (System.nanoTime() > deadline) {
+                        missed.set("the procedure never stored its first row");
+                        return;
+                    }
                     Thread.yield();
                 }
                 engine.execute("INSERT INTO u VALUES (7)", other);
                 engine.execute("INSERT INTO signal VALUES (2)", other);
             }
         });
+        beside.setDaemon(true);
         beside.start();
         engine.execute("CALL counted()", session);
-        beside.join();
+        beside.join(TimeUnit.SECONDS.toMillis(60));
+        assertFalse(beside.isAlive(), "the other session never committed");
+        assertNull(missed.get(), missed.get());
         final List<String> live = rows("SELECT k, c FROM d.PUBLIC.t ORDER BY k");
         assertEquals("[[1, 0], [2, 1]]", live.toString(), "the second statement read the other session's commit");
 

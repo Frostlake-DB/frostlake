@@ -472,12 +472,12 @@ public class ForeignKeyConstraintsTest extends BaseDatabaseTest {
         logger.info("Testing NOT NULL rejects NORELY");
 
         // Live-verified: NORELY is not accepted on a column NOT NULL constraint.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 61 unexpected 'NORELY'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE test_notnull (id INTEGER, name VARCHAR NOT NULL NORELY)");
             }
-        });
+        }).getMessage());
 
         // NOT NULL alone still works.
         engine.execute("CREATE TABLE test_notnull_ok (id INTEGER, name VARCHAR NOT NULL)");

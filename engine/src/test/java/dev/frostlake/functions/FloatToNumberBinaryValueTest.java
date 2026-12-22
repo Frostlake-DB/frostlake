@@ -35,7 +35,7 @@ public class FloatToNumberBinaryValueTest extends MeasuredCellsTestSupport {
         assertAnswer("2.67", "SELECT CAST(2.675::FLOAT AS NUMBER(10,2))");
         assertAnswer("1.00", "SELECT TO_DECIMAL(1.005::FLOAT, 10, 2)");
         assertAnswer("1", "INSERT INTO fxt SELECT 0.1::FLOAT, 2.675::FLOAT");
-        answer("SELECT n, m FROM fxt");
+        assertEngineAnswer("0.10000000000000000555|2.67", "SELECT n, m FROM fxt");
         assertAnswer("100000000000000000000", "SELECT TO_NUMBER(1e20::FLOAT)");
         assertAnswer("12345678901234566097272832", "SELECT TO_NUMBER(1.2345678901234567e25::FLOAT)");
     }

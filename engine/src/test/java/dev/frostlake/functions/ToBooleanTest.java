@@ -32,6 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ToBooleanTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object q(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -59,12 +70,7 @@ public class ToBooleanTest extends BaseDatabaseTest {
 
     @Test
     public void numericStringIsNotAValidToken() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TO_BOOLEAN('2')");
-            }
-        });
+        assertEquals("Boolean value '2' is not recognized", refusal("SELECT TO_BOOLEAN('2')"));
     }
 
     @Test

@@ -20,7 +20,7 @@
        "expect": {"value": "true"}},
       {"sql": "SELECT SEARCH('the king', 'king queen', SEARCH_MODE => 'AND', ANALYZER => 'DEFAULT_ANALYZER')",
        "expect": {"value": "false"}},
-      {"sql": "SELECT SEARCH('the king', 'king', ANALYZER => 'PATTERN_ANALYZER')", "expect": {"error": {}}}
+      {"sql": "SELECT SEARCH('the king', 'king', ANALYZER => 'PATTERN_ANALYZER')", "expect": {"error": {"messageContains": "PATTERN_ANALYZER' does not exist or not authorized"}}}
     ]},
     {"name": "a-tuple-first-argument-searches-across-columns", "steps": [
       {"sql": "CREATE TABLE lines (play VARCHAR, line VARCHAR)"},

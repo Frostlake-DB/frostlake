@@ -34,19 +34,19 @@
       {"sql": "CREATE TABLE users (id INT, name VARCHAR)"},
       {"sql": "ALTER TABLE users ADD COLUMN email VARCHAR"},
       {"sql": "INSERT INTO users VALUES (1, 'Alice', 'alice@example.com')"},
-      {"sql": "SELECT * FROM users", "expect": {"columns": ["id", "name", "email"], "rowCount": 1}}
+      {"sql": "SELECT * FROM users", "expect": {"columns": ["ID", "NAME", "EMAIL"], "rowCount": 1}}
     ]},
     {"name": "alter-table-drop-column", "steps": [
       {"sql": "CREATE TABLE users (id INT, name VARCHAR, email VARCHAR)"},
       {"sql": "INSERT INTO users VALUES (1, 'Alice', 'alice@example.com')"},
       {"sql": "ALTER TABLE users DROP COLUMN email"},
-      {"sql": "SELECT * FROM users", "expect": {"columns": ["id", "name"]}}
+      {"sql": "SELECT * FROM users", "expect": {"columns": ["ID", "NAME"]}}
     ]},
     {"name": "alter-table-rename-column", "steps": [
       {"sql": "CREATE TABLE users (id INT, name VARCHAR)"},
       {"sql": "INSERT INTO users VALUES (1, 'Alice')"},
       {"sql": "ALTER TABLE users RENAME COLUMN name TO full_name"},
-      {"sql": "SELECT * FROM users", "expect": {"columns": ["id", "full_name"], "rows": [["1", "Alice"]]}}
+      {"sql": "SELECT * FROM users", "expect": {"columns": ["ID", "FULL_NAME"], "rows": [["1", "Alice"]]}}
     ]},
     {"name": "alter-table-set-comment", "steps": [
       {"sql": "CREATE TABLE users (id INT, name VARCHAR)"},
@@ -187,6 +187,7 @@
       {"sql": "CREATE OR REPLACE ROLE child_role"},
       {"sql": "CREATE OR REPLACE ROLE parent_role"},
       {"sql": "GRANT ROLE granting_role TO ROLE SYSADMIN"},
+      {"sql": "GRANT OWNERSHIP ON ROLE child_role TO ROLE granting_role"},
       {"sql": "USE ROLE granting_role"},
       {"sql": "GRANT ROLE child_role TO ROLE parent_role"},
       {"sql": "SHOW GRANTS OF ROLE child_role", "expect": {"rowCount": 1}},
@@ -216,14 +217,14 @@
       {"sql": "CREATE TABLE def_tbl (id INT, region VARCHAR(50) NOT NULL DEFAULT 'EU')"},
       {"sql": "INSERT INTO def_tbl(id) VALUES (1)"},
       {"sql": "SELECT region FROM def_tbl", "expect": {"value": "EU"}},
-      {"sql": "ALTER TABLE def_tbl ALTER COLUMN region SET DEFAULT 'US'", "expect": {"error": {}}},
+      {"sql": "ALTER TABLE def_tbl ALTER COLUMN region SET DEFAULT 'US'", "expect": {"error": {"messageContains": "Unsupported feature 'Alter Column Set Default'"}}},
       {"sql": "CREATE SEQUENCE def_seq"},
       {"sql": "CREATE SEQUENCE def_seq2"},
-      {"sql": "ALTER TABLE def_tbl ALTER COLUMN id SET DEFAULT def_seq.NEXTVAL", "expect": {"error": {}}},
+      {"sql": "ALTER TABLE def_tbl ALTER COLUMN id SET DEFAULT def_seq.NEXTVAL", "expect": {"error": {"messageContains": "Unsupported feature 'Alter Column Set Default'"}}},
       {"sql": "CREATE TABLE seq_tbl (id NUMBER DEFAULT def_seq.NEXTVAL, txt VARCHAR)"},
       {"sql": "ALTER TABLE seq_tbl ALTER COLUMN id SET DEFAULT def_seq2.NEXTVAL"},
       {"sql": "ALTER TABLE def_tbl ALTER COLUMN region DROP DEFAULT"},
-      {"sql": "INSERT INTO def_tbl(id) VALUES (2)", "expect": {"error": {}}}
+      {"sql": "INSERT INTO def_tbl(id) VALUES (2)", "expect": {"error": {"messageContains": "NULL result in a non-nullable column"}}}
     ]},
     {"name": "show-roles-is-current-reflects-session",
      "skip": {"backends": ["snowflake"], "reason": "works as a role it creates, which a replay on a live account is not switched to (the Java test had the same assumption)"},

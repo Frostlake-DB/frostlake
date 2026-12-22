@@ -139,12 +139,12 @@ public class CopyIntoLoadTest {
         writeStageFile("e.csv", "1,Alice\nbad,Bob\n");
         engine.execute("CREATE TABLE t (id INTEGER, name VARCHAR)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value 'bad' is not recognized\n  File 'e.csv', line 2, character 1\n  Row 2, column \"T\"[\"ID\":1]\n  If you would like to continue loading when an error is encountered, use other values such as 'SKIP_FILE' or 'CONTINUE' for the ON_ERROR option. For more information on loading options, please run 'info loading_data' in a SQL client.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("COPY INTO t FROM @data_stage FILE_FORMAT = (TYPE = 'CSV')");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -220,12 +220,12 @@ public class CopyIntoLoadTest {
         writeStageFile("bad.csv", "1,Alice\nbad,Bob\n3,Carol\n");   // 'bad' fails the INTEGER coercion
         engine.execute("CREATE TABLE t (id INTEGER, name VARCHAR)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value 'bad' is not recognized\n  File 'bad.csv', line 2, character 1\n  Row 2, column \"T\"[\"ID\":1]\n  If you would like to continue loading when an error is encountered, use other values such as 'SKIP_FILE' or 'CONTINUE' for the ON_ERROR option. For more information on loading options, please run 'info loading_data' in a SQL client.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("COPY INTO t FROM @data_stage FILE_FORMAT = (TYPE = 'CSV')");
             }
-        });
+        }).getMessage());
 
         // ABORT_STATEMENT is atomic: nothing loads, not even the good row before the bad one.
         assertEquals(0, count("t"));

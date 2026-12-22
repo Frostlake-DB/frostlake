@@ -15,7 +15,7 @@
        "expect": {"rows": [["1", "1", "120", "3628800"]]}}
     ]},
     {"name": "a-negative-factorial-is-refused", "steps": [
-      {"sql": "SELECT FACTORIAL(-1)", "expect": {"error": {}}}
+      {"sql": "SELECT FACTORIAL(-1)", "expect": {"error": {"messageContains": "Numeric value is out of range, error: Input of factorial function can't be negative. -1 is invalid"}}}
     ]},
     {"name": "sin", "steps": [
       {"sql": "SELECT SIN(0), SIN(PI()/2)", "expect": {"rows": [["0", "1"]]}}

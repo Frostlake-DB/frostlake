@@ -96,11 +96,11 @@ public class InSubqueryConversionTest extends MeasuredCellsTestSupport {
                 "false",
                 "SELECT 'a ' IN (SELECT 'a')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS n");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS s");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS dd");
         }
     }

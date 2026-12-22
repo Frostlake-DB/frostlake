@@ -41,12 +41,14 @@ public class CreateViewCommentPositionTest extends BaseJdbcTest {
         statement.execute("INSERT INTO products VALUES (1, 'Apple')");
 
         // Live-verified: the COMMENT property belongs BEFORE AS; after the query it is a syntax error.
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 statement.execute("CREATE VIEW product_view AS SELECT id, name FROM products COMMENT = 'Products view'");
             }
         });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 66 unexpected '='.", refused.getMessage());
+        assertEquals(1003, refused.getErrorCode());
 
         // The before-AS position works: the view is created and listed.
         statement.execute("CREATE VIEW product_view COMMENT = 'Products view' AS SELECT id, name FROM products");
@@ -98,12 +100,14 @@ public class CreateViewCommentPositionTest extends BaseJdbcTest {
         statement.execute("INSERT INTO items VALUES (1, 'Widget')");
 
         // The trailing after-SELECT comment makes the whole statement a syntax error.
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 statement.execute("CREATE VIEW item_view COMMENT = 'Comment before AS' AS SELECT id, description FROM items COMMENT = 'Comment after SELECT'");
             }
         });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 97 unexpected '='.", refused.getMessage());
+        assertEquals(1003, refused.getErrorCode());
     }
 
     @Test
@@ -152,8 +156,17 @@ public class CreateViewCommentPositionTest extends BaseJdbcTest {
         statement.execute("CREATE TABLE inventory (item VARCHAR, qty INTEGER)");
         statement.execute("INSERT INTO inventory VALUES ('Widget', 100)");
 
-        // Just verify creation works with COMMENT before AS
         statement.execute("CREATE MATERIALIZED VIEW inv_mv COMMENT = 'Inventory snapshot' AS SELECT item, qty FROM inventory");
+        try (ResultSet shown = statement.executeQuery("SHOW MATERIALIZED VIEWS LIKE 'inv_mv'")) {
+            assertTrue(shown.next());
+            assertEquals("Inventory snapshot", shown.getString("comment"));
+        }
+        try (ResultSet rs = statement.executeQuery("SELECT item, qty FROM inv_mv")) {
+            assertTrue(rs.next());
+            assertEquals("Widget", rs.getString(1));
+            assertEquals(100, rs.getInt(2));
+            assertFalse(rs.next());
+        }
     }
 
     @Test
@@ -164,12 +177,14 @@ public class CreateViewCommentPositionTest extends BaseJdbcTest {
         statement.execute("INSERT INTO sales VALUES ('Gadget', 500)");
 
         // Live-verified: the COMMENT property belongs BEFORE AS on materialized views too.
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 statement.execute("CREATE MATERIALIZED VIEW sales_mv AS SELECT product, amount FROM sales COMMENT = 'Sales snapshot'");
             }
         });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 79 unexpected '='.", refused.getMessage());
+        assertEquals(1003, refused.getErrorCode());
         statement.execute("CREATE MATERIALIZED VIEW sales_mv COMMENT = 'Sales snapshot' AS SELECT product, amount FROM sales");
     }
 
@@ -180,8 +195,17 @@ public class CreateViewCommentPositionTest extends BaseJdbcTest {
         statement.execute("CREATE TABLE metrics (metric_name VARCHAR, metric_value INTEGER)");
         statement.execute("INSERT INTO metrics VALUES ('cpu_usage', 75)");
 
-        // Just verify creation works
         statement.execute("CREATE MATERIALIZED VIEW metrics_mv (name, value) COMMENT = 'Metrics view' AS SELECT metric_name, metric_value FROM metrics");
+        try (ResultSet shown = statement.executeQuery("SHOW MATERIALIZED VIEWS LIKE 'metrics_mv'")) {
+            assertTrue(shown.next());
+            assertEquals("Metrics view", shown.getString("comment"));
+        }
+        try (ResultSet rs = statement.executeQuery("SELECT name, value FROM metrics_mv")) {
+            assertTrue(rs.next());
+            assertEquals("cpu_usage", rs.getString(1));
+            assertEquals(75, rs.getInt(2));
+            assertFalse(rs.next());
+        }
     }
 
     @Test

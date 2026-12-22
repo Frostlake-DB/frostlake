@@ -27,9 +27,9 @@ public class CastShapeLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCommaInsideACast() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ','. | syntax error "
@@ -47,9 +47,13 @@ public class CastShapeLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected ','. | syntax error "
                 + "line 1 at position 28 unexpected '1'.",
             "SELECT CASE CAST(1, 2) WHEN 1 THEN 1 END FROM t");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 4 at position 12 unexpected ','. | syntax error line "
+                + "4 at position 17 unexpected '='. | syntax error line 7 at position 2 unexpected 'RETURN'.",
             "DECLARE\n  x INT;\nBEGIN\n  IF (CAST(1, 2) = 1) THEN\n    RETURN 1;\n  END IF;\n  RETURN 0;\nEND");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 4 at position 15 unexpected ','. | syntax error line "
+                + "4 at position 18 unexpected ')'. | syntax error line 5 at position 2 unexpected 'RETURN'.",
             "DECLARE\n  x INT;\nBEGIN\n  SELECT CAST(1, 2) INTO :x;\n  RETURN x;\nEND");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax "
@@ -125,9 +129,9 @@ public class CastShapeLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherFaultsAndAnOpenCast() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '2'. | syntax error "
@@ -137,7 +141,9 @@ public class CastShapeLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected '2'. | syntax error "
                 + "line 1 at position 21 unexpected 'FROM'.",
             "SELECT CAST(1 2) + 1 FROM t");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 42 unexpected '2'. | syntax error line "
+                + "1 at position 60 unexpected '4'. | syntax error line 1 at position 66 unexpected '<EOF>'.",
             "SELECT CAST(1 AS INT) FROM t WHERE CAST(1 2) = 1 AND CAST(3 4) = 2");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '2'.",
@@ -160,7 +166,9 @@ public class CastShapeLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'FROM'. | syntax "
                 + "error line 1 at position 40 unexpected 'b'.",
             "SELECT TRY_CAST(b AS INT FROM t WHERE a b");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected '2'. | syntax error line "
+                + "1 at position 32 unexpected 'FROM'. | syntax error line 1 at position 49 unexpected 'b'.",
             "SELECT a FROM (SELECT 1 x), (2) FROM FZ) WHERE a b");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected '2'.",

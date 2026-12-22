@@ -167,12 +167,16 @@ public class CreateRoutineHandler implements CommandHandler {
         final List<Parameter> parameters = untyped ? null : parseParameters(ctx);
         if (!untyped) {
             schema.requireNotHeldByOtherKind(true, functionName, parameters);
+            if (!orReplace) {
+                queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
+            }
             DDLCommandHandler.refuseTakenName(!orReplace, schema.hasFunctionSignature(functionName, parameters),
                 parts);
         }
         ddl.checkCreatePrivilege(Privilege.CREATE_FUNCTION, schema);
         if (orReplace && !untyped) {
-            queryExecutor.requireFunctionOwnership(schema, functionName, parameterTypes(parameters));
+            queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
+            queryExecutor.requireFunctionOwnership(schema, functionName, parameterTypes(parameters), true);
         }
         FrostlakeParser.QualifiedNameContext integration = null;
         String nullHandling = "CALLED ON NULL INPUT";
@@ -270,6 +274,9 @@ public class CreateRoutineHandler implements CommandHandler {
         // CREATE over an overload of the signature is refused for the name as the statement wrote it: both before
         // the privilege to create a function is asked (live-verified).
         schema.requireNotHeldByOtherKind(true, functionName, parameters);
+        if (!orReplace && !ifNotExists && !TemporaryObjectStatements.isTemporary(ctx)) {
+            queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
+        }
         DDLCommandHandler.refuseTakenName(!orReplace && !ifNotExists,
             schema.hasFunctionSignature(functionName, parameters, TemporaryObjectStatements.isTemporary(ctx)), parts);
         // A temporary function needs no privilege on the schema it is named in (live-verified).
@@ -277,9 +284,10 @@ public class CreateRoutineHandler implements CommandHandler {
             schema.requireCreatable(Privilege.CREATE_FUNCTION);
         } else {
             ddl.checkCreatePrivilege(Privilege.CREATE_FUNCTION, schema);
+            queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
         }
         if (orReplace) {
-            queryExecutor.requireFunctionOwnership(schema, functionName, argumentTypes);
+            queryExecutor.requireFunctionOwnership(schema, functionName, argumentTypes, true);
         }
         // An overload that an existing one would compete with for some call is refused, with OR REPLACE and with
         // IF NOT EXISTS too: neither names the overload it competes with (live-verified).
@@ -630,6 +638,9 @@ public class CreateRoutineHandler implements CommandHandler {
         // As for a function: a function of this name and signature holds it, and a plain CREATE over an overload
         // of the signature is refused for the name, both before the privilege is asked.
         schema.requireNotHeldByOtherKind(false, procedureName, parameters);
+        if (!orReplace && !ifNotExists && !TemporaryObjectStatements.isTemporary(ctx)) {
+            queryExecutor.refuseHiddenProcedure(schema, procedureName, parameters);
+        }
         DDLCommandHandler.refuseTakenName(!orReplace && !ifNotExists,
             schema.hasProcedureSignature(procedureName, parameters, TemporaryObjectStatements.isTemporary(ctx)),
             parts);
@@ -637,9 +648,10 @@ public class CreateRoutineHandler implements CommandHandler {
             schema.requireCreatable(Privilege.CREATE_PROCEDURE);
         } else {
             ddl.checkCreatePrivilege(Privilege.CREATE_PROCEDURE, schema);
+            queryExecutor.refuseHiddenProcedure(schema, procedureName, parameters);
         }
         if (orReplace) {
-            queryExecutor.requireProcedureOwnership(schema, procedureName, argumentTypes);
+            queryExecutor.requireProcedureOwnership(schema, procedureName, argumentTypes, true);
         }
         // As for a function: an overload that would compete with an existing one is refused.
         schema.requireUnambiguousProcedure(procedureName, parameters);

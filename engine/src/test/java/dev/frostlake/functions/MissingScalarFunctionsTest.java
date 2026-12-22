@@ -253,8 +253,10 @@ public class MissingScalarFunctionsTest extends BaseDatabaseTest {
     }
     @Test
     public void testCurrentWarehouse() {
-        // may be null if no warehouse set, just ensure it doesn't throw
-        engine.executeQuery("SELECT CURRENT_WAREHOUSE()");
+        // The warehouse the session uses, by its stored name.
+        engine.execute("CREATE WAREHOUSE cw_wh");
+        engine.execute("USE WAREHOUSE cw_wh");
+        assertEquals("CW_WH", q("SELECT CURRENT_WAREHOUSE()"));
     }
     @Test
     public void testCurrentRegion() {

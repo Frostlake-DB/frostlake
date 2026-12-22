@@ -33,15 +33,15 @@ public class CloneSchemaUnqualifiedTargetTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE TABLE test_db.test_schema.ct (a INT)");
         assertAnswer("Schema S769A successfully created.", "CREATE OR REPLACE SCHEMA s769a CLONE test_db.test_schema");
         assertAnswer("CT", "SHOW TABLES IN SCHEMA test_db.s769a ->> SELECT \"name\" FROM $1");
-        answer("USE SCHEMA test_db.test_schema");
+        engine.execute("USE SCHEMA test_db.test_schema");
         assertAnswer("Schema S769B successfully created.", "CREATE OR REPLACE SCHEMA s769b CLONE TEST_DB.TEST_SCHEMA");
-        answer("USE SCHEMA test_db.test_schema");
+        engine.execute("USE SCHEMA test_db.test_schema");
         assertAnswer("Schema S769C successfully created.",
             "CREATE OR REPLACE SCHEMA s769c CLONE \"TEST_DB\".TEST_SCHEMA");
-        answer("USE SCHEMA test_db.test_schema");
+        engine.execute("USE SCHEMA test_db.test_schema");
         assertAnswer("Schema S769D successfully created.",
             "CREATE OR REPLACE SCHEMA test_db.s769d CLONE test_db.test_schema");
-        answer("USE SCHEMA test_db.test_schema");
+        engine.execute("USE SCHEMA test_db.test_schema");
         assertAnswer("REFUSED SQL compilation error: | Database 'NODB769' does not exist or not authorized. Your "
                 + "primary role <ROLE> must have USAGE or any other privilege granted on DATABASE NODB769.",
             "CREATE SCHEMA s769e CLONE nodb769.test_schema");

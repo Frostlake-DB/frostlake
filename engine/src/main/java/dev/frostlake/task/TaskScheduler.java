@@ -17,6 +17,8 @@
 package dev.frostlake.task;
 
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.commands.NewDataReads;
+import dev.frostlake.executor.commands.TargetLag;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
@@ -25,6 +27,7 @@ import dev.frostlake.metastore.model.AlertExecution;
 import dev.frostlake.metastore.model.AlertState;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
+import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.metastore.model.RefreshTrigger;
 import dev.frostlake.metastore.model.RefreshTriggers;
 import dev.frostlake.metastore.model.ScheduleType;
@@ -44,6 +47,7 @@ import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -80,6 +84,8 @@ public class TaskScheduler {
     // RESUME in between retires it, so no stale timer outlives the state change.
     private final Map<String, Long> cronGenerations = new ConcurrentHashMap<>();
     private final Object armLock = new Object();
+    // What each armed timer runs when it falls due, by scheduler key.
+    private final Map<String, Runnable> armedRuns = new ConcurrentHashMap<>();
     private long lastGeneration;
 
     // Tasks currently executing, for the ALLOW_OVERLAPPING_EXECUTION=FALSE guard.
@@ -94,10 +100,13 @@ public class TaskScheduler {
     private static final ThreadLocal<Integer> CURRENT_ATTEMPT = new ThreadLocal<>();
     /** The user the graph run on this thread is scheduled by: who ran EXECUTE TASK, or who resumed the root. */
     private static final ThreadLocal<String> SCHEDULED_BY = new ThreadLocal<>();
-    /** How often a running scheduler looks for dynamic tables whose target lag has passed. */
-    private static final long DYNAMIC_TABLE_SWEEP_SECONDS = 10L;
-    /** The running scheduler's look for dynamic tables due a refresh, or null while stopped. */
-    private ScheduledFuture<?> dynamicTableSweep;
+    /**
+     * How often a running scheduler looks for dynamic tables whose target lag has passed and for alerts on new data
+     * whose table took new rows.
+     */
+    private static final long SWEEP_SECONDS = 10L;
+    /** The running scheduler's look for due dynamic tables and alerts on new data, or null while stopped. */
+    private ScheduledFuture<?> sweep;
 
     /** The task whose body is executing on the current thread, or null outside a task run. */
     public static Task currentTask() {
@@ -134,13 +143,14 @@ public class TaskScheduler {
     }
 
     /**
-     * The scheduler key for a task: {@code DB.SCHEMA.TASK}, upper-cased. Every path that arms or
+     * The scheduler key for a task: {@code DB.SCHEMA.TASK}, each part the object's own name, one that holds a dot
+     * quoted, so the key reads back to the same three parts (see {@link QualifiedName}). Every path that arms or
      * cancels a task must build it the same way, or a later SUSPEND cancels nothing because it looks
      * up a key that RESUME never wrote. Shared by {@code ALTER TASK … RESUME/SUSPEND} and by
      * {@link #start()}'s arming scan.
      */
     public static String schedulerKey(final String databaseName, final String schemaName, final String taskName) {
-        return (databaseName + "." + schemaName + "." + taskName).toUpperCase(Locale.ROOT);
+        return QualifiedName.key(databaseName, schemaName, taskName);
     }
 
     /**
@@ -167,12 +177,13 @@ public class TaskScheduler {
         running = true;
         armStartedTasks();
         armStartedAlerts();
-        dynamicTableSweep = scheduler.scheduleAtFixedRate(new Runnable() {
+        sweep = scheduler.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
                 sweepDynamicTables();
+                sweepNewDataAlerts();
             }
-        }, DYNAMIC_TABLE_SWEEP_SECONDS, DYNAMIC_TABLE_SWEEP_SECONDS, TimeUnit.SECONDS);
+        }, SWEEP_SECONDS, SWEEP_SECONDS, TimeUnit.SECONDS);
         logger.info("Task scheduler started");
     }
 
@@ -243,40 +254,13 @@ public class TaskScheduler {
 
     /** Whether a dynamic table's target lag has passed since its last refresh, or since it was created. */
     private static boolean isDue(final DynamicTable table, final Instant now) {
-        final long lag = lagSeconds(table.getTargetLag());
+        final long lag = TargetLag.seconds(table.getTargetLag());
         if (lag < 0 || table.getState() == State.SUSPENDED) {
             return false;
         }
         final Instant since = table.getLastRefreshedTime() != null ? table.getLastRefreshedTime()
             : table.getCreatedTime();
         return since != null && !since.plusSeconds(lag).isAfter(now);
-    }
-
-    /** A target lag in seconds: {@code <n> seconds | minutes | hours | days}, or -1 for DOWNSTREAM. */
-    private static long lagSeconds(final String lag) {
-        if (lag == null) {
-            return -1L;
-        }
-        final String[] parts = lag.trim().toLowerCase(Locale.ROOT).split("\\s+");
-        if (parts.length != 2) {
-            return -1L;
-        }
-        final long count;
-        try {
-            count = Long.parseLong(parts[0]);
-        } catch (final NumberFormatException notACount) {
-            return -1L;
-        }
-        if (parts[1].startsWith("second")) {
-            return count;
-        }
-        if (parts[1].startsWith("minute")) {
-            return count * 60L;
-        }
-        if (parts[1].startsWith("hour")) {
-            return count * 3600L;
-        }
-        return parts[1].startsWith("day") ? count * 86400L : -1L;
     }
 
     /** One scheduled refresh, as a session of its own in the table's home that acts with the table owner's role. */
@@ -303,6 +287,81 @@ public class TaskScheduler {
     /** A name as a quoted identifier, which names it exactly. */
     private static String quoted(final String name) {
         return "\"" + name.replace("\"", "\"\"") + "\"";
+    }
+
+    /**
+     * One round of the alerts on new data: evaluates every started one whose table or view took new rows since it was
+     * last evaluated, holding the engine as a scheduled run does, where a look that shares the engine finds any.
+     */
+    void sweepNewDataAlerts() {
+        final boolean[] due = new boolean[1];
+        taskExecutor.runLooking(new Runnable() {
+            @Override
+            public void run() {
+                due[0] = !dueNewDataAlerts().isEmpty();
+            }
+        });
+        if (!due[0]) {
+            return;
+        }
+        taskExecutor.runScheduled(new Runnable() {
+            @Override
+            public void run() {
+                for (final Map.Entry<Alert, Schema> held : dueNewDataAlerts().entrySet()) {
+                    evaluateNewData(held.getValue(), held.getKey());
+                }
+            }
+        });
+    }
+
+    /** The started alerts on new data whose source took new rows or was replaced, each with its schema. */
+    private Map<Alert, Schema> dueNewDataAlerts() {
+        final Map<Alert, Schema> due = new LinkedHashMap<>();
+        for (final Database database : catalog.getAllDatabases()) {
+            for (final Schema schema : database.getAllSchemas()) {
+                for (final Alert alert : new ArrayList<>(schema.getAlerts())) {
+                    final NewDataWatch watch = alert.getNewDataWatch();
+                    if (alert.getState() == AlertState.STARTED && watch != null
+                            && (watch.getArrivals().getUnconsumedCount() > 0
+                                || NewDataReads.replaced(catalog, watch))) {
+                        due.put(alert, schema);
+                    }
+                }
+            }
+        }
+        return due;
+    }
+
+    private void evaluateNewData(final Schema schema, final Alert alert) {
+        try {
+            if (NewDataReads.replaced(catalog, alert.getNewDataWatch())) {
+                watchNewData(schema.getDatabaseName(), schema.getName(), alert, true);
+            }
+            if (alert.getNewDataWatch().getArrivals().getUnconsumedCount() > 0) {
+                new AlertRunner(catalog, taskExecutor).run(schema.getDatabaseName(), schema.getName(), alert,
+                    AlertRunner.TRIGGER);
+            }
+        } catch (final RuntimeException failure) {
+            logger.error("Alert {} evaluation failed: {}", schema.qualifiedName(alert.getName()),
+                failure.getMessage());
+        }
+    }
+
+    /** Starts watching the table or the view an alert on new data reads: the rows that arrive from now on are new. */
+    private void watchNewData(final String database, final String schema, final Alert alert, final boolean replaced) {
+        final String[] prior = catalog.currentSessionScope();
+        catalog.beginSessionScope(database, schema);
+        try {
+            final NewDataWatch watch = taskExecutor.watchNewData(alert.getName(), alert.getCondition(), replaced);
+            if (watch != null) {
+                alert.setNewDataWatch(watch);
+            }
+        } catch (final RuntimeException unwatched) {
+            logger.warn("The new data of alert {}.{}.{} cannot be followed: {}", database, schema, alert.getName(),
+                unwatched.getMessage());
+        } finally {
+            catalog.restoreSessionScope(prior);
+        }
     }
 
     /** Arm every STARTED task in the catalog that is not already scheduled. */
@@ -393,9 +452,9 @@ public class TaskScheduler {
             return;
         }
         running = false;
-        if (dynamicTableSweep != null) {
-            dynamicTableSweep.cancel(false);
-            dynamicTableSweep = null;
+        if (sweep != null) {
+            sweep.cancel(false);
+            sweep = null;
         }
 
         // Cancel all scheduled tasks
@@ -405,7 +464,11 @@ public class TaskScheduler {
         scheduledTasks.clear();
         armedTasks.clear();
         armedAlerts.clear();
+        armedRuns.clear();
         cronGenerations.clear();
+        for (final Alert alert : heldAlerts().keySet()) {
+            alert.setNewDataWatch(null);
+        }
 
         scheduler.shutdown();
         try {
@@ -463,12 +526,12 @@ public class TaskScheduler {
             // Schedule the task. The first run happens at the NEXT schedule tick (Snowflake semantics),
             // not immediately on RESUME.
             final ScheduledFuture<?> future = scheduler.scheduleAtFixedRate(
-                new Runnable() {
+                armed(qualifiedTaskName, new Runnable() {
                     @Override
                     public void run() {
                         fireScheduled(qualifiedTaskName, task);
                     }
-                },
+                }),
                 delaySeconds,
                 delaySeconds,
                 TimeUnit.SECONDS
@@ -480,6 +543,21 @@ public class TaskScheduler {
 
             logger.info("Scheduled task: {} with interval: {} seconds", qualifiedTaskName, delaySeconds);
         }
+    }
+
+    /** Notes what the timer about to be armed under a key runs, so it can be run without waiting for it. */
+    private Runnable armed(final String key, final Runnable run) {
+        armedRuns.put(key, run);
+        return run;
+    }
+
+    /**
+     * Runs what the timer armed under a key runs when it falls due, now and in the calling thread.
+     *
+     * @param key the scheduler key of a task or an alert whose timer is armed
+     */
+    void fallDue(final String key) {
+        armedRuns.get(key).run();
     }
 
     /** Cancels every timer armed for this very alert, under whichever key it was armed. */
@@ -510,6 +588,7 @@ public class TaskScheduler {
             cronGenerations.remove(qualifiedTaskName);
             armedTasks.remove(qualifiedTaskName);
             armedAlerts.remove(qualifiedTaskName);
+            armedRuns.remove(qualifiedTaskName);
             future = scheduledTasks.remove(qualifiedTaskName);
         }
         if (future != null) {
@@ -547,7 +626,7 @@ public class TaskScheduler {
             }
             final long generation = ++lastGeneration;
             cronGenerations.put(qualifiedTaskName, generation);
-            final ScheduledFuture<?> future = scheduler.schedule(new Runnable() {
+            final Runnable fire = new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -556,7 +635,8 @@ public class TaskScheduler {
                         rearmCron(qualifiedTaskName, task, generation);
                     }
                 }
-            }, Math.max(0L, Duration.between(now, next).toMillis()), TimeUnit.MILLISECONDS);
+            };
+            final ScheduledFuture<?> future = scheduler.schedule(armed(qualifiedTaskName, fire), Math.max(0L, Duration.between(now, next).toMillis()), TimeUnit.MILLISECONDS);
             scheduledTasks.put(qualifiedTaskName, future);
             task.setNextRunTime(next.toInstant());
         }
@@ -576,7 +656,7 @@ public class TaskScheduler {
 
     /** The scheduler key of an alert: its qualified name, kept apart from the task keys. */
     public static String alertKey(final String databaseName, final String schemaName, final String alertName) {
-        return "ALERT " + databaseName + "." + schemaName + "." + alertName;
+        return "ALERT " + QualifiedName.key(databaseName, schemaName, alertName);
     }
 
     /** Arm every STARTED alert in the catalog that is not already scheduled where it is. */
@@ -609,6 +689,7 @@ public class TaskScheduler {
     public void suspendAlert(final String databaseName, final String schemaName, final Alert alert) {
         alert.setState(AlertState.SUSPENDED);
         alert.setNextScheduledTime(null);
+        alert.setNewDataWatch(null);
         unscheduleTask(alertKey(databaseName, schemaName, alert.getName()));
     }
 
@@ -626,10 +707,18 @@ public class TaskScheduler {
     /**
      * Arms a started alert's schedule: an interval schedule fires every {@code n} minutes from now, a CRON one
      * at its next calendar instant and then re-arms after each evaluation. An evaluation that falls due while
-     * the previous one still runs is skipped.
+     * the previous one still runs is skipped. An alert on new data, one without a schedule, starts watching its
+     * table or view instead (see {@link #sweepNewDataAlerts}).
      */
     private void armAlert(final String databaseName, final String schemaName, final Alert alert) {
-        if (!running || alert.getState() != AlertState.STARTED || alert.getSchedule() == null) {
+        if (!running || alert.getState() != AlertState.STARTED) {
+            return;
+        }
+        if (alert.getSchedule() == null) {
+            // The rows a replay of the write-ahead log writes again are not new: the alert watches once it is over.
+            if (alert.getNewDataWatch() == null && !StatementClock.isReplay()) {
+                watchNewData(databaseName, schemaName, alert, false);
+            }
             return;
         }
         final String key = alertKey(databaseName, schemaName, alert.getName());
@@ -685,7 +774,7 @@ public class TaskScheduler {
         }
         final long seconds = AlertRunner.seconds(alert.getSchedule());
         synchronized (armLock) {
-            scheduledTasks.put(key, scheduler.scheduleAtFixedRate(evaluation, seconds, seconds, TimeUnit.SECONDS));
+            scheduledTasks.put(key, scheduler.scheduleAtFixedRate(armed(key, evaluation), seconds, seconds, TimeUnit.SECONDS));
             armedAlerts.put(key, alert);
         }
         alert.setNextScheduledTime(Instant.now().plusSeconds(seconds));
@@ -710,7 +799,7 @@ public class TaskScheduler {
             }
             final long generation = ++lastGeneration;
             cronGenerations.put(key, generation);
-            scheduledTasks.put(key, scheduler.schedule(new Runnable() {
+            scheduledTasks.put(key, scheduler.schedule(armed(key, new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -724,7 +813,7 @@ public class TaskScheduler {
                         }
                     }
                 }
-            }, Math.max(0L, Duration.between(now, next).toMillis()), TimeUnit.MILLISECONDS));
+            }), Math.max(0L, Duration.between(now, next).toMillis()), TimeUnit.MILLISECONDS));
             alert.setNextScheduledTime(next.toInstant());
         }
     }
@@ -861,6 +950,11 @@ public class TaskScheduler {
         final int failures = root.countFailedGraphRun();
         if (root.getSuspendTaskAfterNumFailures() > 0 && failures >= root.getSuspendTaskAfterNumFailures()) {
             logger.warn("Task {} reached {} failed graph runs in a row — suspending", rootKey, failures);
+            // The root's own failed run that suspends a started root is listed as the one that did.
+            final TaskExecution last = TaskGraphs.lastRunWithin(root, began.getStartInstant(), null, 0);
+            if (root.isActive() && last != null && TaskExecutionState.FAILED.name().equals(last.getState())) {
+                last.suspending(true);
+            }
             suspendTask(rootKey, root);
         }
     }
@@ -900,9 +994,8 @@ public class TaskScheduler {
         }
         // ALLOW_OVERLAPPING_EXECUTION = FALSE (the default): a run that would overlap an in-flight
         // run of the same task is skipped rather than executed concurrently.
-        final String runKey = qualifiedTaskName.toUpperCase(Locale.ROOT);
         final boolean overlapGuard = !task.isAllowOverlappingExecution();
-        if (overlapGuard && !runningTasks.add(runKey)) {
+        if (overlapGuard && !runningTasks.add(qualifiedTaskName)) {
             logger.debug("Task {} is already running and overlapping execution is not allowed — skipping",
                 qualifiedTaskName);
             return;
@@ -911,7 +1004,7 @@ public class TaskScheduler {
             runTaskOnce(qualifiedTaskName, task, run, trigger);
         } finally {
             if (overlapGuard) {
-                runningTasks.remove(runKey);
+                runningTasks.remove(qualifiedTaskName);
             }
         }
     }
@@ -960,7 +1053,8 @@ public class TaskScheduler {
         final QueryHistory ran = taskExecutor.lastRecordedQuery();
         final boolean ours = ran != null && task.getSqlStatement() != null
             && QueryHistory.listed(task.getSqlStatement()).equals(ran.getQueryText());
-        return run.ranAs(ours ? ran.getQueryId() : null, ours && ran.getErrorCode() != null
+        return run.returning(task.getLastReturnValue()).configured(CURRENT_GRAPH_CONFIG.get())
+            .ranAs(ours ? ran.getQueryId() : null, ours && ran.getErrorCode() != null
             ? String.format(Locale.ROOT, "%06d", ran.getErrorCode()) : null, SCHEDULED_BY.get());
     }
 
@@ -1026,6 +1120,7 @@ public class TaskScheduler {
             final TaskExecution running = new TaskExecution(scheduledTime, startTime, null,
                 TaskExecutionState.EXECUTING, null, 0, trigger, graphAttempt).ranAs(null, null, SCHEDULED_BY.get());
             task.beginRun(running);
+            task.setLastReturnValue(null);
             try {
                 final int rowsAffected = taskExecutor.execute(task.getSqlStatement());
 
@@ -1324,6 +1419,6 @@ public class TaskScheduler {
      * needs no in-flight bookkeeping, so it always reports false.
      */
     public boolean hasRunningExecutions(final String qualifiedTaskName) {
-        return runningTasks.contains(qualifiedTaskName.toUpperCase(Locale.ROOT));
+        return runningTasks.contains(qualifiedTaskName);
     }
 }

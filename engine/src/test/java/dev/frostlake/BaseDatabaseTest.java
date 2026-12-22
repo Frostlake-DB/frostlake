@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -214,6 +215,20 @@ public abstract class BaseDatabaseTest {
     protected final String cell(final ResultSet rs, final Row row, final String column) {
         final Object value = row.getValue(rs.getColumnIndex(column));
         return value == null ? null : value.toString();
+    }
+
+    /** Every row as {@code a|b}, the rows sorted by their text and joined with {@code " ;; "}. */
+    protected final String rowsInAnyOrder(final ResultSet rs) {
+        final List<String> lines = new ArrayList<>();
+        for (final Row row : rs.getRows()) {
+            final List<String> cells = new ArrayList<>();
+            for (final Object value : row.getValues()) {
+                cells.add(String.valueOf(value));
+            }
+            lines.add(String.join("|", cells));
+        }
+        Collections.sort(lines);
+        return String.join(" ;; ", lines);
     }
 
     /** The rows whose {@code column} cell equals {@code value}, compared case-insensitively. */

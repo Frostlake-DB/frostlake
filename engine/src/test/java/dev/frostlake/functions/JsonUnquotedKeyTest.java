@@ -47,19 +47,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class JsonUnquotedKeyTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String doc(final String text) {
         final ResultSet rs = engine.executeQuery("SELECT PARSE_JSON('" + text + "')");
         rs.next();
         return String.valueOf(rs.getValue(0));
     }
 
-    private void refuses(final String text) {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT PARSE_JSON('" + text + "')");
-            }
-        });
+    private void refuses(final String expected, final String text) {
+        assertEquals(expected, refusal("SELECT PARSE_JSON('" + text + "')"), text);
     }
 
     @Test
@@ -82,27 +88,40 @@ public class JsonUnquotedKeyTest extends BaseDatabaseTest {
     void aDigitIsANameCharacterButNotAFirstOne() {
         assertEquals("{\"a1\":1}", doc("{a1:1}"));
         assertEquals("{\"a1b\":1}", doc("{a1b:1}"));
-        refuses("{1a:1}");
-        refuses("{1:1}");
+        refuses("Error parsing JSON: object attribute name cannot be a number, pos 2",
+            "{1a:1}");
+        refuses("Error parsing JSON: object attribute name cannot be a number, pos 2",
+            "{1:1}");
     }
 
     @Test
     void theDollarJacksonWouldAllowIsRefused() {
-        refuses("{$a$:1}");
-        refuses("{$:1}");
-        refuses("{a$:1}");
-        refuses("{$a:1}");
+        refuses("Error parsing JSON: invalid character outside of a string: '$', pos 2",
+            "{$a$:1}");
+        refuses("Error parsing JSON: invalid character outside of a string: '$', pos 2",
+            "{$:1}");
+        refuses("Error parsing JSON: invalid character outside of a string: '$', pos 3",
+            "{a$:1}");
+        refuses("Error parsing JSON: invalid character outside of a string: '$', pos 2",
+            "{$a:1}");
     }
 
     @Test
     void punctuationAndNonAsciiAreRefused() {
-        refuses("{a-b:1}");
-        refuses("{a b:1}");
-        refuses("{a.b:1}");
-        refuses("{a@b:1}");
-        refuses("{a+b:1}");
-        refuses("{a/b:1}");
-        refuses("{ä:1}");
+        refuses("Error parsing JSON: missing colon, pos 3",
+            "{a-b:1}");
+        refuses("Error parsing JSON: missing colon, pos 4",
+            "{a b:1}");
+        refuses("Error parsing JSON: missing colon, pos 3",
+            "{a.b:1}");
+        refuses("Error parsing JSON: invalid character outside of a string: '@', pos 3",
+            "{a@b:1}");
+        refuses("Error parsing JSON: missing colon, pos 3",
+            "{a+b:1}");
+        refuses("Error parsing JSON: invalid character outside of a string: '/', pos 3",
+            "{a/b:1}");
+        refuses("Error parsing JSON: invalid character outside of a string: U+00E4, pos 3",
+            "{ä:1}");
     }
 
     @Test

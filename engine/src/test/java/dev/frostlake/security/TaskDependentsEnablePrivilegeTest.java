@@ -111,8 +111,8 @@ public class TaskDependentsEnablePrivilegeTest {
     @Test
     public void everyTaskOfTheGraphIsAskedBeforeAnyIsResumed() {
         as("U_OP", "OP");
-        assertEquals("SQL access control error:\nInsufficient privileges to operate on task 'CHILD'. Your primary "
-            + "role OP must have OPERATE granted on TASK D1.S1.CHILD.",
+        assertEquals("SQL compilation error:\nTask 'D1.S1.CHILD' does not exist or not authorized. Your primary role "
+            + "OP must have at least one privilege granted on TASK D1.S1.CHILD.",
             refusal("SELECT SYSTEM$TASK_DEPENDENTS_ENABLE('d1.s1.root')"));
         assertEquals("CHILD=suspended,ROOT=suspended", states());
         engine.execute("GRANT OPERATE ON TASK d1.s1.child TO ROLE op");

@@ -84,18 +84,18 @@ public class ScriptingUdfBodyTest extends BaseDatabaseTest {
     /** Live: {@code AS 1+1} and {@code AS SELECT 1} are SYNTAX ERRORS — only a block may go unquoted. */
     @Test
     public void unquotedExpressionAndQueryBodiesStayRejected() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 44 unexpected '1'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE FUNCTION f_bad_expr() RETURNS INT AS 1+1");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 45 unexpected 'SELECT'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE FUNCTION f_bad_query() RETURNS INT AS SELECT 1");
             }
-        });
+        }).getMessage());
     }
 
     // ---------------------------------------------------------------- it is a real block, not an expression
@@ -627,13 +627,13 @@ public class ScriptingUdfBodyTest extends BaseDatabaseTest {
      *  and must not have been loosened along with the function one. */
     @Test
     public void procedureBodyMustStillBeABlock() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 3 at position 4 unexpected '<EOF>'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE PROCEDURE p_plain(a INTEGER) RETURNS INTEGER LANGUAGE SQL "
                     + "AS 'SELECT a + 1'");
             }
-        });
+        }).getMessage());
     }
 
     // ---------------------------------------------------------------- helpers
@@ -914,12 +914,12 @@ public class ScriptingUdfBodyTest extends BaseDatabaseTest {
     /** Both engines refuse the CREATE; the wording is each engine's own (Snowflake quotes the callee's
      *  block as a syntax error, Frostlake names the callee), so only the refusal itself is asserted. */
     private void assertRejectedScriptingUdfCall(final String ddl) {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Compilation of SQL UDF failed: SQL compilation error: a SQL UDF body cannot call F_BLK, whose own body is a Snowflake Scripting block.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(ddl);
             }
-        });
+        }).getMessage());
     }
 
     private void assertUnsupportedExpression(final String ddl) {

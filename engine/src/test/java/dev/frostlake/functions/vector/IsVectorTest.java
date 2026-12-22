@@ -55,8 +55,10 @@ public class IsVectorTest extends BaseVectorFunctionTest {
     public void nonVariantArgumentsAreRejected() {
         // Live: "Invalid argument types for function 'IS_VECTOR': (VARCHAR(3))" and the same for a
         // DATE — IS_VECTOR answers only for values VARIANT can hold.
-        assertRejected("SELECT IS_VECTOR('abc')");
-        assertRejected("SELECT IS_VECTOR('2020-01-01'::DATE)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'IS_VECTOR': (VARCHAR(3))",
+            "SELECT IS_VECTOR('abc')");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'IS_VECTOR': (DATE)",
+            "SELECT IS_VECTOR('2020-01-01'::DATE)");
     }
 
     @Test

@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.security.SecurityManager;
+import dev.frostlake.transaction.Transaction;
 import dev.frostlake.transaction.TransactionManager;
 import dev.frostlake.types.DecimalText;
 
@@ -102,14 +104,21 @@ public final class TransactionAbort {
      *
      * @param read         the id as a Long, {@link #BAD}, or null
      * @param transactions the engine's transactions
+     * @param security     what decides whether the caller may end the transaction, or null for an engine without
+     *                     checks
      * @param insideBlock  whether a Snowflake Scripting block or a procedure is running the call
-     * @return the function's answer
+     * @return the function's answer; a transaction the caller may not end is one it cannot abort
      */
-    public static Object answer(final Object read, final TransactionManager transactions, final boolean insideBlock) {
+    public static Object answer(final Object read, final TransactionManager transactions,
+                                final SecurityManager security, final boolean insideBlock) {
         if (!(read instanceof Long)) {
             return read;
         }
         final long id = ((Long) read).longValue();
+        final Transaction open = transactions.openTransaction(id);
+        if (open != null && security != null && !security.mayEndTransactionOf(open.getUser())) {
+            return "Could not abort txn: " + id;
+        }
         return transactions.abort(id, insideBlock) ? "Aborted transaction id: " + id : "Could not abort txn: " + id;
     }
 

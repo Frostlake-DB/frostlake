@@ -17,6 +17,7 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.CollationSpec;
+import java.util.Locale;
 
 /**
  * How Snowflake lays out a compilation-error message.
@@ -308,6 +309,31 @@ public final class SqlCompilationError {
     private static String spelledForRefusal(final String kind, final String name) {
         return "Table".equals(kind) ? SqlIdentifiers.spellAlreadyCanonicalPathEscaped(name)
             : SqlIdentifiers.spellAlreadyCanonicalPath(name);
+    }
+
+    /**
+     * The refusal of a CREATE or a rename over the name of an object the role holds no privilege on: {@code
+     * File_format 'F' already exists, but current role has no privileges on it. …} (live-verified).
+     *
+     * @param kind    the kind created, its words joined by underscores
+     * @param spelled the name as it appears between the quotes
+     * @return the message
+     */
+    public static String hiddenNameTaken(final String kind, final String spelled) {
+        return of(kind.charAt(0) + kind.substring(1).toLowerCase(Locale.ROOT) + " '" + spelled + "' already exists, but"
+            + " current role has no privileges on it. If this is unexpected and you cannot resolve this problem, contact"
+            + " your system administrator. ACCOUNTADMIN role may be required to manage the privileges on the object.");
+    }
+
+    /**
+     * {@link #hiddenNameTaken} for a temporary object, which would hide a permanent one of the name (live-verified).
+     *
+     * @param name the canonical name
+     * @return the message
+     */
+    public static String temporaryOverHiddenName(final String name) {
+        return "Cannot create temporary object '" + SqlIdentifiers.spellAlreadyCanonicalPath(name) + "' as a permanent"
+            + " object with the same name exists and user does not have ownership privileges on the permanent object.";
     }
 
     /**

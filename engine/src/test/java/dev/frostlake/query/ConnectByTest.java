@@ -18,6 +18,7 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -52,6 +53,17 @@ public class ConnectByTest extends BaseDatabaseTest {
 
     private static long asLong(final Object value) {
         return ((Number) value).longValue();
+    }
+
+    private static String idsAndLevels(final ResultSet rs) {
+        final StringBuilder joined = new StringBuilder();
+        for (final Row row : rs.getRows()) {
+            if (joined.length() > 0) {
+                joined.append('|');
+            }
+            joined.append(asLong(row.getValue(0))).append(',').append(asLong(row.getValue(1)));
+        }
+        return joined.toString();
     }
 
     @Test
@@ -119,9 +131,9 @@ public class ConnectByTest extends BaseDatabaseTest {
         // Live-verified: `CONNECT BY … START WITH …` is accepted in either order.
         logger.info("START WITH may be written after CONNECT BY");
         final ResultSet rs = engine.executeQuery("""
-            SELECT id FROM h CONNECT BY pid = PRIOR id START WITH pid IS NULL ORDER BY id
+            SELECT id, LEVEL FROM h CONNECT BY pid = PRIOR id START WITH pid IS NULL ORDER BY id
             """);
-        assertEquals(5, rs.getRowCount());
+        assertEquals("1,1|2,2|3,2|4,3|9,1", idsAndLevels(rs));
     }
 
     @Test
@@ -131,13 +143,13 @@ public class ConnectByTest extends BaseDatabaseTest {
         // syntax, so it is not offered.
         logger.info("PRIOR works on either side and the predicate may be a conjunction");
         final ResultSet flipped = engine.executeQuery("""
-            SELECT id FROM h START WITH pid IS NULL CONNECT BY PRIOR id = pid ORDER BY id
+            SELECT id, LEVEL FROM h START WITH pid IS NULL CONNECT BY PRIOR id = pid ORDER BY id
             """);
-        assertEquals(5, flipped.getRowCount());
+        assertEquals("1,1|2,2|3,2|4,3|9,1", idsAndLevels(flipped));
         final ResultSet conjunction = engine.executeQuery("""
-            SELECT id FROM h START WITH pid IS NULL CONNECT BY pid = PRIOR id AND nm <> PRIOR nm ORDER BY id
+            SELECT id, LEVEL FROM h START WITH pid IS NULL CONNECT BY pid = PRIOR id AND nm <> PRIOR nm ORDER BY id
             """);
-        assertEquals(5, conjunction.getRowCount());
+        assertEquals("1,1|2,2|3,2|4,3|9,1", idsAndLevels(conjunction));
     }
 
     @Test
@@ -348,5 +360,18 @@ public class ConnectByTest extends BaseDatabaseTest {
             """);
         assertEquals(1, rs.getColumnCount());
         assertEquals("NM", rs.getColumns().get(0).getName().toUpperCase(Locale.ROOT));
+    }
+
+    /** A row whose START WITH condition is NULL starts no tree, written either way round. */
+    @Test
+    public void aRowWhoseStartConditionIsNullIsNoRoot() {
+        engine.execute("CREATE TABLE hn (id INTEGER, pid INTEGER)");
+        engine.execute("INSERT INTO hn VALUES (2, 1), (5, 2), (3, NULL), (4, 3)");
+        assertEquals("2,1|5,2", idsAndLevels(engine.executeQuery(
+            "SELECT id, LEVEL FROM hn START WITH pid = 1 CONNECT BY pid = PRIOR id ORDER BY id")));
+        assertEquals("4,1|5,1", idsAndLevels(engine.executeQuery(
+            "SELECT id, LEVEL FROM hn START WITH pid <> 1 CONNECT BY pid = PRIOR id ORDER BY id")));
+        assertEquals("4,1|5,1", idsAndLevels(engine.executeQuery(
+            "SELECT id, LEVEL FROM hn START WITH NOT (pid = 1) CONNECT BY pid = PRIOR id ORDER BY id")));
     }
 }

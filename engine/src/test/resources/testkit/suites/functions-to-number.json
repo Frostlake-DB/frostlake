@@ -11,12 +11,12 @@
       {"sql": "SELECT '<' || TO_NUMBER(3.145, 10, 2) || '>'", "expect": {"value": "<3.15>"}}
     ]},
     {"name": "group-separators-need-a-format-model", "steps": [
-      {"sql": "SELECT TO_NUMBER('1,234.56')", "expect": {"error": {}}},
+      {"sql": "SELECT TO_NUMBER('1,234.56')", "expect": {"error": {"messageContains": "Numeric value '1,234.56' is not recognized"}}},
       {"sql": "SELECT TO_NUMBER('1,234.56', '9,999.99')", "expect": {"value": "1235"}},
       {"sql": "SELECT TRY_TO_NUMBER('1,234.56')", "expect": {"rows": [[null]]}}
     ]},
     {"name": "currency-needs-a-format-model-too", "steps": [
-      {"sql": "SELECT TO_NUMBER('$1,234.567', 10, 2)", "expect": {"error": {}}},
+      {"sql": "SELECT TO_NUMBER('$1,234.567', 10, 2)", "expect": {"error": {"messageContains": "Numeric value '$1,234.567' is not recognized"}}},
       {"sql": "SELECT '<' || TO_NUMBER('$1,234.567', '$9,999.000', 10, 2) || '>'", "expect": {"value": "<1234.57>"}}
     ]},
     {"name": "a-format-parses-but-the-scale-still-defaults-to-zero", "steps": [

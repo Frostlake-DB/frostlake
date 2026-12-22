@@ -105,11 +105,11 @@
       {"sql": "SELECT GET(TRY_CAST(o AS OBJECT), 'k') FROM stt WHERE id = 1", "expect": {"value": "v1"}}
     ]},
     {"name": "try-cast-still-yields-null-when-the-structured-conversion-fails", "steps": [
-      {"sql": "SELECT TRY_CAST(OBJECT_CONSTRUCT('x', 'notanumber') AS OBJECT(x INT)) AS r", "expect": {"value": "null"}},
+      {"sql": "SELECT TRY_CAST(OBJECT_CONSTRUCT('x', 'notanumber') AS OBJECT(x INT)) AS r", "expect": {"value": null}},
       {"sql": "SELECT TRY_CAST(OBJECT_CONSTRUCT('x', '5') AS OBJECT(x INT)) AS r", "expect": {"value": "{\"x\":5}"}},
-      {"sql": "SELECT TRY_CAST(NULL AS OBJECT) AS r", "expect": {"value": "null"}},
-      {"sql": "SELECT TRY_CAST(NULL AS ARRAY) AS r", "expect": {"value": "null"}},
-      {"sql": "SELECT TRY_CAST(NULL AS VARIANT) AS r", "expect": {"value": "null"}}
+      {"sql": "SELECT TRY_CAST(NULL AS OBJECT) AS r", "expect": {"value": null}},
+      {"sql": "SELECT TRY_CAST(NULL AS ARRAY) AS r", "expect": {"value": null}},
+      {"sql": "SELECT TRY_CAST(NULL AS VARIANT) AS r", "expect": {"value": null}}
     ]},
     {"name": "scalar-targets-and-scalar-sources-stay-rejected", "steps": [
       {"sql": "CREATE TABLE stt (id INTEGER, so OBJECT(x VARCHAR), sa ARRAY(INT), sm MAP(VARCHAR, INT), o OBJECT, a ARRAY, v VARIANT, s VARCHAR, n NUMBER)"},

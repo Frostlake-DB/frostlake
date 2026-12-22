@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -30,6 +31,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Tests for CREATE IF NOT EXISTS statements
  */
 public class CreateIfNotExistsTest extends BaseJdbcTest {
+
+    /** The one cell a statement answers, as text. */
+    private String cell(final String sql) throws SQLException {
+        try (ResultSet rs = statement.executeQuery(sql)) {
+            assertTrue(rs.next(), sql);
+            final String value = rs.getString(1);
+            assertFalse(rs.next(), sql);
+            return value;
+        }
+    }
+
+    /** Asserts a CREATE without IF NOT EXISTS is refused over the object that is there. */
+    private void assertAlreadyExists(final String sql, final String name) {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                statement.execute(sql);
+            }
+        });
+        assertEquals("SQL compilation error:\nObject '" + name + "' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
+    }
 
     @Test
     public void testCreateDatabaseIfNotExists() throws SQLException {
@@ -42,14 +65,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("CREATE DATABASE IF NOT EXISTS test_create_db");
-            }
-        });
+        assertEquals("TEST_CREATE_DB already exists, statement succeeded.",
+            cell("CREATE DATABASE IF NOT EXISTS test_create_db"));
 
         // Create without IF NOT EXISTS should fail
+        assertAlreadyExists("CREATE DATABASE test_create_db", "TEST_CREATE_DB");
 
         // Cleanup
         statement.execute("DROP DATABASE test_create_db");
@@ -66,14 +86,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("CREATE SCHEMA IF NOT EXISTS test_create_schema");
-            }
-        });
+        assertEquals("TEST_CREATE_SCHEMA already exists, statement succeeded.",
+            cell("CREATE SCHEMA IF NOT EXISTS test_create_schema"));
 
         // Create without IF NOT EXISTS should fail
+        assertAlreadyExists("CREATE SCHEMA test_create_schema", "TEST_CREATE_SCHEMA");
 
         // Cleanup
         statement.execute("DROP SCHEMA test_create_schema");
@@ -92,17 +109,12 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute(
-                "CREATE TABLE IF NOT EXISTS test_create_table (id INTEGER, name VARCHAR)"
-        );
-            }
-        });
+        assertEquals("TEST_CREATE_TABLE already exists, statement succeeded.",
+            cell("CREATE TABLE IF NOT EXISTS test_create_table (other INTEGER)"));
+        assertEquals("2", cell("SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'TEST_CREATE_TABLE'"));
 
         // Create without IF NOT EXISTS should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute(
@@ -110,6 +122,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         );
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_CREATE_TABLE' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
 
         // Cleanup
         statement.execute("DROP TABLE test_create_table");
@@ -131,17 +145,12 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute(
-                "CREATE VIEW IF NOT EXISTS test_create_view AS SELECT * FROM test_table"
-        );
-            }
-        });
+        assertEquals("TEST_CREATE_VIEW already exists, statement succeeded.",
+            cell("CREATE VIEW IF NOT EXISTS test_create_view AS SELECT 7 AS seven"));
+        assertEquals("0", cell("SELECT COUNT(*) FROM test_create_view"));
 
         // Create without IF NOT EXISTS should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute(
@@ -149,6 +158,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         );
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_CREATE_VIEW' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
 
         // Cleanup
         statement.execute("DROP VIEW test_create_view");
@@ -167,17 +178,12 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute(
-                "CREATE FUNCTION IF NOT EXISTS test_create_func(x INTEGER) RETURNS INTEGER AS 'x + 1'"
-        );
-            }
-        });
+        assertEquals("TEST_CREATE_FUNC already exists, statement succeeded.",
+            cell("CREATE FUNCTION IF NOT EXISTS test_create_func(x INTEGER) RETURNS INTEGER AS 'x + 100'"));
+        assertEquals("6", cell("SELECT test_create_func(5)"));
 
         // Create without IF NOT EXISTS should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute(
@@ -185,6 +191,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         );
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_CREATE_FUNC' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
 
         // Cleanup
         statement.execute("DROP FUNCTION test_create_func(INTEGER)");
@@ -204,18 +212,15 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("""
+        assertEquals("TEST_CREATE_PROC already exists, statement succeeded.",
+            cell("""
                 CREATE PROCEDURE IF NOT EXISTS test_create_proc(x INTEGER) RETURNS INTEGER AS $$\
-                BEGIN RETURN x + 1; END;$$
-                """);
-            }
-        });
+                BEGIN RETURN x + 100; END;$$
+                """));
+        assertEquals("6", cell("CALL test_create_proc(5)"));
 
         // Create without IF NOT EXISTS should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("""
@@ -224,6 +229,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
                 """);
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_CREATE_PROC' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
 
         // Cleanup
         statement.execute("DROP PROCEDURE test_create_proc(INTEGER)");
@@ -245,20 +252,22 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("""
-                CREATE TASK IF NOT EXISTS test_create_task
-                WAREHOUSE = 'compute_wh'
-                SCHEDULE = '60 MINUTES'
-                AS SELECT 1
-                """);
-            }
-        });
+        statement.execute("""
+            CREATE TASK IF NOT EXISTS test_create_task
+            WAREHOUSE = 'compute_wh'
+            SCHEDULE = '30 MINUTES'
+            AS SELECT 2
+            """);
+        // The first definition stands.
+        try (ResultSet rs = statement.executeQuery("SHOW TASKS LIKE 'test_create_task'")) {
+            assertTrue(rs.next());
+            assertEquals("60 MINUTES", rs.getString("schedule"));
+            assertEquals("SELECT 1", rs.getString("definition"));
+            assertFalse(rs.next());
+        }
 
         // Create without IF NOT EXISTS should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("""
@@ -269,6 +278,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
                 """);
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_CREATE_TASK' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
 
         // Cleanup
         statement.execute("DROP TASK test_create_task");
@@ -290,17 +301,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute(
-                "CREATE STREAM IF NOT EXISTS test_create_stream ON TABLE test_stream_table"
-        );
-            }
-        });
+        assertEquals("TEST_CREATE_STREAM already exists, statement succeeded.",
+            cell("CREATE STREAM IF NOT EXISTS test_create_stream ON TABLE test_stream_table"));
 
         // Create without IF NOT EXISTS should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute(
@@ -308,6 +313,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         );
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_CREATE_STREAM' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
 
         // Cleanup
         statement.execute("DROP STREAM test_create_stream");
@@ -324,14 +331,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("CREATE WAREHOUSE IF NOT EXISTS test_create_wh");
-            }
-        });
+        assertEquals("TEST_CREATE_WH already exists, statement succeeded.",
+            cell("CREATE WAREHOUSE IF NOT EXISTS test_create_wh"));
 
         // Create without IF NOT EXISTS should fail
+        assertAlreadyExists("CREATE WAREHOUSE test_create_wh", "TEST_CREATE_WH");
 
         // Cleanup
         statement.execute("DROP WAREHOUSE test_create_wh");
@@ -350,17 +354,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute(
-                "CREATE STAGE IF NOT EXISTS test_create_stage URL = 's3://bucket/path'"
-        );
-            }
-        });
+        assertEquals("TEST_CREATE_STAGE already exists, statement succeeded.",
+            cell("CREATE STAGE IF NOT EXISTS test_create_stage URL = 's3://bucket/path'"));
 
         // Create without IF NOT EXISTS should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute(
@@ -368,6 +366,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         );
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_CREATE_STAGE' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
 
         // Cleanup
         statement.execute("DROP STAGE test_create_stage");
@@ -384,14 +384,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("CREATE USER IF NOT EXISTS test_create_user");
-            }
-        });
+        assertEquals("TEST_CREATE_USER already exists, statement succeeded.",
+            cell("CREATE USER IF NOT EXISTS test_create_user"));
 
         // Create without IF NOT EXISTS should fail
+        assertAlreadyExists("CREATE USER test_create_user", "TEST_CREATE_USER");
 
         // Cleanup
         statement.execute("DROP USER test_create_user");
@@ -408,14 +405,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         });
 
         // Create again should succeed with IF NOT EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("CREATE ROLE IF NOT EXISTS test_create_role");
-            }
-        });
+        assertEquals("TEST_CREATE_ROLE already exists, statement succeeded.",
+            cell("CREATE ROLE IF NOT EXISTS test_create_role"));
 
         // Create without IF NOT EXISTS should fail
+        assertAlreadyExists("CREATE ROLE test_create_role", "TEST_CREATE_ROLE");
 
         // Cleanup
         statement.execute("DROP ROLE test_create_role");
@@ -444,6 +438,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
             }
         }
 
+        statement.execute("INSERT INTO users VALUES (1, 'Ann')");
+
         // Run setup script second time - should succeed
         for (final String sqlLine : setupScript.split(";")) {
             final String sql = sqlLine.trim();
@@ -456,6 +452,8 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
                 });
             }
         }
+
+        assertEquals("Ann", cell("SELECT name FROM active_users"));
 
         // Cleanup
         statement.execute("DROP VIEW active_users");
@@ -472,10 +470,11 @@ public class CreateIfNotExistsTest extends BaseJdbcTest {
         statement.execute("CREATE TABLE IF NOT EXISTS test_table (id INTEGER)");
 
         // Drop and recreate idempotently
+        statement.execute("INSERT INTO test_table VALUES (1)");
         statement.execute("DROP TABLE IF EXISTS test_table");
         statement.execute("CREATE TABLE IF NOT EXISTS test_table (id INTEGER)");
 
-        // Verify table exists
+        // The table is there anew, without the dropped one's row
         final ResultSet rs = statement.executeQuery("SELECT COUNT(*) as cnt FROM test_table");
         assertTrue(rs.next());
         assertEquals(0, rs.getInt("cnt"));

@@ -16,10 +16,13 @@
 package dev.frostlake.task;
 
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.commands.NewDataReads;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.AlertExecution;
 import dev.frostlake.metastore.model.AlertState;
+import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.storage.ResultSet;
 
 import org.slf4j.Logger;
@@ -37,6 +40,9 @@ import java.util.List;
 public final class AlertRunner {
 
     private static final Logger logger = LoggerFactory.getLogger(AlertRunner.class);
+
+    /** What an evaluation of an alert on new data is started from. */
+    static final String TRIGGER = "TRIGGER";
 
     private final Catalog catalog;
     private final TaskExecutor executor;
@@ -56,7 +62,8 @@ public final class AlertRunner {
      * @param database the alert's database
      * @param schema the alert's schema
      * @param alert the alert
-     * @param scheduledFrom what started the evaluation: {@code SCHEDULE} or {@code EXECUTE ALERT}
+     * @param scheduledFrom what started the evaluation: {@code SCHEDULE}, {@code EXECUTE ALERT} or, for new data,
+     *                      {@code TRIGGER}
      * @return the recorded evaluation, or null when none ran
      */
     public AlertExecution run(final String database, final String schema, final Alert alert,
@@ -79,44 +86,79 @@ public final class AlertRunner {
         } finally {
             catalog.restoreSessionScope(prior);
         }
-        final AlertExecution execution = evaluated[0];
-        if (execution == null) {
-            // Nothing ran: a replay whose evaluation the write-ahead log keeps in a record of its own.
+        if (evaluated[0] == null) {
+            // Nothing ran: a replay whose evaluation the write-ahead log keeps in a record of its own; or no new row
+            // met the condition of an alert on new data, which is no evaluation ALERT_HISTORY lists.
             return null;
         }
-        alert.recordExecution(execution);
         final Integer limit = alert.getSuspendAfterNumFailures();
-        if (execution.failed() && limit != null && limit.intValue() > 0
-                && alert.getConsecutiveFailures() >= limit.intValue() && alert.getState() == AlertState.STARTED) {
+        final boolean suspends = evaluated[0].failed() && limit != null && limit.intValue() > 0
+            && alert.getConsecutiveFailures() + 1 >= limit.intValue() && alert.getState() == AlertState.STARTED;
+        evaluated[0].configured(alert.getConfig());
+        final AlertExecution execution = suspends ? evaluated[0].suspending() : evaluated[0];
+        alert.recordExecution(execution);
+        if (suspends) {
             logger.warn("Alert {}.{}.{} failed {} times in a row: suspending", database, schema, alert.getName(),
                 alert.getConsecutiveFailures());
             alert.setState(AlertState.SUSPENDED);
             alert.setWasAutoSuspended(Boolean.TRUE);
             alert.setNextScheduledTime(null);
+            alert.setNewDataWatch(null);
         }
         return execution;
     }
 
     private AlertExecution evaluate(final Alert alert, final Instant scheduled, final String scheduledFrom) {
+        final NewDataWatch watch = TRIGGER.equals(scheduledFrom) ? alert.getNewDataWatch() : null;
+        final String condition = watch == null ? alert.getCondition() : watch.getCondition();
         final List<ResultSet> answer;
         try {
             // The condition and the action each read a time of their own, after the scheduled one: under
             // EXECUTE ALERT the caller's statement instant moves on, as it does between a block's statements.
             StatementClock.advance();
-            answer = executor.executeQuery(alert.getCondition());
+            answer = watch == null ? executor.executeQuery(condition) : readNewData(watch);
         } catch (final RuntimeException failure) {
-            return new AlertExecution(scheduled, completed(), "CONDITION_FAILED", message(failure), scheduledFrom);
+            return new AlertExecution(scheduled, completed(), "CONDITION_FAILED", message(failure), scheduledFrom,
+                queryId(condition), null, false);
         }
+        final String conditionId = queryId(condition);
         if (!returnsRows(answer)) {
-            return new AlertExecution(scheduled, completed(), "CONDITION_FALSE", null, scheduledFrom);
+            if (watch != null) {
+                alert.resetConsecutiveFailures();
+                return null;
+            }
+            return new AlertExecution(scheduled, completed(), "CONDITION_FALSE", null, scheduledFrom, conditionId,
+                null, false);
         }
         try {
             StatementClock.advance();
             executor.execute(alert.getAction());
         } catch (final RuntimeException failure) {
-            return new AlertExecution(scheduled, completed(), "ACTION_FAILED", message(failure), scheduledFrom);
+            return new AlertExecution(scheduled, completed(), "ACTION_FAILED", message(failure), scheduledFrom,
+                conditionId, queryId(alert.getAction()), false);
         }
-        return new AlertExecution(scheduled, completed(), "TRIGGERED", null, scheduledFrom);
+        return new AlertExecution(scheduled, completed(), "TRIGGERED", null, scheduledFrom, conditionId,
+            queryId(alert.getAction()), false);
+    }
+
+    /**
+     * The condition's answer over the rows that arrived since the alert last read them. They are read once, a failed
+     * read included, and before the action runs, so the rows an action adds to the watched table are new again.
+     */
+    private List<ResultSet> readNewData(final NewDataWatch watch) {
+        NewDataReads.begin(watch);
+        try {
+            return executor.executeQuery(watch.getCondition());
+        } finally {
+            NewDataReads.end();
+            watch.getArrivals().consume();
+        }
+    }
+
+    /** The query id of the statement that just ran, as QUERY_HISTORY lists it; null when it is not listed. */
+    private String queryId(final String statement) {
+        final QueryHistory ran = executor.lastRecordedQuery();
+        return ran != null && QueryHistory.listed(statement).equals(ran.getQueryText()) ? ran.getQueryId() : null;
     }
 
     /** When an evaluation completed, at the millisecond resolution its other times have. */

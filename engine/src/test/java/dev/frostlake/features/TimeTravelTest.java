@@ -37,8 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is not yet available for table X.}; a positive OFFSET refuses at compile time; and a bare
  * numeric TIMESTAMP argument is read by magnitude (seconds, then milli/micro/nanoseconds) the way
  * TO_TIMESTAMP reads one. Checkpoints are taken in the clock domain the engine under test stamps
- * its history with (the server's epoch on live, the JVM's for embedded snapshots), and 1.1-second
- * sleeps on both sides of a checkpoint guarantee second-boundary crossings.
+ * its history with (the server's epoch on live, the JVM's for embedded snapshots), strictly between
+ * the statements on either side of them (see {@link #checkpointBetweenStatements}).
  */
 public class TimeTravelTest extends BaseDatabaseTest {
 
@@ -65,6 +65,33 @@ public class TimeTravelTest extends BaseDatabaseTest {
             return ((Number) rs.getRows().get(0).getValue(0)).longValue();
         }
         return System.currentTimeMillis() / 1000L;
+    }
+
+    /**
+     * A checkpoint strictly after the statements before it and strictly before those after it. Live, where the
+     * checkpoint counts whole seconds, a pause of more than a second on each side crosses a second's boundary (the
+     * pause after it as long as asked); embedded, where the history counts milliseconds, the checkpoint is an epoch
+     * millisecond, which a numeric TIMESTAMP of that size is read as, with a later millisecond on each side.
+     */
+    private long checkpointBetweenStatements(final long liveMillisAfter) throws InterruptedException {
+        if (isLiveSnowflake()) {
+            Thread.sleep(1100);
+            final long checkpoint = checkpointEpochSecond();
+            Thread.sleep(liveMillisAfter);
+            return checkpoint;
+        }
+        awaitLaterMillisecond();
+        final long checkpoint = System.currentTimeMillis();
+        awaitLaterMillisecond();
+        return checkpoint;
+    }
+
+    /** Waits until the clock reads a later millisecond than it reads now. */
+    private static void awaitLaterMillisecond() throws InterruptedException {
+        final long now = System.currentTimeMillis();
+        while (System.currentTimeMillis() <= now) {
+            Thread.sleep(1);
+        }
     }
 
     private RuntimeException refusal(final String sql) {
@@ -135,9 +162,7 @@ public class TimeTravelTest extends BaseDatabaseTest {
     @Test
     public void atTimestampIsolatesRowsInTime() throws Exception {
         engine.execute("INSERT INTO events VALUES (1, 'alpha')");
-        Thread.sleep(1100); // cross a second boundary so the checkpoint is strictly after the insert
-        final long checkpoint = checkpointEpochSecond();
-        Thread.sleep(1100); // >1 second → the next insert lands in a later second
+        final long checkpoint = checkpointBetweenStatements(1100L);
         engine.execute("INSERT INTO events VALUES (2, 'beta')");
 
         final ResultSet rs = engine.executeQuery(
@@ -161,9 +186,7 @@ public class TimeTravelTest extends BaseDatabaseTest {
     public void timeTravelRecoversRowsDeletedAfterTheCheckpoint() throws Exception {
         engine.execute("INSERT INTO events VALUES (1, 'keep')");
         engine.execute("INSERT INTO events VALUES (2, 'delete_me')");
-        Thread.sleep(1100); // cross a second boundary so the checkpoint is strictly after the insert
-        final long checkpoint = checkpointEpochSecond();
-        Thread.sleep(1100);
+        final long checkpoint = checkpointBetweenStatements(1100L);
 
         engine.execute("DELETE FROM events WHERE id = 2");
 
@@ -181,9 +204,7 @@ public class TimeTravelTest extends BaseDatabaseTest {
     @Test
     public void timeTravelShowsPreUpdateValues() throws Exception {
         engine.execute("INSERT INTO events VALUES (1, 'original')");
-        Thread.sleep(1100); // cross a second boundary so the checkpoint is strictly after the insert
-        final long checkpoint = checkpointEpochSecond();
-        Thread.sleep(2100); // 2.1 seconds to ensure the update is 2+ seconds later
+        final long checkpoint = checkpointBetweenStatements(2100L);
 
         engine.execute("UPDATE events SET name = 'updated' WHERE id = 1");
 
@@ -206,9 +227,7 @@ public class TimeTravelTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE t2 (v INTEGER)");
 
         engine.execute("INSERT INTO t1 VALUES (10)");
-        Thread.sleep(1100); // cross a second boundary so the checkpoint is strictly after the insert
-        final long checkpoint = checkpointEpochSecond();
-        Thread.sleep(1100);
+        final long checkpoint = checkpointBetweenStatements(1100L);
         engine.execute("INSERT INTO t2 VALUES (20)");
 
         final ResultSet r1 = engine.executeQuery(
@@ -225,9 +244,7 @@ public class TimeTravelTest extends BaseDatabaseTest {
     @Test
     public void insertsShowUpAgainstAnEarlierSnapshot() throws Exception {
         engine.execute("INSERT INTO events VALUES (1, 'first_row')");
-        Thread.sleep(1100); // cross a second boundary so the checkpoint is strictly after the insert
-        final long checkpoint = checkpointEpochSecond();
-        Thread.sleep(1100);
+        final long checkpoint = checkpointBetweenStatements(1100L);
         engine.execute("INSERT INTO events VALUES (2, 'second_row')");
 
         final ResultSet before = engine.executeQuery(
@@ -242,9 +259,7 @@ public class TimeTravelTest extends BaseDatabaseTest {
     public void deletesShowUpAgainstAnEarlierSnapshot() throws Exception {
         engine.execute("INSERT INTO events VALUES (1, 'a')");
         engine.execute("INSERT INTO events VALUES (2, 'b')");
-        Thread.sleep(1100); // cross a second boundary so the checkpoint is strictly after the insert
-        final long checkpoint = checkpointEpochSecond();
-        Thread.sleep(1100);
+        final long checkpoint = checkpointBetweenStatements(1100L);
         engine.execute("DELETE FROM events WHERE id = 1");
 
         final ResultSet before = engine.executeQuery(

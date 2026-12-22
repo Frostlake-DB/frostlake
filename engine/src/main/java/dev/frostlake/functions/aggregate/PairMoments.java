@@ -55,33 +55,6 @@ public final class PairMoments {
         sumXY.add(x * y);
     }
 
-    /**
-     * Fold another series' sums in, each added as a term.
-     *
-     * @param other the sums to absorb
-     */
-    public void merge(final PairMoments other) {
-        if (other.count == 0) {
-            return;
-        }
-        count += other.count;
-        sumX.add(other.sumX.correctedValue());
-        sumY.add(other.sumY.correctedValue());
-        sumXX.add(other.sumXX.correctedValue());
-        sumYY.add(other.sumYY.correctedValue());
-        sumXY.add(other.sumXY.correctedValue());
-    }
-
-    /** Forget every pair. */
-    public void reset() {
-        count = 0;
-        sumX.reset();
-        sumY.reset();
-        sumXX.reset();
-        sumYY.reset();
-        sumXY.reset();
-    }
-
     /** @return how many pairs were folded in */
     public long count() {
         return count;

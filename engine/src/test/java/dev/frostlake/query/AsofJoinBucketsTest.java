@@ -80,4 +80,37 @@ public class AsofJoinBucketsTest extends BaseDatabaseTest {
         assertEquals("first", answer("SELECT b.n FROM a ASOF JOIN b MATCH_CONDITION(a.t >= b.t) ON a.k = b.k"));
         assertEquals("late", answer("SELECT b.n FROM a ASOF JOIN b MATCH_CONDITION(a.t <= b.t) ON a.k = b.k"));
     }
+
+    /** Among right rows of one match value the first is taken, whatever the value's type. */
+    @Test
+    public void theFirstOfEqualRowsIsTakenWhateverTheValuesType() {
+        engine.execute("CREATE TABLE a (k INT, f FLOAT, s VARCHAR, z TIMESTAMP_TZ)");
+        engine.execute("INSERT INTO a VALUES (1, 5.5, 'm', '2024-01-01 12:00:00 +00:00')");
+        engine.execute("CREATE TABLE b (k INT, f FLOAT, s VARCHAR, z TIMESTAMP_TZ, n VARCHAR)");
+        engine.execute("INSERT INTO b VALUES (1, 9.5, 'x', '2024-01-01 15:00:00 +00:00', 'late'), "
+            + "(1, 4.5, 'c', '2024-01-01 10:00:00 +00:00', 'first'), "
+            + "(1, 4.5, 'c', '2024-01-01 11:00:00 +01:00', 'second'), "
+            + "(1, 9.5, 'x', '2024-01-01 16:00:00 +01:00', 'later')");
+        for (final String column : new String[] {"f", "s", "z"}) {
+            assertEquals("first", answer("SELECT b.n FROM a ASOF JOIN b MATCH_CONDITION(a." + column + " >= b."
+                + column + ") ON a.k = b.k"), column);
+            assertEquals("late", answer("SELECT b.n FROM a ASOF JOIN b MATCH_CONDITION(a." + column + " <= b."
+                + column + ") ON a.k = b.k"), column);
+        }
+        assertEquals("first", answer("SELECT b.n FROM a ASOF JOIN b MATCH_CONDITION(a.f >= b.f)"));
+    }
+
+    /** A nearer row of another key is passed over for the nearest of the left row's own, keys of two types too. */
+    @Test
+    public void aNearerRowOfAnotherKeyIsPassedOver() {
+        engine.execute("CREATE TABLE a (t INT, k INT, kv VARIANT)");
+        engine.execute("INSERT INTO a SELECT 5, 1, 1::VARIANT");
+        engine.execute("CREATE TABLE c (t INT, k INT, n VARCHAR)");
+        engine.execute("INSERT INTO c VALUES (1, 1, 'oldest'), (3, 1, 'near'), (4, 2, 'other'), (4, 2, 'other too'), "
+            + "(9, 1, 'late')");
+        assertEquals("near", answer("SELECT c.n FROM a ASOF JOIN c MATCH_CONDITION(a.t >= c.t) ON a.k = c.k"));
+        assertEquals("near", answer("SELECT c.n FROM a ASOF JOIN c MATCH_CONDITION(a.t >= c.t) ON a.kv = c.k"));
+        assertEquals("near", answer("SELECT c.n FROM a ASOF JOIN c MATCH_CONDITION(a.t > c.t) ON a.kv = c.k "
+            + "AND a.k = c.k"));
+    }
 }

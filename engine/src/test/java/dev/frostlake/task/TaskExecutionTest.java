@@ -149,8 +149,18 @@ public class TaskExecutionTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE tlog (v INTEGER)");
         engine.execute(
             "CREATE TASK t3 SCHEDULE = '1 MINUTE' WHEN 1 / 0 = 1 AS INSERT INTO tlog VALUES (1)");
+        // The condition does fail when evaluated on its own...
+        assertEquals("Division by zero", assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                run("SELECT (1 / 0 = 1)");
+            }
+        }).getMessage());
         engine.execute("EXECUTE TASK t3");
+        // ...and the run it guards is recorded as skipped, its statement never run.
         assertEquals(0L, logCount());
+        assertEquals(1, taskModel("t3").getExecutionHistory().size());
+        assertEquals("SKIPPED", taskModel("t3").getExecutionHistory().get(0).getState());
     }
 
     // SYSTEM$TASK_DEPENDENTS_ENABLE resumes dependent tasks, after which the DAG cascades.

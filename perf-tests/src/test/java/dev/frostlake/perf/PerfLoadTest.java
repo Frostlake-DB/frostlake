@@ -16,6 +16,7 @@
 
 package dev.frostlake.perf;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.storage.ResultSet;
@@ -225,7 +226,7 @@ public class PerfLoadTest {
             th.start();
         }
         for (final Thread th : pool) {
-            th.join();
+            BoundedWait.join(th);
         }
         final long concMs = (System.nanoTime() - start) / 1_000_000L;
         log.info("PERF | concurrency.reads | serialMs={} concurrentMs={} threads={} speedup={}",

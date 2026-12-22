@@ -31,52 +31,52 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aShapeIsSpelledWithBareTypesInside() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x OBJECT) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x OBJECT(a INT)) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2(x ARRAY(NUMBER), y MAP(VARCHAR, NUMBER)) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f3(x OBJECT(a INT, b VARCHAR(10))) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f4(x ARRAY(NUMBER(5,2))) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f5(x OBJECT(a ARRAY(INT), b OBJECT(c VARCHAR))) RETURNS VARCHAR AS $$ 's' "
                 + "$$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f6(x ARRAY(OBJECT(a INT))) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f7(x OBJECT(a INT NOT NULL, b VARCHAR)) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f8(x ARRAY(INT NOT NULL)) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f9(x MAP(VARCHAR(5), ARRAY(FLOAT))) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g1(x ARRAY) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g2(x VARIANT, y OBJECT(a TIMESTAMP_NTZ(3), b BINARY(4), c BOOLEAN, d DATE,"
                 + " e TIME(2))) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g3(x VECTOR(INT, 3), y VECTOR(FLOAT, 2)) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g4(x NUMBER(5,2), y VARCHAR(10), z TIMESTAMP_LTZ(3)) RETURNS VARCHAR AS "
                 + "$$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g5(x INT) RETURNS OBJECT(a INT) AS $$ NULL::OBJECT(a INT) $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g6(x INT) RETURNS ARRAY(NUMBER(5,2)) AS $$ NULL::ARRAY(NUMBER(5,2)) $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g7(x INT) RETURNS MAP(VARCHAR, NUMBER) AS $$ NULL::MAP(VARCHAR, NUMBER) $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g8(x OBJECT(\"lower\" INT, \"With Space\" VARCHAR)) RETURNS VARCHAR AS $$ "
                 + "'s' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION g9(x OBJECT(a INT) DEFAULT NULL) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE p1(x OBJECT(a INT), y ARRAY(NUMBER(5,2))) RETURNS VARCHAR LANGUAGE SQL "
                 + "AS $$ BEGIN RETURN 's'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE p2(x MAP(VARCHAR, NUMBER)) RETURNS OBJECT(a INT) LANGUAGE SQL AS $$ "
                 + "BEGIN RETURN NULL; END; $$");
         assertAnswer(
@@ -104,7 +104,8 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "signature|(X OBJECT(a NUMBER NOT NULL, b VARCHAR)) ;; returns|VARCHAR ;; language|SQL ;; body| 's' ",
             "DESCRIBE FUNCTION f7(OBJECT(a INT NOT NULL, b VARCHAR))");
-        answer(
+        assertEngineAnswer(
+            "signature|(X ARRAY(NUMBER NOT NULL)) ;; returns|VARCHAR ;; language|SQL ;; body| 's' ",
             "DESCRIBE FUNCTION f8(ARRAY(INT NOT NULL))");
         assertAnswer(
             "signature|(X MAP(VARCHAR, ARRAY(FLOAT))) ;; returns|VARCHAR ;; language|SQL ;; body| 's' ",
@@ -128,7 +129,9 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "signature|(X NUMBER) ;; returns|ARRAY(NUMBER(5,2)) ;; language|SQL ;; body| NULL::ARRAY(NUMBER(5,2)) ",
             "DESCRIBE FUNCTION g6(INT)");
-        answer(
+        assertEngineAnswer(
+            "signature|(X NUMBER) ;; returns|MAP(VARCHAR, NUMBER(38,0)) ;; language|SQL ;; body| NULL::MAP(VARCHAR, "
+                + "NUMBER) ",
             "DESCRIBE FUNCTION g7(INT)");
         assertAnswer(
             "signature|(X OBJECT(lower NUMBER, With Space VARCHAR)) ;; returns|VARCHAR ;; language|SQL ;; body| "
@@ -145,7 +148,19 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
             "signature|(X MAP(VARCHAR, NUMBER)) ;; returns|OBJECT(a NUMBER(38,0)) ;; language|SQL ;; execute "
                 + "as|OWNER ;; body| BEGIN RETURN NULL; END; ",
             "DESCRIBE PROCEDURE p2(MAP(VARCHAR, NUMBER))");
-        answer(
+        assertEngineAnswer(
+            "F1|(X OBJECT(a NUMBER))|VARCHAR(134217728) ;; F1|(X OBJECT)|VARCHAR(134217728) ;; F2|(X ARRAY(NUMBER), Y "
+                + "MAP(VARCHAR, NUMBER))|VARCHAR(134217728) ;; F3|(X OBJECT(a NUMBER, b VARCHAR))|VARCHAR(134217728) "
+                + ";; F4|(X ARRAY(NUMBER))|VARCHAR(134217728) ;; F5|(X OBJECT(a ARRAY(NUMBER), b OBJECT(c "
+                + "VARCHAR)))|VARCHAR(134217728) ;; F6|(X ARRAY(OBJECT(a NUMBER)))|VARCHAR(134217728) ;; F7|(X "
+                + "OBJECT(a NUMBER NOT NULL, b VARCHAR))|VARCHAR(134217728) ;; F8|(X ARRAY(NUMBER NOT "
+                + "NULL))|VARCHAR(134217728) ;; F9|(X MAP(VARCHAR, ARRAY(FLOAT)))|VARCHAR(134217728) ;; G1|(X "
+                + "ARRAY)|VARCHAR(134217728) ;; G2|(X VARIANT, Y OBJECT(a TIMESTAMP_NTZ, b BINARY, c BOOLEAN, d DATE, "
+                + "e TIME))|VARCHAR(134217728) ;; G3|(X VECTOR, Y VECTOR)|VARCHAR(134217728) ;; G4|(X NUMBER, Y "
+                + "VARCHAR, Z TIMESTAMP_LTZ)|VARCHAR(134217728) ;; G5|(X NUMBER)|OBJECT(a NUMBER(38,0)) ;; G6|(X "
+                + "NUMBER)|ARRAY(NUMBER(5,2)) ;; G7|(X NUMBER)|MAP(VARCHAR(134217728), NUMBER(38,0)) ;; G8|(X "
+                + "OBJECT(lower NUMBER, With Space VARCHAR))|VARCHAR(134217728) ;; G9|(X OBJECT(a "
+                + "NUMBER))|VARCHAR(134217728)",
             "SELECT function_name, argument_signature, data_type FROM information_schema.functions WHERE "
                 + "function_schema = 'TEST_SCHEMA' ORDER BY function_name, argument_signature");
         assertAnswer(
@@ -164,7 +179,18 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
                 + "language:VARCHAR(16777216), is_memoizable:VARCHAR(16777216), is_data_metric:VARCHAR(16777216), "
                 + "is_ai_function:VARCHAR(16777216)",
             "SHOW USER FUNCTIONS IN SCHEMA test_db.test_schema");
-        answer(
+        assertEngineAnswer(
+            "F1|F1(OBJECT(a NUMBER)) RETURN VARCHAR ;; F1|F1(OBJECT) RETURN VARCHAR ;; F2|F2(ARRAY(NUMBER), "
+                + "MAP(VARCHAR, NUMBER)) RETURN VARCHAR ;; F3|F3(OBJECT(a NUMBER, b VARCHAR)) RETURN VARCHAR ;; "
+                + "F4|F4(ARRAY(NUMBER)) RETURN VARCHAR ;; F5|F5(OBJECT(a ARRAY(NUMBER), b OBJECT(c VARCHAR))) RETURN "
+                + "VARCHAR ;; F6|F6(ARRAY(OBJECT(a NUMBER))) RETURN VARCHAR ;; F7|F7(OBJECT(a NUMBER NOT NULL, b "
+                + "VARCHAR)) RETURN VARCHAR ;; F8|F8(ARRAY(NUMBER NOT NULL)) RETURN VARCHAR ;; F9|F9(MAP(VARCHAR, "
+                + "ARRAY(FLOAT))) RETURN VARCHAR ;; G1|G1(ARRAY) RETURN VARCHAR ;; G2|G2(VARIANT, OBJECT(a "
+                + "TIMESTAMP_NTZ, b BINARY, c BOOLEAN, d DATE, e TIME)) RETURN VARCHAR ;; G3|G3(VECTOR(INT, 3), "
+                + "VECTOR(FLOAT, 2)) RETURN VARCHAR ;; G4|G4(NUMBER, VARCHAR, TIMESTAMP_LTZ) RETURN VARCHAR ;; "
+                + "G5|G5(NUMBER) RETURN OBJECT(a NUMBER) ;; G6|G6(NUMBER) RETURN ARRAY(NUMBER) ;; G7|G7(NUMBER) "
+                + "RETURN MAP(VARCHAR, NUMBER) ;; G8|G8(OBJECT(lower NUMBER, With Space VARCHAR)) RETURN VARCHAR ;; "
+                + "G9|G9(DEFAULT OBJECT(a NUMBER)) RETURN VARCHAR",
             "SELECT \"name\", \"arguments\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1, 2");
         assertShape(
             "created_on:TIMESTAMP_LTZ, name:VARCHAR(16777216), schema_name:VARCHAR(16777216), "
@@ -187,9 +213,13 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE FUNCTION \"F3\"(\"X\" OBJECT(a NUMBER(38,0), b VARCHAR(10))) | RETURNS VARCHAR | "
                 + "LANGUAGE SQL | AS ' ''s'' ';",
             "SELECT GET_DDL('FUNCTION', 'f3(OBJECT(a INT, b VARCHAR(10)))')");
-        answer(
+        assertEngineAnswer(
+            "CREATE OR REPLACE FUNCTION \"F5\"(\"X\" OBJECT(a ARRAY(NUMBER(38,0)), b OBJECT(c VARCHAR))) | RETURNS "
+                + "VARCHAR | LANGUAGE SQL | AS ' ''s'' ';",
             "SELECT GET_DDL('FUNCTION', 'f5(OBJECT(a ARRAY(INT), b OBJECT(c VARCHAR)))')");
-        answer(
+        assertEngineAnswer(
+            "CREATE OR REPLACE FUNCTION \"F7\"(\"X\" OBJECT(a NUMBER(38,0) NOT NULL, b VARCHAR)) | RETURNS VARCHAR | "
+                + "LANGUAGE SQL | AS ' ''s'' ';",
             "SELECT GET_DDL('FUNCTION', 'f7(OBJECT(a INT NOT NULL, b VARCHAR))')");
         assertAnswer(
             "CREATE OR REPLACE FUNCTION \"G5\"(\"X\" NUMBER(38,0)) | RETURNS OBJECT(a NUMBER(38,0)) | LANGUAGE "
@@ -265,28 +295,30 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "OBJECT(a NUMBER(38,0))[LOB]|ARRAY(NUMBER(5,2))[LOB]|MAP(VARCHAR, NUMBER(38,0))[LOB]",
             "SELECT SYSTEM$TYPEOF(g5(1)), SYSTEM$TYPEOF(g6(1)), SYSTEM$TYPEOF(g7(1))");
-        shape(
+        assertEngineShape(
+            "A:OBJECT, B:ARRAY, C:OBJECT",
             "SELECT g5(1) a, g6(1) b, g7(1) c");
     }
 
     @Test
     public void aShapeIsAnOverloadOfItsOwn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW mv0 AS SELECT x, y FROM t1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x OBJECT(a INT)) RETURNS VARCHAR AS $$ 's' $$");
-        answer(
+        engine.execute(
             "CREATE FUNCTION f1(x OBJECT(b INT)) RETURNS VARCHAR AS $$ 't' $$");
-        answer(
+        engine.execute(
             "CREATE FUNCTION f1(x OBJECT(a VARCHAR)) RETURNS VARCHAR AS $$ 'u' $$");
         assertAnswer(
             "REFUSED SQL compilation error: | Object 'F1' already exists.",
             "CREATE FUNCTION f1(x OBJECT(a NUMBER(10,2))) RETURNS VARCHAR AS $$ 'w' $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Object 'F1(X OBJECT(a NUMBER NOT NULL)):VARCHAR' already exists.",
             "CREATE FUNCTION f1(x OBJECT(a INT NOT NULL)) RETURNS VARCHAR AS $$ 'n' $$");
         assertShape(
             "created_on:TIMESTAMP_LTZ, name:VARCHAR(16777216), schema_name:VARCHAR(16777216), "
@@ -299,11 +331,13 @@ public class StructuredSignatureSpellingTest extends MeasuredCellsTestSupport {
                 + "language:VARCHAR(16777216), is_memoizable:VARCHAR(16777216), is_data_metric:VARCHAR(16777216), "
                 + "is_ai_function:VARCHAR(16777216)",
             "SHOW USER FUNCTIONS LIKE 'F1' IN SCHEMA test_db.test_schema");
-        answer(
+        assertEngineAnswer(
+            "F1(OBJECT(a NUMBER)) RETURN VARCHAR ;; F1(OBJECT(a VARCHAR)) RETURN VARCHAR ;; F1(OBJECT(b NUMBER)) "
+                + "RETURN VARCHAR",
             "SELECT \"arguments\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-        answer(
+        engine.execute(
             "DROP FUNCTION f1(OBJECT(b INT))");
-        answer(
+        engine.execute(
             "DROP FUNCTION f1(OBJECT(a VARCHAR(5)))");
         assertAnswer(
             "REFUSED SQL compilation error: | Function 'TEST_DB.TEST_SCHEMA.F1' does not exist or not authorized. "

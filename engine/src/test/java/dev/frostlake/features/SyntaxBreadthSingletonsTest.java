@@ -57,12 +57,12 @@ public class SyntaxBreadthSingletonsTest extends BaseDatabaseTest {
     public void bareDescribeIsRejectedLikeSnowflake() {
         engine.execute("CREATE TABLE bd (id INTEGER, name VARCHAR)");
         // Live-verified: DESCRIBE requires the object type (DESCRIBE bd is a syntax error there).
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 11 unexpected '<EOF>'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("DESCRIBE bd");
             }
-        });
+        }).getMessage());
         assertEquals(2, engine.executeQuery("DESCRIBE TABLE bd").getRowCount());
         assertEquals(2, engine.executeQuery("DESCRIBE TABLE test_db.test_schema.bd").getRowCount());
     }
@@ -76,12 +76,12 @@ public class SyntaxBreadthSingletonsTest extends BaseDatabaseTest {
         assertEquals(1, rs.getRowCount(), "OVERWRITE must replace the previous rows");
         assertEquals(9L, ((Number) rs.getRows().get(0).getValue(0)).longValue());
         // Live-verified: the TABLE-keyword form (INSERT OVERWRITE TABLE t) is a syntax error.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 17 unexpected 'TABLE'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT OVERWRITE TABLE io SELECT 8");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -133,18 +133,18 @@ public class SyntaxBreadthSingletonsTest extends BaseDatabaseTest {
     @Test
     public void datePartRejectsTheFromForm() {
         // Live-verified: the FROM argument form belongs to EXTRACT only; DATE_PART rejects it.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 25 unexpected 'FROM'.\nsyntax error line 1 at position 34 unexpected '('.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT DATE_PART('month' FROM CAST('2024-04-08' AS DATE))");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 24 unexpected 'FROM'.\nsyntax error line 1 at position 33 unexpected '('.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT DATE_PART('year' FROM CAST('2024-04-08' AS DATE))");
             }
-        });
+        }).getMessage());
         // The comma form works.
         assertEquals(4L, ((Number) scalar("SELECT DATE_PART('month', CAST('2024-04-08' AS DATE))")).longValue());
     }
@@ -247,18 +247,18 @@ public class SyntaxBreadthSingletonsTest extends BaseDatabaseTest {
             String.valueOf(scalar("SELECT {cbs.*} FROM cbs")));
         // A braced star takes only the modifiers that PICK columns: the projection-REWRITING RENAME and
         // REPLACE are rejected there (live-verified), though they stay legal on a plain star.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 10 unexpected 'RENAME'.\nsyntax error line 1 at position 17 unexpected '('.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT {* RENAME (col1 AS c1)} FROM cbs");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 10 unexpected 'REPLACE'.\nsyntax error line 1 at position 18 unexpected '('.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT {* REPLACE (col1 + 100 AS col1)} FROM cbs");
             }
-        });
+        }).getMessage());
         assertEquals(3, engine.executeQuery("SELECT * RENAME (col1 AS c1) FROM cbs").getColumns().size());
         // It is one item among many, not a whole-list shorthand.
         assertEquals(2, engine.executeQuery("SELECT {*}, col1 FROM cbs").getColumns().size());

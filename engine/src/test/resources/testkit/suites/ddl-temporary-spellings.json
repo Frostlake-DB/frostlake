@@ -42,8 +42,8 @@
       {"sql": "SELECT n FROM tv9", "expect": {"value": "9"}}
     ]},
     {"name": "on-a-view-secure-precedes-the-temporary-keyword", "steps": [
-      {"sql": "CREATE TEMPORARY SECURE VIEW bad1 AS SELECT 1 AS n", "expect": {"error": {}}},
-      {"sql": "CREATE TEMP SECURE VIEW bad2 AS SELECT 1 AS n", "expect": {"error": {}}}
+      {"sql": "CREATE TEMPORARY SECURE VIEW bad1 AS SELECT 1 AS n", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TEMP SECURE VIEW bad2 AS SELECT 1 AS n", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "every-temporary-function-spelling-is-accepted", "steps": [
       {"sql": "CREATE TEMPORARY FUNCTION tf1() RETURNS INTEGER AS '1'"},
@@ -57,15 +57,15 @@
       {"sql": "SELECT tf7(21)", "expect": {"value": "42"}}
     ]},
     {"name": "on-a-function-the-temporary-keyword-precedes-secure", "steps": [
-      {"sql": "CREATE SECURE TEMPORARY FUNCTION bad1() RETURNS INTEGER AS '1'", "expect": {"error": {}}},
-      {"sql": "CREATE LOCAL TEMPORARY FUNCTION bad2() RETURNS INTEGER AS '1'", "expect": {"error": {}}},
-      {"sql": "CREATE GLOBAL TEMPORARY FUNCTION bad3() RETURNS INTEGER AS '1'", "expect": {"error": {}}}
+      {"sql": "CREATE SECURE TEMPORARY FUNCTION bad1() RETURNS INTEGER AS '1'", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE LOCAL TEMPORARY FUNCTION bad2() RETURNS INTEGER AS '1'", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE GLOBAL TEMPORARY FUNCTION bad3() RETURNS INTEGER AS '1'", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "every-temporary-procedure-spelling-is-accepted", "steps": [
       {"sql": "CREATE TEMPORARY PROCEDURE tp1() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 1; END'"},
       {"sql": "CREATE TEMP PROCEDURE tp2() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 2; END'"},
       {"sql": "CREATE VOLATILE PROCEDURE tp3() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 3; END'"},
-      {"sql": "CREATE LOCAL TEMPORARY PROCEDURE bad() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 1; END'", "expect": {"error": {}}},
+      {"sql": "CREATE LOCAL TEMPORARY PROCEDURE bad() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 1; END'", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CALL tp1()", "expect": {"value": "1"}}
     ]},
     {"name": "temporary-views-replace-and-refuse-duplicates", "steps": [
@@ -75,7 +75,7 @@
       {"sql": "SELECT n FROM rv", "expect": {"value": "2"}},
       {"sql": "CREATE TEMPORARY VIEW IF NOT EXISTS rv AS SELECT 3 AS n"},
       {"sql": "SELECT n FROM rv", "expect": {"value": "2"}},
-      {"sql": "CREATE TEMPORARY VIEW rv AS SELECT 4 AS n", "expect": {"error": {}}}
+      {"sql": "CREATE TEMPORARY VIEW rv AS SELECT 4 AS n", "expect": {"error": {"messageContains": "RV' already exists"}}}
     ]},
     {"name": "show-views-repeats-the-statement-as-typed", "steps": [
       {"sql": "CREATE TEMPORARY VIEW shown AS SELECT 1 AS n"},

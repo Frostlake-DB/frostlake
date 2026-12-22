@@ -55,9 +55,13 @@ public class VectorInnerProductTest extends BaseVectorFunctionTest {
     @Test
     public void mismatchedOrNonVectorArgumentsAreRejected() {
         // Live: "Invalid argument types for function 'VECTOR_INNER_PRODUCT': (VECTOR(FLOAT, 3), NULL)"
-        assertRejected("SELECT VECTOR_INNER_PRODUCT(" + V123 + ", NULL)");
-        assertRejected("SELECT VECTOR_INNER_PRODUCT(" + V123 + ", " + I123 + ")");
-        assertRejected("SELECT VECTOR_INNER_PRODUCT([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
-        assertRejected("SELECT VECTOR_INNER_PRODUCT([1,2,3], " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_INNER_PRODUCT': (VECTOR(FLOAT, 3), NULL)",
+            "SELECT VECTOR_INNER_PRODUCT(" + V123 + ", NULL)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_INNER_PRODUCT': (VECTOR(FLOAT, 3), VECTOR(INT, 3))",
+            "SELECT VECTOR_INNER_PRODUCT(" + V123 + ", " + I123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_INNER_PRODUCT': (VECTOR(FLOAT, 2), VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_INNER_PRODUCT([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_INNER_PRODUCT': (ARRAY, VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_INNER_PRODUCT([1,2,3], " + V123 + ")");
     }
 }

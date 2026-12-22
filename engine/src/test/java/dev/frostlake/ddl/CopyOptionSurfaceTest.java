@@ -17,6 +17,7 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,10 +40,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class CopyOptionSurfaceTest extends BaseDatabaseTest {
 
+    private static final String NO_FILES = "Copy executed with 0 files processed.";
+
     @BeforeEach
     public void createFixtures() {
         engine.execute("CREATE OR REPLACE STAGE copt_st");
         engine.execute("CREATE OR REPLACE TABLE copt_t (a INTEGER, b VARCHAR)");
+    }
+
+    /** The one-cell status a COPY answers. */
+    private String answer(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
     }
 
     private RuntimeException refusal(final String sql) {
@@ -56,25 +64,32 @@ public class CopyOptionSurfaceTest extends BaseDatabaseTest {
 
     @Test
     public void everyDocumentedOnErrorSpellingCompiles() {
-        engine.execute("COPY INTO copt_t FROM @copt_st ON_ERROR = CONTINUE");
-        engine.execute("COPY INTO copt_t FROM @copt_st ON_ERROR = 'SKIP_FILE'");
-        engine.execute("COPY INTO copt_t FROM @copt_st ON_ERROR = SKIP_FILE_3");
-        engine.execute("COPY INTO copt_t FROM @copt_st ON_ERROR = 'SKIP_FILE_3%'");
-        engine.execute("COPY INTO copt_t FROM @copt_st ON_ERROR = ABORT_STATEMENT");
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st ON_ERROR = CONTINUE"));
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st ON_ERROR = 'SKIP_FILE'"));
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st ON_ERROR = SKIP_FILE_3"));
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st ON_ERROR = 'SKIP_FILE_3%'"));
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st ON_ERROR = ABORT_STATEMENT"));
     }
 
     @Test
     public void booleanOptionsAndSizeLimitCompile() {
-        engine.execute("COPY INTO copt_t FROM @copt_st ENFORCE_LENGTH = FALSE TRUNCATECOLUMNS = TRUE");
-        engine.execute("COPY INTO copt_t FROM @copt_st LOAD_UNCERTAIN_FILES = TRUE");
-        engine.execute("COPY INTO copt_t FROM @copt_st RETURN_FAILED_ONLY = TRUE");
-        engine.execute("COPY INTO copt_t FROM @copt_st SIZE_LIMIT = 0");
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st ENFORCE_LENGTH = FALSE TRUNCATECOLUMNS = TRUE"));
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st LOAD_UNCERTAIN_FILES = TRUE"));
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st RETURN_FAILED_ONLY = TRUE"));
+        assertEquals(NO_FILES, answer("COPY INTO copt_t FROM @copt_st SIZE_LIMIT = 0"));
     }
 
     @Test
     public void validationModeModesCompileOverAnEmptyStage() {
-        engine.executeQuery("COPY INTO copt_t FROM @copt_st VALIDATION_MODE = RETURN_2_ROWS");
-        engine.executeQuery("COPY INTO copt_t FROM @copt_st VALIDATION_MODE = RETURN_ALL_ERRORS");
+        // RETURN_n_ROWS answers in the table's own columns, RETURN_ALL_ERRORS in the error report's; neither has a
+        // row over an empty stage.
+        final ResultSet rows = engine.executeQuery("COPY INTO copt_t FROM @copt_st VALIDATION_MODE = RETURN_2_ROWS");
+        assertEquals(0, rows.getRowCount());
+        assertEquals(2, rows.getColumns().size());
+        final ResultSet errors = engine.executeQuery(
+            "COPY INTO copt_t FROM @copt_st VALIDATION_MODE = RETURN_ALL_ERRORS");
+        assertEquals(0, errors.getRowCount());
+        assertEquals(12, errors.getColumns().size());
     }
 
     @Test

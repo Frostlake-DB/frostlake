@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -51,28 +50,18 @@ public class SystemStreamHasDataTest extends BaseDatabaseTest {
     public void testStreamHasDataTrueAfterInsert() {
         engine.execute("INSERT INTO events VALUES (1, 'click')");
         final ResultSet rs = engine.executeQuery("SELECT SYSTEM$STREAM_HAS_DATA('events_stream')");
-        assertNotNull(rs);
         assertEquals(1, rs.getRowCount());
-        // The stream storage may or may not track inserts depending on impl —
-        // at minimum the call should not throw
-        assertNotNull(rs.getRows().get(0).getValue(0));
+        assertEquals(Boolean.TRUE, rs.getRows().get(0).getValue(0));
     }
 
     @Test
     public void testStreamHasDataCallable() {
-        // Should be callable without error multiple times
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT SYSTEM$STREAM_HAS_DATA('events_stream')");
-            }
-        });
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT SYSTEM$STREAM_HAS_DATA('events_stream')");
-            }
-        });
+        engine.execute("INSERT INTO events VALUES (1, 'click')");
+        // Asking does not consume the stream: every call answers the same.
+        for (int call = 0; call < 2; call++) {
+            assertEquals(Boolean.TRUE, engine.executeQuery("SELECT SYSTEM$STREAM_HAS_DATA('events_stream')")
+                .getRows().get(0).getValue(0));
+        }
     }
 
     @Test
@@ -126,12 +115,12 @@ public class SystemStreamHasDataTest extends BaseDatabaseTest {
     @Test
     public void testUnknownSystemFunctionErrors() {
         // An unimplemented SYSTEM$ function now errors instead of silently returning null.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nUnknown function SYSTEM$THIS_IS_NOT_A_REAL_FUNCTION.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT SYSTEM$THIS_IS_NOT_A_REAL_FUNCTION()");
             }
-        });
+        }).getMessage());
     }
 
     /**

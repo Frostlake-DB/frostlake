@@ -17,127 +17,109 @@
 package dev.frostlake.examples;
 
 import dev.frostlake.DatabaseEngine;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * DROP FUNCTION and DROP PROCEDURE name the routine by its argument types: the signature written must be the one the
+ * routine was created with, IF EXISTS makes a second drop a no-op, and a schema-qualified name reaches another schema.
+ */
 public class DropFunctionProcedureParametersExampleTest {
-    private static final Logger logger = LoggerFactory.getLogger(DropFunctionProcedureParametersExampleTest.class);
+
+    private DatabaseEngine engine;
+
+    @BeforeEach
+    public void setUp() {
+        engine = new DatabaseEngine();
+        engine.execute("CREATE DATABASE demo_db");
+        engine.execute("USE DATABASE demo_db");
+    }
+
+    @AfterEach
+    public void tearDown() {
+        if (engine != null) {
+            engine.shutdown();
+        }
+    }
+
+    /** How many user routines of {@code kind} (FUNCTIONS or PROCEDURES) named {@code name} are listed. */
+    private int listed(final String kind, final String name, final String schema) {
+        return engine.executeQuery("SHOW USER " + kind + " LIKE '" + name + "' IN SCHEMA " + schema).getRowCount();
+    }
+
+    /** Creates a routine, checks it is listed, drops it with {@code drop}, and checks it is gone. */
+    private void createThenDrop(final String kind, final String name, final String create, final String drop) {
+        engine.execute(create);
+        assertEquals(1, listed(kind, name, "PUBLIC"), create);
+        engine.execute(drop);
+        assertEquals(0, listed(kind, name, "PUBLIC"), drop);
+    }
 
     @Test
     public void demonstrateDropWithParameters() {
-        final DatabaseEngine engine = new DatabaseEngine();
+        createThenDrop("FUNCTIONS", "SIMPLE_FUNC",
+            "CREATE FUNCTION simple_func(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x + 1'",
+            "DROP FUNCTION simple_func(INTEGER)");
+        createThenDrop("FUNCTIONS", "ADD_NUMBERS",
+            "CREATE FUNCTION add_numbers(a INTEGER, b INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'a + b'",
+            "DROP FUNCTION add_numbers(INTEGER, INTEGER)");
+        createThenDrop("FUNCTIONS", "GET_CONSTANT",
+            "CREATE FUNCTION get_constant() RETURNS INTEGER LANGUAGE SQL AS '42'",
+            "DROP FUNCTION get_constant()");
+        createThenDrop("FUNCTIONS", "GREET",
+            "CREATE FUNCTION greet(name VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS 'name'",
+            "DROP FUNCTION greet(VARCHAR)");
+        createThenDrop("FUNCTIONS", "FORMAT_RECORD",
+            "CREATE FUNCTION format_record(id INTEGER, name VARCHAR, active INTEGER) RETURNS VARCHAR"
+                + " LANGUAGE SQL AS 'name'",
+            "DROP FUNCTION format_record(INTEGER, VARCHAR, INTEGER)");
+        createThenDrop("PROCEDURES", "SIMPLE_PROC",
+            "CREATE PROCEDURE simple_proc(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN x + 1; END'",
+            "DROP PROCEDURE simple_proc(INTEGER)");
+        createThenDrop("PROCEDURES", "CALCULATE",
+            "CREATE PROCEDURE calculate(a INTEGER, b INTEGER) RETURNS INTEGER LANGUAGE SQL"
+                + " AS 'BEGIN RETURN a * b; END'",
+            "DROP PROCEDURE calculate(INTEGER, INTEGER)");
+    }
 
-        try {
-            engine.execute("CREATE DATABASE demo_db");
-            engine.execute("USE DATABASE demo_db");
+    @Test
+    public void ifExistsMakesASecondDropANoOp() {
+        createThenDrop("FUNCTIONS", "TEST_FUNC",
+            "CREATE FUNCTION test_func(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x * 2'",
+            "DROP FUNCTION IF EXISTS test_func(INTEGER)");
+        assertEquals("Drop statement executed successfully (TEST_FUNC already dropped).",
+            engine.executeQuery("DROP FUNCTION IF EXISTS test_func(INTEGER)").getRows().get(0).getValue(0));
+    }
 
-            logger.info("=== DROP FUNCTION/PROCEDURE with Parameter Types ===");
+    @Test
+    public void aSchemaQualifiedNameReachesItsSchema() {
+        engine.execute("CREATE SCHEMA util_schema");
+        engine.execute("USE SCHEMA PUBLIC");
+        engine.execute("CREATE FUNCTION util_schema.compute(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x * 2'");
+        assertEquals(1, listed("FUNCTIONS", "COMPUTE", "util_schema"));
+        engine.execute("DROP FUNCTION util_schema.compute(INTEGER)");
+        assertEquals(0, listed("FUNCTIONS", "COMPUTE", "util_schema"));
+    }
 
-            // Example 1: Drop function without parameter types (backward compatible)
-            logger.info("\n1. DROP FUNCTION without parameter types (backward compatible):");
-            engine.execute("CREATE FUNCTION simple_func(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x + 1'");
-            logger.info("Created function: simple_func(INTEGER)");
-
-            engine.execute("DROP FUNCTION simple_func(INTEGER)");
-            logger.info("Dropped function using: DROP FUNCTION simple_func(INTEGER)");
-
-            // Example 2: Drop function with parameter types
-            logger.info("\n2. DROP FUNCTION with parameter types specified:");
-            engine.execute("CREATE FUNCTION add_numbers(a INTEGER, b INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'a + b'");
-            logger.info("Created function: add_numbers(INTEGER, INTEGER)");
-
-            engine.execute("DROP FUNCTION add_numbers(INTEGER, INTEGER)");
-            logger.info("Dropped function using: DROP FUNCTION add_numbers(INTEGER, INTEGER)");
-
-            // Example 3: Drop function with empty parameter list
-            logger.info("\n3. DROP FUNCTION with empty parameter list:");
-            engine.execute("CREATE FUNCTION get_constant() RETURNS INTEGER LANGUAGE SQL AS '42'");
-            logger.info("Created function: get_constant()");
-
-            engine.execute("DROP FUNCTION get_constant()");
-            logger.info("Dropped function using: DROP FUNCTION get_constant()");
-
-            // Example 4: Drop function with VARCHAR parameter
-            logger.info("\n4. DROP FUNCTION with VARCHAR parameter:");
-            engine.execute("CREATE FUNCTION greet(name VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS 'name'");
-            logger.info("Created function: greet(VARCHAR)");
-
-            engine.execute("DROP FUNCTION greet(VARCHAR)");
-            logger.info("Dropped function using: DROP FUNCTION greet(VARCHAR)");
-
-            // Example 5: Drop function with mixed parameter types
-            logger.info("\n5. DROP FUNCTION with mixed parameter types:");
-            engine.execute("CREATE FUNCTION format_record(id INTEGER, name VARCHAR, active INTEGER) RETURNS VARCHAR LANGUAGE SQL AS 'name'");
-            logger.info("Created function: format_record(INTEGER, VARCHAR, INTEGER)");
-
-            engine.execute("DROP FUNCTION format_record(INTEGER, VARCHAR, INTEGER)");
-            logger.info("Dropped function using: DROP FUNCTION format_record(INTEGER, VARCHAR, INTEGER)");
-
-            // Example 6: Drop function with IF EXISTS and parameters
-            logger.info("\n6. DROP FUNCTION IF EXISTS with parameters:");
-            engine.execute("CREATE FUNCTION test_func(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x * 2'");
-            logger.info("Created function: test_func(INTEGER)");
-
-            engine.execute("DROP FUNCTION IF EXISTS test_func(INTEGER)");
-            logger.info("Dropped function using: DROP FUNCTION IF EXISTS test_func(INTEGER)");
-
-            // Try again - should not fail
-            engine.execute("DROP FUNCTION IF EXISTS test_func(INTEGER)");
-            logger.info("Dropped again with IF EXISTS - no error");
-
-            // Example 7: Drop procedure without parameter types
-            logger.info("\n7. DROP PROCEDURE without parameter types:");
-            engine.execute("CREATE PROCEDURE simple_proc(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN x + 1; END'");
-            logger.info("Created procedure: simple_proc(INTEGER)");
-
-            engine.execute("DROP PROCEDURE simple_proc(INTEGER)");
-            logger.info("Dropped procedure using: DROP PROCEDURE simple_proc(INTEGER)");
-
-            // Example 8: Drop procedure with parameter types
-            logger.info("\n8. DROP PROCEDURE with parameter types specified:");
-            engine.execute("CREATE PROCEDURE calculate(a INTEGER, b INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN a * b; END'");
-            logger.info("Created procedure: calculate(INTEGER, INTEGER)");
-
-            engine.execute("DROP PROCEDURE calculate(INTEGER, INTEGER)");
-            logger.info("Dropped procedure using: DROP PROCEDURE calculate(INTEGER, INTEGER)");
-
-            // Example 9: Drop schema-qualified function with parameters
-            logger.info("\n9. DROP schema-qualified FUNCTION with parameters:");
-            engine.execute("CREATE SCHEMA util_schema");
-            engine.execute("CREATE FUNCTION util_schema.compute(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x * 2'");
-            logger.info("Created function: util_schema.compute(INTEGER)");
-
-            engine.execute("DROP FUNCTION util_schema.compute(INTEGER)");
-            logger.info("Dropped function using: DROP FUNCTION util_schema.compute(INTEGER)");
-
-            // Example 10: Attempt to drop with wrong parameter types (will fail)
-            logger.info("\n10. Attempting DROP with wrong parameter types:");
-            engine.execute("CREATE FUNCTION validate(x INTEGER, y INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x + y'");
-            logger.info("Created function: validate(INTEGER, INTEGER)");
-
-            try {
-                engine.execute("DROP FUNCTION validate(VARCHAR, VARCHAR)");
-                logger.info("ERROR: Should have failed!");
-            } catch (final Exception e) {
-                logger.info("Correctly failed to drop with wrong types: {}", e.getMessage().split(":")[0]);
-            }
-
-            // Clean up - drop with correct types
-            engine.execute("DROP FUNCTION validate(INTEGER, INTEGER)");
-            logger.info("Successfully dropped with correct types");
-
-            logger.info("\n=== Summary ===");
-            logger.info("DROP FUNCTION and DROP PROCEDURE now support optional parameter types:");
-            logger.info("  - DROP FUNCTION function_name                    (backward compatible)");
-            logger.info("  - DROP FUNCTION function_name()                  (no parameters)");
-            logger.info("  - DROP FUNCTION function_name(type1, type2, ...) (with parameter types)");
-            logger.info("  - Works with IF EXISTS clause");
-            logger.info("  - Works with schema-qualified names");
-            logger.info("  - Validates parameter types match before dropping");
-
-        } finally {
-            engine.shutdown();
-        }
+    @Test
+    public void aDropNamingOtherArgumentTypesIsRefused() {
+        engine.execute("CREATE FUNCTION validate(x INTEGER, y INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x + y'");
+        assertEquals("SQL compilation error:\nFunction 'DEMO_DB.PUBLIC.VALIDATE' does not exist or not authorized."
+            + " Your primary role SYSADMIN must have at least one privilege granted on FUNCTION"
+            + " DEMO_DB.PUBLIC.VALIDATE.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("DROP FUNCTION validate(VARCHAR, VARCHAR)");
+                }
+            }).getMessage());
+        assertEquals(1, listed("FUNCTIONS", "VALIDATE", "PUBLIC"), "the wrong signature dropped nothing");
+        engine.execute("DROP FUNCTION validate(INTEGER, INTEGER)");
+        assertEquals(0, listed("FUNCTIONS", "VALIDATE", "PUBLIC"));
     }
 }

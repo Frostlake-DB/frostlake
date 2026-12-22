@@ -21,8 +21,10 @@ import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.functions.table.QueryRunner;
 import dev.frostlake.functions.table.TagReferencesFunction;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Pipe;
 import dev.frostlake.metastore.model.Task;
+import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.task.TaskGraphConfig;
@@ -50,6 +52,8 @@ public class SystemFunctionEvaluator {
     private final StorageEngine storageEngine;
     private final TransactionManager transactionManager;
     private final SessionDirectory sessionDirectory;
+    // What decides whose session, transaction or query a function may end; installed with the engine's security.
+    private SecurityManager security;
     // What runs a query a function compiles of its own; installed by the executor once it can run one.
     private QueryRunner queryRunner;
 
@@ -64,6 +68,15 @@ public class SystemFunctionEvaluator {
         this.transactionManager = transactionManager;
         this.sessionDirectory = sessionDirectory;
         this.sight = sight;
+    }
+
+    /**
+     * Installs what decides whose session, transaction or query a function may end.
+     *
+     * @param manager the engine's security
+     */
+    public void setSecurityManager(final SecurityManager manager) {
+        this.security = manager;
     }
 
     /**
@@ -126,7 +139,7 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$ABORT_TRANSACTION":
                 return abortTransaction(args);
             case "SYSTEM$ABORT_SESSION":
-                return SessionAbort.abort(args.isEmpty() ? null : args.get(0), sessionDirectory);
+                return SessionAbort.abort(args.isEmpty() ? null : args.get(0), sessionDirectory, security);
             case "SYSTEM$CANCEL_QUERY":
                 return cancelQuery(args.isEmpty() ? null : args.get(0));
             case "SYSTEM$CANCEL_ALL_QUERIES":
@@ -146,11 +159,7 @@ public class SystemFunctionEvaluator {
                 TaskOnlyFunctions.requireTask("SYSTEM$GET_PREDECESSOR_RETURN_VALUE");
                 final Task current = TaskScheduler.currentTask();
                 if (current != null && !current.getPredecessors().isEmpty() && catalog != null) {
-                    String predName = current.getPredecessors().get(0);
-                    final int dot = predName.lastIndexOf('.');
-                    if (dot >= 0) {
-                        predName = predName.substring(dot + 1);
-                    }
+                    final String predName = QualifiedName.parse(current.getPredecessors().get(0)).last();
                     try {
                         final Task predecessor = catalog.getDatabase(catalog.getCurrentDatabase())
                             .getSchema(catalog.getCurrentSchema()).getTask(predName);
@@ -259,15 +268,16 @@ public class SystemFunctionEvaluator {
      */
     private Object abortTransaction(final List<Object> args) {
         return TransactionAbort.answer(TransactionAbort.byValue(args.isEmpty() ? null : args.get(0)),
-            transactionManager, false);
+            transactionManager, security, false);
     }
 
     /**
      * SYSTEM$CANCEL_QUERY: the running statement its query ID names is canceled, from any session, and the answer names
      * it, {@code query [<id>] terminated.}; an ID that names no running statement answers that it is not executing,
-     * and a text that is no UUID that it is invalid (live-verified).
+     * and a text that is no UUID that it is invalid (live-verified). A statement the session may not cancel answers as
+     * one that is not executing.
      */
-    private static String cancelQuery(final Object id) {
+    private String cancelQuery(final Object id) {
         if (id == null) {
             return null;
         }
@@ -277,7 +287,7 @@ public class SystemFunctionEvaluator {
         } catch (final IllegalArgumentException notAUuid) {
             return "invalid UUID";
         }
-        return StatementCancellation.cancelRunning(text) ? "query [" + text + "] terminated."
+        return StatementCancellation.cancelRunning(text, security) ? "query [" + text + "] terminated."
             : "Identified SQL statement is not currently executing.";
     }
 }

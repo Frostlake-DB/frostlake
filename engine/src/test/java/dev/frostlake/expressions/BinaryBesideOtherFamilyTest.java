@@ -21,6 +21,7 @@ import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -42,6 +43,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the sentence.
  */
 public class BinaryBesideOtherFamilyTest extends BaseDatabaseTest {
+
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
 
     @Override
     protected void setupTest() {
@@ -133,12 +145,8 @@ public class BinaryBesideOtherFamilyTest extends BaseDatabaseTest {
     /** And an all-binary call still works — the refusal must not swallow the legal shape. */
     @Test
     public void anAllBinaryCallIsStillAccepted() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE OR REPLACE VIEW bx_v AS SELECT CONCAT(b, s) AS c FROM qx");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 38\nInvalid argument types for function 'CONCAT': (BINARY(4), VARCHAR(10))",
+            refusal("CREATE OR REPLACE VIEW bx_v AS SELECT CONCAT(b, s) AS c FROM qx"));
         assertTrue(refusalOf("CONCAT(b, b)").equals("accepted"), "CONCAT(b, b) must still be legal");
         assertTrue(refusalOf("IFF(n = 1, b, b)").equals("accepted"), "IFF over two binaries is legal");
     }

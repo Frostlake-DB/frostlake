@@ -16,6 +16,7 @@
 
 package dev.frostlake.transaction;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.storage.RowsLocked;
@@ -45,9 +46,9 @@ public class TransactionManager {
     // Transactions SYSTEM$ABORT_TRANSACTION ended while a session still held them, by id, and the one this
     // thread's session holds: every statement of that session is refused until it issues a COMMIT or a ROLLBACK.
     private final Map<Long, Transaction> abortedTransactions = new ConcurrentHashMap<>();
-    private final ThreadLocal<Transaction> abortedCurrent = new ThreadLocal<>();
+    private final ThreadLocal<Transaction> abortedCurrent = new EngineThreadLocal<>();
     /** The transactions set aside on this thread, whose statements go on once the work that runs now ends. */
-    private final ThreadLocal<List<Transaction>> asideHere = new ThreadLocal<List<Transaction>>();
+    private final ThreadLocal<List<Transaction>> asideHere = new EngineThreadLocal<List<Transaction>>();
     private final Catalog catalog;
     private final StorageEngine storageEngine;
 
@@ -90,7 +91,7 @@ public class TransactionManager {
     public TransactionManager(final Catalog catalog, final StorageEngine storageEngine) {
         this.transactionIdGenerator = new AtomicLong(1);
         this.activeTransactions = new ConcurrentHashMap<>();
-        this.currentTransaction = new ThreadLocal<>();
+        this.currentTransaction = new EngineThreadLocal<>();
         this.catalog = catalog;
         this.storageEngine = storageEngine;
     }
@@ -113,6 +114,7 @@ public class TransactionManager {
         // SHOW LOCKS print, and each session's differs.
         if (sessionContext != null) {
             txn.setSessionNumber(sessionContext.getSessionNumber());
+            txn.setUser(sessionContext.getDisplayUser());
         }
         txn.setStatementScoped(isAutoCommit());
         txn.setComputing(OptimisticWrite.gate());
@@ -481,6 +483,21 @@ public class TransactionManager {
     }
 
     /**
+     * The open transaction of a public id, whichever session began it.
+     *
+     * @param publicId the id CURRENT_TRANSACTION() answers inside the transaction
+     * @return the transaction, or null when none of that id is open
+     */
+    public Transaction openTransaction(final long publicId) {
+        for (final Transaction open : activeTransactions.values()) {
+            if (open.getPublicId() == publicId) {
+                return open;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Ends the open transaction of a public id on behalf of whoever names it — the caller's own or another
      * session's (live-verified): its writes are rolled back and its locks released at once. The session that held
      * it is left holding an aborted transaction, and each of its statements is refused until it issues a COMMIT,
@@ -493,13 +510,7 @@ public class TransactionManager {
      * @return whether a transaction of that id was open
      */
     public boolean abort(final long publicId, final boolean insideBlock) {
-        Transaction named = null;
-        for (final Transaction open : activeTransactions.values()) {
-            if (open.getPublicId() == publicId) {
-                named = open;
-                break;
-            }
-        }
+        final Transaction named = openTransaction(publicId);
         if (named == null || named.isStatementScoped()) {
             return false;
         }
@@ -581,6 +592,16 @@ public class TransactionManager {
             throw new RuntimeException("Transaction is not active");
         }
 
+        // Judged before the log keeps the transaction and before any table is written: what is refused here leaves
+        // no trace in either.
+        try {
+            txn.requireApplicable();
+        } catch (final RuntimeException refused) {
+            final RuntimeException notApplied = new RuntimeException("Failed to commit transaction", refused);
+            endUnapplied(txn, TransactionState.FAILED, notApplied);
+            throw notApplied;
+        }
+
         // Durability: the transaction's record is appended to the write-ahead log and forced to disk BEFORE its
         // writes apply. A commit the log could not keep fails whole: it is rolled back, so no session reads or builds
         // on rows a restart would not bring back. Appending after the apply left a failed commit's rows visible.
@@ -589,17 +610,7 @@ public class TransactionManager {
             try {
                 walSink.appendTransaction(walStatements, txn.getWalInstants(), txn.getWalContexts());
             } catch (final RuntimeException notLogged) {
-                // The log refusing the commit is the failure reported; a rollback failing after it rides along.
-                try {
-                    txn.rollback();
-                    txn.setState(TransactionState.ROLLED_BACK);
-                } catch (final RuntimeException notRolledBack) {
-                    notLogged.addSuppressed(notRolledBack);
-                } finally {
-                    ended(txn);
-                    currentTransaction.remove();
-                    resumeOuter(txn);
-                }
+                endUnapplied(txn, TransactionState.ROLLED_BACK, notLogged);
                 throw notLogged;
             }
         }
@@ -616,16 +627,44 @@ public class TransactionManager {
         } catch (final Exception e) {
             txn.setState(TransactionState.FAILED);
             final RuntimeException notApplied = new RuntimeException("Failed to commit transaction", e);
-            if (walSink != null && !walStatements.isEmpty()) {
-                // The log holds the record of a transaction that did not apply: a checkpoint, which holds what did,
-                // takes the record out of what a restart replays. The commit's failure is the one reported.
-                try {
-                    walSink.appendedNotApplied();
-                } catch (final RuntimeException notNoted) {
-                    notApplied.addSuppressed(notNoted);
-                }
-            }
+            noteNotApplied(walStatements, notApplied);
             throw notApplied;
+        } catch (final Error e) {
+            txn.setState(TransactionState.FAILED);
+            noteNotApplied(walStatements, e);
+            throw e;
+        } finally {
+            ended(txn);
+            currentTransaction.remove();
+            resumeOuter(txn);
+            ScriptedRequest.transactionEnded();
+        }
+    }
+
+    /**
+     * The log holds the record of a transaction that did not apply: a checkpoint, which holds what did, takes the
+     * record out of what a restart replays. The commit's failure is the one reported.
+     */
+    private void noteNotApplied(final List<String> walStatements, final Throwable notApplied) {
+        if (walSink != null && !walStatements.isEmpty()) {
+            try {
+                walSink.appendedNotApplied();
+            } catch (final RuntimeException notNoted) {
+                notApplied.addSuppressed(notNoted);
+            }
+        }
+    }
+
+    /**
+     * Ends a transaction whose COMMIT failed before anything was written, rolled back whole. The failure is the one
+     * reported; a rollback failing after it rides along.
+     */
+    private void endUnapplied(final Transaction txn, final TransactionState state, final RuntimeException failure) {
+        try {
+            txn.rollback();
+            txn.setState(state);
+        } catch (final RuntimeException notRolledBack) {
+            failure.addSuppressed(notRolledBack);
         } finally {
             ended(txn);
             currentTransaction.remove();
@@ -668,6 +707,18 @@ public class TransactionManager {
             left.setState(TransactionState.ROLLED_BACK);
         } finally {
             ended(left);
+        }
+    }
+
+    /**
+     * Undoes the transaction a failed statement began under AUTOCOMMIT = FALSE.
+     *
+     * @param leaveOpen whether the session's transaction stays open, holding nothing
+     */
+    public void restartEmpty(final boolean leaveOpen) {
+        rollbackUnrecorded();
+        if (leaveOpen) {
+            beginTransaction().setLeftByFailure(true);
         }
     }
 
@@ -886,6 +937,11 @@ public class TransactionManager {
                 }
                 tables.addAll(txn.streamsToConsume());
                 return tables;
+            }
+
+            @Override
+            public Set<RowsLocked> readToCommit() {
+                return new ForeignKeyCommitCheck(txn.getWriteSet(), catalog, storageEngine).tablesRead();
             }
         };
     }

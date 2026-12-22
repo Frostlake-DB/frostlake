@@ -33,6 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class AlterRenameToTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     private long count(final String table) {
         return ((Number) engine.executeQuery("SELECT COUNT(*) FROM " + table).getRows().get(0).getValue(0)).longValue();
     }
@@ -79,12 +84,12 @@ public class AlterRenameToTest extends BaseDatabaseTest {
         engine.execute("ALTER TABLE test_schema.m1 RENAME TO s2.m2");
 
         assertEquals(2L, count("s2.m2"));                        // data moved with the table
-        assertThrows(RuntimeException.class, new Executable() {  // gone from the source schema
+        assertEquals(hinted("SQL compilation error:\nObject 'TEST_DB.TEST_SCHEMA.M1' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {  // gone from the source schema
             @Override
             public void execute() {
                 engine.executeQuery("SELECT COUNT(*) FROM test_schema.m1");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -103,7 +108,8 @@ public class AlterRenameToTest extends BaseDatabaseTest {
         engine.execute("CREATE SCHEMA s2");
         engine.execute("USE SCHEMA test_schema");   // CREATE SCHEMA activates the new schema (Snowflake semantics)
         // IF EXISTS on a missing source table must not raise.
-        engine.execute("ALTER TABLE IF EXISTS test_schema.nope RENAME TO s2.whatever");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS test_schema.nope RENAME TO s2.whatever"));
     }
 
     @Test

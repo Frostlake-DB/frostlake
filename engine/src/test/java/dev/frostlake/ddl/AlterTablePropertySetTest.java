@@ -83,6 +83,7 @@ public class AlterTablePropertySetTest extends BaseDatabaseTest {
     @Test
     public void aRepeatedPropertyIsAcceptedOnAlter() {
         engine.execute("ALTER TABLE t SET DATA_RETENTION_TIME_IN_DAYS = 1 DATA_RETENTION_TIME_IN_DAYS = 0");
+        assertEquals("0", tableCell("t", "retention_time"));
     }
 
     @Test

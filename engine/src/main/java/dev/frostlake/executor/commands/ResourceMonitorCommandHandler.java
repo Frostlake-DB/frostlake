@@ -15,6 +15,7 @@
  */
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
@@ -48,6 +49,8 @@ import java.util.Locale;
  */
 public final class ResourceMonitorCommandHandler {
 
+    private static final String KIND = "RESOURCE_MONITOR";
+
     private static final List<String> FREQUENCIES = Arrays.asList("MONTHLY", "DAILY", "WEEKLY", "YEARLY", "NEVER");
 
     private final Catalog catalog;
@@ -61,8 +64,12 @@ public final class ResourceMonitorCommandHandler {
         return catalog.getResourceMonitors();
     }
 
-    /** Runs a CREATE or an ALTER of a resource monitor and answers its status. */
-    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx) {
+    /**
+     * Runs a CREATE or an ALTER of a resource monitor and answers its status. A monitor is created by the account's
+     * administrators alone (documented), and altered by its owner.
+     */
+    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx,
+                            final QueryExecutor queryExecutor) {
         final String name = SqlIdentifiers.canonical(ctx.identifier());
         final ResourceMonitor standing = registry().find(name);
         if (ctx.ALTER() != null) {
@@ -72,6 +79,7 @@ public final class ResourceMonitorCommandHandler {
                 }
                 throw missing(name);
             }
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
             apply(standing, ctx.resourceMonitorClause());
             return StatusResults.of(StatusResults.EXECUTED);
         }
@@ -81,6 +89,7 @@ public final class ResourceMonitorCommandHandler {
         final ResourceMonitor monitor = new ResourceMonitor(name);
         monitor.setOwner(catalog.currentRoleForOwner());
         apply(monitor, ctx.resourceMonitorClause());
+        AccountPrivileges.requireAdministrator(queryExecutor, catalog);
         if (standing != null && ctx.or_replace() == null) {
             if (ctx.if_not_exists() != null) {
                 return StatusResults.alreadyExists(name);
@@ -88,16 +97,24 @@ public final class ResourceMonitorCommandHandler {
             throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(name)
                 + "' already exists."));
         }
+        if (standing != null) {
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
+        }
         registry().put(monitor);
         return StatusResults.created("Resource monitor", name);
     }
 
     /**
-     * Drops the monitor of that name when there is one.
+     * Drops the monitor of that name when there is one, which its owner alone may.
      *
      * @return whether one was dropped
      */
-    boolean drop(final String name) {
+    boolean drop(final String name, final QueryExecutor queryExecutor) {
+        final ResourceMonitor standing = registry().find(name);
+        if (standing == null) {
+            return false;
+        }
+        AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
         return registry().remove(name) != null;
     }
 

@@ -23,7 +23,6 @@ import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,30 +32,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class NullStatementTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     @Test
     public void testSimpleNullStatement() {
         // A NULL statement executes without error inside a block.
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("BEGIN NULL; END;");
-            }
-        });
+        assertEquals("null", answerOf("BEGIN NULL; END;"));
     }
 
     @Test
     public void testNullStatementInBeginEnd() {
         // NULL statement inside BEGIN/END block
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("""
-                    BEGIN
-                        NULL;
-                    END;
-                    """);
-            }
-        });
+        assertEquals("null", answerOf("""
+            BEGIN
+                NULL;
+            END;
+            """));
     }
 
     @Test
@@ -76,18 +70,13 @@ public class NullStatementTest extends BaseDatabaseTest {
     @Test
     public void testMultipleNullStatements() {
         // Multiple NULL statements in sequence
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("""
-                    BEGIN
-                        NULL;
-                        NULL;
-                        NULL;
-                    END;
-                    """);
-            }
-        });
+        assertEquals("null", answerOf("""
+            BEGIN
+                NULL;
+                NULL;
+                NULL;
+            END;
+            """));
     }
 
     @Test
@@ -109,18 +98,13 @@ public class NullStatementTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void testNullStatementNoSemicolon() {
-        // NULL statement without semicolon (should still work)
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("""
-                    BEGIN
-                        NULL;
-                    END;
-                    """);
-            }
-        });
+    public void testBlockWithoutTheClosingSemicolon() {
+        // The block's own closing semicolon may be left out.
+        assertEquals("null", answerOf("""
+            BEGIN
+                NULL;
+            END
+            """));
     }
 
     @Test

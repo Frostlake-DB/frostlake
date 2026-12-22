@@ -67,52 +67,65 @@ public class ConsoleClient {
     private final DatabaseEngine engine;
     private final Terminal terminal;
     private final LineReader reader;
+    private final Path historyFile;
     private boolean running;
     private final Map<String, String> variables;
     private OutputFormat outputFormat;
     private PrintWriter spoolWriter;
     private String spoolFile;
 
+    /** A console on the process's own terminal, its history kept in the user's home. */
     public ConsoleClient() {
+        this(systemTerminal(), Paths.get(HISTORY_FILE));
+    }
+
+    /**
+     * A console on a given terminal: it reads its lines from the terminal and prints there, so whoever holds the
+     * terminal's streams drives the session and reads what it answers.
+     *
+     * @param terminal    the terminal to read from and to print to; closed when the session ends
+     * @param historyFile where the session's lines are kept between runs
+     */
+    public ConsoleClient(final Terminal terminal, final Path historyFile) {
         this.engine = new DatabaseEngine();
         this.running = true;
         this.variables = new HashMap<String, String>();
         this.outputFormat = OutputFormat.TABLE;
         this.spoolWriter = null;
         this.spoolFile = null;
+        this.terminal = terminal;
+        this.historyFile = historyFile;
 
+        final DefaultHistory history = new DefaultHistory();
+
+        // Create SQL completer
+        final SQLCompleter completer = new SQLCompleter(engine);
+
+        // Build line reader with history support and tab completion
+        this.reader = LineReaderBuilder.builder()
+                .terminal(terminal)
+                .history(history)
+                .completer(completer)
+                .variable(LineReader.HISTORY_FILE, historyFile)
+                .option(LineReader.Option.CASE_INSENSITIVE, true)
+                .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true)  // Disable ! history expansion so !cmd works
+                .build();
+
+        // Load history from file
         try {
-            // Create terminal
-            this.terminal = TerminalBuilder.builder()
+            history.attach(reader);
+            history.load();
+        } catch (final IOException e) {
+            // History file doesn't exist yet, that's OK
+            logger.debug("No history file found, starting with empty history");
+        }
+    }
+
+    private static Terminal systemTerminal() {
+        try {
+            return TerminalBuilder.builder()
                     .system(true)
                     .build();
-
-            // Create history
-            final Path historyPath = Paths.get(HISTORY_FILE);
-            final DefaultHistory history = new DefaultHistory();
-
-            // Create SQL completer
-            final SQLCompleter completer = new SQLCompleter(engine);
-
-            // Build line reader with history support and tab completion
-            this.reader = LineReaderBuilder.builder()
-                    .terminal(terminal)
-                    .history(history)
-                    .completer(completer)
-                    .variable(LineReader.HISTORY_FILE, historyPath)
-                    .option(LineReader.Option.CASE_INSENSITIVE, true)
-                    .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true)  // Disable ! history expansion so !cmd works
-                    .build();
-
-            // Load history from file
-            try {
-                history.attach(reader);
-                history.load();
-            } catch (final IOException e) {
-                // History file doesn't exist yet, that's OK
-                logger.debug("No history file found, starting with empty history");
-            }
-
         } catch (final IOException e) {
             throw new RuntimeException("Failed to initialize terminal: " + e.getMessage(), e);
         }
@@ -364,6 +377,12 @@ public class ConsoleClient {
                     handleOptionsCommand();
                 } else if (cmd.equals("!spool") || cmd.equals("\\spool") || cmd.equals("\\o")) {
                     handleSpoolCommand(command);
+                } else if (cmd.equals("!define") || cmd.equals("\\define")) {
+                    handleDefineCommand(command);
+                } else if (cmd.equals("!source") || cmd.equals("\\source") || cmd.equals("\\i")) {
+                    handleSourceCommand(command);
+                } else if (cmd.equals("!system") || cmd.equals("\\system") || cmd.equals("\\!")) {
+                    handleSystemCommand(command);
                 } else {
                     terminal.writer().println("Unknown command: " + command);
                     terminal.writer().println("Type !help for help.");
@@ -417,7 +436,7 @@ public class ConsoleClient {
         terminal.writer().println("Examples:");
         terminal.writer().println("  CREATE DATABASE mydb;");
         terminal.writer().println("  USE DATABASE mydb;");
-        terminal.writer().println("  CREATE TABLE users (final id INTEGER, final name VARCHAR);");
+        terminal.writer().println("  CREATE TABLE users (id INTEGER, name VARCHAR);");
         terminal.writer().println("  SELECT * FROM users;");
         terminal.writer().println("  !define DB_NAME testdb");
         terminal.writer().println("  USE DATABASE &DB_NAME;");
@@ -448,7 +467,7 @@ public class ConsoleClient {
 
         terminal.writer().println();
         terminal.writer().println("Total: " + history.size() + " commands");
-        terminal.writer().println("History file: " + HISTORY_FILE);
+        terminal.writer().println("History file: " + historyFile);
         terminal.writer().println();
         terminal.writer().flush();
     }

@@ -9,7 +9,7 @@
         {"sql": "CREATE FUNCTION add1(x INTEGER) RETURNS INTEGER AS $$ x + 1 $$"},
         {"sql": "ALTER FUNCTION add1(INTEGER) RENAME TO plus1"},
         {"sql": "SELECT plus1(5)", "expect": {"value": "6"}},
-        {"sql": "SELECT add1(5)", "expect": {"error": {}}}
+        {"sql": "SELECT add1(5)", "expect": {"error": {"messageContains": "Unknown function ADD1"}}}
       ]
     },
     {
@@ -26,8 +26,8 @@
         {"sql": "CREATE PROCEDURE pr() RETURNS STRING LANGUAGE SQL AS $$ BEGIN RETURN 'x'; END $$"},
         {"sql": "ALTER PROCEDURE pr() RENAME TO qr"},
         {"sql": "DESCRIBE PROCEDURE qr()"},
-        {"sql": "DESCRIBE PROCEDURE qr", "expect": {"error": {}}},
-        {"sql": "DESCRIBE PROCEDURE pr()", "expect": {"error": {}}}
+        {"sql": "DESCRIBE PROCEDURE qr", "expect": {"error": {"messageContains": "Argument types of function 'QR' must be specified"}}},
+        {"sql": "DESCRIBE PROCEDURE pr()", "expect": {"error": {"messageContains": "PR' does not exist or not authorized"}}}
       ]
     }
   ]

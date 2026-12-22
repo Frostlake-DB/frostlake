@@ -121,20 +121,20 @@ public class ArrayStructTest extends BaseJdbcTest {
         final Array array = connection.createArrayOf("INTEGER", elements);
 
         // Index 0 is invalid (1-based)
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Index out of bounds: 0", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 array.getArray(0, 2);
             }
-        });
+        }).getMessage());
 
         // Index beyond array length
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Index out of bounds: 10", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 array.getArray(10, 2);
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -146,18 +146,18 @@ public class ArrayStructTest extends BaseJdbcTest {
         array.free();
 
         // After free, operations should throw exception
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Array has been freed", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 array.getArray();
             }
-        });
-        assertThrows(SQLException.class, new Executable() {
+        }).getMessage());
+        assertEquals("Array has been freed", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 array.getBaseTypeName();
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -259,12 +259,12 @@ public class ArrayStructTest extends BaseJdbcTest {
         final Object[] values = {1, 2};
         final DirectStruct struct = new DirectStruct("RECORD", names, values);
 
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Attribute not found: nonexistent", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 struct.getAttribute("nonexistent");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -273,18 +273,18 @@ public class ArrayStructTest extends BaseJdbcTest {
         final Object[] values = {1, 2};
         final DirectStruct struct = new DirectStruct("RECORD", names, values);
 
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Index out of bounds: 0", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 struct.getAttribute(0);
             }
-        }); // 1-based
-        assertThrows(SQLException.class, new Executable() {
+        }).getMessage()); // 1-based
+        assertEquals("Index out of bounds: 10", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 struct.getAttribute(10);
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -330,18 +330,18 @@ public class ArrayStructTest extends BaseJdbcTest {
         struct.free();
 
         // After free, operations should throw exception
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Struct has been freed", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 struct.getAttributes();
             }
-        });
-        assertThrows(SQLException.class, new Executable() {
+        }).getMessage());
+        assertEquals("Struct has been freed", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 struct.getSQLTypeName();
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -432,12 +432,7 @@ public class ArrayStructTest extends BaseJdbcTest {
         final Object[] values = {"value1", 42};
         final DirectStruct struct = new DirectStruct("TEST", names, values);
 
-        final String str = struct.toString();
-
-        // Verify toString contains type name and fields
-        assert(str.contains("TEST"));
-        assert(str.contains("field1"));
-        assert(str.contains("value1"));
+        assertEquals("DirectStruct{typeName='TEST', fields={field1=value1, field2=42}}", struct.toString());
     }
 
     @Test
@@ -446,11 +441,7 @@ public class ArrayStructTest extends BaseJdbcTest {
         final Object[] elements = {1, 2, 3};
         final DirectArray array = (DirectArray) connection.createArrayOf("INTEGER", elements);
 
-        final String str = array.toString();
-
-        // Verify toString contains type name and length
-        assert(str.contains("INTEGER"));
-        assert(str.contains("3"));
+        assertEquals("DirectArray{typeName='INTEGER', length=3}", array.toString());
     }
 
     @Test

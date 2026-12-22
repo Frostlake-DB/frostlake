@@ -13,12 +13,12 @@
     {"name": "at-clause-on-stream-is-rejected", "steps": [
       {"sql": "CREATE TABLE base (id INTEGER)"},
       {"sql": "CREATE STREAM strm ON TABLE base"},
-      {"sql": "SELECT * FROM strm AT(OFFSET => -60)", "expect": {"error": {}}}
+      {"sql": "SELECT * FROM strm AT(OFFSET => -60)", "expect": {"error": {"messageContains": "Selecting from streams with time travel is not supported"}}}
     ]},
     {"name": "before-clause-on-stream-is-rejected", "steps": [
       {"sql": "CREATE TABLE base (id INTEGER)"},
       {"sql": "CREATE STREAM strm ON TABLE base"},
-      {"sql": "SELECT * FROM strm BEFORE(STATEMENT => 'x')", "expect": {"error": {}}}
+      {"sql": "SELECT * FROM strm BEFORE(STATEMENT => 'x')", "expect": {"error": {"messageContains": "Selecting from streams with time travel is not supported"}}}
     ]},
     {"name": "time-travel-on-regular-table-is-unaffected", "steps": [
       {"sql": "CREATE TABLE base (id INTEGER)"},

@@ -41,6 +41,11 @@ public class DropRestrictForeignKeyTest extends BaseDatabaseTest {
     private static final String DATABASE_HELD =
         "SQL compilation error:\nCannot drop the database because of dependencies";
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     private String refusal(final String sql) {
         return assertThrows(RuntimeException.class, new Executable() {
             @Override
@@ -130,8 +135,8 @@ public class DropRestrictForeignKeyTest extends BaseDatabaseTest {
     public void aViewOverTheTableHoldsNothingBack() {
         engine.execute("CREATE OR REPLACE TABLE fk_vt (a INT)");
         engine.execute("CREATE OR REPLACE VIEW fk_vv AS SELECT a FROM fk_vt");
-        engine.execute("DROP TABLE fk_vt RESTRICT");
-        engine.execute("DROP VIEW fk_vv RESTRICT");
+        assertEquals("FK_VT successfully dropped.", answerOf("DROP TABLE fk_vt RESTRICT"));
+        assertEquals("FK_VV successfully dropped.", answerOf("DROP VIEW fk_vv RESTRICT"));
     }
 
     @Test

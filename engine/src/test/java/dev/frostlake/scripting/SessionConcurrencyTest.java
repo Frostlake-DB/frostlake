@@ -88,6 +88,7 @@ public class SessionConcurrencyTest {
             import java.util.concurrent.ExecutorService;
             import java.util.concurrent.Executors;
             import java.util.concurrent.Future;
+            import java.util.concurrent.TimeUnit;
 
             public class WorkerQueries {
               public String run(final Session session) throws Exception {
@@ -97,13 +98,13 @@ public class SessionConcurrencyTest {
                     return String.valueOf(session.sql("SELECT n FROM nums").collect().length);
                   }
                 });
-                String first = selected.get();
+                String first = selected.get(60, TimeUnit.SECONDS);
                 Future<String> scanned = pool.submit(new Callable<String>() {
                   public String call() {
                     return String.valueOf(session.table("nums").collect().length);
                   }
                 });
-                String second = scanned.get();
+                String second = scanned.get(60, TimeUnit.SECONDS);
                 pool.shutdown();
                 return first + "," + second;
               }

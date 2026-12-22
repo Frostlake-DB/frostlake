@@ -150,12 +150,23 @@ public class LongInListTest {
             numbers.append(i == 0 ? "" : ",").append(i * 40);
             names.append(i == 0 ? "" : ",").append("'n").append(i * 40).append('\'');
         }
-        final long started = System.nanoTime();
-        assertEquals(5000L, count("SELECT COUNT(*) FROM BIG WHERE ID IN (" + numbers + ")"));
-        assertEquals(195000L, count("SELECT COUNT(*) FROM BIG WHERE ID NOT IN (" + numbers + ")"));
-        assertEquals(5000L, count("SELECT COUNT(*) FROM BIG WHERE NAME IN (" + names + ")"));
-        final long seconds = (System.nanoTime() - started) / 1_000_000_000L;
-        assertTrue(seconds < 6, "three lists of 5,000 over 200,000 rows took " + seconds + " s");
+        // Each query's fastest of three runs is timed, so that a pause of the machine in one run is not counted:
+        // comparing each member again for each row takes many times the bound.
+        final long millis = fastest(5000L, "SELECT COUNT(*) FROM BIG WHERE ID IN (" + numbers + ")")
+            + fastest(195000L, "SELECT COUNT(*) FROM BIG WHERE ID NOT IN (" + numbers + ")")
+            + fastest(5000L, "SELECT COUNT(*) FROM BIG WHERE NAME IN (" + names + ")");
+        assertTrue(millis < 6000L, "three lists of 5,000 over 200,000 rows took " + millis + " ms at their fastest");
+    }
+
+    /** The fastest of three runs of a count, in milliseconds, each answering the count. */
+    private long fastest(final long expected, final String sql) {
+        long best = Long.MAX_VALUE;
+        for (int run = 0; run < 3; run++) {
+            final long started = System.nanoTime();
+            assertEquals(expected, count(sql));
+            best = Math.min(best, (System.nanoTime() - started) / 1_000_000L);
+        }
+        return best;
     }
 
     private long count(final String sql) {

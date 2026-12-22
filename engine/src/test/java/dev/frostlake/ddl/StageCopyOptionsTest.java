@@ -90,30 +90,30 @@ public class StageCopyOptionsTest extends MeasuredCellsTestSupport {
             {"(ON_ERROR = 'SKIP_FILE_10')", "SKIP_FILE_10"},
         };
         for (final String[] cell : spelled) {
-            answer(S + cell[0]);
-            answer("DESC STAGE sco1437");
+            engine.execute(S + cell[0]);
+            engine.execute("DESC STAGE sco1437");
             assertAnswer(cell[1], VALUE);
         }
-        answer(S + "(MATCH_BY_COLUMN_NAME = CASE_INSENSITIVE LOAD_MODE = FULL_INGEST)");
-        answer("DESC STAGE sco1437");
+        engine.execute(S + "(MATCH_BY_COLUMN_NAME = CASE_INSENSITIVE LOAD_MODE = FULL_INGEST)");
+        engine.execute("DESC STAGE sco1437");
         assertAnswer("ON_ERROR|String|ABORT_STATEMENT|ABORT_STATEMENT ;; SIZE_LIMIT|Long|| ;; "
             + "PURGE|Boolean|false|false ;; RETURN_FAILED_ONLY|Boolean|false|false ;; "
             + "ENFORCE_LENGTH|Boolean|true|true ;; TRUNCATECOLUMNS|Boolean|false|false ;; FORCE|Boolean|false|false ;; "
             + "MATCH_BY_COLUMN_NAME|String|CASE_INSENSITIVE|NONE ;; LOAD_MODE|String|FULL_INGEST|FULL_INGEST",
             "SELECT \"property\", \"property_type\", \"property_value\", \"property_default\""
                 + " FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"parent_property\" = 'STAGE_COPY_OPTIONS'");
-        answer(S + "(LOAD_MODE = add_files_copy MATCH_BY_COLUMN_NAME = 'case_insensitive' SIZE_LIMIT = 0"
+        engine.execute(S + "(LOAD_MODE = add_files_copy MATCH_BY_COLUMN_NAME = 'case_insensitive' SIZE_LIMIT = 0"
             + " PURGE = true)");
-        answer("DESC STAGE sco1437");
+        engine.execute("DESC STAGE sco1437");
         assertAnswer("ON_ERROR|ABORT_STATEMENT ;; SIZE_LIMIT|0 ;; PURGE|true ;; " + DEFAULTS + " ;; FORCE|false ;; "
             + "MATCH_BY_COLUMN_NAME|case_insensitive ;; LOAD_MODE|ADD_FILES_COPY", COPY);
     }
 
     @Test
     public void anAlterReplacesTheStagesSetAndATablesMerges() {
-        answer("CREATE OR REPLACE STAGE sca1437 COPY_OPTIONS = (SIZE_LIMIT = 10 PURGE = TRUE)");
-        answer("ALTER STAGE sca1437 SET COPY_OPTIONS = (FORCE = TRUE)");
-        answer("DESC STAGE sca1437");
+        engine.execute("CREATE OR REPLACE STAGE sca1437 COPY_OPTIONS = (SIZE_LIMIT = 10 PURGE = TRUE)");
+        engine.execute("ALTER STAGE sca1437 SET COPY_OPTIONS = (FORCE = TRUE)");
+        engine.execute("DESC STAGE sca1437");
         assertAnswer("ON_ERROR|ABORT_STATEMENT ;; SIZE_LIMIT| ;; PURGE|false ;; " + DEFAULTS + " ;; FORCE|true", COPY);
         assertCells(new String[][] {
             {"ALTER STAGE sca1437 SET COPY_OPTIONS = (PURGE = TRUE)", "Statement executed successfully."},
@@ -122,15 +122,16 @@ public class StageCopyOptionsTest extends MeasuredCellsTestSupport {
             {"ALTER STAGE sca1437 SET COMMENT = 'd'", "Statement executed successfully."},
             {"CREATE OR REPLACE STAGE sca1437 COPY_OPTIONS = (SIZE_LIMIT = '10')", invalidValue("'10'", "SIZE_LIMIT")},
         });
-        answer("DESC STAGE sca1437");
+        engine.execute("DESC STAGE sca1437");
         assertAnswer("ON_ERROR|ABORT_STATEMENT ;; SIZE_LIMIT| ;; PURGE|true ;; " + DEFAULTS + " ;; FORCE|false", COPY);
-        answer("ALTER STAGE sca1437 SET COPY_OPTIONS = ()");
-        answer("DESC STAGE sca1437");
+        engine.execute("ALTER STAGE sca1437 SET COPY_OPTIONS = ()");
+        engine.execute("DESC STAGE sca1437");
         assertAnswer("ON_ERROR|ABORT_STATEMENT ;; SIZE_LIMIT| ;; PURGE|false ;; " + DEFAULTS + " ;; FORCE|false", COPY);
 
-        answer("CREATE OR REPLACE TABLE tco1437 (a INT) STAGE_COPY_OPTIONS = (ON_ERROR = continue PURGE = TRUE)");
-        answer("ALTER TABLE tco1437 SET STAGE_COPY_OPTIONS = (FORCE = TRUE)");
-        answer("DESC TABLE tco1437 TYPE = STAGE");
+        engine.execute(
+            "CREATE OR REPLACE TABLE tco1437 (a INT) STAGE_COPY_OPTIONS = (ON_ERROR = continue PURGE = TRUE)");
+        engine.execute("ALTER TABLE tco1437 SET STAGE_COPY_OPTIONS = (FORCE = TRUE)");
+        engine.execute("DESC TABLE tco1437 TYPE = STAGE");
         assertAnswer("ON_ERROR|continue ;; SIZE_LIMIT| ;; PURGE|true ;; " + DEFAULTS + " ;; FORCE|true", COPY);
         assertCells(new String[][] {
             {"ALTER TABLE tco1437 SET STAGE_COPY_OPTIONS = (SIZE_LIMIT = 'x')", invalidValue("'x'", "SIZE_LIMIT")},

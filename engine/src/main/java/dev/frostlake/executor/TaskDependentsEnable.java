@@ -84,7 +84,8 @@ final class TaskDependentsEnable {
         final TaskScheduler scheduler = executor.getTaskScheduler();
         for (final Task task : graph) {
             if (scheduler != null) {
-                scheduler.resumeTask(TaskScheduler.schedulerKey(database, schema.getName(), task.getName()), task);
+                scheduler.resumeTask(TaskScheduler.schedulerKey(schema.getDatabaseName(), schema.getName(),
+                    task.getName()), task);
             } else {
                 task.setState(TaskState.STARTED);
             }

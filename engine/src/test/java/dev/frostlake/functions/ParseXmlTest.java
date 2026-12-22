@@ -34,6 +34,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class ParseXmlTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -139,12 +150,8 @@ public class ParseXmlTest extends BaseDatabaseTest {
             }
         });
         assertTrue(notXml.getMessage().contains("Error parsing XML"), notXml.getMessage());
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT PARSE_XML('<a><b></a>')");
-            }
-        });
+        assertEquals("Error parsing XML: missing closing tags: </b>, pos 10",
+            refusal("SELECT PARSE_XML('<a><b></a>')"));
     }
 
     @Test

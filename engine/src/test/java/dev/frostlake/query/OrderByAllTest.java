@@ -74,7 +74,7 @@ public class OrderByAllTest extends MeasuredCellsTestSupport {
                 "1",
                 "SELECT \"ALL\" FROM (SELECT 1 AS \"ALL\") ORDER BY \"ALL\"");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t");
         }
     }
@@ -132,9 +132,9 @@ public class OrderByAllTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 37 unexpected '<EOF>'.",
                 "SELECT g, x FROM t ORDER BY ALL NULLS");
         } finally {
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS tv");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t");
         }
     }
@@ -234,11 +234,11 @@ public class OrderByAllTest extends MeasuredCellsTestSupport {
                 "4",
                 "SELECT SUM(x) FROM t HAVING SUM(x) > 0 ORDER BY ALL DESC");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS c");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS u");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t");
         }
     }

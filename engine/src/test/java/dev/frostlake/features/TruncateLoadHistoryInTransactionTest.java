@@ -152,12 +152,12 @@ public class TruncateLoadHistoryInTransactionTest {
                 }
             });
             assertTrue(plain.getStorageEngine().hasTable("F.PUBLIC.W"));
-            assertThrows(RuntimeException.class, new Executable() {
+            assertEquals("Failed to commit transaction", assertThrows(RuntimeException.class, new Executable() {
                 @Override
                 public void execute() {
                     manager.commit();
                 }
-            });
+            }).getMessage());
             assertFalse(ended[0]);
             assertTrue(ended[1]);
         } finally {

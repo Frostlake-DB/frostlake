@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 public class ToTimestampNtzExampleTest {
     private static final Logger logger = LoggerFactory.getLogger(ToTimestampNtzExampleTest.class);
 
@@ -38,21 +40,25 @@ public class ToTimestampNtzExampleTest {
             // Example 1: Convert string to timestamp
             logger.info("\n1. Convert ISO format string to timestamp:");
             final ResultSet rs1 = engine.executeQuery("SELECT TO_TIMESTAMP_NTZ('2024-01-15T10:30:45') AS timestamp_value");
+            assertEquals("2024-01-15T10:30:45", ExampleRows.of(rs1));
             logger.info("Result: {}", rs1.getRows().get(0).getValue(0));
 
             // Example 2: Convert space-separated string
             logger.info("\n2. Convert space-separated string to timestamp:");
             final ResultSet rs2 = engine.executeQuery("SELECT TO_TIMESTAMP_NTZ('2024-01-15 10:30:45') AS timestamp_value");
+            assertEquals("2024-01-15T10:30:45", ExampleRows.of(rs2));
             logger.info("Result: {}", rs2.getRows().get(0).getValue(0));
 
             // Example 3: Convert date-only string
             logger.info("\n3. Convert date string to timestamp (assumes midnight):");
             final ResultSet rs3 = engine.executeQuery("SELECT TO_TIMESTAMP_NTZ('2024-01-15') AS timestamp_value");
+            assertEquals("2024-01-15T00:00", ExampleRows.of(rs3));
             logger.info("Result: {}", rs3.getRows().get(0).getValue(0));
 
             // Example 4: Convert epoch seconds
             logger.info("\n4. Convert Unix epoch seconds to timestamp:");
             final ResultSet rs4 = engine.executeQuery("SELECT TO_TIMESTAMP_NTZ(1705315845) AS timestamp_value");
+            assertEquals("2024-01-15T10:50:45", ExampleRows.of(rs4));
             logger.info("Result: {}", rs4.getRows().get(0).getValue(0));
 
             // Example 5: Use in CREATE TABLE and INSERT
@@ -63,6 +69,8 @@ public class ToTimestampNtzExampleTest {
             engine.execute("INSERT INTO events VALUES (3, 'Review', TO_TIMESTAMP_NTZ('2024-01-15 14:30:00'))");
 
             final ResultSet rs5 = engine.executeQuery("SELECT * FROM events ORDER BY event_time");
+            assertEquals("1|Meeting|2024-01-15T10:30 ;; 2|Lunch|2024-01-15T12:00 ;; 3|Review|2024-01-15T14:30",
+                ExampleRows.of(rs5));
             logger.info("Events table:");
             for (int i = 0; i < rs5.getRowCount(); i++) {
                 logger.info("  Row {}: id={}, event_name={}, event_time={}",
@@ -77,7 +85,9 @@ public class ToTimestampNtzExampleTest {
             logger.info("\n6. Filter events after a specific time:");
             final ResultSet rs6 = engine.executeQuery(
                 "SELECT event_name, event_time FROM events WHERE event_time > TO_TIMESTAMP_NTZ('2024-01-15 11:00:00')"
+                    + " ORDER BY event_time"
             );
+            assertEquals("Lunch|2024-01-15T12:00 ;; Review|2024-01-15T14:30", ExampleRows.of(rs6));
             logger.info("Events after 11:00:");
             for (int i = 0; i < rs6.getRowCount(); i++) {
                 logger.info("  {}: {}",
@@ -91,6 +101,7 @@ public class ToTimestampNtzExampleTest {
             final ResultSet rs7 = engine.executeQuery(
                 "SELECT TO_TIMESTAMP_NTZ('2024-01-15 10:30:00') < TO_TIMESTAMP_NTZ('2024-01-15 14:30:00') AS is_earlier"
             );
+            assertEquals("true", ExampleRows.of(rs7));
             logger.info("Is 10:30 earlier than 14:30? {}", rs7.getRows().get(0).getValue(0));
 
             // Example 8: Convert timestamp column from string
@@ -103,6 +114,8 @@ public class ToTimestampNtzExampleTest {
             final ResultSet rs8 = engine.executeQuery(
                 "SELECT id, log_message, TO_TIMESTAMP_NTZ(log_time_str) AS log_time FROM raw_logs ORDER BY id"
             );
+            assertEquals("1|System started|2024-01-15T09:00 ;; 2|User login|2024-01-15T09:15:30"
+                + " ;; 3|File uploaded|2024-01-15T09:45", ExampleRows.of(rs8));
             logger.info("Parsed log times:");
             for (int i = 0; i < rs8.getRowCount(); i++) {
                 logger.info("  {}: {} at {}",

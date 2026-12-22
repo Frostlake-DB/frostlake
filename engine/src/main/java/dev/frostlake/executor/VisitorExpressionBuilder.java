@@ -33,6 +33,7 @@ import dev.frostlake.executor.procedural.VariableExpression;
 import dev.frostlake.functions.SystemFunctionNames;
 import dev.frostlake.functions.table.TagReferencesFunction;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.Task;
 import dev.frostlake.parser.FrostlakeParser;
@@ -733,11 +734,7 @@ public class VisitorExpressionBuilder {
                 TaskOnlyFunctions.requireTask("SYSTEM$GET_PREDECESSOR_RETURN_VALUE");
                 final Task currentTask = TaskScheduler.currentTask();
                 if (currentTask != null && !currentTask.getPredecessors().isEmpty()) {
-                    String predName = currentTask.getPredecessors().get(0);
-                    final int dot = predName.lastIndexOf('.');
-                    if (dot >= 0) {
-                        predName = predName.substring(dot + 1);
-                    }
+                    final String predName = QualifiedName.parse(currentTask.getPredecessors().get(0)).last();
                     try {
                         final Catalog cat = queryExecutor.getCatalog();
                         final Task predecessor = cat.getDatabase(cat.getCurrentDatabase())

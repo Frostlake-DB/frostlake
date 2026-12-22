@@ -256,20 +256,23 @@ public class ExpressionAstBuilderTest {
     // so the grammar reads it as one and the helper — which does not check for trailing input —
     // returns that name happily. The production entry point refuses the text as a whole, which is
     // the property worth guarding.
+    /** The message {@link ExpressionEvaluator#parse} refuses {@code text} with. */
+    private String parseRefusal(final String text) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                ExpressionEvaluator.parse(text);
+            }
+        }, text);
+        return refused.getMessage();
+    }
+
     @Test
     public void testExecuteImmediateIsNotAnExpression() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                ExpressionEvaluator.parse("EXECUTE IMMEDIATE 'select 1'");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                ExpressionEvaluator.parse("EXECUTE IMMEDIATE :s USING (1, 2)");
-            }
-        });
+        assertEquals("Trailing input after expression: EXECUTE IMMEDIATE 'select 1'",
+            parseRefusal("EXECUTE IMMEDIATE 'select 1'"));
+        assertEquals("Trailing input after expression: EXECUTE IMMEDIATE :s USING (1, 2)",
+            parseRefusal("EXECUTE IMMEDIATE :s USING (1, 2)"));
         // And the leading word alone is just a name now.
         assertEquals("EXECUTE", ast("EXECUTE"));
     }

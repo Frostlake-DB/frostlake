@@ -63,16 +63,6 @@ final class DecfloatPairStatistics {
         xs.add(second);
     }
 
-    void merge(final DecfloatPairStatistics other) {
-        ys.addAll(other.ys);
-        xs.addAll(other.xs);
-    }
-
-    void reset() {
-        ys.clear();
-        xs.clear();
-    }
-
     /** The number of pairs. */
     int count() {
         return xs.size();

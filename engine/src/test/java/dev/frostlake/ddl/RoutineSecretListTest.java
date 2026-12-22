@@ -29,9 +29,9 @@ public class RoutineSecretListTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aRepeatedSecretNameComesFirst() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE SECRET nf_sec TYPE = GENERIC_STRING SECRET_STRING = 'v'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE nf_t (a NUMBER)");
         assertAnswer(
             "REFUSED SQL compilation error: Duplicate secret name 'a' passed in.",

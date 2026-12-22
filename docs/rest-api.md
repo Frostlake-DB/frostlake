@@ -40,10 +40,11 @@ and the grant listings' names are answered as SHOW lists them.
   `Authorization: Basic <user:password>` and runs as that user; any other is answered `401` with code `390100`
   ([http-api.md](http-api.md), "Authentication"); a fetch of a schema of the SNOWFLAKE database is, as the account answers its access refusal.
 - **Sessions.** The account keeps one session per token, so a call carrying an `Authorization` header runs in the
-  session kept for that header's value: what one call changes in it — the warehouse `:use` selects, the one a
-  create makes current — carries over to the caller's next call. `X-Sfc-Session: <session id>` runs a call in a
-  session the server holds (one started through `/api/sessions` or `/api/execute`) instead. A call with neither
-  runs in a session of its own that ends with the call.
+  session kept for that header's value (with `http.authentication=password` the name and password have to hold on
+  every call: a changed password or login name, a disabled or a dropped user answers `401`): what one call changes in
+  it — the warehouse `:use` selects, the one a create makes current — carries over to the caller's next call.
+  `X-Sfc-Session: <session id>` runs a call in a session the server holds (one started through `/api/sessions` or
+  `/api/execute`) instead. A call with neither runs in a session of its own that ends with the call.
 - **`createMode`** on create endpoints: `errorIfExists` (default, plain `CREATE`), `orReplace`
   (`CREATE OR REPLACE`), `ifNotExists` (`CREATE … IF NOT EXISTS`); any other value is `400`
   `Not a valid createMode: <v>. Allowed values are: errorIfExists,orReplace,ifNotExists`.
@@ -836,7 +837,12 @@ instant and the action runs when the condition returns rows. `EXECUTE ALERT` eva
 Every evaluation is recorded for `INFORMATION_SCHEMA.ALERT_HISTORY`. An alert written without a `schedule` is an
 alert on new data: its condition must read a table or a view (`Streaming alert condition must not call a stored
 procedure or query from a VALUES clause` otherwise), `EXECUTE ALERT` refuses it (`Execute Alert is not supported for a
-streaming alert.`), and the engine does not yet run it when its table takes new rows.
+streaming alert.`). Once resumed it is evaluated when rows are inserted into that table or view, within the ten seconds
+between two looks of the scheduler, and its condition reads the new rows alone; any other table a subquery names is read
+whole. Updates and deletes start nothing. The table or view needs change tracking (`CHANGE_TRACKING = TRUE`), without
+which the condition fails. ALERT_HISTORY lists such an evaluation with `SCHEDULED_FROM` `TRIGGER`, and none whose new
+rows miss the condition. Rows inserted while the alert is suspended or the scheduler is stopped, and rows not yet evaluated
+when the engine stops, are not evaluated later.
 
 ### Notebooks and Streamlit (`notebook.yaml`, `streamlit.yaml`)
 

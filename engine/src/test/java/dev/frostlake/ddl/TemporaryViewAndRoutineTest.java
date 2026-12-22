@@ -60,13 +60,13 @@ public class TemporaryViewAndRoutineTest extends BaseDatabaseTest {
         engine.execute(sql);
     }
 
-    private void refused(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+    private void refused(final String sql, final String expected) {
+        assertEquals(expected, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(sql);
             }
-        }, "Snowflake refuses this spelling: " + sql);
+        }, "Snowflake refuses this spelling: " + sql).getMessage(), sql);
     }
 
     private String one(final String sql) {
@@ -91,8 +91,8 @@ public class TemporaryViewAndRoutineTest extends BaseDatabaseTest {
     /** On a VIEW, SECURE comes BEFORE the temporary keyword — the other order is a syntax error. */
     @Test
     public void onAViewSecurePrecedesTheTemporaryKeyword() {
-        refused("CREATE TEMPORARY SECURE VIEW bad1 AS SELECT 1 AS n");
-        refused("CREATE TEMP SECURE VIEW bad2 AS SELECT 1 AS n");
+        refused("CREATE TEMPORARY SECURE VIEW bad1 AS SELECT 1 AS n", "SQL compilation error:\nsyntax error line 1 at position 24 unexpected 'VIEW'.");
+        refused("CREATE TEMP SECURE VIEW bad2 AS SELECT 1 AS n", "SQL compilation error:\nsyntax error line 1 at position 19 unexpected 'VIEW'.");
     }
 
     @Test
@@ -114,9 +114,12 @@ public class TemporaryViewAndRoutineTest extends BaseDatabaseTest {
      */
     @Test
     public void onAFunctionTheTemporaryKeywordPrecedesSecure() {
-        refused("CREATE SECURE TEMPORARY FUNCTION bad1() RETURNS INTEGER AS '1'");
-        refused("CREATE LOCAL TEMPORARY FUNCTION bad2() RETURNS INTEGER AS '1'");
-        refused("CREATE GLOBAL TEMPORARY FUNCTION bad3() RETURNS INTEGER AS '1'");
+        refused("CREATE SECURE TEMPORARY FUNCTION bad1() RETURNS INTEGER AS '1'",
+            "SQL compilation error:\nsyntax error line 1 at position 24 unexpected 'FUNCTION'.\nsyntax error line 1 at position 37 unexpected '('.\nsyntax error line 1 at position 48 unexpected 'INTEGER'.");
+        refused("CREATE LOCAL TEMPORARY FUNCTION bad2() RETURNS INTEGER AS '1'",
+            "SQL compilation error:\nsyntax error line 1 at position 23 unexpected 'FUNCTION'.\nsyntax error line 1 at position 37 unexpected ')'.");
+        refused("CREATE GLOBAL TEMPORARY FUNCTION bad3() RETURNS INTEGER AS '1'",
+            "SQL compilation error:\nsyntax error line 1 at position 24 unexpected 'FUNCTION'.\nsyntax error line 1 at position 38 unexpected ')'.");
     }
 
     @Test
@@ -125,7 +128,7 @@ public class TemporaryViewAndRoutineTest extends BaseDatabaseTest {
         ok("CREATE TEMP PROCEDURE tp2() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 2; END'");
         ok("CREATE VOLATILE PROCEDURE tp3() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 3; END'");
         refused("CREATE LOCAL TEMPORARY PROCEDURE bad() RETURNS INTEGER LANGUAGE SQL"
-            + " AS 'BEGIN RETURN 1; END'");
+            + " AS 'BEGIN RETURN 1; END'", "SQL compilation error:\nsyntax error line 1 at position 23 unexpected 'PROCEDURE'.\nsyntax error line 1 at position 37 unexpected ')'.");
         assertEquals("1", one("CALL tp1()"));
     }
 
@@ -139,7 +142,7 @@ public class TemporaryViewAndRoutineTest extends BaseDatabaseTest {
         // IF NOT EXISTS over an existing name is a no-op, not an error — the first definition stands.
         ok("CREATE TEMPORARY VIEW IF NOT EXISTS rv AS SELECT 3 AS n");
         assertEquals("2", one("SELECT n FROM rv"));
-        refused("CREATE TEMPORARY VIEW rv AS SELECT 4 AS n");
+        refused("CREATE TEMPORARY VIEW rv AS SELECT 4 AS n", "SQL compilation error:\nObject 'RV' already exists.");
     }
 
     /**

@@ -63,12 +63,12 @@ public class TimeTravelWindowBoundTest extends BaseDatabaseTest {
         assertTrue(storage.isHistoryEvicted());
         assertEquals(3, storage.getSnapshots().size());
         assertEquals(5L, ((Number) cell("SELECT MAX(n) FROM t BEFORE (STATEMENT => '" + last + "')")).longValue());
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Time travel data is not available for table T. The requested time is either beyond the allowed time travel period or before the object creation time.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 cell("SELECT MAX(n) FROM t BEFORE (STATEMENT => '" + first + "')");
             }
-        });
+        }).getMessage());
     }
 
     @Test

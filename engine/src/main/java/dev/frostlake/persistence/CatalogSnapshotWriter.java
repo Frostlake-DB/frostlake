@@ -17,7 +17,6 @@
 package dev.frostlake.persistence;
 
 import dev.frostlake.metastore.Catalog;
-import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.StreamSources;
@@ -223,17 +222,7 @@ final class CatalogSnapshotWriter {
             snapshot.roles.add(RestCatalogSnapshots.saveRole(role));
         }
 
-        // The files each table has loaded, so a COPY after a restore, in a clone or a restored state skips them.
-        snapshot.copyLoadedFiles = new HashMap<>();
-        for (final Map.Entry<String, Set<String>> loaded : catalog.getCopyLoadedFiles().entrySet()) {
-            snapshot.copyLoadedFiles.put(loaded.getKey(), new ArrayList<>(loaded.getValue()));
-        }
-        // And what each load did, which LOAD_HISTORY and COPY_HISTORY list after the restore as before it.
-        snapshot.loadHistory = new ArrayList<>();
-        for (final LoadRecord load : catalog.getLoadHistory().records()) {
-            snapshot.loadHistory.add(LoadRecordSnapshot.of(load));
-        }
-        // And the dynamic tables' refreshes, which DYNAMIC_TABLE_REFRESH_HISTORY lists after the restore as before it.
+        // The dynamic tables' refreshes, which DYNAMIC_TABLE_REFRESH_HISTORY lists after the restore as before it.
         snapshot.dynamicTableRefreshes = new ArrayList<>();
         for (final DynamicTableRefreshRecord refresh : catalog.getDynamicTableRefreshHistory().records()) {
             snapshot.dynamicTableRefreshes.add(DynamicTableRefreshRecordSnapshot.of(refresh));
@@ -633,6 +622,9 @@ final class CatalogSnapshotWriter {
                 run.queryId = execution.getQueryId();
                 run.errorCode = execution.getErrorCode();
                 run.scheduledByUser = execution.getScheduledByUser();
+                run.returnValue = execution.getReturnValue();
+                run.autoSuspended = execution.isAutoSuspended();
+                run.config = execution.getConfig();
                 taskSnapshot.history.add(run);
             }
             schemaSnapshot.tasks.add(taskSnapshot);

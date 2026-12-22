@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.file;
 
+import dev.frostlake.functions.StatementAnswers;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,5 +77,18 @@ public class FlGetSizeTest extends StagedFileTestSupport {
     public void propagatesNull() {
         assertNull(size("NULL"));
         assertNull(size("TO_FILE(NULL)"));
+    }
+
+    /** The function reads one file: none is too few and two are too many, each counted with its echo. */
+    @Test
+    public void theFileIsItsOneArgument() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [FL_GET_SIZE()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT FL_GET_SIZE()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [FL_GET_SIZE(null, null)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT FL_GET_SIZE(NULL, NULL)"));
     }
 }

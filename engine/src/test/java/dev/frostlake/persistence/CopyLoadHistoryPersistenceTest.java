@@ -124,4 +124,37 @@ public class CopyLoadHistoryPersistenceTest {
             recovered.shutdown();
         }
     }
+
+    /**
+     * A stage renamed after the checkpoint keeps its files loaded across a restart: the replayed rename moves no
+     * directory, and still the table's loaded files are the renamed stage's.
+     */
+    @Test
+    public void aStageRenamedAfterTheCheckpointKeepsItsFilesLoadedAcrossARestart() throws Exception {
+        final Path csv = inputs.resolve("f4.csv");
+        Files.write(csv, "x,1\n".getBytes(StandardCharsets.UTF_8));
+        final DatabaseEngine engine = new DatabaseEngine(walConfig());
+        try {
+            engine.execute("CREATE DATABASE d");
+            engine.execute("USE SCHEMA d.PUBLIC");
+            engine.execute("CREATE TABLE t (a VARCHAR, b INT)");
+            engine.execute("CREATE STAGE st");
+            engine.execute("PUT 'file://" + csv + "' @st AUTO_COMPRESS = FALSE");
+            assertEquals("st/f4.csv, LOADED, 1, 1, 1, 0, null, null, null, null",
+                answer(engine, "COPY INTO t FROM @st"));
+            engine.checkpoint();
+            engine.execute("ALTER STAGE st RENAME TO st2");
+            engine.execute("ALTER SCHEMA d.PUBLIC RENAME TO d.moved");
+        } finally {
+            engine.shutdown();
+        }
+        final DatabaseEngine recovered = new DatabaseEngine(walConfig());
+        try {
+            assertEquals("Copy executed with 0 files processed.",
+                answer(recovered, "COPY INTO d.moved.t FROM @d.moved.st2"));
+            assertEquals("1", answer(recovered, "SELECT COUNT(*) FROM d.moved.t"));
+        } finally {
+            recovered.shutdown();
+        }
+    }
 }

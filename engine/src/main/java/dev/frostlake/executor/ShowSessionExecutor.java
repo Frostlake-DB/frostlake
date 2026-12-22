@@ -21,6 +21,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.QueryHistoryTracker;
+import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.model.Account;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
@@ -858,6 +859,24 @@ final class ShowSessionExecutor {
         return aside < 0 ? key : key.substring(0, aside);
     }
 
+    /**
+     * Whether a listing of transactions or locks reaches every user's: IN ACCOUNT does for a session with the
+     * ACCOUNTADMIN role, and "for all other roles" it lists what the listing without it does, the current user's in
+     * all of the user's sessions (documented).
+     */
+    private boolean listsEveryUser(final boolean inAccount) {
+        final SecurityManager securityManager = facade.getSecurityManager();
+        return securityManager == null || securityManager.getSessionContext() == null
+            || inAccount && securityManager.mayAdministerAccount();
+    }
+
+    /** Whether a transaction is the session's own user's. */
+    private boolean ofOwnUser(final Transaction txn) {
+        final SecurityManager securityManager = facade.getSecurityManager();
+        final String own = securityManager.getSessionContext().getDisplayUser();
+        return txn.getUser() == null || own == null || txn.getUser().equals(own);
+    }
+
     public ResultSet showLocks(final boolean inAccount) {
         final List<ResultSetColumn> columns = new ArrayList<>();
         if (inAccount) {
@@ -871,10 +890,14 @@ final class ShowSessionExecutor {
         columns.add(new ResultSetColumn("acquired_on", ShowResultHelpers.CREATED_ON));
         columns.add(new ResultSetColumn("query_id", StringType.VARCHAR));
         final List<Row> rows = new ArrayList<>();
+        final boolean everyUser = listsEveryUser(inAccount);
         for (final Transaction txn : transactionManager.getActiveTransactions()) {
             // A statement of another session that computes beside this one writes its transaction as this reads.
             if (txn.getState() != TransactionState.ACTIVE
                     || txn.isComputedBeside() && txn != transactionManager.getCurrentTransaction()) {
+                continue;
+            }
+            if (!everyUser && !ofOwnUser(txn)) {
                 continue;
             }
             final String waitingFor = txn.getWaitingFor();
@@ -934,9 +957,10 @@ final class ShowSessionExecutor {
      * nothing), {@code state} is {@code running}, {@code scope} is 0, {@code name} is the
      * transaction's system-generated UUID, and {@code id} carries the start instant at nanosecond
      * scale — the sub-millisecond digits distinguish transactions that began in the same
-     * millisecond.
+     * millisecond. The current user's transactions are listed, and with IN ACCOUNT every user's for a session with
+     * the ACCOUNTADMIN role (documented).
      */
-    public ResultSet showTransactions(final String likePattern) {
+    public ResultSet showTransactions(final String likePattern, final boolean inAccount) {
         final List<ResultSetColumn> columns = Arrays.asList(
             new ResultSetColumn("id", NumericType.NUMBER),
             new ResultSetColumn("user", StringType.VARCHAR),
@@ -947,6 +971,7 @@ final class ShowSessionExecutor {
             new ResultSetColumn("scope", NumericType.NUMBER)
         );
         final List<Row> rows = new ArrayList<>();
+        final boolean everyUser = listsEveryUser(inAccount);
         for (final Transaction txn : transactionManager.getActiveTransactions()) {
             // A statement of another session that computes beside this one writes its transaction as this reads.
             if (txn.getState() != TransactionState.ACTIVE
@@ -956,9 +981,12 @@ final class ShowSessionExecutor {
             if (likePattern != null && !ShowResultHelpers.matchesLike(txn.getName(), likePattern)) {
                 continue;
             }
+            if (!everyUser && !ofOwnUser(txn)) {
+                continue;
+            }
             rows.add(new Row(Arrays.asList(
                 transactionDisplayId(txn),
-                currentUserName(),
+                txn.getUser() != null ? txn.getUser() : currentUserName(),
                 sessionNumberOf(txn),
                 txn.getName(),
                 ShowResultHelpers.createdOn(Instant.ofEpochMilli(txn.getStartTime())),
@@ -1386,15 +1414,7 @@ final class ShowSessionExecutor {
     /** The name of the PRIMARY KEY constraint a foreign key points at, or null when it cannot be resolved. */
     /** The referenced table's first primary-key column — the target of a bare {@code REFERENCES parent}. */
     private String firstPrimaryKeyColumn(final Schema schema, final String referencedTable) {
-        final String bare = QualifiedName.parse(referencedTable).last();
-        Table target = schema.hasTable(bare) ? schema.getTable(bare) : null;
-        if (target == null) {
-            try {
-                target = catalog.resolveTable(referencedTable);
-            } catch (final RuntimeException gone) {
-                return null;
-            }
-        }
+        final Table target = StreamSources.named(catalog, schema, referencedTable);
         if (target == null) {
             return null;
         }
@@ -1412,15 +1432,7 @@ final class ShowSessionExecutor {
      */
     private String referencedKeyName(final Schema schema, final String referencedTable,
                                      final List<String> referencedColumns) {
-        final String bare = QualifiedName.parse(referencedTable).last();
-        Table target = schema.hasTable(bare) ? schema.getTable(bare) : null;
-        if (target == null) {
-            try {
-                target = catalog.resolveTable(referencedTable);
-            } catch (final RuntimeException e) {
-                return null;   // the referenced table is gone or lives outside this catalog
-            }
-        }
+        final Table target = StreamSources.named(catalog, schema, referencedTable);
         return target != null ? target.referencedKeyName(referencedColumns) : null;
     }
 

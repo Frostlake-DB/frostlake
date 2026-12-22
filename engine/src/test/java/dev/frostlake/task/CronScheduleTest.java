@@ -19,6 +19,7 @@ package dev.frostlake.task;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -35,7 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class CronScheduleTest {
 
-    private static final DateTimeFormatter UTC_MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm EEE");
+    private static final DateTimeFormatter UTC_MINUTE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm EEE",
+        Locale.ENGLISH);
 
     /** Friday 2026-09-11 13:10:17 UTC. */
     private static final ZonedDateTime FRI_1310 = ZonedDateTime.of(2026, 9, 11, 13, 10, 17, 0, ZoneOffset.UTC);
@@ -102,6 +104,43 @@ public class CronScheduleTest {
         assertEquals("2026-10-01 00:00 Thu", next("0 0 1 */3 * UTC", FRI_1310));
         assertEquals("2026-09-21 00:00 Mon", next("0 0 */10 * * UTC", FRI_1310));
         assertEquals("2026-12-31 23:59 Thu", next("59 23 31 12 * UTC", FRI_1310));
+    }
+
+    @Test
+    public void theLastWeekdayMayFallOnTheMonthsLastDay() {
+        assertEquals("2026-10-31 00:00 Sat",
+            next("0 0 * * 6L UTC", ZonedDateTime.of(2026, 10, 20, 0, 0, 0, 0, ZoneOffset.UTC)));
+        assertEquals("2026-10-25 00:00 Sun",
+            next("0 0 * * 0L UTC", ZonedDateTime.of(2026, 10, 12, 0, 0, 0, 0, ZoneOffset.UTC)));
+    }
+
+    /** The fires of a schedule from an instant on, each the hour and minute in UTC. */
+    private static String fires(final String cron, final ZonedDateTime from, final int count) {
+        final StringBuilder fires = new StringBuilder();
+        ZonedDateTime at = from;
+        for (int i = 0; i < count; i++) {
+            at = CronSchedule.parse("USING CRON " + cron).nextFireAfter(at);
+            fires.append(i == 0 ? "" : " ").append(at.withZoneSameInstant(ZoneOffset.UTC).toLocalTime());
+        }
+        return fires.toString();
+    }
+
+    /** New York's clock goes back from 02:00 to 01:00 on 2026-11-01 at 06:00 UTC: that hour's minutes come twice. */
+    @Test
+    public void theHourTheClockRepeatsFiresTwice() {
+        final ZonedDateTime before = ZonedDateTime.of(2026, 11, 1, 4, 45, 0, 0, ZoneOffset.UTC);
+        assertEquals("05:00 06:00 07:00 08:00", fires("0 * * * * America/New_York", before, 4));
+        assertEquals("05:00 05:30 06:00 06:30 07:00 07:30", fires("*/30 * * * * America/New_York", before, 6));
+        assertEquals("05:30 06:30 06:30", fires("30 1 * * * America/New_York", before, 3), "then the next day's");
+        assertEquals("05:30 06:30 08:30", fires("30 1,3 * * * America/New_York", before, 3));
+    }
+
+    /** New York's clock goes forward from 02:00 to 03:00 on 2027-03-14 at 07:00 UTC. */
+    @Test
+    public void anHourlyScheduleFiresOnceAcrossTheSkippedHour() {
+        final ZonedDateTime before = ZonedDateTime.of(2027, 3, 14, 5, 45, 0, 0, ZoneOffset.UTC);
+        assertEquals("06:00 07:00 08:00", fires("0 * * * * America/New_York", before, 3));
+        assertEquals("06:00 06:30 07:00 07:30 08:00", fires("*/30 * * * * America/New_York", before, 5));
     }
 
     @Test

@@ -150,8 +150,9 @@ public class StreamBacklogTest extends MeasuredCellsTestSupport {
                 + "TABLE(SYSTEM$STREAM_BACKLOG('s1a')) ORDER BY STREAM_OFFSET_TIME, ROWS_ADDED, ROWS_REMOVED");
         assertAnswer("0", "SELECT COUNT(*) FROM s1");
         assertAnswer("1004", "SELECT COUNT(*) FROM s1a");
+        // The offset times are not counted: two statements within one millisecond read alike.
         assertAnswer("8|TEST_DB.TEST_SCHEMA.B1",
-            "SELECT COUNT(DISTINCT STREAM_OFFSET_TIME), MIN(BASE_TABLE_NAME) FROM TABLE(SYSTEM$STREAM_BACKLOG('s1'))");
+            "SELECT COUNT(*), MIN(BASE_TABLE_NAME) FROM TABLE(SYSTEM$STREAM_BACKLOG('s1'))");
     }
 
     @Test

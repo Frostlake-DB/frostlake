@@ -508,6 +508,42 @@ final class GrantLedger {
         return databaseRoleGrantTimes.get(qualifiedName);
     }
 
+    // ── a role's rename ──
+
+    /**
+     * Carries a renamed role into the ledger: a grant of the role keeps its grantor and its moment, and what the role
+     * granted is recorded under its new name.
+     */
+    synchronized void renameRole(final String from, final String to) {
+        if (grantedRoles.remove(from)) {
+            grantedRoles.add(to);
+            if (roleGrantors.containsKey(from)) {
+                roleGrantors.put(to, roleGrantors.remove(from));
+            }
+            if (roleGrantTimes.containsKey(from)) {
+                roleGrantTimes.put(to, roleGrantTimes.remove(from));
+            }
+        }
+        renameGrantor(roleGrantors, from, to);
+        renameGrantor(privilegeGrantors, from, to);
+        renameGrantor(databaseRoleGrantors, from, to);
+        for (final Map.Entry<String, Map<String, GrantInstance>> privilege : otherGrants.entrySet()) {
+            final Map<String, GrantInstance> renamed = new LinkedHashMap<>();
+            for (final Map.Entry<String, GrantInstance> other : privilege.getValue().entrySet()) {
+                renamed.put(from.equals(other.getKey()) ? to : other.getKey(), other.getValue());
+            }
+            privilege.setValue(renamed);
+        }
+    }
+
+    private static void renameGrantor(final Map<String, String> grantors, final String from, final String to) {
+        for (final Map.Entry<String, String> grant : grantors.entrySet()) {
+            if (from.equals(grant.getValue())) {
+                grant.setValue(to);
+            }
+        }
+    }
+
     // ── a grantor's drop ──
 
     /**

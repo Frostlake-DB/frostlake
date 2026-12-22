@@ -59,4 +59,21 @@ public class RegexpSubstrAllTest extends BaseDatabaseTest {
     public void regexpExtractAllIsAnAlias() {
         assertEquals("[\"a1\",\"b2\"]", scalar("SELECT REGEXP_EXTRACT_ALL('a1b2', '[a-z][0-9]')"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [REGEXP_SUBSTR_ALL('a')], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT REGEXP_SUBSTR_ALL('a')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [REGEXP_SUBSTR_ALL('a', 'b', 1, 1, 'c', 0, 5)] expected 6, got 7",
+            StatementAnswers.refusalOf(engine, "SELECT REGEXP_SUBSTR_ALL('a', 'b', 1, 1, 'c', 0, 5)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'REGEXP_SUBSTR_ALL': (ARRAY, VARCHAR(1))",
+            StatementAnswers.refusalOf(engine, "SELECT REGEXP_SUBSTR_ALL([1], 'b')"));
+    }
 }

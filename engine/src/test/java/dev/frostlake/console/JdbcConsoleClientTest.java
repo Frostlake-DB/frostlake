@@ -17,22 +17,42 @@
 package dev.frostlake.console;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Tests for JDBC Console Client
- * Note: These are basic instantiation tests - full integration tests require HTTP server
+ * Tests for the JDBC console client: constructing it opens the connection the URL names.
+ * Driving the REPL itself needs an interactive terminal.
  */
 public class JdbcConsoleClientTest {
     private static final Logger logger = LoggerFactory.getLogger(JdbcConsoleClientTest.class);
 
     @Test
-    public void testJdbcConsoleClientExists() {
-        logger.info("Verifying JdbcConsoleClient class exists");
-        assertNotNull(JdbcConsoleClient.class);
-        logger.info("JdbcConsoleClient class exists");
+    public void testJdbcConsoleClientConnectsInProcess() {
+        logger.info("The console client connects through the in-process driver URL");
+        assertDoesNotThrow(new Executable() {
+            @Override
+            public void execute() {
+                new JdbcConsoleClient("jdbc:frostlake:direct:jdbc_console_client_test");
+            }
+        });
+    }
+
+    @Test
+    public void testJdbcConsoleClientRefusesAnUnknownUrl() {
+        logger.info("A URL no driver accepts fails construction with the connect message");
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                new JdbcConsoleClient("jdbc:nosuchdriver:x");
+            }
+        });
+        assertEquals("Failed to connect to database: No suitable driver found for jdbc:nosuchdriver:x",
+            refused.getMessage());
     }
 }

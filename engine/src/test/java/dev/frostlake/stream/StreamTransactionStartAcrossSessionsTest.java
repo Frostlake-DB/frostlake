@@ -31,6 +31,7 @@ import java.sql.Statement;
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * A transaction reads a stream as of its BEGIN in every statement: a change another session commits after the BEGIN
@@ -56,19 +57,19 @@ public class StreamTransactionStartAcrossSessionsTest extends BaseDatabaseTest {
             concurrent = new ConcurrentDatabaseEngine();
             sessionA = concurrent.createSession();
             sessionB = concurrent.createSession();
-            say("A", "CREATE DATABASE IF NOT EXISTS test_db");
-            say("A", "CREATE SCHEMA IF NOT EXISTS test_db.test_schema");
+            perform("A", "CREATE DATABASE IF NOT EXISTS test_db");
+            perform("A", "CREATE SCHEMA IF NOT EXISTS test_db.test_schema");
         }
-        say("A", "USE SCHEMA test_db.test_schema");
-        say("B", "USE SCHEMA test_db.test_schema");
+        perform("A", "USE SCHEMA test_db.test_schema");
+        perform("B", "USE SCHEMA test_db.test_schema");
     }
 
     @AfterEach
     public void closeTwoSessions() throws SQLException {
-        say("A", "ROLLBACK");
-        say("B", "ROLLBACK");
+        perform("A", "ROLLBACK");
+        perform("B", "ROLLBACK");
         for (final String name : new String[] {"tst3", "tst3_sink", "tst6"}) {
-            say("A", "DROP TABLE IF EXISTS " + name);
+            perform("A", "DROP TABLE IF EXISTS " + name);
         }
         if (isLiveSnowflake()) {
             connA.close();
@@ -118,22 +119,28 @@ public class StreamTransactionStartAcrossSessionsTest extends BaseDatabaseTest {
         }
     }
 
+    /** Runs a statement a later one stands on, which must not be refused. */
+    private void perform(final String side, final String sql) {
+        final String answered = say(side, sql);
+        assertFalse(answered.startsWith("REFUSED"), sql + " => " + answered);
+    }
+
     @Test
     public void aTransactionReadsTheStreamAsItsBeginLeftIt() {
-        say("A", "CREATE OR REPLACE TABLE tst3 (id INT)");
-        say("A", "INSERT INTO tst3 VALUES (1)");
-        say("A", "CREATE OR REPLACE STREAM tst3_s ON TABLE tst3");
-        say("A", "INSERT INTO tst3 VALUES (2)");
-        say("A", "CREATE OR REPLACE TABLE tst3_sink (id INT)");
-        say("A", "BEGIN");
-        say("B", "INSERT INTO tst3 VALUES (3)");
+        perform("A", "CREATE OR REPLACE TABLE tst3 (id INT)");
+        perform("A", "INSERT INTO tst3 VALUES (1)");
+        perform("A", "CREATE OR REPLACE STREAM tst3_s ON TABLE tst3");
+        perform("A", "INSERT INTO tst3 VALUES (2)");
+        perform("A", "CREATE OR REPLACE TABLE tst3_sink (id INT)");
+        perform("A", "BEGIN");
+        perform("B", "INSERT INTO tst3 VALUES (3)");
         assertEquals("2", say("A", "SELECT id FROM tst3_s ORDER BY 1"));
-        say("B", "INSERT INTO tst3 VALUES (4)");
+        perform("B", "INSERT INTO tst3 VALUES (4)");
         assertEquals("2", say("A", "SELECT id FROM tst3_s ORDER BY 1"));
-        say("A", "INSERT INTO tst3_sink SELECT id FROM tst3_s");
+        perform("A", "INSERT INTO tst3_sink SELECT id FROM tst3_s");
         assertEquals("2 ;; 3 ;; 4", say("B", "SELECT id FROM tst3_s ORDER BY 1"));
         assertEquals("2", say("A", "SELECT id FROM tst3_s ORDER BY 1"));
-        say("A", "COMMIT");
+        perform("A", "COMMIT");
         assertEquals("3 ;; 4", say("A", "SELECT id FROM tst3_s ORDER BY 1"));
         assertEquals("2", say("A", "SELECT id FROM tst3_sink ORDER BY 1"));
         assertEquals("3 ;; 4", say("B", "SELECT id FROM tst3_s ORDER BY 1"));
@@ -141,19 +148,19 @@ public class StreamTransactionStartAcrossSessionsTest extends BaseDatabaseTest {
 
     @Test
     public void changesAfterTheBeginStayForTheNextRead() {
-        say("A", "CREATE OR REPLACE TABLE tst6 (id INT)");
-        say("A", "INSERT INTO tst6 VALUES (1)");
-        say("A", "CREATE OR REPLACE STREAM tst6_s ON TABLE tst6");
-        say("A", "BEGIN");
-        say("A", "INSERT INTO tst6 VALUES (2)");
-        say("B", "INSERT INTO tst6 VALUES (3)");
+        perform("A", "CREATE OR REPLACE TABLE tst6 (id INT)");
+        perform("A", "INSERT INTO tst6 VALUES (1)");
+        perform("A", "CREATE OR REPLACE STREAM tst6_s ON TABLE tst6");
+        perform("A", "BEGIN");
+        perform("A", "INSERT INTO tst6 VALUES (2)");
+        perform("B", "INSERT INTO tst6 VALUES (3)");
         assertEquals("", say("A", "SELECT id FROM tst6_s ORDER BY 1"));
-        say("A", "COMMIT");
+        perform("A", "COMMIT");
         assertEquals("2 ;; 3", say("A", "SELECT id FROM tst6_s ORDER BY 1"));
-        say("A", "BEGIN");
-        say("B", "INSERT INTO tst6 VALUES (4)");
+        perform("A", "BEGIN");
+        perform("B", "INSERT INTO tst6 VALUES (4)");
         assertEquals("TRUE", say("A", "SELECT SYSTEM$STREAM_HAS_DATA('tst6_s')").toUpperCase(Locale.ROOT));
         assertEquals("2", say("A", "SELECT COUNT(*) FROM tst6_s"));
-        say("A", "COMMIT");
+        perform("A", "COMMIT");
     }
 }

@@ -7,19 +7,19 @@
       {"sql": "CREATE TABLE ck_t (n NUMBER, m NUMBER, CONSTRAINT ck_pos CHECK (n > 0))"},
       {"sql": "DESCRIBE TABLE ck_t"},
       {"sql": "SELECT \"name\", \"check\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
-       "expect": {"rows": [["N", "n > 0"], ["M", "NULL"]], "ordered": true}}
+       "expect": {"rows": [["N", "n > 0"], ["M", null]], "ordered": true}}
     ]},
     {"name": "a-column-level-check-reaches-the-same-cell", "steps": [
       {"sql": "CREATE TABLE ck_col (n NUMBER CHECK (n > 0), m NUMBER)"},
       {"sql": "DESCRIBE TABLE ck_col"},
       {"sql": "SELECT \"name\", \"check\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
-       "expect": {"rows": [["N", "n > 0"], ["M", "NULL"]], "ordered": true}}
+       "expect": {"rows": [["N", "n > 0"], ["M", null]], "ordered": true}}
     ]},
     {"name": "a-check-spanning-columns-appears-in-no-cell", "steps": [
       {"sql": "CREATE TABLE ck_two (a NUMBER, b NUMBER, CONSTRAINT c_ab CHECK (a < b))"},
       {"sql": "DESCRIBE TABLE ck_two"},
       {"sql": "SELECT \"name\", \"check\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
-       "expect": {"rows": [["A", "NULL"], ["B", "NULL"]], "ordered": true}}
+       "expect": {"rows": [["A", null], ["B", null]], "ordered": true}}
     ]},
     {"name": "the-later-check-wins-the-cell", "steps": [
       {"sql": "CREATE TABLE ck_dup (a NUMBER CHECK (a > 0), CONSTRAINT c2 CHECK (a < 10))"},
@@ -46,13 +46,13 @@
     {"name": "update-is-checked-too", "steps": [
       {"sql": "CREATE TABLE ck_t (n NUMBER, m NUMBER, CONSTRAINT ck_pos CHECK (n > 0))"},
       {"sql": "INSERT INTO ck_t VALUES (5, 1)"},
-      {"sql": "UPDATE ck_t SET n = -1 WHERE n = 5", "expect": {"error": {}}},
+      {"sql": "UPDATE ck_t SET n = -1 WHERE n = 5", "expect": {"error": {"messageContains": "CHECK constraint CK_POS, which requires that n > 0, was violated"}}},
       {"sql": "SELECT COUNT(*) FROM ck_t", "expect": {"value": "1"}},
       {"sql": "SELECT n FROM ck_t", "expect": {"value": "5"}}
     ]},
     {"name": "one-bad-row-refuses-the-whole-insert", "steps": [
       {"sql": "CREATE TABLE ck_t (n NUMBER, m NUMBER, CONSTRAINT ck_pos CHECK (n > 0))"},
-      {"sql": "INSERT INTO ck_t VALUES (1, 1), (-2, 2)", "expect": {"error": {}}},
+      {"sql": "INSERT INTO ck_t VALUES (1, 1), (-2, 2)", "expect": {"error": {"messageContains": "CHECK constraint CK_POS, which requires that n > 0, was violated"}}},
       {"sql": "SELECT COUNT(*) FROM ck_t", "expect": {"value": "0"}}
     ]},
     {"name": "merge-is-checked-too", "steps": [
@@ -60,7 +60,7 @@
       {"sql": "CREATE TABLE ck_src (n NUMBER, m NUMBER)"},
       {"sql": "INSERT INTO ck_src VALUES (-4, 1)"},
       {"sql": "MERGE INTO ck_t t USING ck_src s ON t.n = s.n WHEN NOT MATCHED THEN INSERT (n, m) VALUES (s.n, s.m)",
-       "expect": {"error": {}}},
+       "expect": {"error": {"messageContains": "CHECK constraint CK_POS, which requires that n > 0, was violated"}}},
       {"sql": "SELECT COUNT(*) FROM ck_t", "expect": {"value": "0"}}
     ]},
     {"name": "an-unnamed-check-is-reported-under-its-generated-name", "steps": [
@@ -73,7 +73,7 @@
       {"sql": "ALTER TABLE ck_t ADD CONSTRAINT ck_m CHECK (m > 0) ENABLE NOVALIDATE"},
       {"sql": "DESCRIBE TABLE ck_t"},
       {"sql": "SELECT \"check\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'M'", "expect": {"value": "m > 0"}},
-      {"sql": "INSERT INTO ck_t VALUES (1, -1)", "expect": {"error": {}}}
+      {"sql": "INSERT INTO ck_t VALUES (1, -1)", "expect": {"error": {"messageContains": "CHECK constraint CK_M, which requires that m > 0, was violated"}}}
     ]},
     {"name": "adding-one-without-that-suffix-is-refused", "steps": [
       {"sql": "CREATE TABLE ck_t (n NUMBER, m NUMBER, CONSTRAINT ck_pos CHECK (n > 0))"},
@@ -92,13 +92,13 @@
       {"sql": "INSERT INTO ck_old VALUES (-1)"},
       {"sql": "ALTER TABLE ck_old ADD CONSTRAINT c_pos CHECK (n > 0) ENABLE NOVALIDATE"},
       {"sql": "SELECT COUNT(*) FROM ck_old", "expect": {"value": "1"}},
-      {"sql": "INSERT INTO ck_old VALUES (-2)", "expect": {"error": {}}}
+      {"sql": "INSERT INTO ck_old VALUES (-2)", "expect": {"error": {"messageContains": "CHECK constraint C_POS, which requires that n > 0, was violated"}}}
     ]},
     {"name": "drop-constraint-removes-the-check", "steps": [
       {"sql": "CREATE TABLE ck_t (n NUMBER, m NUMBER, CONSTRAINT ck_pos CHECK (n > 0))"},
       {"sql": "ALTER TABLE ck_t DROP CONSTRAINT ck_pos"},
       {"sql": "DESCRIBE TABLE ck_t"},
-      {"sql": "SELECT \"check\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'N'", "expect": {"value": "NULL"}},
+      {"sql": "SELECT \"check\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'N'", "expect": {"value": null}},
       {"sql": "INSERT INTO ck_t VALUES (-5, 1)"},
       {"sql": "SELECT COUNT(*) FROM ck_t", "expect": {"value": "1"}}
     ]},
@@ -108,7 +108,7 @@
        "expect": {"error": {"messageContains": "SQL compilation error:\nconstraint 'NO_SUCH' does not exist"}}}
     ]},
     {"name": "check-is-not-available-as-a-name", "steps": [
-      {"sql": "CREATE TABLE kw_t (check NUMBER)", "expect": {"error": {}}}
+      {"sql": "CREATE TABLE kw_t (check NUMBER)", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "novalidate-remains-usable-as-a-name", "steps": [
       {"sql": "CREATE TABLE kw_t2 (novalidate NUMBER, validate NUMBER)"},

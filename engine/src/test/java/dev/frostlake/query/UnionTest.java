@@ -21,7 +21,11 @@ import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test UNION and UNION ALL operators
@@ -66,6 +70,7 @@ public class UnionTest extends BaseDatabaseTest {
 
         // Should have 6 rows (3 from table1 + 3 from table2)
         assertEquals(6, result.getRows().size());
+        assertEquals("1|Alice ;; 2|Bob ;; 3|Charlie ;; 3|Charlie ;; 4|Diana ;; 5|Eve", rowsInAnyOrder(result));
     }
 
     @Test
@@ -79,6 +84,7 @@ public class UnionTest extends BaseDatabaseTest {
 
         // Should have 5 unique rows (Charlie appears in both but counted once)
         assertEquals(5, result.getRows().size());
+        assertEquals("1|Alice ;; 2|Bob ;; 3|Charlie ;; 4|Diana ;; 5|Eve", rowsInAnyOrder(result));
     }
 
     @Test
@@ -135,6 +141,10 @@ public class UnionTest extends BaseDatabaseTest {
 
         // Should have only 3 rows
         assertEquals(3, result.getRows().size());
+        // Which three is not defined; each is one of the five distinct rows, and none comes twice.
+        final List<String> kept = List.of(rowsInAnyOrder(result).split(" ;; "));
+        assertTrue(List.of("1|Alice", "2|Bob", "3|Charlie", "4|Diana", "5|Eve").containsAll(kept), kept.toString());
+        assertEquals(3, new HashSet<>(kept).size(), kept.toString());
     }
 
     @Test
@@ -155,6 +165,8 @@ public class UnionTest extends BaseDatabaseTest {
 
         // Should have 8 rows (3 + 3 + 2)
         assertEquals(8, result.getRows().size());
+        assertEquals("1|Alice ;; 2|Bob ;; 3|Charlie ;; 3|Charlie ;; 4|Diana ;; 5|Eve ;; 6|Frank ;; 7|Grace",
+            rowsInAnyOrder(result));
     }
 
     @Test

@@ -59,6 +59,7 @@ import dev.frostlake.metastore.model.Task;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.metastore.model.View;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.security.GrantRefusal;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
@@ -267,7 +268,10 @@ public final class AccessControlHandler {
             }
             throw new RuntimeException(SqlCompilationError.of("Object '" + qualified + "' already exists."));
         }
+        queryExecutor.requireCreatePrivilege(Privilege.CREATE_DATABASE_ROLE, "DATABASE",
+            new String[] {database.getName()});
         if (existing != null) {
+            requireOwnership(existing);
             forgetDatabaseRole(existing);
             database.removeDatabaseRole(existing.getName());
         }
@@ -278,6 +282,13 @@ public final class AccessControlHandler {
         }
         database.putDatabaseRole(role);
         return StatusResults.created("Role", qualified);
+    }
+
+    /** Refuses a change to a database role the session does not own (documented), as one to an account role is. */
+    private void requireOwnership(final DatabaseRole role) {
+        final String qualified = role.getQualifiedName();
+        AccountPrivileges.requirePrincipalOwnership(queryExecutor, "DATABASE_ROLE", role.getName(), qualified,
+            role.getOwner());
     }
 
     private void alterDatabaseRole(final FrostlakeParser.AccessControlStatementContext ctx) {
@@ -293,6 +304,9 @@ public final class AccessControlHandler {
                 QualifiedName.join(database.getName(), parts[1])));
         }
         final FrostlakeParser.DatabaseRoleActionContext action = ctx.databaseRoleAction();
+        if (action.tagSet() == null && action.tagUnset() == null) {
+            requireOwnership(role);
+        }
         if (action.RENAME() != null) {
             final String[] target = ParseTreeText.qualifiedNameParts(action.qualifiedName());
             if (target.length > 2 || (target.length == 2 && !target[0].equals(database.getName()))) {
@@ -342,6 +356,7 @@ public final class AccessControlHandler {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database role",
                 QualifiedName.join(database.getName(), parts[1])));
         }
+        requireOwnership(role);
         database.removeDatabaseRole(role.getName());
         forgetDatabaseRole(role);
         return StatusResults.dropped(shown(database.getName(), role.getName()));
@@ -397,29 +412,28 @@ public final class AccessControlHandler {
             final DatabaseRole holder = databaseRole(catalog,
                 PrincipalNames.parts(ctx.databaseRoleGrantee().referencedName(), queryExecutor));
             final DatabaseRole role = grantedDatabaseRole(ctx.referencedName());
-            if (holder == role) {
-                throw new RuntimeException(SqlCompilationError.of("Cannot grant database role '"
-                    + shown(role.getDatabase(), role.getName()) + "' to itself."));
-            }
             if (!holder.getDatabase().equals(role.getDatabase())) {
                 // A database role is granted to "another database role ... in the same database" alone (documented,
                 // GRANT DATABASE ROLE); the refusal's wording is the engine's own.
                 throw new RuntimeException(SqlCompilationError.of("Database role " + role.getQualifiedName()
                     + " cannot be granted to database role " + holder.getQualifiedName() + " of another database."));
             }
-            if (holdsDatabaseRole(role, holder.getQualifiedName(), new HashSet<String>())) {
-                // A grant that closes a loop is refused, the two roles named with their database (live-verified).
+            if (holder == role || holdsDatabaseRole(role, holder.getQualifiedName(), new HashSet<String>())) {
+                // A grant that closes a loop, a role's to itself among them, is refused, the two roles named with
+                // their database (live-verified).
                 throw new RuntimeException(RoleCycle.refusal(shown(role.getDatabase(), role.getName()),
                     shown(holder.getDatabase(), holder.getName())));
             }
-            requireDatabaseRoleAuthority(role);
+            requireDatabaseRoleAuthority(role, GrantRefusal.notGranted());
             holder.grantDatabaseRole(role.getQualifiedName(), grantor);
         } else if (ctx.USER() != null) {
             final User holder = userHolder(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName(), grantor);
+            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName(),
+                GrantRefusal.notGranted()).getQualifiedName(), grantor);
         } else {
             final Role holder = catalog.getRoleExact(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName(), grantor);
+            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName(),
+                GrantRefusal.notGranted()).getQualifiedName(), grantor);
         }
         return null;
     }
@@ -454,21 +468,25 @@ public final class AccessControlHandler {
         if (ctx.databaseRoleGrantee() != null) {
             final DatabaseRole holder = databaseRole(catalog,
                 PrincipalNames.parts(ctx.databaseRoleGrantee().referencedName(), queryExecutor));
-            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName());
+            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notRevoked("DATABASE ROLE",
+                shown(holder.getDatabase(), holder.getName()))).getQualifiedName());
         } else if (ctx.USER() != null) {
             final User holder = userHolder(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName());
+            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notRevoked("USER",
+                SqlIdentifiers.spellCanonical(holder.getName()))).getQualifiedName());
         } else {
             final Role holder = catalog.getRoleExact(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName());
+            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notRevoked("ROLE",
+                SqlIdentifiers.spellCanonical(holder.getName()))).getQualifiedName());
         }
         return null;
     }
 
     /** {@link #grantedDatabaseRole}, once the session is found to decide its grants. */
-    private DatabaseRole authorizedDatabaseRole(final FrostlakeParser.ReferencedNameContext name) {
+    private DatabaseRole authorizedDatabaseRole(final FrostlakeParser.ReferencedNameContext name,
+                                                final SecurityException refusal) {
         final DatabaseRole role = grantedDatabaseRole(name);
-        requireDatabaseRoleAuthority(role);
+        requireDatabaseRoleAuthority(role, refusal);
         return role;
     }
 
@@ -476,10 +494,11 @@ public final class AccessControlHandler {
      * GRANT and REVOKE DATABASE ROLE are decided by the database role's owner beside the roles that decide every
      * grant: the SYSTEM user's, an administrative role and a role holding MANAGE GRANTS.
      */
-    private void requireDatabaseRoleAuthority(final DatabaseRole role) {
-        if (queryExecutor.getSecurityManager() != null) {
-            queryExecutor.getSecurityManager().checkManageGrants("database role '" + role.getQualifiedName() + "'",
-                "DATABASE ROLE", role.getQualifiedName(), role.getOwner());
+    private void requireDatabaseRoleAuthority(final DatabaseRole role, final SecurityException refusal) {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security != null
+                && !security.managesGrantsOf("DATABASE ROLE", role.getQualifiedName(), role.getOwner())) {
+            throw refusal;
         }
     }
 

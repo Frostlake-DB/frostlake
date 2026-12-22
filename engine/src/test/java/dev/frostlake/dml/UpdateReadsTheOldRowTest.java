@@ -151,19 +151,19 @@ public class UpdateReadsTheOldRowTest extends MeasuredCellsTestSupport {
                 "1|20|10 ;; 2|40|30",
                 "SELECT * FROM t ORDER BY id");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS n");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS m");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS f");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS s");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS vs");
         }
     }
@@ -272,21 +272,21 @@ public class UpdateReadsTheOldRowTest extends MeasuredCellsTestSupport {
                 "1|8 ;; 2|7 ;; 3|6",
                 "SELECT * FROM c ORDER BY id");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS u");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS c");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS r");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS one");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS w");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS mt");
         }
     }
@@ -356,9 +356,9 @@ public class UpdateReadsTheOldRowTest extends MeasuredCellsTestSupport {
                     + "recognized",
                 "UPDATE eo SET z = 'x'::INT, y = 1/0");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS eo");
         }
     }

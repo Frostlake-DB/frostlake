@@ -957,7 +957,7 @@ final class TaskProperties {
      */
     static boolean hasPredecessor(final Task task, final String name) {
         for (final String predecessor : task.getPredecessors()) {
-            if (QualifiedName.parse(predecessor).last().equalsIgnoreCase(name)) {
+            if (QualifiedName.parse(predecessor).last().equals(name)) {
                 return true;
             }
         }

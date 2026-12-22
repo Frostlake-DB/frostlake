@@ -22,6 +22,8 @@ import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -67,6 +69,9 @@ public class BareTableAliasKeywordTest extends BaseDatabaseTest {
         "right", "using", "rlike", "into", "unique",
     };
 
+    private static final List<String> REFUSED_WHERE_IT_STANDS = List.of(
+        "asof", "lateral", "match_condition", "using", "rlike", "into", "unique");
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE TABLE bta (x NUMBER)");
@@ -95,12 +100,17 @@ public class BareTableAliasKeywordTest extends BaseDatabaseTest {
     @Test
     public void aClauseLeadingKeywordIsNotABareAlias() {
         for (final String word : REFUSED) {
-            assertThrows(RuntimeException.class, new Executable() {
+            // A word that cannot end the FROM clause is refused where it stands; a join word waits for the
+            // rest of its join and so is refused at the end of the text.
+            final String expected = REFUSED_WHERE_IT_STANDS.contains(word)
+                ? "SQL compilation error:\nsyntax error line 1 at position 18 unexpected '" + word + "'."
+                : "SQL compilation error:\nsyntax error line 1 at position " + (18 + word.length()) + " unexpected '<EOF>'.";
+            assertEquals(expected, assertThrows(RuntimeException.class, new Executable() {
                 @Override
                 public void execute() {
                     engine.executeQuery("SELECT x FROM bta " + word);
                 }
-            }, word + " should not be usable as a bare alias");
+            }, word + " should not be usable as a bare alias").getMessage(), word);
         }
     }
 

@@ -29,9 +29,11 @@ import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -134,6 +136,23 @@ public class TableLockWaitTest extends BaseDatabaseTest {
         }
     }
 
+    /**
+     * Waits, for up to 20 seconds, until SHOW LOCKS lists a lock the statement on its own thread waits for, or fails
+     * saying how it ended.
+     */
+    private void awaitWaitingLock(final Thread waiting, final String[] answered) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!say("A", "SHOW LOCKS").contains("|WAITING|")) {
+            if (!waiting.isAlive()) {
+                fail("the writer did not wait for the holder: " + answered[0]);
+            }
+            if (System.nanoTime() > deadline) {
+                fail("SHOW LOCKS never listed the writer as waiting");
+            }
+            Thread.sleep(20L);
+        }
+    }
+
     @Test
     public void aWriterWaitsForAnotherSessionsTransactionAndGivesUp() {
         say("A", "BEGIN");
@@ -169,9 +188,8 @@ public class TableLockWaitTest extends BaseDatabaseTest {
             }
         });
         waiting.start();
-        // Whether the writer is already waiting when the holder commits or starts after it, it updates the row the
-        // holder committed.
-        Thread.sleep(500L);
+        // The holder commits while the writer waits for it.
+        awaitWaitingLock(waiting, answered);
         say("A", "COMMIT");
         waiting.join(60000L);
         assertTrue(answered[0] != null && !answered[0].startsWith("REFUSED"), String.valueOf(answered[0]));

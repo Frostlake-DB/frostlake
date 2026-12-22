@@ -132,12 +132,13 @@ public class OptimisticWriteStaleTest {
     public void aFailureOverRowsThatMovedIsJudgedAgain() {
         // The division fails over the two rows the statement read first, and again over the three it reads alone.
         OptimisticWrite.begin(gate(true));
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("UPDATE t SET v = v / (k - k)");
-            }
-        });
+        assertEquals("DML operation to table T failed on column V with error: Division by zero",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("UPDATE t SET v = v / (k - k)");
+                }
+            }).getMessage());
         OptimisticWrite.end();
         assertEquals(60L, number("SELECT SUM(v) FROM t"), "the failed statement changed no row");
     }
@@ -146,12 +147,13 @@ public class OptimisticWriteStaleTest {
     public void aFailureOverRowsThatStoodIsTheStatements() {
         final OptimisticWriteGate gate = gate(false);
         OptimisticWrite.begin(gate);
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("UPDATE t SET v = v / (k - k)");
-            }
-        });
+        assertEquals("DML operation to table T failed on column V with error: Division by zero",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("UPDATE t SET v = v / (k - k)");
+                }
+            }).getMessage());
         OptimisticWrite.end();
         assertTrue(gate.isExclusive(), "the failure was undone holding the data");
         assertEquals(30L, number("SELECT SUM(v) FROM t"));

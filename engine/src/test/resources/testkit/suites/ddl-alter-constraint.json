@@ -33,7 +33,9 @@
     {"name": "enforcement-flags-are-accepted", "steps": [
       {"sql": "CREATE TABLE t (n INT, m INT, CONSTRAINT u1 UNIQUE (n), CONSTRAINT u2 UNIQUE (m))"},
       {"sql": "ALTER TABLE t ALTER CONSTRAINT u2 ENFORCED"},
-      {"sql": "ALTER TABLE t MODIFY CONSTRAINT u2 NOT ENFORCED"}
+      {"sql": "ALTER TABLE t MODIFY CONSTRAINT u2 NOT ENFORCED"},
+      {"sql": "INSERT INTO t VALUES (1, 1), (2, 1)"},
+      {"sql": "SELECT COUNT(*) FROM t", "expect": {"value": "2"}}
     ]},
     {"name": "several-properties-in-one-statement", "steps": [
       {"sql": "CREATE TABLE t (n INT, m INT, CONSTRAINT u1 UNIQUE (n), CONSTRAINT u2 UNIQUE (m))"},

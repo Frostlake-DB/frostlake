@@ -92,21 +92,4 @@ public class PercentileDiscAccumulator implements AggregateFunction.Accumulator,
         final int fromTheTop = Math.max(1, (int) Math.ceil(percentile * present));
         return (present - fromTheTop + 0.5) / present;
     }
-
-    @Override
-    public void reset() {
-        values.clear();
-        jsonNulls = 0;
-        jsonNull = null;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final PercentileDiscAccumulator merged = (PercentileDiscAccumulator) other;
-        values.addAll(merged.values);
-        jsonNulls += merged.jsonNulls;
-        if (merged.jsonNull != null) {
-            jsonNull = merged.jsonNull;
-        }
-    }
 }

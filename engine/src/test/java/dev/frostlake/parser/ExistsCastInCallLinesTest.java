@@ -28,15 +28,15 @@ public class ExistsCastInCallLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theCallsClosingBracketIsStacked() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 53 unexpected '::'. | syntax error "

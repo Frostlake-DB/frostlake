@@ -25,8 +25,8 @@ import org.junit.jupiter.api.Test;
 public class WindowOrderKeyPlanEchoTest extends MeasuredCellsTestSupport {
 
     private void table() {
-        answer("CREATE OR REPLACE TABLE fy (id INT, b INT, s VARCHAR, f FLOAT)");
-        answer("INSERT INTO fy VALUES (1, 1, '3', 1.5), (2, 2, '4', 2.5)");
+        engine.execute("CREATE OR REPLACE TABLE fy (id INT, b INT, s VARCHAR, f FLOAT)");
+        engine.execute("INSERT INTO fy VALUES (1, 1, '3', 1.5), (2, 2, '4', 2.5)");
     }
 
     @Test

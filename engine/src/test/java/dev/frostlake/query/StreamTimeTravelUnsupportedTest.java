@@ -21,7 +21,6 @@ import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -49,22 +48,13 @@ public class StreamTimeTravelUnsupportedTest extends BaseDatabaseTest {
 
     @Test
     public void atClauseOnStreamIsRejected() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT * FROM strm AT(OFFSET => -60)");
-            }
-        });
+        assertEquals(refused("STRM", 1, 14), refusal("SELECT * FROM strm AT(OFFSET => -60)"));
     }
 
+    /** The stream's own refusal comes first: no statement named 'x' is ever looked for. */
     @Test
     public void beforeClauseOnStreamIsRejected() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT * FROM strm BEFORE(STATEMENT => 'x')");
-            }
-        });
+        assertEquals(refused("STRM", 1, 14), refusal("SELECT * FROM strm BEFORE(STATEMENT => 'x')"));
     }
 
     private String refusal(final String sql) {
@@ -122,11 +112,7 @@ public class StreamTimeTravelUnsupportedTest extends BaseDatabaseTest {
     public void timeTravelOnRegularTableIsUnaffected() {
         // OFFSET => 0 (now): a negative offset would race the table's own creation instant, which
         // time travel refuses on any transport once the offset reaches back past it.
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT * FROM base AT(OFFSET => 0)");
-            }
-        });
+        final ResultSet rs = engine.executeQuery("SELECT COUNT(*) AS c FROM base AT(OFFSET => 0)");
+        assertEquals(3L, ((Number) rs.getRows().get(0).getValue(0)).longValue());
     }
 }

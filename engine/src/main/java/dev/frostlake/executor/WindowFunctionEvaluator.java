@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.executor.expressions.AntlrExpressionParser;
 import dev.frostlake.executor.expressions.ArrayAccessExpression;
 import dev.frostlake.executor.expressions.AstPrinterVisitor;
@@ -31,6 +32,7 @@ import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.FoldedValues;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.executor.expressions.GroupingKeys;
+import dev.frostlake.executor.expressions.GroupingSetScope;
 import dev.frostlake.executor.expressions.IsNullExpression;
 import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.LiteralType;
@@ -154,7 +156,7 @@ final class WindowFunctionEvaluator {
      * The state of the window computation this thread is running (see {@link WindowComputationState}): the sessions
      * of an engine share this evaluator and run read-only statements at once, so each thread keeps its own.
      */
-    private final ThreadLocal<WindowComputationState> computation = new ThreadLocal<WindowComputationState>() {
+    private final ThreadLocal<WindowComputationState> computation = new EngineThreadLocal<WindowComputationState>() {
         @Override
         protected WindowComputationState initialValue() {
             return new WindowComputationState();
@@ -1562,7 +1564,9 @@ final class WindowFunctionEvaluator {
         putGroupAggregateValues(groupAggregateCalls(keyTree), originalRow, windowValues);
         final ExpressionEvaluator keyEvaluator = evaluatorOver(table);
         keyEvaluator.setResultContext(windowValues);
-        return keyEvaluator.evaluate(ExpressionEvaluator.parse(keyText), originalRow);
+        final Object overKeys = valueOverGroupKeys(keyText, originalRow, windowValues);
+        return overKeys != GroupedExpressionValues.UNRESOLVED ? overKeys
+            : keyEvaluator.evaluate(ExpressionEvaluator.parse(keyText), originalRow);
     }
 
     List<Row> addWindowFunctionsToRows(final List<Row> rows,
@@ -1920,7 +1924,57 @@ final class WindowFunctionEvaluator {
         }
         ev.setResultContext(resultContext);
         ev.setOuterLateralContext(state().outerRow);
-        return ev.evaluate(exprText, allRows.get(currentRowIndex));
+        // Over grouped rows the names around the calls are the group's keys first, read where the group holds them:
+        // a joined relation's g.dept is no column of the row the select list made.
+        final Object overKeys = valueOverGroupKeys(exprText, allRows.get(currentRowIndex), resultContext);
+        return overKeys != GroupedExpressionValues.UNRESOLVED ? overKeys
+            : ev.evaluate(exprText, allRows.get(currentRowIndex));
+    }
+
+    /**
+     * An expression around window calls whose other names are the keys of a GROUP BY the select list does not
+     * project, valued over a row of the group: {@code dept || RANK() OVER (ORDER BY COUNT(*))} beside
+     * {@code GROUP BY dept} reads the group's dept there, the window and aggregate values supplied as computed. A
+     * row of a grouping set that rolls a key up reads the key as NULL, and a GROUPING call reads the row's set.
+     *
+     * @param exprText the expression as written
+     * @param row the grouped output row
+     * @param computed the window and aggregate values already known, by call
+     * @return the value, or {@link GroupedExpressionValues#UNRESOLVED} where the row has no group or the
+     *     expression does not compute over it
+     */
+    Object valueOverGroupKeys(final String exprText, final Row row, final Map<String, Object> computed) {
+        final GroupedExpressionValues grouped = state().groupedValues;
+        if (grouped == null) {
+            return GroupedExpressionValues.UNRESOLVED;
+        }
+        final Row source = grouped.sourceRowOf(row);
+        if (source == null) {
+            return GroupedExpressionValues.UNRESOLVED;
+        }
+        final ExpressionEvaluator overSource = evaluatorOver(grouped.baseTable());
+        if (grouped.aliasToTable() != null) {
+            overSource.setMultiTableContext(grouped.aliasToTable(), grouped.allTables());
+        }
+        final Map<String, Object> rolledUp = grouped.rolledUpOf(row);
+        Map<String, Object> known = computed;
+        if (rolledUp != null) {
+            known = new HashMap<>(computed);
+            known.putAll(rolledUp);
+        }
+        overSource.setResultContext(known);
+        overSource.setOuterLateralContext(state().outerRow);
+        final GroupingKeys groupingKeys = grouped.groupingKeysOf(row);
+        final GroupingKeys outerGrouping = groupingKeys == null ? null : GroupingSetScope.enter(groupingKeys);
+        try {
+            return overSource.evaluate(exprText, source);
+        } catch (final RuntimeException notOverTheKeys) {
+            return GroupedExpressionValues.UNRESOLVED;
+        } finally {
+            if (groupingKeys != null) {
+                GroupingSetScope.leave(outerGrouping);
+            }
+        }
     }
 
     /**
@@ -2413,7 +2467,7 @@ final class WindowFunctionEvaluator {
     // SELECTs each run their own batch. Cleared at every batch entry so rows never outlive their
     // query on a pooled thread.
     private final ThreadLocal<Map<List<Row>, WindowPartitionOrder>> partitionOrderCache =
-        new ThreadLocal<Map<List<Row>, WindowPartitionOrder>>() {
+        new EngineThreadLocal<Map<List<Row>, WindowPartitionOrder>>() {
             @Override
             protected Map<List<Row>, WindowPartitionOrder> initialValue() {
                 return new IdentityHashMap<List<Row>, WindowPartitionOrder>();
@@ -2424,7 +2478,7 @@ final class WindowFunctionEvaluator {
     // parse tree can serve different relations). The clause is fixed for the batch while its keys are
     // evaluated per row, so resolving the collation once per clause keeps that per-row work off the path.
     private final ThreadLocal<Map<Table, Map<ParserRuleContext, CollationSpec[]>>> windowKeyRules =
-        new ThreadLocal<Map<Table, Map<ParserRuleContext, CollationSpec[]>>>() {
+        new EngineThreadLocal<Map<Table, Map<ParserRuleContext, CollationSpec[]>>>() {
             @Override
             protected Map<Table, Map<ParserRuleContext, CollationSpec[]>> initialValue() {
                 return new IdentityHashMap<Table, Map<ParserRuleContext, CollationSpec[]>>();
@@ -2434,7 +2488,7 @@ final class WindowFunctionEvaluator {
     // Per-batch, per-thread: each sorted partition's moving-frame FLOAT sums, by the SUM or AVG call; the
     // positions of the batch's rows in the order they came in; and each partition's rows in that order.
     private final ThreadLocal<Map<List<Row>, Map<ParserRuleContext, FloatFrameSums>>> movingFrameSums =
-        new ThreadLocal<Map<List<Row>, Map<ParserRuleContext, FloatFrameSums>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<ParserRuleContext, FloatFrameSums>>>() {
             @Override
             protected Map<List<Row>, Map<ParserRuleContext, FloatFrameSums>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<ParserRuleContext, FloatFrameSums>>();
@@ -2443,7 +2497,7 @@ final class WindowFunctionEvaluator {
 
     // Per-batch, per-thread: each sorted partition's cumulative peer-group sums and averages, by the SUM or AVG call.
     private final ThreadLocal<Map<List<Row>, Map<ParserRuleContext, CumulativeFrameValues>>> cumulativeFrames =
-        new ThreadLocal<Map<List<Row>, Map<ParserRuleContext, CumulativeFrameValues>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<ParserRuleContext, CumulativeFrameValues>>>() {
             @Override
             protected Map<List<Row>, Map<ParserRuleContext, CumulativeFrameValues>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<ParserRuleContext, CumulativeFrameValues>>();
@@ -2454,7 +2508,7 @@ final class WindowFunctionEvaluator {
     // call; each partition's moving-frame FLOAT moments, by the variance-family call; and each frame's answer, by the
     // call and the frame's bounds (see frameKey).
     private final ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Boolean>>> approximatePartitions =
-        new ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Boolean>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<ParserRuleContext, Boolean>>>() {
             @Override
             protected Map<List<Row>, Map<ParserRuleContext, Boolean>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<ParserRuleContext, Boolean>>();
@@ -2462,7 +2516,7 @@ final class WindowFunctionEvaluator {
         };
 
     private final ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Object>>> movingFrameMoments =
-        new ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Object>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<ParserRuleContext, Object>>>() {
             @Override
             protected Map<List<Row>, Map<ParserRuleContext, Object>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<ParserRuleContext, Object>>();
@@ -2470,7 +2524,7 @@ final class WindowFunctionEvaluator {
         };
 
     private final ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Map<Long, Object>>>> frameAnswers =
-        new ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Map<Long, Object>>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<ParserRuleContext, Map<Long, Object>>>>() {
             @Override
             protected Map<List<Row>, Map<ParserRuleContext, Map<Long, Object>>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<ParserRuleContext, Map<Long, Object>>>();
@@ -2478,7 +2532,7 @@ final class WindowFunctionEvaluator {
         };
 
     private final ThreadLocal<Map<List<Row>, Map<Row, Integer>>> inputPositions =
-        new ThreadLocal<Map<List<Row>, Map<Row, Integer>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<Row, Integer>>>() {
             @Override
             protected Map<List<Row>, Map<Row, Integer>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<Row, Integer>>();
@@ -2486,7 +2540,7 @@ final class WindowFunctionEvaluator {
         };
 
     private final ThreadLocal<Map<List<Row>, int[]>> partitionInputOrders =
-        new ThreadLocal<Map<List<Row>, int[]>>() {
+        new EngineThreadLocal<Map<List<Row>, int[]>>() {
             @Override
             protected Map<List<Row>, int[]> initialValue() {
                 return new IdentityHashMap<List<Row>, int[]>();
@@ -2497,7 +2551,7 @@ final class WindowFunctionEvaluator {
     // AVG's prefix sums, a MIN's or a MAX's tree, a COUNT's prefix counts, a whole-partition aggregate's answer, a
     // RANGE frame's ORDER BY keys and offsets — by the call, the OVER clause or the bound it serves.
     private final ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Object>>> frameSummaries =
-        new ThreadLocal<Map<List<Row>, Map<ParserRuleContext, Object>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<ParserRuleContext, Object>>>() {
             @Override
             protected Map<List<Row>, Map<ParserRuleContext, Object>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<ParserRuleContext, Object>>();
@@ -2512,7 +2566,7 @@ final class WindowFunctionEvaluator {
     // input row in its partition by position (see partitionPosition). Both rebuild from their keys on a
     // miss, so a nested batch clearing them mid-computation costs a rebuild, never a wrong answer.
     private final ThreadLocal<Map<List<Row>, int[]>> inputOccurrences =
-        new ThreadLocal<Map<List<Row>, int[]>>() {
+        new EngineThreadLocal<Map<List<Row>, int[]>>() {
             @Override
             protected Map<List<Row>, int[]> initialValue() {
                 return new IdentityHashMap<List<Row>, int[]>();
@@ -2520,7 +2574,7 @@ final class WindowFunctionEvaluator {
         };
 
     private final ThreadLocal<Map<List<Row>, Map<Row, int[]>>> partitionSlots =
-        new ThreadLocal<Map<List<Row>, Map<Row, int[]>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<Row, int[]>>>() {
             @Override
             protected Map<List<Row>, Map<Row, int[]>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<Row, int[]>>();
@@ -2633,7 +2687,7 @@ final class WindowFunctionEvaluator {
     private static final Long RUNNING_COUNTS = Long.valueOf(Long.MIN_VALUE);
 
     private final ThreadLocal<Map<List<Row>, Map<String, Object[]>>> frameArgVectors =
-        new ThreadLocal<Map<List<Row>, Map<String, Object[]>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<String, Object[]>>>() {
             @Override
             protected Map<List<Row>, Map<String, Object[]>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<String, Object[]>>();
@@ -2655,7 +2709,7 @@ final class WindowFunctionEvaluator {
     // LAST_VALUE, NTH_VALUE, LAG, LEAD) and RATIO_TO_REPORT, keyed by the partition list's identity and then by
     // the argument's text.
     private final ThreadLocal<Map<List<Row>, Map<String, WindowValueCells>>> valueArgCells =
-        new ThreadLocal<Map<List<Row>, Map<String, WindowValueCells>>>() {
+        new EngineThreadLocal<Map<List<Row>, Map<String, WindowValueCells>>>() {
             @Override
             protected Map<List<Row>, Map<String, WindowValueCells>> initialValue() {
                 return new IdentityHashMap<List<Row>, Map<String, WindowValueCells>>();

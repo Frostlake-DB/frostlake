@@ -35,19 +35,4 @@ public class AnyValueAccumulator implements AggregateFunction.Accumulator {
     @Override
     /** The value kept; a folded FLOAT in a VARIANT leaves the aggregate as a computed double (live-verified). */
     public Object getResult() { return FloatOriginNode.withoutOrigin(value); }
-
-    @Override
-    public void reset() {
-        value = null;
-        set = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final AnyValueAccumulator o = (AnyValueAccumulator) other;
-        if (!set && o.set) {
-            value = o.value;
-            set = true;
-        }
-    }
 }

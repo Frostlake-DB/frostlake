@@ -118,16 +118,16 @@ public class LoggingStatementTest extends MeasuredCellsTestSupport {
 
     @Test
     public void loggingNamesAreNoFunctions() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (g INT, x NUMBER(10,2), y NUMBER(10,2), s VARCHAR, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ta VALUES (1, 1.0, 2.0, 'a', 12), (1, 2.0, 4.5, 'b', 10), (2, 3.0, 5.0, NULL, 6), (2, "
                 + "NULL, 7.0, 'c', NULL), (2, 5.0, NULL, 'a', 3)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE te (x NUMBER(10,2), y NUMBER(10,2), b INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tb (n NUMBER(5,0), w NUMBER(20,0), f FLOAT, neg INT, d NUMBER(6,1))");
-        answer(
+        engine.execute(
             "INSERT INTO tb VALUES (300, 70000, 5.5, -5, 100.5), (17, 1, 2.0, 5, 3.4), (4, 4294967296, 9.0, -128, "
                 + "0.5)");
         assertAnswer(

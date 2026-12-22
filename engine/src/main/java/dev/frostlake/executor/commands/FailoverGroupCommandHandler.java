@@ -26,6 +26,7 @@ import dev.frostlake.metastore.AccountObjectRegistry;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.FailoverGroup;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
@@ -59,8 +60,12 @@ public final class FailoverGroupCommandHandler {
         return catalog.getFailoverGroups();
     }
 
-    /** Runs a CREATE or an ALTER of a failover or a replication group and answers its status. */
-    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx) {
+    /**
+     * Runs a CREATE or an ALTER of a failover or a replication group and answers its status. A CREATE asks CREATE
+     * FAILOVER GROUP or CREATE REPLICATION GROUP on the account, an ALTER OWNERSHIP of the group (documented).
+     */
+    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx,
+                            final QueryExecutor queryExecutor) {
         final String name = SqlIdentifiers.canonical(ctx.identifier());
         final String groupType = ctx.failoverWord.getText().toUpperCase(Locale.ROOT);
         final FailoverGroup standing = registry().find(name);
@@ -71,9 +76,12 @@ public final class FailoverGroupCommandHandler {
                 }
                 throw missing(name);
             }
+            AccountPrivileges.requireOwnership(queryExecutor, kindOf(standing), standing);
             alter(standing, ctx.failoverGroupAction());
             return StatusResults.of(StatusResults.EXECUTED);
         }
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, "FAILOVER".equals(groupType)
+            ? Privilege.CREATE_FAILOVER_GROUP : Privilege.CREATE_REPLICATION_GROUP);
         if (standing != null) {
             if (ctx.if_not_exists() != null) {
                 return StatusResults.alreadyExists(name);
@@ -103,14 +111,20 @@ public final class FailoverGroupCommandHandler {
      *
      * @param name     the group's canonical name
      * @param failover whether the statement names a failover group, rather than a replication group
+     * @param queryExecutor the executor, for the session's rights
      * @return whether one was dropped
      */
-    boolean drop(final String name, final boolean failover) {
+    boolean drop(final String name, final boolean failover, final QueryExecutor queryExecutor) {
         final FailoverGroup standing = registry().find(name);
         if (standing == null || standing.isFailover() != failover) {
             return false;
         }
+        AccountPrivileges.requireOwnership(queryExecutor, kindOf(standing), standing);
         return registry().remove(name) != null;
+    }
+
+    private static String kindOf(final FailoverGroup group) {
+        return group.isFailover() ? "FAILOVER_GROUP" : "REPLICATION_GROUP";
     }
 
     private void alter(final FailoverGroup group, final FrostlakeParser.FailoverGroupActionContext action) {

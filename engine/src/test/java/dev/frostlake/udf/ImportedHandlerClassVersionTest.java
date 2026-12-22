@@ -72,7 +72,7 @@ public class ImportedHandlerClassVersionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aHandlerNewerThanItsRuntime() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE nf_st");
         stageLocalBytes("nf_st", "h11.jar", Base64.getMimeDecoder().decode(H11_JAR));
         stageLocalBytes("nf_st", "h17.jar", Base64.getMimeDecoder().decode(H17_JAR));

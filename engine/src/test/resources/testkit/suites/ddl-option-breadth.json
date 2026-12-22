@@ -29,7 +29,10 @@
     {"name": "row-access-policy-attaches-at-create", "steps": [
       {"sql": "CREATE ROW ACCESS POLICY eu_only AS (r VARCHAR) RETURNS BOOLEAN -> r = 'EU'"},
       {"sql": "CREATE TABLE regions (r VARCHAR) ROW ACCESS POLICY eu_only ON (r)"},
-      {"sql": "CREATE VIEW eu_view WITH ROW ACCESS POLICY eu_only ON (r) AS SELECT r FROM regions"}
+      {"sql": "CREATE VIEW eu_view WITH ROW ACCESS POLICY eu_only ON (r) AS SELECT r FROM regions"},
+      {"sql": "INSERT INTO regions VALUES ('EU'), ('US')"},
+      {"sql": "SELECT r FROM regions", "expect": {"rows": [["EU"]]}},
+      {"sql": "SELECT r FROM eu_view", "expect": {"rows": [["EU"]]}}
     ]},
     {"name": "undrop-tag-restores-it", "steps": [
       {"sql": "CREATE TAG my_tag"},

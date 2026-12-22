@@ -101,10 +101,17 @@ final class KeyConstraintProperties {
         for (final FrostlakeParser.ColumnOrConstraintContext item : columns.columnOrConstraint()) {
             if (item.columnDef() != null) {
                 for (final FrostlakeParser.ColumnConstraintContext constraint : item.columnDef().columnConstraint()) {
-                    read(constraint.keyConstraintProperty());
+                    if (constraint.CHECK() != null) {
+                        CheckConstraintProperties.read(constraint.keyConstraintProperty());
+                    } else {
+                        read(constraint.keyConstraintProperty());
+                    }
                 }
             } else if (item.tableConstraint() != null) {
                 read(item.tableConstraint().keyConstraintProperty());
+                if (item.tableConstraint().checkConstraint() != null) {
+                    CheckConstraintProperties.read(item.tableConstraint().checkConstraint().keyConstraintProperty());
+                }
             }
         }
     }

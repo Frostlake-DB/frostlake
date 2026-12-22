@@ -58,7 +58,7 @@
       {"sql": "SELECT '<' || TIMESTAMP '2020-01-15 10:30:00' || '>'", "expect": {"value": "<2020-01-15 10:30:00.000>"}}
     ]},
     {"name": "timestamp-ntz-literal", "steps": [
-      {"sql": "SELECT TIMESTAMP_NTZ '2020-01-15 10:30:00'", "expect": {"error": {}}},
+      {"sql": "SELECT TIMESTAMP_NTZ '2020-01-15 10:30:00'", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "SELECT '<' || '2020-01-15 10:30:00'::TIMESTAMP_NTZ || '>'", "expect": {"value": "<2020-01-15 10:30:00.000>"}}
     ]},
     {"name": "keyword-is-case-insensitive", "steps": [

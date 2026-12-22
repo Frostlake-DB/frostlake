@@ -67,24 +67,6 @@ public class ApproxTopKAccumulator implements AggregateFunction.Accumulator, Mul
         return TopKSummary.pairsOf(summary().top(items));
     }
 
-    @Override
-    public void reset() {
-        summary = null;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final TopKSummary theirs = ((ApproxTopKAccumulator) other).summary;
-        if (theirs == null) {
-            return;
-        }
-        final List<TopKCounter> ranked = theirs.ranked();
-        for (int i = ranked.size() - 1; i >= 0; i--) {
-            summary().merge(ranked.get(i).value(), ranked.get(i).count());
-        }
-        summary().fit(counters);
-    }
-
     private TopKSummary summary() {
         if (summary == null) {
             summary = new TopKSummary(counters);

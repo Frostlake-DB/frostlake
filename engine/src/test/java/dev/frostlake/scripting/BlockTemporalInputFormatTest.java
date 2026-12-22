@@ -56,7 +56,9 @@ public class BlockTemporalInputFormatTest extends MeasuredCellsTestSupport {
         assertAnswer("Statement executed successfully.", "ALTER SESSION UNSET TIME_INPUT_FORMAT");
         assertAnswer("Statement executed successfully.",
             "ALTER SESSION SET TIMESTAMP_INPUT_FORMAT = 'DD/MM/YYYY HH24:MI:SS'");
-        answer("EXECUTE IMMEDIATE $$ DECLARE v TIMESTAMP_NTZ; BEGIN SELECT ts INTO :v FROM d1; RETURN DAY(v); END; $$");
+        assertEngineAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 32 : "
+                + "Timestamp '2024-02-01 15:30:00.123456789' is not recognized",
+            "EXECUTE IMMEDIATE $$ DECLARE v TIMESTAMP_NTZ; BEGIN SELECT ts INTO :v FROM d1; RETURN DAY(v); END; $$");
         assertAnswer("Statement executed successfully.", "ALTER SESSION UNSET TIMESTAMP_INPUT_FORMAT");
         assertAnswer("2",
             "EXECUTE IMMEDIATE $$ DECLARE v DATE; BEGIN SELECT d INTO :v FROM d1; RETURN MONTH(v); END; $$");

@@ -57,5 +57,6 @@ public class LeftAsIdentifierTest extends BaseDatabaseTest {
         final ResultSet rs = engine.executeQuery("SELECT * FROM test_table AS left");
         assertNotNull(rs);
         assertEquals(1, rs.getRowCount());
+        assertEquals("1|test", rowsInAnyOrder(rs));
     }
 }

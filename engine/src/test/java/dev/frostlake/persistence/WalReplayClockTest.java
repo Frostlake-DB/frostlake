@@ -16,6 +16,7 @@
 
 package dev.frostlake.persistence;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
@@ -111,7 +112,7 @@ public class WalReplayClockTest {
             }
         });
         thread.start();
-        thread.join();
+        BoundedWait.join(thread);
         if (failure[0] != null) {
             throw failure[0];
         }

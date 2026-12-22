@@ -20,6 +20,8 @@ import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -111,17 +113,24 @@ public class VectorArgumentRefusalTest extends BaseDatabaseTest {
             "Invalid argument types for function '||': (VECTOR(FLOAT, 3), VARCHAR(1))");
     }
 
-    /** A function that never reads the value carries the vector through. */
+    /** The first cell {@code sql} answers. */
+    private Object cell(final String sql) {
+        return engine.executeQuery(sql).getRows().get(0).getValue(0);
+    }
+
+    /** A function that never reads the value carries the vector through, typed as the vector it was given. */
     @Test
     public void aPassThroughTakesAVector() {
-        engine.executeQuery("SELECT COALESCE(" + V + ", " + V + ")");
-        engine.executeQuery("SELECT IFNULL(" + V + ", " + V + ")");
-        engine.executeQuery("SELECT NVL(" + V + ", " + V + ")");
-        engine.executeQuery("SELECT GREATEST(" + V + ", " + V + ")");
-        engine.executeQuery("SELECT LEAST(" + V + ", " + V + ")");
-        engine.executeQuery("SELECT EQUAL_NULL(" + V + ", " + V + ")");
-        engine.executeQuery("SELECT NULLIF(" + V + ", " + V + ")");
-        engine.executeQuery("SELECT " + V + " = " + V);
-        engine.executeQuery("SELECT SYSTEM$TYPEOF(" + V + ")");
+        for (final String function : new String[] {"COALESCE", "IFNULL", "NVL", "GREATEST", "LEAST"}) {
+            final String call = function + "(" + V + ", " + V + ")";
+            assertEquals("VECTOR(FLOAT, 3)[LOB]", cell("SELECT SYSTEM$TYPEOF(" + call + ")"), call);
+            assertEquals(Boolean.TRUE, cell("SELECT " + call + " = " + V), call);
+        }
+        assertEquals("VECTOR(FLOAT, 3)[LOB]", cell("SELECT SYSTEM$TYPEOF(NULLIF(" + V + ", " + V + "))"));
+        assertNull(cell("SELECT NULLIF(" + V + ", " + V + ")"));
+        assertEquals(Boolean.TRUE, cell("SELECT EQUAL_NULL(" + V + ", " + V + ")"));
+        assertEquals(Boolean.TRUE, cell("SELECT " + V + " = " + V));
+        assertEquals(Boolean.FALSE, cell("SELECT " + V + " = [1,2,4]::VECTOR(FLOAT,3)"));
+        assertEquals("VECTOR(FLOAT, 3)[LOB]", cell("SELECT SYSTEM$TYPEOF(" + V + ")"));
     }
 }

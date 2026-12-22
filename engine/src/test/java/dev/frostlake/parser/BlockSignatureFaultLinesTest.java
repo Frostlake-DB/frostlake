@@ -29,11 +29,11 @@ public class BlockSignatureFaultLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aFaultySignatureInAConstructsBody() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 3 at position 19 unexpected 'VIEW'. | syntax "
@@ -102,9 +102,9 @@ public class BlockSignatureFaultLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWordRunInAfterTheSignature() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'x'. | syntax error "
@@ -160,9 +160,9 @@ public class BlockSignatureFaultLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherKindsAndProperties() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 50 unexpected ''x''.",

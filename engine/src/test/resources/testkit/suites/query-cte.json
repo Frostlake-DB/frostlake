@@ -44,7 +44,7 @@
     {"name": "cte-with-join-on-cte", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, dept_id INTEGER, salary INTEGER)"},
       {"sql": "INSERT INTO employees VALUES (1, 'Alice', 10, 50000), (2, 'Bob', 20, 60000), (3, 'Charlie', 10, 55000), (4, 'Diana', 30, 70000)"},
-      {"sql": "WITH high_earners AS (SELECT * FROM employees WHERE salary >= 60000) SELECT e.name, h.salary FROM employees e JOIN high_earners h ON e.dept_id = h.dept_id WHERE e.id <> h.id"}
+      {"sql": "WITH high_earners AS (SELECT * FROM employees WHERE salary >= 60000) SELECT e.name, h.salary FROM employees e JOIN high_earners h ON e.dept_id = h.dept_id WHERE e.id <> h.id", "expect": {"columns": ["NAME", "SALARY"], "rowCount": 0}}
     ]},
     {"name": "nested-cte-queries", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, dept_id INTEGER, salary INTEGER)"},

@@ -25,21 +25,21 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
     public void underAFilterThatKeepsNoRow() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tt (id INT, value VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tt VALUES (1, 'A'), (2, 'B')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE one (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO one VALUES (5, TRUE)");
         assertAnswer(
             "",
@@ -104,17 +104,17 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
     public void overTheRows() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tt (id INT, value VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tt VALUES (1, 'A'), (2, 'B')");
         assertAnswer(
             "5|null ;; 7|null",
@@ -185,9 +185,11 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "5|null ;; 7|null",
             "SELECT id, NULL IN ((SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id");
-        answer(
+        assertEngineAnswer(
+            "5|null ;; 7|null",
             "SELECT id, NULL BETWEEN 1 AND (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id");
-        answer(
+        assertEngineAnswer(
+            "5|null ;; 7|null",
             "SELECT id, GREATEST(NULL, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id");
         assertAnswer(
             "5|2 ;; 7|2",

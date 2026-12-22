@@ -25,45 +25,52 @@ public class DerivedOuterRelationJudgementTest extends MeasuredCellsTestSupport 
 
     @Test
     public void aDerivedRelationOfItsOwnShape() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tt (id INT, value VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tt VALUES (1, 'A'), (2, 'B')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE one (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO one VALUES (5, TRUE)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) "
                 + "fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id HAVING 1 = "
                 + "0) fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT fz.id FROM fz JOIN one ON FALSE) fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 14",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d, (SELECT * "
                 + "FROM one) o");
         assertAnswer(
             "",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT 5 AS id FROM fz WHERE 1 = 0) fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id AS id FROM fz WHERE 1 = 0) fz");
         assertAnswer(
             "",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT -id AS id FROM fz WHERE 1 = 0) fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id::INT AS id FROM fz WHERE 1 = 0) "
                 + "fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT ABS(id) AS id FROM fz WHERE 1 = 0) "
                 + "fz");
         assertAnswer(
@@ -77,10 +84,12 @@ public class DerivedOuterRelationJudgementTest extends MeasuredCellsTestSupport 
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 ORDER BY "
                 + "id) fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 UNION ALL "
                 + "SELECT id FROM fz WHERE 1 = 0) fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id) fz WHERE 1 "
                 + "= 0");
         assertAnswer(
@@ -91,7 +100,8 @@ public class DerivedOuterRelationJudgementTest extends MeasuredCellsTestSupport 
             "",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT fz.id FROM fz JOIN one ON fz.id = "
                 + "one.id) fz WHERE 1 = 0");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 77",
             "WITH fz AS (SELECT id + 0 AS id FROM test_schema.fz WHERE 1 = 0) SELECT id, (SELECT v FROM g WHERE "
                 + "g.id = fz.id) AS x FROM fz");
         assertAnswer(
@@ -100,7 +110,8 @@ public class DerivedOuterRelationJudgementTest extends MeasuredCellsTestSupport 
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT b, id FROM fz WHERE 1 = 0) fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id AS id, id + 1 AS k FROM fz "
                 + "WHERE 1 = 0) fz");
         assertAnswer(
@@ -115,21 +126,21 @@ public class DerivedOuterRelationJudgementTest extends MeasuredCellsTestSupport 
 
     @Test
     public void twoRelationsInTheFrom() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tt (id INT, value VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tt VALUES (1, 'A'), (2, 'B')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE one (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO one VALUES (5, TRUE)");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 15",
@@ -138,16 +149,19 @@ public class DerivedOuterRelationJudgementTest extends MeasuredCellsTestSupport 
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 15",
             "SELECT fz.id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz JOIN one ON fz.id = one.id WHERE 1 = "
                 + "0");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 14",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d JOIN one o ON "
                 + "TRUE");
         assertAnswer(
             "",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz) d, (SELECT * FROM one) o "
                 + "WHERE 1 = 0");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 14",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d, one o");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 14",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM one o, (SELECT * FROM fz WHERE 1 = 0) d");
         assertAnswer(
             "",

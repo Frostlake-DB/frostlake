@@ -65,23 +65,23 @@
        "expect": {"value": "true"}}
     ]},
     {"name": "referential-constraints-view", "steps": [
-      {"sql": "SELECT CONSTRAINT_NAME, MATCH_OPTION, UPDATE_RULE, DELETE_RULE FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS"}
+      {"sql": "SELECT CONSTRAINT_NAME, MATCH_OPTION, UPDATE_RULE, DELETE_RULE FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS", "expect": {"columns": ["CONSTRAINT_NAME", "MATCH_OPTION", "UPDATE_RULE", "DELETE_RULE"], "rowCount": 0}}
     ]},
     {"name": "enabled-roles-view", "steps": [
       {"sql": "SELECT COUNT(*) >= 1 FROM (SELECT ROLE_NAME, ROLE_OWNER FROM INFORMATION_SCHEMA.ENABLED_ROLES)",
        "expect": {"value": "true"}}
     ]},
     {"name": "applicable-roles-view", "steps": [
-      {"sql": "SELECT GRANTEE, ROLE_NAME, IS_GRANTABLE FROM INFORMATION_SCHEMA.APPLICABLE_ROLES"}
+      {"sql": "SELECT GRANTEE, ROLE_NAME, IS_GRANTABLE FROM INFORMATION_SCHEMA.APPLICABLE_ROLES", "expect": {"columns": ["GRANTEE", "ROLE_NAME", "IS_GRANTABLE"]}}
     ]},
     {"name": "table-privileges-view", "steps": [
-      {"sql": "SELECT GRANTOR, GRANTEE, TABLE_NAME, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES"}
+      {"sql": "SELECT GRANTOR, GRANTEE, TABLE_NAME, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES", "expect": {"columns": ["GRANTOR", "GRANTEE", "TABLE_NAME", "PRIVILEGE_TYPE"]}}
     ]},
     {"name": "object-privileges-view", "steps": [
-      {"sql": "SELECT OBJECT_NAME, OBJECT_TYPE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.OBJECT_PRIVILEGES"}
+      {"sql": "SELECT OBJECT_NAME, OBJECT_TYPE, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.OBJECT_PRIVILEGES", "expect": {"columns": ["OBJECT_NAME", "OBJECT_TYPE", "PRIVILEGE_TYPE"]}}
     ]},
     {"name": "usage-privileges-view", "steps": [
-      {"sql": "SELECT OBJECT_NAME, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.USAGE_PRIVILEGES"}
+      {"sql": "SELECT OBJECT_NAME, PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.USAGE_PRIVILEGES", "expect": {"columns": ["OBJECT_NAME", "PRIVILEGE_TYPE"]}}
     ]},
     {"name": "streams-tasks-and-tags-are-not-information-schema-views", "steps": [
       {"sql": "CREATE TABLE src (id INTEGER)"},

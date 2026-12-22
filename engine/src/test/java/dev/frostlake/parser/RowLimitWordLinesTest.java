@@ -29,9 +29,9 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theTokenIsToldTwice() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected 'x'. | syntax error "
@@ -73,7 +73,9 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 7 | invalid identifier 'A'",
             "SELECT a FROM t LIMIT (x)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 22 unexpected '('.",
             "SELECT a FROM t LIMIT (SELECT 1)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected '1'. | syntax error "
@@ -121,9 +123,9 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterAnotherClauseItIsToldOnce() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected '-'.",
@@ -169,7 +171,8 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 0 unexpected 'VALUES'.",
             "VALUES (1) LIMIT -1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected '-'.",
             "TABLE t LIMIT -1");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected '-'.",
@@ -178,11 +181,13 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void scriptsBlocksAndOtherStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected '-'. | syntax error line "
+                + "1 at position 22 unexpected '-'. | syntax error line 1 at position 37 unexpected 'y'.",
             "SELECT a FROM t LIMIT -1; SELECT 1 x y");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 11 unexpected 'y'.",
@@ -195,7 +200,9 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '-'. | syntax error "
                 + "line 1 at position 28 unexpected '-'.",
             "BEGIN SELECT a FROM t LIMIT -1; RETURN 1; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected '-'. | syntax error line "
+                + "1 at position 22 unexpected '-'. | syntax error line 1 at position 32 unexpected '-'.",
             "SELECT a FROM t LIMIT -1 OFFSET -1");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected '-'. | syntax error "
@@ -221,7 +228,8 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 22 | Bind variable :x not set.",
             "SELECT a FROM t LIMIT :x");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 22 | Bind variable ? not set.",
             "SELECT a FROM t LIMIT ?");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'a'.",
@@ -271,9 +279,9 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherOperands() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected '-'.",

@@ -53,4 +53,20 @@ public class CurrentAvailableRolesTest extends BaseDatabaseTest {
         assertTrue(roles.indexOf("INNER_R") < roles.indexOf("OUTER_R"), roles);
         assertEquals("[", roles.substring(0, 1));
     }
+
+    /** The function takes no argument: one is one too many, a NULL as any other, and what it answers is never NULL. */
+    @Test
+    public void anArgumentIsOneTooMany() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_AVAILABLE_ROLES(1)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_AVAILABLE_ROLES(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_AVAILABLE_ROLES(null)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_AVAILABLE_ROLES(NULL)"));
+        assertEquals(
+            "[false]",
+            StatementAnswers.firstRowOf(engine, "SELECT CURRENT_AVAILABLE_ROLES() IS NULL").toString());
+    }
 }

@@ -101,9 +101,9 @@ public class QualifiedFunctionWithoutDatabaseTest extends MeasuredCellsTestSuppo
                 "REFUSED SQL compilation error: | Unknown user-defined function NOSUCH_DB_ZZ.S.F.",
                 "SELECT nosuch_db_zz.s.f(1)");
         } finally {
-            answer(
+            engine.execute(
                 "USE SCHEMA test_db.test_schema");
-            answer(
+            engine.execute(
                 "DROP DATABASE IF EXISTS flq_m6k_gone");
         }
         assertAnswer(
@@ -209,9 +209,9 @@ public class QualifiedFunctionWithoutDatabaseTest extends MeasuredCellsTestSuppo
                 "REFUSED SQL compilation error: | Unknown user-defined function \"test_db\".TEST_SCHEMA.Q_F1.",
                 "SELECT \"test_db\".test_schema.q_f1(8)");
         } finally {
-            answer(
+            engine.execute(
                 "USE SCHEMA test_db.test_schema");
-            answer(
+            engine.execute(
                 "DROP DATABASE IF EXISTS flq_m6k_gone");
         }
         assertAnswer(

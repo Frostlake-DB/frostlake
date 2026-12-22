@@ -4,24 +4,24 @@
   "tags": ["features", "converted"],
   "tests": [
     {"name": "alter-table-rename-without-if-exists", "steps": [
-      {"sql": "ALTER TABLE non_existent_table RENAME TO new_table", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE non_existent_table RENAME TO new_table", "expect": {"error": {"messageContains": "NON_EXISTENT_TABLE' does not exist or not authorized"}}}
     ]},
-    {"name": "alter-table-rename-with-if-exists", "steps": [
+    {"name": "alter-table-rename-with-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS non_existent_table RENAME TO new_table"}
     ]},
     {"name": "alter-table-add-column-without-if-exists", "steps": [
-      {"sql": "ALTER TABLE non_existent_table ADD COLUMN new_col VARCHAR", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE non_existent_table ADD COLUMN new_col VARCHAR", "expect": {"error": {"messageContains": "NON_EXISTENT_TABLE' does not exist or not authorized"}}}
     ]},
-    {"name": "alter-table-add-column-with-if-exists", "steps": [
+    {"name": "alter-table-add-column-with-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS non_existent_table ADD COLUMN new_col VARCHAR"}
     ]},
-    {"name": "alter-table-drop-column-with-if-exists", "steps": [
+    {"name": "alter-table-drop-column-with-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS non_existent_table DROP COLUMN old_col"}
     ]},
-    {"name": "alter-table-rename-column-with-if-exists", "steps": [
+    {"name": "alter-table-rename-column-with-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS non_existent_table RENAME COLUMN old_col TO new_col"}
     ]},
-    {"name": "alter-table-comment-with-if-exists", "steps": [
+    {"name": "alter-table-comment-with-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS non_existent_table SET COMMENT = 'Some comment'"}
     ]},
     {"name": "alter-table-if-exists-on-existing-table", "steps": [
@@ -53,11 +53,11 @@
       {"sql": "SHOW TABLES LIKE 'test_table'"},
       {"sql": "SELECT MAX(IFF(\"name\" = 'TEST_TABLE', \"comment\", NULL)) FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "Test comment"}}
     ]},
-    {"name": "alter-table-if-exists-with-qualified-name", "steps": [
+    {"name": "alter-table-if-exists-with-qualified-name", "tags": ["runs-only"], "steps": [
       {"sql": "CREATE SCHEMA alter_ie_schema"},
       {"sql": "ALTER TABLE IF EXISTS alter_ie_schema.non_existent RENAME TO new_table"}
     ]},
-    {"name": "alter-table-if-exists-multiple-operations", "steps": [
+    {"name": "alter-table-if-exists-multiple-operations", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS table1 ADD COLUMN col1 VARCHAR"},
       {"sql": "ALTER TABLE IF EXISTS table2 DROP COLUMN col2"},
       {"sql": "ALTER TABLE IF EXISTS table3 RENAME TO table4"},

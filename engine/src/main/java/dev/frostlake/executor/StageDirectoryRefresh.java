@@ -72,13 +72,12 @@ public final class StageDirectoryRefresh {
      *
      * @param executor  the executor that lists the stage's files
      * @param stage     the stage, its directory table enabled
-     * @param database  the stage's database
      * @param qualified the stage's qualified name, DB.SCHEMA.NAME
      * @param subpath   the path prefix the refresh is narrowed to; empty for the whole stage
      * @return a row for every file registered, registered again or unregistered, by path
      */
-    public static List<Row> refresh(final QueryExecutor executor, final Stage stage, final String database,
-                                    final String qualified, final String subpath) {
+    public static List<Row> refresh(final QueryExecutor executor, final Stage stage, final String qualified,
+                                    final String subpath) {
         final Map<String, List<Object>> now = new LinkedHashMap<>();
         for (final Row row : executor.stageDirectoryRows(qualified)) {
             final String path = String.valueOf(row.getValue(0));
@@ -118,7 +117,7 @@ public final class StageDirectoryRefresh {
         registered.putAll(now);
         stage.setDirectoryRefreshed(StatementClock.instant());
         if (executor.getStreamManager() != null) {
-            executor.getStreamManager().trackRefresh(database, StreamSourceType.STAGE, qualified, removed, added);
+            executor.getStreamManager().trackRefresh(StreamSourceType.STAGE, qualified, removed, added);
         }
         final String prefix = "stages/" + StageStorageId.of(stage) + "/";
         final List<Row> rows = new ArrayList<>();

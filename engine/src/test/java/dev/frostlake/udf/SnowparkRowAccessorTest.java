@@ -33,7 +33,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void textAndWholeNumberAccessors() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -126,7 +126,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
                     + "java.sql.Time(10:20:30) to Int.",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'getInt')");
-            answer(
+            assertEngineAnswer(
+                "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
+                    + "java.sql.Timestamp(2024-01-02 10:20:30.0) to Int.",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'getInt')");
             assertAnswer(
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
@@ -166,7 +168,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
                     + "java.sql.Time(10:20:30) to Long.",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'getLong')");
-            answer(
+            assertEngineAnswer(
+                "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
+                    + "java.sql.Timestamp(2024-01-02 10:20:30.0) to Long.",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'getLong')");
             assertAnswer(
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
@@ -206,7 +210,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
                     + "java.sql.Time(10:20:30) to Short.",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'getShort')");
-            answer(
+            assertEngineAnswer(
+                "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
+                    + "java.sql.Timestamp(2024-01-02 10:20:30.0) to Short.",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'getShort')");
             assertAnswer(
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
@@ -220,7 +226,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:java.lang.NullPointerException: null",
                 "CALL java_cell('SELECT NULL', 'getShort')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell(VARCHAR, VARCHAR)");
         }
     }
@@ -228,7 +234,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void byteRealAndBooleanAccessors() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -274,7 +280,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
                     + "java.sql.Time(10:20:30) to Byte.",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'getByte')");
-            answer(
+            assertEngineAnswer(
+                "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
+                    + "java.sql.Timestamp(2024-01-02 10:20:30.0) to Byte.",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'getByte')");
             assertAnswer(
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
@@ -314,7 +322,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
                     + "java.sql.Time(10:20:30) to Double.",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'getDouble')");
-            answer(
+            assertEngineAnswer(
+                "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
+                    + "java.sql.Timestamp(2024-01-02 10:20:30.0) to Double.",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'getDouble')");
             assertAnswer(
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
@@ -353,7 +363,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
                     + "java.sql.Time(10:20:30) to Float.",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'getFloat')");
-            answer(
+            assertEngineAnswer(
+                "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
+                    + "java.sql.Timestamp(2024-01-02 10:20:30.0) to Float.",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'getFloat')");
             assertAnswer(
                 "E:com.snowflake.snowpark.SnowparkClientException: Error Code: 0400, Error message: Cannot cast "
@@ -416,7 +428,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:java.lang.NullPointerException: Value at index 0 is null",
                 "CALL java_cell('SELECT NULL', 'getBoolean')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell(VARCHAR, VARCHAR)");
         }
     }
@@ -424,7 +436,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void decimalAndTemporalAccessors() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -637,7 +649,8 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "E:java.lang.ClassCastException: class java.sql.Time cannot be cast to class java.sql.Timestamp "
                     + "(java.sql.Time and java.sql.Timestamp are in module java.sql of loader 'platform')",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'getTimestamp')");
-            answer(
+            assertEngineAnswer(
+                "TS:2024-01-02 10:20:30.0",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'getTimestamp')");
             assertAnswer(
                 "E:java.lang.ClassCastException: class [B cannot be cast to class java.sql.Timestamp ([B is in "
@@ -658,7 +671,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "TS:null",
                 "CALL java_cell('SELECT NULL', 'getTimestamp')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell(VARCHAR, VARCHAR)");
         }
     }
@@ -666,7 +679,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void binaryVariantAndUntypedAccess() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -800,7 +813,8 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "O:java.sql.Time=10:20:30",
                 "CALL java_cell('SELECT ''10:20:30''::TIME', 'get')");
-            answer(
+            assertEngineAnswer(
+                "O:java.sql.Timestamp=2024-01-02 10:20:30.0",
                 "CALL java_cell('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_NTZ', 'get')");
             assertAnswer(
                 "O:java.lang.String={\"a\":1}",
@@ -848,7 +862,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "Z:true",
                 "CALL java_cell('SELECT NULL', 'isNullAt')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell(VARCHAR, VARCHAR)");
         }
     }
@@ -856,7 +870,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void wholeNumbersTheirTypeCannotHold() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell2(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -1111,9 +1125,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "Y:-1",
                 "CALL java_cell2('SELECT -1', 'getByte')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell2(VARCHAR, VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_has(VARCHAR)");
         }
     }
@@ -1121,7 +1135,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void realNumbersDecimalsAndZonedTimestamps() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell2(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -1409,9 +1423,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                     + "java.sql of loader 'platform')",
                 "CALL java_cell2('SELECT -1', 'getTimestamp')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell2(VARCHAR, VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_has(VARCHAR)");
         }
     }
@@ -1419,7 +1433,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void variantsTheRowsSizeAndItsPrint() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell2(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -1635,9 +1649,11 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "T:Row[\"{\"a\":1}\"]",
                 "CALL java_cell2('SELECT OBJECT_CONSTRUCT(''a'', 1)', 'toString')");
-            answer(
+            assertEngineAnswer(
+                "T:Row[2024-01-02 10:20:30.0]",
                 "CALL java_cell2('SELECT ''2024-01-02 10:20:30 +02:00''::TIMESTAMP_TZ', 'toString')");
-            answer(
+            assertEngineAnswer(
+                "T:Row[2024-01-02 10:20:30.0]",
                 "CALL java_cell2('SELECT ''2024-01-02 10:20:30''::TIMESTAMP_LTZ', 'toString')");
             assertAnswer(
                 "T:Row[2.0]",
@@ -1661,9 +1677,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "T:Row[-1]",
                 "CALL java_cell2('SELECT -1', 'toString')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell2(VARCHAR, VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_has(VARCHAR)");
         }
     }
@@ -1671,7 +1687,7 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
     @Test
     public void theMethodsARowHas() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE java_cell2(q VARCHAR, how VARCHAR) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS "
                     + "$$\nimport com.snowflake.snowpark_java.*;\nclass H {\n  public static String run(Session s, "
@@ -1818,9 +1834,9 @@ public class SnowparkRowAccessorTest extends MeasuredCellsTestSupport {
                 "ok:com.snowflake.snowpark_java.Row=Row[1]",
                 "CALL java_has('SELECT 1')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_cell2(VARCHAR, VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS java_has(VARCHAR)");
         }
     }

@@ -53,34 +53,34 @@
       {"sql": "SELECT COUNT(*) FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE UPPER(\"granted_on\") = 'ROLE'",
        "expect": {"value": "0"}}
     ]},
-    {"name": "cannot-drop-org-admin", "steps": [
+    {"name": "cannot-drop-org-admin", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE ORGADMIN", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-drop-account-admin", "steps": [
+    {"name": "cannot-drop-account-admin", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE ACCOUNTADMIN", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-drop-security-admin", "steps": [
+    {"name": "cannot-drop-security-admin", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE SECURITYADMIN", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-drop-user-admin", "steps": [
+    {"name": "cannot-drop-user-admin", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE USERADMIN", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-drop-sys-admin", "steps": [
+    {"name": "cannot-drop-sys-admin", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE SYSADMIN", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-drop-public-role", "steps": [
+    {"name": "cannot-drop-public-role", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE PUBLIC", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-drop-system-role-in-lower-case", "steps": [
+    {"name": "cannot-drop-system-role-in-lower-case", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE sysadmin", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-drop-system-role-in-mixed-case", "steps": [
+    {"name": "cannot-drop-system-role-in-mixed-case", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP ROLE SysAdmin", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-create-role-named-after-a-system-role", "steps": [
+    {"name": "cannot-create-role-named-after-a-system-role", "tags": ["any-refusal"], "steps": [
       {"sql": "CREATE ROLE SYSADMIN", "expect": {"error": {}}}
     ]},
-    {"name": "cannot-create-role-named-after-a-system-role-in-lower-case", "steps": [
+    {"name": "cannot-create-role-named-after-a-system-role-in-lower-case", "tags": ["any-refusal"], "steps": [
       {"sql": "CREATE ROLE accountadmin", "expect": {"error": {}}}
     ]},
     {"name": "can-create-a-custom-role", "steps": [
@@ -110,7 +110,7 @@
     {"name": "creating-a-duplicate-custom-role-fails", "steps": [
       {"sql": "DROP ROLE IF EXISTS my_role"},
       {"sql": "CREATE ROLE my_role"},
-      {"sql": "CREATE ROLE my_role", "expect": {"error": {}}},
+      {"sql": "CREATE ROLE my_role", "expect": {"error": {"messageContains": "MY_ROLE' already exists"}}},
       {"sql": "DROP ROLE my_role"}
     ]}
   ]

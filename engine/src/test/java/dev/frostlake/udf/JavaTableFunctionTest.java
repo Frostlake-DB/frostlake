@@ -103,9 +103,9 @@ public class JavaTableFunctionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theOutputClassAndWhatCreateRefuses() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ev (g VARCHAR, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ev VALUES ('a', 1), ('a', 2), ('b', 10), (NULL, 5)");
         assertAnswer(
             "Function JU1 successfully created.",
@@ -169,7 +169,8 @@ public class JavaTableFunctionTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "2.5|xtrue|false|1.24|1970-01-02|null",
             "SELECT * FROM TABLE(ju5(1, 'x', 1.5::FLOAT, TRUE))");
-        shape(
+        assertEngineShape(
+            "D:FLOAT(38,9), T:VARCHAR(134217728), OK:BOOLEAN, DEC:NUMBER(10,2), DT:DATE, BIG:NUMBER(38,0)",
             "SELECT * FROM TABLE(ju5(1, 'x', 1.5::FLOAT, TRUE))");
         assertAnswer(
             "REFUSED Cannot pass a NULL value as input to a Java type of int in function JU5 with handler Gen",
@@ -186,7 +187,8 @@ public class JavaTableFunctionTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | Unknown table function JU6",
             "SELECT * FROM TABLE(ju6(5))");
-        answer(
+        assertRefusedHolding(
+            "java.lang.ClassNotFoundException: Gen.process",
             "CREATE OR REPLACE FUNCTION ju7(n NUMBER) RETURNS TABLE (a NUMBER) LANGUAGE JAVA HANDLER = "
                 + "'Gen.process' AS $$\nimport java.util.stream.Stream;\nclass Out { public long a; public Out(long "
                 + "a) { this.a = a; } }\nclass Gen { public static Class getOutputClass() { return Out.class; } "
@@ -239,9 +241,9 @@ public class JavaTableFunctionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aPartitionIsReadByOneInstance() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ev (g VARCHAR, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ev VALUES ('a', 1), ('a', 2), ('b', 10)");
         assertAnswer(
             "Function JT2 successfully created.",

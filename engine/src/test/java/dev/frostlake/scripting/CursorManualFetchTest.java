@@ -100,7 +100,7 @@ public class CursorManualFetchTest extends BaseDatabaseTest {
 
     @Test
     public void openingAnAlreadyOpenCursorThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Uncaught exception of type 'STATEMENT_ERROR' on line 4 at position 4 : Stored procedure execution error: CURSOR 'C' is already open.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("""
@@ -111,12 +111,12 @@ public class CursorManualFetchTest extends BaseDatabaseTest {
                     END;
                     """);
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void fetchFromUndefinedCursorThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 3 at position 10\ninvalid identifier 'NO_SUCH_CURSOR'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("""
@@ -126,6 +126,6 @@ public class CursorManualFetchTest extends BaseDatabaseTest {
                     END;
                     """);
             }
-        });
+        }).getMessage());
     }
 }

@@ -15,7 +15,7 @@
       "name": "geo-functions-are-unknown-without-the-module",
       "skip": {"backends": ["engine-with-geo", "snowflake"], "reason": "asserts the behaviour of an engine WITHOUT the optional frostlake-geo module; a real account resolves TO_GEOGRAPHY"},
       "steps": [
-        {"sql": "SELECT TO_GEOGRAPHY('POINT(1 2)')", "expect": {"error": {}}}
+        {"sql": "SELECT TO_GEOGRAPHY('POINT(1 2)')", "expect": {"error": {"messageContains": "Unknown function TO_GEOGRAPHY"}}}
       ]
     },
     {
@@ -83,7 +83,8 @@
         {"sql": "CREATE TABLE t (i INTEGER)"},
         {"sql": "INSERT INTO t VALUES (1)"},
         {"sql": "INSERT INTO t VALUES (2)"},
-        {"sql": "DELETE FROM t WHERE i IN (1 -- comment\n )"}
+        {"sql": "DELETE FROM t WHERE i IN (1 -- comment\n )"},
+        {"sql": "SELECT i FROM t", "expect": {"rows": [["2"]]}}
       ]
     },
     {

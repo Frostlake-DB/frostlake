@@ -30,9 +30,9 @@ public class ForVariableFieldTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aFieldOfWhatIsNoRecord() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 97 | invalid identifier 'R.V'",
@@ -71,9 +71,9 @@ public class ForVariableFieldTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theOperandAndOtherVariables() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 45 | invalid identifier 'NOSUCH_ZQ7'",
@@ -106,17 +106,17 @@ public class ForVariableFieldTest extends MeasuredCellsTestSupport {
 
     @Test
     public void parenthesesAndCounters() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tq VALUES (1.5, 'ab')");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 40 | invalid identifier 'NOSUCH_ZQ7'",

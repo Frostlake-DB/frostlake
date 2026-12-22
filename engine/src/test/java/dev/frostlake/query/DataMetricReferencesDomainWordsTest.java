@@ -30,9 +30,9 @@ public class DataMetricReferencesDomainWordsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void theTableKindsAndTheirNouns() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v AS SELECT a FROM t");
         assertAnswer(
             "REFUSED SQL compilation error: | Iceberg table 'TEST_DB.TEST_SCHEMA.NOSUCH_T' does not exist or not "
@@ -251,9 +251,9 @@ public class DataMetricReferencesDomainWordsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void theKindsOfObjectAndTheUnknownWords() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v AS SELECT a FROM t");
         assertAnswer(
             "REFUSED SQL compilation error: Invalid value 'ALERT' for argument 'ref_entity_domain' for function  "
@@ -578,9 +578,9 @@ public class DataMetricReferencesDomainWordsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void argumentsThatAreNoText() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v AS SELECT a FROM t");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [NUMBER(1,0)] for parameter 'REF_ENTITY_NAME'",
@@ -664,7 +664,7 @@ public class DataMetricReferencesDomainWordsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void spellingsAndMoreWords() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: Invalid value 'COMPUTE_POOL' for argument 'ref_entity_domain' for "
@@ -848,7 +848,7 @@ public class DataMetricReferencesDomainWordsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void theOrderTheArgumentsAreJudgedIn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [NUMBER(1,0)] for parameter 'REF_ENTITY_NAME'",

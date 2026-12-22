@@ -68,7 +68,12 @@ final class TargetWriteGuards {
         }
     }
 
-    /** The keys an UPDATE of a hybrid table must leave whole, judged before any row is written (see HybridKeyGuard). */
+    /** Whether an UPDATE of the table is judged by its keys (see HybridKeyGuard). */
+    boolean holdsKeys(final Table table) {
+        return keys.holdsKeys(table);
+    }
+
+    /** The keys an UPDATE must leave whole, judged before any row is written (see HybridKeyGuard). */
     void requireUpdate(final Table table, final String fullyQualifiedName, final List<Row> rows,
                        final List<Row> changed, final List<Row> images) {
         keys.requireUpdate(table, fullyQualifiedName, rows, changed, images);

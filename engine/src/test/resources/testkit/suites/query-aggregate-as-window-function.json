@@ -19,7 +19,7 @@
       {"sql": "CREATE TABLE t (g INTEGER, v VARCHAR, m INTEGER)"},
       {"sql": "INSERT INTO t VALUES (1,'b',10),(1,'a',20),(1,'b',5),(2,'z',7)"},
       {"sql": "SELECT LISTAGG(v) OVER (PARTITION BY g) FROM t WHERE g = 2", "expect": {"value": "z"}},
-      {"sql": "SELECT MEDIAN(m) OVER (PARTITION BY g) FROM t WHERE g = 2", "expect": {"value": "7.0"}}
+      {"sql": "SELECT MEDIAN(m) OVER (PARTITION BY g) FROM t WHERE g = 2", "expect": {"value": "7.000"}}
     ]},
     {"name": "a-window-order-by-may-reference-an-aggregates-alias", "steps": [
       {"sql": "CREATE TABLE t (g INTEGER, v VARCHAR, m INTEGER)"},

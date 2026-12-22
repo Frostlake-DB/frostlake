@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.metastore.model.Table;
 
 import java.util.ArrayDeque;
@@ -34,14 +35,14 @@ import java.util.Map;
  */
 final class LateralArgumentTypes {
 
-    private final ThreadLocal<Deque<Map<String, Table>>> aliasStack = new ThreadLocal<Deque<Map<String, Table>>>() {
+    private final ThreadLocal<Deque<Map<String, Table>>> aliasStack = new EngineThreadLocal<Deque<Map<String, Table>>>() {
         @Override
         protected Deque<Map<String, Table>> initialValue() {
             return new ArrayDeque<>();
         }
     };
 
-    private final ThreadLocal<Deque<List<Table>>> tablesStack = new ThreadLocal<Deque<List<Table>>>() {
+    private final ThreadLocal<Deque<List<Table>>> tablesStack = new EngineThreadLocal<Deque<List<Table>>>() {
         @Override
         protected Deque<List<Table>> initialValue() {
             return new ArrayDeque<>();

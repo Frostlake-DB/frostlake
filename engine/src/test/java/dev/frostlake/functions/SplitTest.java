@@ -61,4 +61,25 @@ public class SplitTest extends BaseDatabaseTest {
     public void multiCharacterDelimiter() {
         assertEquals("[\"a\",\"b\"]", scalar("SELECT SPLIT('a::b', '::')"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [SPLIT('a')], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT SPLIT('a')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [SPLIT('a', ',', 'x')] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT SPLIT('a', ',', 'x')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'SPLIT': (ARRAY, VARCHAR(1))",
+            StatementAnswers.refusalOf(engine, "SELECT SPLIT([1], ',')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'SPLIT': (VARCHAR(3), ARRAY)",
+            StatementAnswers.refusalOf(engine, "SELECT SPLIT('a,b', [1])"));
+    }
 }

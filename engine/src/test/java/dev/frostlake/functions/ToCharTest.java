@@ -118,4 +118,16 @@ public class ToCharTest extends BaseDatabaseTest {
         assertEquals("42", toChar("SELECT TO_CHAR(42)"));
         assertEquals("hello", toChar("SELECT TO_CHAR('hello')"));
     }
+
+    /** A NULL value of any type answers NULL, as a NULL text for the format does; a NULL of no type is no format. */
+    @Test
+    public void aNullValueOrFormatAnswersNull() {
+        assertEquals(
+            "[null, null, null, null, null, null, null]",
+            StatementAnswers.firstRowOf(engine, "SELECT TO_CHAR(NULL), TO_CHAR(NULL::NUMBER, '99'), TO_CHAR(NULL::DATE, 'YYYY'), TO_CHAR(NULL::VARIANT), TO_CHAR(NULL::TIMESTAMP), TO_CHAR(1, NULL::VARCHAR), TO_CHAR('2024-01-01'::DATE, NULL::VARCHAR)").toString());
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Format argument for function 'TO_CHAR' needs to be a string",
+            StatementAnswers.refusalOf(engine, "SELECT TO_CHAR(1, NULL)"));
+    }
 }

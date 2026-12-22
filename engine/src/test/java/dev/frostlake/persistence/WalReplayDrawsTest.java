@@ -149,7 +149,8 @@ public class WalReplayDrawsTest {
         try {
             assertEquals(before, answers(recovered, checks));
             final SessionContext next = recovered.createSession();
-            answer(recovered, next, "INSERT INTO d.PUBLIC.orders (customer) VALUES ('carol')");
+            assertEquals("1",
+                answer(recovered, next, "INSERT INTO d.PUBLIC.orders (customer) VALUES ('carol')"));
             assertEquals("3", answer(recovered, next, "SELECT id FROM d.PUBLIC.orders WHERE customer = 'carol'"));
             assertTrue(recovered.getEngine().getWalReplayFailures().isEmpty(),
                 String.valueOf(recovered.getEngine().getWalReplayFailures()));

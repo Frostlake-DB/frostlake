@@ -79,7 +79,9 @@ public class GeneratorConstantBoundsTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | argument 2 to function GENERATOR needs to be constant, found "
                     + "'GN.N'",
                 "SELECT COUNT(*) FROM gn, TABLE(GENERATOR(ROWCOUNT => 2, TIMELIMIT => gn.n))");
-            answer(
+            assertEngineListing(
+                "REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
+                    + "'(CAST(DATE_DIFFDATEINDAYS('<DATE>', '<DATE>') AS NUMBER(9,0))) + 2'",
                 "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DATEDIFF(day, CURRENT_DATE, CURRENT_DATE) + 2))");
             assertAnswer(
                 "2",
@@ -115,7 +117,7 @@ public class GeneratorConstantBoundsTest extends MeasuredCellsTestSupport {
                 "2",
                 "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => COALESCE(NULL, 2)))");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET gcount");
         }
     }

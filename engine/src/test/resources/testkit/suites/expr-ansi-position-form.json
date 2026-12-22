@@ -25,14 +25,14 @@
     {"name": "there-is-no-ansi-from-tail", "steps": [
       {"sql": "CREATE TABLE ps (s VARCHAR(10), b BINARY(4), n NUMBER)"},
       {"sql": "INSERT INTO ps SELECT 'abcabc', TO_BINARY('4142'), 1"},
-      {"sql": "SELECT POSITION('b' IN s FROM 3) AS c FROM ps", "expect": {"error": {}}}
+      {"sql": "SELECT POSITION('b' IN s FROM 3) AS c FROM ps", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "no-other-function-takes-the-in-spelling", "steps": [
       {"sql": "CREATE TABLE ps (s VARCHAR(10), b BINARY(4), n NUMBER)"},
       {"sql": "INSERT INTO ps SELECT 'abcabc', TO_BINARY('4142'), 1"},
-      {"sql": "SELECT CHARINDEX('b' IN s) AS c FROM ps", "expect": {"error": {}}},
-      {"sql": "SELECT UPPER('b' IN s) AS c FROM ps", "expect": {"error": {}}},
-      {"sql": "SELECT SUBSTR('b' IN s) AS c FROM ps", "expect": {"error": {}}}
+      {"sql": "SELECT CHARINDEX('b' IN s) AS c FROM ps", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT UPPER('b' IN s) AS c FROM ps", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT SUBSTR('b' IN s) AS c FROM ps", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "the-refusal-is-anchored-on-the-operand", "steps": [
       {"sql": "CREATE TABLE ps (s VARCHAR(10), b BINARY(4), n NUMBER)"},

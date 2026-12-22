@@ -27,9 +27,9 @@ public class JoinWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWordWhereTheTableBelongs() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected '('.",
@@ -244,9 +244,9 @@ public class JoinWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNameAfterLateral() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '<EOF>'.",
@@ -289,9 +289,9 @@ public class JoinWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theSameWordsWider() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected '('.",
@@ -439,11 +439,11 @@ public class JoinWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatStillJoins() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 'x', '2024-01-01')");
         assertAnswer(
             "2",

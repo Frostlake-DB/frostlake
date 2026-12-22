@@ -15,6 +15,8 @@
  */
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BoundedWait;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
@@ -87,7 +89,7 @@ public class DataDirectoryLockTest {
             threads.add(thread);
         }
         for (final Thread thread : threads) {
-            thread.join();
+            BoundedWait.join(thread);
         }
         assertTrue(taken.get() > 1, "the directory changed hands");
         assertEquals(0, together.get(), "times it had two holders");

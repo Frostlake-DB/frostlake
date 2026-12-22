@@ -18,6 +18,7 @@ package dev.frostlake.executor;
 
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.security.SecurityManager;
 
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.tree.ParseTree;
@@ -44,10 +45,11 @@ public final class RequestQueryCancels {
     /**
      * Carry out the cancels a request names, for the request about to run on this thread.
      *
-     * @param sql the request's text
+     * @param sql      the request's text
+     * @param security what decides which statements the request's session may cancel, the session bound to this thread
      * @return what an enclosing request on this thread canceled ahead, to put back with {@link #end}
      */
-    public static Set<String> carryOut(final String sql) {
+    public static Set<String> carryOut(final String sql, final SecurityManager security) {
         final Set<String> displaced = StatementCancellation.beginCanceledAhead();
         final FrostlakeParser.SqlScriptContext script;
         try {
@@ -65,7 +67,7 @@ public final class RequestQueryCancels {
             }
         }
         for (final String id : named) {
-            StatementCancellation.cancelAhead(id);
+            StatementCancellation.cancelAhead(id, security);
         }
         return displaced;
     }

@@ -103,6 +103,7 @@ public class ValuesClauseTest extends BaseDatabaseTest {
         assertNotNull(rs, "Result set should not be null");
         assertEquals(2, rs.getRowCount(), "Should return 2 rows");
         assertEquals(2, rs.getColumns().size(), "Should have 2 columns");
+        assertEquals("1|2 ;; 3|4", rowsInAnyOrder(rs));
     }
 
     @Test

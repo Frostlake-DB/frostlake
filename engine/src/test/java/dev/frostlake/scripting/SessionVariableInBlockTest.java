@@ -124,7 +124,8 @@ public class SessionVariableInBlockTest extends MeasuredCellsTestSupport {
                 "SESSION/7",
                 "EXECUTE IMMEDIATE $$ DECLARE pv VARCHAR DEFAULT 'local'; BEGIN RETURN UPPER($pv) || '/' || "
                     + "LENGTH($pv); END; $$");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 64 unexpected '$'.",
                 "EXECUTE IMMEDIATE $$ DECLARE pv VARCHAR DEFAULT 'local'; BEGIN RETURN $PV || '/' || $\"PV\"; "
                     + "END; $$");
             assertAnswer(
@@ -145,9 +146,9 @@ public class SessionVariableInBlockTest extends MeasuredCellsTestSupport {
                 "session",
                 "EXECUTE IMMEDIATE $$ BEGIN RETURN $pv; END; $$");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET pv");
-            answer(
+            engine.execute(
                 "UNSET pn");
         }
     }

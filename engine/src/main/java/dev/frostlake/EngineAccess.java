@@ -27,6 +27,9 @@ import dev.frostlake.executor.ScriptedStatements;
 import dev.frostlake.executor.SessionOnlyRequest;
 import dev.frostlake.metastore.DatabaseReader;
 import dev.frostlake.metastore.DatabaseReads;
+import dev.frostlake.security.SecurityManager;
+import dev.frostlake.security.SessionContext;
+import dev.frostlake.security.SessionSettings;
 import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.transaction.EngineLockRelease;
 import dev.frostlake.transaction.OptimisticReadGate;
@@ -352,10 +355,23 @@ public final class EngineAccess {
         if (carriesOut) {
             // An abort of another session is carried out as the request is read, before it waits for the
             // engine: that session ends what it runs now rather than running on to its end and committing.
-            RequestSessionAborts.carryOut(sql, session.getSettings().getSessionNumber(),
-                engine.getSessionDirectory());
-            // So is a cancel of a running statement, which holds the engine until it ends.
-            canceledBefore = RequestQueryCancels.carryOut(sql);
+            // Whether the session may is judged as the session: with its user and its roles.
+            final SecurityManager security = engine.getSecurityManager();
+            final SessionContext context = security.getSessionContext();
+            final SessionSettings bound = context.getBoundSettings();
+            context.bindSettings(session.getSettings());
+            try {
+                RequestSessionAborts.carryOut(sql, session.getSettings().getSessionNumber(),
+                    engine.getSessionDirectory(), security);
+                // So is a cancel of a running statement, which holds the engine until it ends.
+                canceledBefore = RequestQueryCancels.carryOut(sql, security);
+            } finally {
+                if (bound == null) {
+                    context.unbindSettings();
+                } else {
+                    context.bindSettings(bound);
+                }
+            }
         }
         final int aloneBefore = engineLock.getWriteHoldCount();
         final int sharedBefore = engineLock.getReadHoldCount();

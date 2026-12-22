@@ -44,11 +44,11 @@ public class SemanticViewTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | options IF NOT EXISTS and OR REPLACE are incompatible.",
             "CREATE OR REPLACE SEMANTIC VIEW IF NOT EXISTS sv1 TABLES (t AS t1 PRIMARY KEY (a)) "
             + "DIMENSIONS (t.d AS t.b)");
-        answer("SHOW SEMANTIC VIEWS");
+        engine.execute("SHOW SEMANTIC VIEWS");
         assertAnswer("SV1|TEST_DB|TEST_SCHEMA|hello|ROLE|null|null",
             "SELECT \"name\", \"database_name\", \"schema_name\", \"comment\", \"owner_role_type\", "
             + "\"extension\", \"max_staleness\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
-        answer("SHOW TERSE SEMANTIC VIEWS LIKE 'SV%' IN SCHEMA TEST_SCHEMA");
+        engine.execute("SHOW TERSE SEMANTIC VIEWS LIKE 'SV%' IN SCHEMA TEST_SCHEMA");
         assertAnswer("SV1|SEMANTIC_VIEW|TEST_DB|TEST_SCHEMA",
             "SELECT \"name\", \"kind\", \"database_name\", \"schema_name\" FROM "
             + "TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
@@ -132,37 +132,52 @@ public class SemanticViewTest extends MeasuredCellsTestSupport {
             + " primary key (A) | \t) | \tdimensions ( | \t\tAL.\"dQ\" as al.b | \t);",
             "SELECT GET_DDL('SEMANTIC_VIEW', '\"sv Two\"')");
         engine.execute("ALTER SEMANTIC VIEW sv1 SET COMMENT = 'x'");
-        answer("SHOW SEMANTIC VIEWS LIKE 'SV1'");
+        engine.execute("SHOW SEMANTIC VIEWS LIKE 'SV1'");
         assertAnswer("SV1|x",
             "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         engine.execute("ALTER SEMANTIC VIEW sv1 UNSET COMMENT");
-        answer("SHOW SEMANTIC VIEWS LIKE 'SV1'");
+        engine.execute("SHOW SEMANTIC VIEWS LIKE 'SV1'");
         assertAnswer("SV1|null",
             "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         engine.execute("COMMENT ON SEMANTIC VIEW sv1 IS 'cm'");
-        answer("SHOW SEMANTIC VIEWS LIKE 'SV1'");
+        engine.execute("SHOW SEMANTIC VIEWS LIKE 'SV1'");
         assertAnswer("SV1|cm",
             "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         engine.execute("ALTER SEMANTIC VIEW sv1 RENAME TO sv3");
-        answer("SHOW SEMANTIC VIEWS");
+        engine.execute("SHOW SEMANTIC VIEWS");
         assertAnswer("SV2|it's ;; SV3|cm ;; sv Two|null",
             "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
-        answer("ALTER SEMANTIC VIEW nosuch SET COMMENT = 'x'");
+        assertEngineAnswer("REFUSED SQL compilation error: | Semantic View 'TEST_DB.TEST_SCHEMA.NOSUCH' does not "
+                + "exist or not authorized. Your primary role <ROLE> must have at least one privilege granted on "
+                + "SEMANTIC VIEW TEST_DB.TEST_SCHEMA.NOSUCH.",
+            "ALTER SEMANTIC VIEW nosuch SET COMMENT = 'x'");
         assertAnswer("REFUSED SQL compilation error: | Object 'T1' already exists.",
             "ALTER SEMANTIC VIEW sv3 RENAME TO t1");
         assertAnswer("REFUSED SQL compilation error: | Object 'SV2' already exists.",
             "ALTER SEMANTIC VIEW sv3 RENAME TO sv2");
         engine.execute("ALTER SEMANTIC VIEW IF EXISTS nosuch RENAME TO sv8");
-        answer("ALTER SEMANTIC VIEW nosuch RENAME TO sv8");
+        assertEngineAnswer("REFUSED SQL compilation error: | Semantic View 'TEST_DB.TEST_SCHEMA.NOSUCH' does not "
+                + "exist or not authorized. Your primary role <ROLE> must have at least one privilege granted on "
+                + "SEMANTIC VIEW TEST_DB.TEST_SCHEMA.NOSUCH.",
+            "ALTER SEMANTIC VIEW nosuch RENAME TO sv8");
         engine.execute("DROP SEMANTIC VIEW sv3");
         assertAnswer("SV3 successfully dropped.",
             "SELECT \"status\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
-        answer("DROP SEMANTIC VIEW sv3");
+        assertEngineAnswer("REFUSED SQL compilation error: | Semantic View 'TEST_DB.TEST_SCHEMA.SV3' does not exist "
+                + "or not authorized. Your primary role <ROLE> must have at least one privilege granted on SEMANTIC "
+                + "VIEW TEST_DB.TEST_SCHEMA.SV3.",
+            "DROP SEMANTIC VIEW sv3");
         engine.execute("DROP SEMANTIC VIEW IF EXISTS sv3");
         assertAnswer("Drop statement executed successfully (SV3 already dropped).",
             "SELECT \"status\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
-        answer("DESCRIBE SEMANTIC VIEW sv3");
-        answer("SELECT GET_DDL('SEMANTIC_VIEW', 'sv3')");
+        assertEngineAnswer("REFUSED SQL compilation error: | Semantic View 'TEST_DB.TEST_SCHEMA.SV3' does not exist "
+                + "or not authorized. Your primary role <ROLE> must have at least one privilege granted on SEMANTIC "
+                + "VIEW TEST_DB.TEST_SCHEMA.SV3.",
+            "DESCRIBE SEMANTIC VIEW sv3");
+        assertEngineAnswer("REFUSED SQL compilation error: | Semantic View 'TEST_DB.TEST_SCHEMA.SV3' does not exist "
+                + "or not authorized. Your primary role <ROLE> must have at least one privilege granted on SEMANTIC "
+                + "VIEW TEST_DB.TEST_SCHEMA.SV3.",
+            "SELECT GET_DDL('SEMANTIC_VIEW', 'sv3')");
         assertAnswer("REFUSED SQL compilation error: | Object 'SV2' already exists as SEMANTIC_VIEW",
             "CREATE TABLE sv2 (a INT)");
         assertAnswer("REFUSED SQL compilation error: | Object 'SV2' already exists as SEMANTIC_VIEW",
@@ -183,9 +198,14 @@ public class SemanticViewTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: Object found is of type 'TABLE', not specified type "
             + "'SEMANTIC_VIEW'.",
             "COMMENT ON SEMANTIC VIEW t1 IS 'x'");
-        answer("SELECT GET_DDL('SEMANTIC_VIEW', 't1')");
+        assertEngineAnswer("REFUSED SQL compilation error: | Semantic View 'TEST_DB.TEST_SCHEMA.T1' does not exist or "
+                + "not authorized. Your primary role <ROLE> must have at least one privilege granted on SEMANTIC VIEW "
+                + "TEST_DB.TEST_SCHEMA.T1.",
+            "SELECT GET_DDL('SEMANTIC_VIEW', 't1')");
         engine.execute("CREATE SEMANTIC VIEW sve1 TABLES (t AS t1) DIMENSIONS (t.d AS t.b)");
-        answer("CREATE SEMANTIC VIEW sve2 TABLES (t AS nosuch PRIMARY KEY (a)) DIMENSIONS (t.d AS t.b)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Table 'NOSUCH' does not exist or not authorized. Your "
+                + "primary role <ROLE> must have at least one privilege granted on TABLE NOSUCH.",
+            "CREATE SEMANTIC VIEW sve2 TABLES (t AS nosuch PRIMARY KEY (a)) DIMENSIONS (t.d AS t.b)");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 78 | invalid identifier 'T.ZZ'",
             "CREATE SEMANTIC VIEW sve3 TABLES (t AS t1 PRIMARY KEY (a)) DIMENSIONS (t.d AS t.zz)");
         assertAnswer("REFUSED SQL compilation error: | No queryable expression is defined in the semantic view.",
@@ -232,7 +252,9 @@ public class SemanticViewTest extends MeasuredCellsTestSupport {
             + " (t1.d AS b)");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 35 unexpected ')'.",
             "CREATE SEMANTIC VIEW sve18 TABLES () DIMENSIONS (t1.d AS b)");
-        answer("CREATE SEMANTIC VIEW nodb.public.sve19 TABLES (t1 PRIMARY KEY (a)) DIMENSIONS (t1.d AS b)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Database 'NODB' does not exist or not authorized. Your "
+                + "primary role <ROLE> must have USAGE or any other privilege granted on DATABASE NODB.",
+            "CREATE SEMANTIC VIEW nodb.public.sve19 TABLES (t1 PRIMARY KEY (a)) DIMENSIONS (t1.d AS b)");
         assertAnswer("REFUSED SQL compilation error: | Invalid fact definition for 'T1.F': A fact must directly "
             + "refer to a column from the same table without an aggregate.",
             "CREATE SEMANTIC VIEW sve20 TABLES (t1 PRIMARY KEY (a)) FACTS (t1.f AS SUM(c))");

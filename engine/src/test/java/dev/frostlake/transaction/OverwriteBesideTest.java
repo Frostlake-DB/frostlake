@@ -15,6 +15,7 @@
  */
 package dev.frostlake.transaction;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -54,7 +55,7 @@ public class OverwriteBesideTest {
             });
             acting.start();
             try {
-                acting.join();
+                BoundedWait.join(acting);
             } catch (final InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }

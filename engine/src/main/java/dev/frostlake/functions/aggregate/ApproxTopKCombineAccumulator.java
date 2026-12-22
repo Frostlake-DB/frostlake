@@ -84,37 +84,4 @@ public class ApproxTopKCombineAccumulator implements AggregateFunction.Accumulat
         summary.fit(limit);
         return TopKSummary.stateOf(limit, datatype, precision, scale, summary.ranked());
     }
-
-    @Override
-    public void reset() {
-        summary.fit(0);
-        inputCounters = null;
-        sawState = false;
-        datatype = TopKSummary.MISSING_DATATYPE;
-        precision = TopKSummary.DEFAULT_PRECISION;
-        scale = 0;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final ApproxTopKCombineAccumulator theirs = (ApproxTopKCombineAccumulator) other;
-        if (!theirs.sawState) {
-            return;
-        }
-        if (inputCounters != null && theirs.inputCounters != null
-                && inputCounters.intValue() != theirs.inputCounters.intValue()) {
-            throw new RuntimeException(DIFFERENT_COUNTERS);
-        }
-        if (!sawState) {
-            datatype = theirs.datatype;
-            precision = theirs.precision;
-            scale = theirs.scale;
-            sawState = true;
-        }
-        inputCounters = theirs.inputCounters;
-        final List<TopKCounter> ranked = theirs.summary.ranked();
-        for (int i = ranked.size() - 1; i >= 0; i--) {
-            summary.merge(ranked.get(i).value(), ranked.get(i).count());
-        }
-    }
 }

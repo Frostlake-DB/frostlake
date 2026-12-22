@@ -32,13 +32,18 @@ public class ExecuteImmediateBindVarTest extends BaseDatabaseTest {
 
     @Test
     public void testExecuteImmediateWithBindVar() {
+        engine.execute("CREATE TABLE dyn_t (n INTEGER)");
         final ResultSet rs = engine.executeQuery(
-            "DECLARE dyn_sql STRING DEFAULT 'SELECT 1 as c'; " +
+            "DECLARE dyn_sql STRING DEFAULT 'INSERT INTO dyn_t VALUES (7)'; " +
             "BEGIN " +
             "  EXECUTE IMMEDIATE :dyn_sql; " +
             "  RETURN dyn_sql; " +
             "END");
-        assertNotNull(rs);
+        assertEquals("INSERT INTO dyn_t VALUES (7)", rs.getRows().get(0).getValue(0).toString());
+        // The statement the variable holds really ran.
+        final ResultSet rows = engine.executeQuery("SELECT n FROM dyn_t");
+        assertEquals(1, rows.getRowCount());
+        assertEquals(7L, ((Number) rows.getRows().get(0).getValue(0)).longValue());
     }
 
     @Test

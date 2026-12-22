@@ -19,6 +19,7 @@ package dev.frostlake.executor.commands;
 import dev.frostlake.executor.InformationSchemaGuard;
 import dev.frostlake.executor.MissingColumnObject;
 import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.PrivilegeRefusal;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SQLCommandVisitor;
 import dev.frostlake.executor.SqlAccessControlError;
@@ -62,7 +63,8 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * Handles {@code COMMENT ON <object-type> …} statements, extracted verbatim from
+ * Handles {@code COMMENT ON <object-type> …} statements, each asking what the ALTER that sets the same comment asks,
+ * extracted verbatim from
  * {@link SQLCommandVisitor#visitCommentStatement}. Catalog lookups run against the injected
  * {@link Catalog}; parse-text extraction ({@code getText}, {@code extractStringLiteral}) and the
  * shared engine helpers ({@code parseDataType}, {@code resolveCurrentSchema}) are reached through the
@@ -155,6 +157,7 @@ public class CommentCommandHandler implements CommandHandler {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Database", dbName));
                 }
                 SystemDatabase.refuseChange(db.getName());
+                queryExecutor.requirePrivilege(Privilege.MODIFY, "DATABASE", new String[] {db.getName()}, null);
                 db.setComment(comment);
                 // A comment is DDL like any ALTER: LAST_ALTERED and LAST_DDL move with it.
                 db.markDdl(catalog.currentUserForDdl());
@@ -206,6 +209,7 @@ public class CommentCommandHandler implements CommandHandler {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Dynamic table",
                         catalog.requireOwningSchema(QualifiedName.of(parts)).qualifiedName(parts[parts.length - 1])));
                 }
+                queryExecutor.requirePrivilege(Privilege.MODIFY, "DYNAMIC_TABLE", named, null);
                 dynamicTable.setComment(comment);
                 dynamicTable.markDdl(catalog.currentUserForDdl());
 
@@ -213,9 +217,12 @@ public class CommentCommandHandler implements CommandHandler {
                 // COMMENT ON TABLE, and COMMENT ON ICEBERG TABLE, which is the same statement (live-verified)
                 final String tableName = QualifiedName.join(named);
                 InformationSchemaGuard.refuseWrite(catalog, named);
-                queryExecutor.requireOnRelation(Privilege.MODIFY, tableName);
                 // A dynamic table is a table to COMMENT ON TABLE too (live-verified).
                 final DynamicTable dynamicTable = dynamicTableOrNull(named);
+                // A table's comment is its owner's to set, as ALTER TABLE ... SET COMMENT is (live-verified).
+                if (dynamicTable != null || !queryExecutor.requireOwnershipToComment("TABLE", named)) {
+                    queryExecutor.requireOnRelation(Privilege.MODIFY, tableName);
+                }
                 if (dynamicTable != null) {
                     dynamicTable.setComment(comment);
                     dynamicTable.markDdl(catalog.currentUserForDdl());
@@ -376,6 +383,7 @@ public class CommentCommandHandler implements CommandHandler {
                     // list the statement spelled.
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Function", schema.qualifiedName(funcName)));
                 }
+                queryExecutor.requireRoutinePrivilege(Privilege.MODIFY, schema, function);
                 function.setComment(comment);
                 function.markDdl(catalog.currentUserForDdl());
                 logger.trace("Set comment on function: {}", functionName);
@@ -410,6 +418,7 @@ public class CommentCommandHandler implements CommandHandler {
                     // does-not-exist, fully qualified, without the argument list.
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Procedure", schema.qualifiedName(procName)));
                 }
+                queryExecutor.requireRoutinePrivilege(Privilege.MODIFY, schema, procedure);
                 procedure.setComment(comment);
                 procedure.markDdl(catalog.currentUserForDdl());
                 logger.trace("Set comment on procedure: {}", procedureName);
@@ -444,6 +453,7 @@ public class CommentCommandHandler implements CommandHandler {
                     }
                     throw e;
                 }
+                queryExecutor.requirePrivilege(Privilege.MODIFY, "STREAM", named, null);
                 stream.setComment(comment);
                 logger.trace("Set comment on stream: {}", streamName);
 
@@ -476,6 +486,7 @@ public class CommentCommandHandler implements CommandHandler {
                     }
                     throw e;
                 }
+                queryExecutor.requireOwnership("TASK", named, null);
                 task.setComment(comment);
                 logger.trace("Set comment on task: {}", taskName);
 
@@ -499,6 +510,7 @@ public class CommentCommandHandler implements CommandHandler {
                     }
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Warehouse", warehouseName));
                 }
+                queryExecutor.requireWarehousePrivilege(Privilege.MODIFY, warehouse);
                 warehouse.setComment(comment);
                 logger.trace("Set comment on warehouse: {}", warehouseName);
 
@@ -524,6 +536,7 @@ public class CommentCommandHandler implements CommandHandler {
                     }
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Stage", stageName));
                 }
+                queryExecutor.requireToAlter("STAGE", named);
                 stage.setComment(comment);
                 stage.markDdl(catalog.currentUserForDdl());
                 logger.trace("Set comment on stage: {}", stageName);
@@ -548,6 +561,7 @@ public class CommentCommandHandler implements CommandHandler {
                     }
                     throw new RuntimeException(SqlCompilationError.doesNotExist("User", userName));
                 }
+                AccountPrivileges.requireModifyOnUser(queryExecutor, user);
                 user.setComment(comment);
                 logger.trace("Set comment on user: {}", userName);
 
@@ -571,6 +585,7 @@ public class CommentCommandHandler implements CommandHandler {
                     }
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Role", roleName));
                 }
+                AccountPrivileges.requirePrincipalOwnership(queryExecutor, "ROLE", role.getName(), role.getOwner());
                 role.setComment(comment);
                 logger.trace("Set comment on role: {}", roleName);
 
@@ -595,6 +610,7 @@ public class CommentCommandHandler implements CommandHandler {
                     }
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Tag", tagName));
                 }
+                queryExecutor.requirePrivilege(Privilege.MODIFY, "TAG", named, null);
                 tag.setComment(comment);
                 logger.trace("Set comment on tag: {}", tagName);
             } else if (ctx.CONTACT() != null) {
@@ -626,6 +642,7 @@ public class CommentCommandHandler implements CommandHandler {
                     // Named exactly, as a stage is (live-verified).
                     final Sequence sequence = commentTargetSchema(named)
                         .getSequenceExact(named[named.length - 1]);
+                    queryExecutor.requireToAlter("SEQUENCE", named);
                     sequence.setComment(comment);
                     sequence.markDdl();
                 } catch (final RuntimeException e) {
@@ -635,6 +652,7 @@ public class CommentCommandHandler implements CommandHandler {
                 final String n = QualifiedName.join(named);
                 try {
                     final Pipe pipe = catalog.getPipe(n);
+                    queryExecutor.requirePrivilege(Privilege.MODIFY, "PIPE", named, null);
                     pipe.setComment(comment);
                     pipe.markDdl(catalog.currentUserForDdl());
                 } catch (final RuntimeException e) {
@@ -646,6 +664,7 @@ public class CommentCommandHandler implements CommandHandler {
                 final String n = named[named.length - 1];
                 final MaskingPolicy p = home.getMaskingPolicyExact(n);
                 if (p != null) {
+                    queryExecutor.requirePrivilege(Privilege.MODIFY, "MASKING_POLICY", named, null);
                     p.setComment(comment);
                 } else if (!ifExists) {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Masking policy",
@@ -656,6 +675,7 @@ public class CommentCommandHandler implements CommandHandler {
                 final String n = named[named.length - 1];
                 final RowAccessPolicy p = home.getRowAccessPolicyExact(n);
                 if (p != null) {
+                    queryExecutor.requirePrivilege(Privilege.MODIFY, "ROW_ACCESS_POLICY", named, null);
                     p.setComment(comment);
                 } else if (!ifExists) {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Row access policy",
@@ -666,6 +686,7 @@ public class CommentCommandHandler implements CommandHandler {
                 // Named exactly, as a stage is, and refused by its full path when missing (live-verified).
                 final FileFormat ff = catalog.getFileFormatExact(n);
                 if (ff != null) {
+                    queryExecutor.requireToAlter("FILE_FORMAT", named);
                     ff.setComment(comment);
                     ff.markDdl();
                 } else if (!ifExists) {
@@ -677,6 +698,10 @@ public class CommentCommandHandler implements CommandHandler {
             return null;
 
         } catch (final Exception e) {
+            if (ctx.if_exists() != null && e instanceof PrivilegeRefusal && ((PrivilegeRefusal) e).isHidden()) {
+                // An object the session does not know is as absent to IF EXISTS as one that is not there.
+                return null;
+            }
             if (e instanceof SecurityException) throw (SecurityException) e;
             if (e instanceof ProceduralException) throw (ProceduralException) e;
             throw StatementErrors.propagate(e);

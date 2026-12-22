@@ -25,6 +25,7 @@ import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.RetentionChain;
+import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.SystemDatabase;
 import dev.frostlake.metastore.SystemSchema;
 import dev.frostlake.metastore.model.CheckConstraint;
@@ -79,12 +80,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 public class SystemViews {
-
-    private static final Logger logger = LoggerFactory.getLogger(SystemViews.class);
 
     /** The YES / NO spelling INFORMATION_SCHEMA uses for booleans (SHOW output uses Y / N). */
     private static final String YES_NO_TRUE = "YES";
@@ -313,7 +309,7 @@ public class SystemViews {
                 }
                 for (final DynamicTable dynamicTable : schema.getDynamicTables()) {
                     result.addRow(dynamicTableRow(db, schema, dynamicTable,
-                        Long.valueOf(RetentionChain.effectiveDays(db, schema, null))));
+                        Long.valueOf(RetentionChain.dynamicTableDays(db, schema, dynamicTable))));
                 }
             }
         }
@@ -744,20 +740,21 @@ public class SystemViews {
                        table.constraintCreatedTime(name), table.constraintLastAlteredTime(name), relyText);
     }
 
-    // The name of the PRIMARY KEY constraint a foreign key points at — REFERENTIAL_CONSTRAINTS reports it
-    // as the referenced (unique) constraint. Null when the referenced table is unknown or has no PK.
-    private String referencedPrimaryKeyName(final Schema schema, final String referencedTable) {
-        final String bare = QualifiedName.parse(referencedTable).last();
-        Table target = schema.hasTable(bare) ? schema.getTable(bare) : null;
-        if (target == null) {
-            try {
-                target = catalog.resolveTable(referencedTable);
-            } catch (final RuntimeException e) {
-                logger.debug("Referenced table {} not resolvable for REFERENTIAL_CONSTRAINTS", referencedTable);
-                return null;
-            }
-        }
-        return target != null ? target.primaryKeyConstraintName() : null;
+    /** The schema of the table a foreign key references, read from the child's; the child's own when it is gone. */
+    private Schema parentSchema(final Schema schema, final String referencedTable) {
+        final Schema parent = StreamSources.schemaNamed(catalog, schema, referencedTable);
+        return parent != null ? parent : schema;
+    }
+
+    /**
+     * The key a foreign key references, which REFERENTIAL_CONSTRAINTS reports as the referenced (unique) constraint:
+     * the UNIQUE key of the referenced columns or the primary key, as SHOW IMPORTED KEYS names it. Null when the
+     * referenced table is gone or has no such key.
+     */
+    private static String referencedKeyName(final Schema parent, final String referencedTable,
+                                            final List<String> referencedColumns) {
+        final String name = QualifiedName.parse(referencedTable).last();
+        return parent.hasTable(name) ? parent.getTable(name).referencedKeyName(referencedColumns) : null;
     }
 
     // ── CHECK_CONSTRAINTS ─────────────────────────────────────────────────────
@@ -809,10 +806,12 @@ public class SystemViews {
                     for (final TableColumn col : table.getColumns()) {
                         if (col.hasForeignKey()) {
                             final String name = table.columnForeignKeyConstraintName(col.getName());
+                            final Schema parent = parentSchema(schema, col.getReferencedTable());
                             result.addRow(new Row(
                                 db.getName(), schema.getName(), name,
-                                db.getName(), schema.getName(),
-                                referencedPrimaryKeyName(schema, col.getReferencedTable()),
+                                parent.getDatabaseName(), parent.getName(),
+                                referencedKeyName(parent, col.getReferencedTable(), col.getReferencedColumn() == null
+                                    ? null : Collections.singletonList(col.getReferencedColumn())),
                                 FOREIGN_KEY_MATCH, "NO ACTION", "NO ACTION", null,
                                 table.constraintCreatedTime(name), table.constraintLastAlteredTime(name)
                             ));
@@ -820,11 +819,12 @@ public class SystemViews {
                     }
                     // Table-level FOREIGN KEY constraints (one referential row per constraint).
                     for (final ForeignKeyConstraint fk : table.getForeignKeys()) {
+                        final Schema parent = parentSchema(schema, fk.getReferencedTable());
                         result.addRow(new Row(
                             db.getName(), schema.getName(),
                             fk.getConstraintName(),
-                            db.getName(), schema.getName(),
-                            referencedPrimaryKeyName(schema, fk.getReferencedTable()),
+                            parent.getDatabaseName(), parent.getName(),
+                            referencedKeyName(parent, fk.getReferencedTable(), fk.getReferencedColumns()),
                             FOREIGN_KEY_MATCH,
                             fk.getOnUpdate() != null ? fk.getOnUpdate() : "NO ACTION",
                             fk.getOnDelete() != null ? fk.getOnDelete() : "NO ACTION",

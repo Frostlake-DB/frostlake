@@ -188,6 +188,11 @@ public class DirectConnection extends AbstractFrostlakeConnection
         }
     }
 
+    @Override
+    public String getSignedInUser() {
+        return sessionSettings == null ? null : sessionSettings.getUser();
+    }
+
     /**
      * SYSTEM$ABORT_SESSION named this connection's session. What it runs now ends at its next checkpoint, and a
      * statement it waits in for a table lock at once, rather than going on once the lock is free (see

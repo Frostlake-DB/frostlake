@@ -17,6 +17,7 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
@@ -57,9 +58,14 @@ public final class ConnectionCommandHandler {
     }
 
     /** Runs a CREATE or an ALTER of a connection and answers its status. */
-    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx) {
+    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx,
+                            final QueryExecutor queryExecutor) {
         final String name = SqlIdentifiers.canonical(ctx.identifier());
         final Connection standing = registry().find(name);
+        if (ctx.CREATE() != null || standing != null) {
+            // A connection is the account's administrators' alone to create and to change (documented).
+            AccountPrivileges.requireAdministrator(queryExecutor, catalog);
+        }
         if (ctx.ALTER() != null) {
             if (standing == null) {
                 if (ctx.if_exists() != null) {
@@ -117,8 +123,10 @@ public final class ConnectionCommandHandler {
      * @param comment  the comment, or null to unset it
      * @param renamed  the new name's canonical parts of a RENAME, or null to set or unset the comment
      * @param ifExists whether IF EXISTS forgives a missing connection
+     * @param queryExecutor the executor, for the session's rights
      */
-    void comment(final String[] parts, final String comment, final String[] renamed, final boolean ifExists) {
+    void comment(final String[] parts, final String comment, final String[] renamed, final boolean ifExists,
+                 final QueryExecutor queryExecutor) {
         if (parts.length > 1) {
             throw new RuntimeException(SqlCompilationError.objectDoesNotExist());
         }
@@ -129,6 +137,7 @@ public final class ConnectionCommandHandler {
             }
             throw missing(parts[0]);
         }
+        AccountPrivileges.requireAdministrator(queryExecutor, catalog);
         if (renamed == null) {
             standing.setComment(comment);
             return;
@@ -151,7 +160,11 @@ public final class ConnectionCommandHandler {
      *
      * @return whether one was dropped
      */
-    boolean drop(final String name) {
+    boolean drop(final String name, final QueryExecutor queryExecutor) {
+        if (registry().find(name) == null) {
+            return false;
+        }
+        AccountPrivileges.requireAdministrator(queryExecutor, catalog);
         return registry().remove(name) != null;
     }
 

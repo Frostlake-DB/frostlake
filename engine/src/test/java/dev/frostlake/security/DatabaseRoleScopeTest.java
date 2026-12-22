@@ -84,7 +84,8 @@ public class DatabaseRoleScopeTest {
         engine.setCurrentRole("R1");
         try {
             // Holding nothing on HR, the role is refused the read.
-            refusal("SELECT * FROM hr.public.salaries");
+            assertEquals("SQL compilation error:\nDatabase 'HR' does not exist or not authorized. Your primary role R1"
+                + " must have USAGE or any other privilege granted on DATABASE HR.", refusal("SELECT * FROM hr.public.salaries"));
         } finally {
             engine.getSessionContext().clearActiveRoles();
             engine.setCurrentUser("SYSTEM");

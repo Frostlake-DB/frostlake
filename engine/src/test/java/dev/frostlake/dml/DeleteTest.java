@@ -50,8 +50,10 @@ public class DeleteTest extends BaseDatabaseTest {
 
         engine.execute("DELETE FROM users WHERE age < 30");
 
-        final ResultSet result = engine.executeQuery("SELECT * FROM users");
+        final ResultSet result = engine.executeQuery("SELECT * FROM users ORDER BY id");
         assertEquals(2, result.getRowCount());
+        assertEquals(1L, ((Number) result.getRows().get(0).getValue(0)).longValue());
+        assertEquals(3L, ((Number) result.getRows().get(1).getValue(0)).longValue());
     }
 
     @Test

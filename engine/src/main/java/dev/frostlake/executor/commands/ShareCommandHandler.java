@@ -17,12 +17,14 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.AccountObjectRegistry;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.Share;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ResultSet;
@@ -41,6 +43,8 @@ import java.util.List;
  */
 public final class ShareCommandHandler {
 
+    private static final String KIND = "SHARE";
+
     private final Catalog catalog;
     private final AccountIdentity identity;
 
@@ -57,8 +61,12 @@ public final class ShareCommandHandler {
         return catalog.getShares();
     }
 
-    /** Runs a CREATE or an ALTER of a share and answers its status. */
-    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx) {
+    /**
+     * Runs a CREATE or an ALTER of a share and answers its status. A CREATE asks CREATE SHARE on the account, and an
+     * ALTER or a replacement OWNERSHIP of the share (documented).
+     */
+    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx,
+                            final QueryExecutor queryExecutor) {
         final String name = SqlIdentifiers.canonical(ctx.identifier());
         final Share standing = registry().find(name);
         if (ctx.ALTER() != null) {
@@ -68,18 +76,23 @@ public final class ShareCommandHandler {
                 }
                 throw missing(name);
             }
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
             alter(standing, ctx.shareAction());
             return StatusResults.of(StatusResults.EXECUTED);
         }
         if (ctx.if_not_exists() != null && ctx.or_replace() != null) {
             throw new RuntimeException(SqlCompilationError.of("options IF NOT EXISTS and OR REPLACE are incompatible."));
         }
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_SHARE);
         if (standing != null && ctx.or_replace() == null) {
             if (ctx.if_not_exists() != null) {
                 return StatusResults.alreadyExists(name);
             }
             throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(name)
                 + "' already exists."));
+        }
+        if (standing != null) {
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
         }
         final Share share = new Share(name);
         share.setOwner(catalog.currentRoleForOwner());
@@ -120,11 +133,16 @@ public final class ShareCommandHandler {
     }
 
     /**
-     * Drops the share of that name when there is one.
+     * Drops the share of that name when there is one, which its owner alone may.
      *
      * @return whether one was dropped
      */
-    boolean drop(final String name) {
+    boolean drop(final String name, final QueryExecutor queryExecutor) {
+        final Share standing = registry().find(name);
+        if (standing == null) {
+            return false;
+        }
+        AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
         return registry().remove(name) != null;
     }
 

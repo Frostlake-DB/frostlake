@@ -55,11 +55,11 @@ public class SystemLogStatementTest extends BaseDatabaseTest {
 
     @Test
     public void otherFunctionsStillCannotStandAsStatements() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Unsupported feature 'Function UPPER cannot be executed as a statement in Snowscript'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("EXECUTE IMMEDIATE $$ BEGIN UPPER('x'); END; $$");
             }
-        });
+        }).getMessage());
     }
 }

@@ -58,19 +58,4 @@ public class ArrayUniqueAggAccumulator implements AggregateFunction.Accumulator 
         }
         return VariantValue.ofNode(result);
     }
-
-    @Override
-    public void reset() {
-        distinct.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final ArrayUniqueAggAccumulator o = (ArrayUniqueAggAccumulator) other;
-        for (final Map.Entry<String, JsonNode> entry : o.distinct.entrySet()) {
-            if (!distinct.containsKey(entry.getKey())) {
-                distinct.put(entry.getKey(), entry.getValue());
-            }
-        }
-    }
 }

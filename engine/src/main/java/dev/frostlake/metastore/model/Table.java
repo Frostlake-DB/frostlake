@@ -23,9 +23,11 @@ import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.StatementDraws;
+import dev.frostlake.metastore.TableLoads;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.types.DataType;
+import dev.frostlake.values.AggregationFloor;
 import dev.frostlake.values.RelationStatistics;
 
 import java.time.Instant;
@@ -135,6 +137,8 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     private int nextSearchOptimizationId = 1;
     // DATA METRIC FUNCTIONS attached to this table and their DATA_METRIC_SCHEDULE, recorded and never evaluated.
     private final DataMetricAttachments dataMetrics = new DataMetricAttachments();
+    // What COPY has loaded into this table, which a clone does not take over.
+    private final TableLoads loads = new TableLoads();
     // The columns whose DISTINCT values count as one entity for the policy's minimum group size.
     private List<String> aggregationEntityKey = Collections.emptyList();
     // Contacts attached for a purpose — ALTER TABLE … SET CONTACT support = c. Purpose (upper) to the
@@ -195,6 +199,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     // Set only on a DERIVED relation that still carries the statistics of the catalog table beneath
     // it — a subquery, CTE or view projecting that table's rows. Null for every other table.
     private RelationStatistics relationStatistics;
+    private List<AggregationFloor> carriedFloors = Collections.emptyList();
     /** Whether this relation is a recursive CTE's step as its term reads it (see {@link #markRecursiveStep}). */
     private boolean recursiveStep;
     // Set only on a join's merged relation: the relations it joins and which of them an outer join
@@ -264,6 +269,21 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     }
 
     /**
+     * The aggregation policies a query reading this relation's rows is under, though none is attached to it: those of the
+     * relations its rows were read from without being aggregated.
+     *
+     * @return the floors; empty where there is none
+     */
+    public List<AggregationFloor> getCarriedFloors() {
+        return carriedFloors;
+    }
+
+    /** Sets what {@link #getCarriedFloors} answers. */
+    public void setCarriedFloors(final List<AggregationFloor> floors) {
+        this.carriedFloors = floors;
+    }
+
+    /**
      * The catalog table whose declared types, rows and statistics this instance reads: itself when it is
      * one, the table a self-join's second instance was copied from, or null for every other derived
      * relation. A self-join reads the same table twice, and live types and tags both aliases' columns
@@ -286,6 +306,11 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
      */
     public void markCopiedFrom(final Table source) {
         this.copiedFrom = source;
+    }
+
+    /** What COPY has loaded into this table (see {@link TableLoads}). */
+    public TableLoads getLoads() {
+        return loads;
     }
 
     /**
@@ -1895,6 +1920,12 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
 
         // A UNIQUE constraint that spanned the dropped column goes with it, whole.
         purgeBrokenUniqueConstraints();
+        // So does a CHECK over the column; one that reads another column too keeps the statement from dropping it.
+        for (int i = checkConstraints.size() - 1; i >= 0; i--) {
+            if (checkConstraints.get(i).getReferencedColumns().contains(col.getName())) {
+                checkConstraints.remove(i);
+            }
+        }
     }
 
     public void addColumn(final String name, final DataType dataType) {

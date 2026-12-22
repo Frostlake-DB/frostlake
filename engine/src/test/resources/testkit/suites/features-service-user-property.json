@@ -35,6 +35,8 @@
       {"sql": "CREATE USER legacy TYPE = LEGACY_SERVICE"},
       {"sql": "ALTER USER legacy SET PASSWORD = 'Abcd1234!xyz'"},
       {"sql": "ALTER USER legacy SET MUST_CHANGE_PASSWORD = TRUE"},
+      {"sql": "SHOW USERS LIKE 'LEGACY'", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"type\", \"has_password\", \"must_change_password\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["LEGACY", "LEGACY_SERVICE", "true", "true"]]}},
       {"sql": "DROP USER IF EXISTS legacy"}
     ]},
     {"name": "the-shared-properties-are-carried-by-every-type", "steps": [
@@ -50,6 +52,8 @@
       {"sql": "ALTER USER shared_LEGACY_SERVICE SET EMAIL = 'e@x.com'"},
       {"sql": "ALTER USER shared_LEGACY_SERVICE SET DISPLAY_NAME = 'D'"},
       {"sql": "ALTER USER shared_LEGACY_SERVICE SET COMMENT = 'c'"},
+      {"sql": "SHOW USERS LIKE 'SHARED_%'", "expect": {"rowCount": 3}},
+      {"sql": "SELECT \"name\", \"type\", \"email\", \"display_name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["SHARED_PERSON", "PERSON", "e@x.com", "D", "c"], ["SHARED_SERVICE", "SERVICE", "e@x.com", "D", "c"], ["SHARED_LEGACY_SERVICE", "LEGACY_SERVICE", "e@x.com", "D", "c"]]}},
       {"sql": "DROP USER IF EXISTS shared_PERSON"},
       {"sql": "DROP USER IF EXISTS shared_SERVICE"},
       {"sql": "DROP USER IF EXISTS shared_LEGACY_SERVICE"}
@@ -59,6 +63,8 @@
       {"sql": "ALTER USER person SET FIRST_NAME = 'F' MIDDLE_NAME = 'M' LAST_NAME = 'L'"},
       {"sql": "ALTER USER person SET PASSWORD = 'Abcd1234!xyz'"},
       {"sql": "ALTER USER person SET MUST_CHANGE_PASSWORD = TRUE"},
+      {"sql": "SHOW USERS LIKE 'PERSON'", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"type\", \"first_name\", \"last_name\", \"has_password\", \"must_change_password\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["PERSON", "PERSON", "F", "L", "true", "true"]]}},
       {"sql": "DROP USER IF EXISTS person"}
     ]},
     {"name": "create-refuses-the-same-combinations", "steps": [
@@ -72,6 +78,8 @@
     {"name": "create-accepts-what-the-type-may-carry", "steps": [
       {"sql": "CREATE USER c4 TYPE = LEGACY_SERVICE PASSWORD = 'Abcd1234!xyz' MUST_CHANGE_PASSWORD = TRUE EMAIL = 'e@x.com'"},
       {"sql": "CREATE USER c5 TYPE = SERVICE EMAIL = 'e@x.com' COMMENT = 'c'"},
+      {"sql": "SHOW USERS LIKE 'C_'", "expect": {"rowCount": 2}},
+      {"sql": "SELECT \"name\", \"type\", \"email\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["C4", "LEGACY_SERVICE", "e@x.com", ""], ["C5", "SERVICE", "e@x.com", "c"]]}},
       {"sql": "DROP USER IF EXISTS c4"},
       {"sql": "DROP USER IF EXISTS c5"}
     ]}

@@ -30,17 +30,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class IdentifierFunctionTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     @Test
     public void dropTableViaIdentifier() {
         engine.execute("CREATE TABLE dt (id INTEGER)");
         engine.execute("DROP TABLE IDENTIFIER('dt')");
         // Table is gone — querying it now fails.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nObject 'DT' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT COUNT(*) FROM dt");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -113,7 +118,8 @@ public class IdentifierFunctionTest extends BaseDatabaseTest {
     @Test
     public void plainDropAndUseStillWork() {
         engine.execute("CREATE TABLE dt2 (id INTEGER)");
-        engine.execute("DROP TABLE dt2");
+        assertEquals("DT2 successfully dropped.", answerOf("DROP TABLE dt2"));
         engine.execute("USE DATABASE test_db");
+        assertEquals("TEST_DB", answerOf("SELECT CURRENT_DATABASE()"));
     }
 }

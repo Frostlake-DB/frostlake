@@ -36,11 +36,9 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * GROUP BY operator - groups rows and computes aggregates.
@@ -167,41 +165,18 @@ public class GroupByOperator implements Operator {
     }
 
     /**
-     * Fold groups smaller than {@code minGroupSize} into ONE remainder group, the way an AGGREGATION
-     * POLICY does: the remainder's group keys read NULL, its aggregates are computed over the folded
-     * rows when the remainder itself reaches the floor, and read NULL when it does not (live-verified).
+     * Fold the groups an aggregation policy holds too small into ONE remainder group: the remainder's group keys read
+     * NULL, its aggregates are computed over the folded rows when the remainder itself reaches the floor, and read
+     * NULL when it does not, whatever is computed around them then reading those NULLs (live-verified). So does the one
+     * group of an implicit grouping, over too few rows or none. A group whose keys are all NULL is the remainder's.
      *
-     * @param minGroupSize the policy's floor, or 0 to fold nothing
-     * @param entityKey    the columns whose DISTINCT values count as one entity, or empty to count rows
-     * @param columnNames  the source table's column names, index-aligned with each row's values
+     * @param fold how the groups are judged, and how the remainder is read
      */
-    public void foldSmallGroups(final int minGroupSize, final List<String> entityKey,
-                                final List<String> columnNames) {
-        this.minGroupSize = minGroupSize;
-        this.entityKey = new ArrayList<>(entityKey);
-        this.columnNames = new ArrayList<>(columnNames);
+    public void foldSmallGroups(final SmallGroupFold fold) {
+        this.smallGroups = fold;
     }
 
-    private int minGroupSize;
-    private List<String> entityKey = new ArrayList<>();
-    private List<String> columnNames = new ArrayList<>();
-
-    /** How many entities a group holds: distinct entity-key values, or rows when there is no key. */
-    private int groupSize(final List<Row> groupRows) {
-        if (entityKey.isEmpty()) {
-            return groupRows.size();
-        }
-        final Set<List<Object>> entities = new LinkedHashSet<>();
-        for (final Row row : groupRows) {
-            final List<Object> entity = new ArrayList<>();
-            for (final String column : entityKey) {
-                final int index = columnNames.indexOf(column.toUpperCase(Locale.ROOT));
-                entity.add(index >= 0 && index < row.getValues().size() ? row.getValue(index) : null);
-            }
-            entities.add(entity);
-        }
-        return entities.size();
-    }
+    private SmallGroupFold smallGroups;
 
     /** Whether a select item IS one of the group keys, and so reads NULL in the remainder row. */
     private boolean isGroupKey(final int selectIndex) {
@@ -345,6 +320,8 @@ public class GroupByOperator implements Operator {
         logger.debug("Executing implicit grouping on {} rows", input.size());
 
         final List<Object> resultValues = new ArrayList<>();
+        final boolean folded = smallGroups != null && !smallGroups.reachesFloor(input);
+        final List<Row> read = folded ? smallGroups.remainder(input, false) : input;
 
         // The one group is the input in scan order, so a row's place in it is its place in the scan: no positions of
         // a grouping this one is nested in apply.
@@ -352,7 +329,7 @@ public class GroupByOperator implements Operator {
         try {
             beginGroupAliases();
             for (int i = 0; i < selectExpressions.size(); i++) {
-                final Object value = evaluateAggregate(i, input);
+                final Object value = evaluateAggregate(i, read);
                 resultValues.add(value);
                 publishGroupAlias(i, value);
             }
@@ -364,7 +341,7 @@ public class GroupByOperator implements Operator {
             input.size(), resultValues.size());
 
         if (groupRowsSink != null) {
-            groupRowsSink.add(input);
+            groupRowsSink.add(read);
         }
         return List.of(new Row(resultValues));
     }
@@ -450,14 +427,17 @@ public class GroupByOperator implements Operator {
 
         // An aggregation policy folds every group below its floor into one remainder group.
         final List<Row> remainderRows = new ArrayList<>();
-        if (minGroupSize > 0) {
+        if (smallGroups != null) {
             final Iterator<Map.Entry<List<Object>, List<Row>>> small = groups.entrySet().iterator();
             while (small.hasNext()) {
                 final Map.Entry<List<Object>, List<Row>> entry = small.next();
-                if (groupSize(entry.getValue()) < minGroupSize) {
+                if (!smallGroups.reachesFloor(entry.getValue())) {
                     remainderRows.addAll(entry.getValue());
                     small.remove();
                 }
+            }
+            if (!remainderRows.isEmpty()) {
+                addNullKeyGroup(groups, remainderRows);
             }
         }
 
@@ -492,19 +472,19 @@ public class GroupByOperator implements Operator {
             }
         }
 
-        if (!remainderRows.isEmpty()) {
-            final boolean remainderCounts = groupSize(remainderRows) >= minGroupSize;
+        if (!remainderRows.isEmpty() && smallGroups.showsRemainder()) {
+            final boolean remainderCounts = smallGroups.reachesFloor(remainderRows);
+            final List<Row> read = smallGroups.remainder(remainderRows, remainderCounts);
             final List<Object> remainderValues = new ArrayList<>();
             beginGroupAliases();
             for (int i = 0; i < selectExpressions.size(); i++) {
-                final Object value = remainderCounts && !isGroupKey(i)
-                    ? evaluateAggregate(i, remainderRows) : null;
+                final Object value = isGroupKey(i) ? null : evaluateAggregate(i, read);
                 remainderValues.add(value);
                 publishGroupAlias(i, value);
             }
             result.add(QueryMemory.charged(new Row(remainderValues)));
             if (groupRowsSink != null) {
-                groupRowsSink.add(remainderRows);
+                groupRowsSink.add(read);
             }
         }
 
@@ -514,6 +494,22 @@ public class GroupByOperator implements Operator {
         return result;
     }
 
+
+    /** Moves the group whose every key is NULL, which a folded group's keys read as too, into the remainder. */
+    private static void addNullKeyGroup(final Map<List<Object>, List<Row>> groups, final List<Row> remainderRows) {
+        final Iterator<Map.Entry<List<Object>, List<Row>>> shown = groups.entrySet().iterator();
+        while (shown.hasNext()) {
+            final Map.Entry<List<Object>, List<Row>> entry = shown.next();
+            boolean named = false;
+            for (final Object key : entry.getKey()) {
+                named |= key != null;
+            }
+            if (!named) {
+                remainderRows.addAll(entry.getValue());
+                shown.remove();
+            }
+        }
+    }
 
     /**
      * Build a composite group key from the group-by expression values. A {@code List<Object>} compares

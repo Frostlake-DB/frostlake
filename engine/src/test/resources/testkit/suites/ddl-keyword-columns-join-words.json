@@ -19,7 +19,7 @@
       {"sql": "CREATE TABLE kw (inner INTEGER, join INTEGER, case INTEGER, left INTEGER, cross INTEGER)"},
       {"sql": "INSERT INTO kw (inner, join, case, left, cross) VALUES (1, 2, 3, 4, 5)"},
       {"sql": "SELECT kw.case FROM kw", "expect": {"value": "3"}},
-      {"sql": "SELECT case FROM kw", "expect": {"error": {}}},
+      {"sql": "SELECT case FROM kw", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "SELECT CASE WHEN 1 = 1 THEN 'y' ELSE 'n' END", "expect": {"value": "y"}}
     ]},
     {"name": "keyword-columns-write-through-update", "steps": [
@@ -30,7 +30,7 @@
     ]},
     {"name": "a-table-may-be-named-inner-but-not-read-bare-in-from", "steps": [
       {"sql": "CREATE TABLE inner (a INTEGER)"},
-      {"sql": "SELECT a FROM inner", "expect": {"error": {}}}
+      {"sql": "SELECT a FROM inner", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "join-parsing-is-untouched", "steps": [
       {"sql": "CREATE TABLE ja (k INTEGER)"},

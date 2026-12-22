@@ -134,4 +134,13 @@ public class ToQueryFunctionTest extends BaseDatabaseTest {
         assertEquals("2", String.valueOf(rs.getRows().get(0).getValue(0)));
         assertEquals("2", String.valueOf(rs.getRows().get(0).getValue(1)));
     }
+
+    /** A NULL for the statement text is the text left out. */
+    @Test
+    public void aNullTextIsNoStatement() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 20\n"
+                + "missing required argument [SQL] for function [TO_QUERY]",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(TO_QUERY(NULL))"));
+    }
 }

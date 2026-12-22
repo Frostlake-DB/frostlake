@@ -15,6 +15,7 @@
  */
 package dev.frostlake.executor;
 
+import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionSettings;
 
 import java.util.HashMap;
@@ -64,6 +65,9 @@ public final class StatementCancellation {
     private volatile long started;
     private volatile long sessionSeconds;
     private volatile String queryId;
+    /** The user who runs the statement and the warehouse it runs on, or null while neither is known. */
+    private volatile String user;
+    private volatile String warehouse;
     /** The settings of the session the statement runs in, or null for a statement of none. */
     private volatile SessionSettings session;
 
@@ -150,14 +154,18 @@ public final class StatementCancellation {
     /**
      * Record the query ID the pinned statement runs under, so SYSTEM$CANCEL_QUERY can find it.
      *
-     * @param id the query ID
+     * @param id        the query ID
+     * @param user      the user who runs it
+     * @param warehouse the warehouse it runs on, or null
      */
-    static void runningAs(final String id) {
+    static void runningAs(final String id, final String user, final String warehouse) {
         final StatementCancellation token = PINNED.get();
         if (token == null || id == null) {
             return;
         }
         token.queryId = id;
+        token.user = user;
+        token.warehouse = warehouse;
         synchronized (RUNNING) {
             RUNNING.put(id, token);
         }
@@ -216,17 +224,18 @@ public final class StatementCancellation {
     /**
      * Cancel the running statement a query ID names.
      *
-     * @param id the query ID
-     * @return whether one was running under it
+     * @param id       the query ID
+     * @param security what decides whether the caller may cancel it, or null for an engine without checks
+     * @return whether one the caller may cancel was running under it
      */
-    static boolean cancelRunning(final String id) {
+    static boolean cancelRunning(final String id, final SecurityManager security) {
         final Set<String> ahead = CANCELED_AHEAD.get();
         if (ahead != null && ahead.remove(id)) {
             // Canceled as the request was read; it may have ended since, which is what the cancel did.
-            cancelNow(id);
+            cancelNow(id, security);
             return true;
         }
-        return cancelNow(id);
+        return cancelNow(id, security);
     }
 
     /**
@@ -234,10 +243,11 @@ public final class StatementCancellation {
      * for the engine: the request's SYSTEM$CANCEL_QUERY of that ID answers in its turn that it terminated it, once the
      * statement may have ended.
      *
-     * @param id the query ID
+     * @param id       the query ID
+     * @param security what decides whether the caller may cancel it
      */
-    static void cancelAhead(final String id) {
-        if (!cancelNow(id)) {
+    static void cancelAhead(final String id, final SecurityManager security) {
+        if (!cancelNow(id, security)) {
             return;
         }
         Set<String> ahead = CANCELED_AHEAD.get();
@@ -272,13 +282,13 @@ public final class StatementCancellation {
         }
     }
 
-    /** Cancel the running statement a query ID names; whether one was running under it. */
-    private static boolean cancelNow(final String id) {
+    /** Cancel the running statement a query ID names; whether one the caller may cancel was running under it. */
+    private static boolean cancelNow(final String id, final SecurityManager security) {
         final StatementCancellation token;
         synchronized (RUNNING) {
             token = RUNNING.get(id);
         }
-        if (token == null) {
+        if (token == null || security != null && !security.mayCancelQuery(token.user, token.warehouse)) {
             return false;
         }
         token.cancel();

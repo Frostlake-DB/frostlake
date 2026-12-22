@@ -268,4 +268,30 @@ public class ApproxPercentileAccumulateTest extends BaseDatabaseTest {
             + "(SELECT APPROX_PERCENTILE_ACCUMULATE(n) AS st FROM wf GROUP BY k)",
             "Cumulative window frame unsupported for function APPROX_PERCENTILE_COMBINE");
     }
+
+    @Test
+    public void combineCountsItsOneArgument() {
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "not enough arguments for function [APPROX_PERCENTILE_COMBINE()], expected 1, got 0",
+            refusal("SELECT APPROX_PERCENTILE_COMBINE() FROM wf"));
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "too many arguments for function [APPROX_PERCENTILE_COMBINE(\"values\".ST, 1)] expected 1, got 2",
+            refusal("SELECT APPROX_PERCENTILE_COMBINE(st, 1) FROM (SELECT APPROX_PERCENTILE_ACCUMULATE(n) AS st FROM wf)"));
+    }
+
+    @Test
+    public void combineLeavesANullStateOutAndMergesPerGroup() {
+        assertEquals(STATE_OF_WF, text("SELECT APPROX_PERCENTILE_COMBINE(st) FROM "
+            + "(SELECT APPROX_PERCENTILE_ACCUMULATE(n) AS st FROM wf UNION ALL SELECT NULL)"));
+        final List<Row> merged = rows("SELECT k, APPROX_PERCENTILE_COMBINE(st), "
+            + "APPROX_PERCENTILE_ESTIMATE(APPROX_PERCENTILE_COMBINE(st), 0.5) FROM "
+            + "(SELECT k, s, APPROX_PERCENTILE_ACCUMULATE(n) AS st FROM wf GROUP BY k, s) GROUP BY k ORDER BY k");
+        assertEquals(2, merged.size());
+        assertEquals("{\"state\":[1.500000000000000e+00,1.000000000000000e+00,2.500000000000000e+00,1.000000000000000e+00],"
+            + "\"type\":\"tdigest\",\"version\":1}", String.valueOf(merged.get(0).getValue(1)));
+        assertEquals(2.0, ((Number) merged.get(0).getValue(2)).doubleValue(), 1e-12);
+        assertEquals("{\"state\":[3.500000000000000e+00,1.000000000000000e+00,3.500000000000000e+00,1.000000000000000e+00],"
+            + "\"type\":\"tdigest\",\"version\":1}", String.valueOf(merged.get(1).getValue(1)));
+        assertEquals(3.5, ((Number) merged.get(1).getValue(2)).doubleValue(), 1e-12);
+    }
 }

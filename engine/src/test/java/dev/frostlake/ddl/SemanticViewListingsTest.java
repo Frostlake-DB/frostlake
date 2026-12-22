@@ -43,12 +43,12 @@ public class SemanticViewListingsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void showObjectsListsSemanticViewsAsViews() {
-        answer("SHOW OBJECTS IN SCHEMA TEST_SCHEMA");
+        engine.execute("SHOW OBJECTS IN SCHEMA TEST_SCHEMA");
         assertAnswer("SV1|VIEW|TEST_SCHEMA|0|0||1 ;; SV2|VIEW|TEST_SCHEMA|0|0|it's|1 ;; SV3|VIEW|TEST_SCHEMA|0|0||1 ;; "
             + "T1|TABLE|TEST_SCHEMA|0|0||1 ;; T2|TABLE|TEST_SCHEMA|0|0||1 ;; VV|VIEW|TEST_SCHEMA|0|0||1",
             "SELECT \"name\", \"kind\", \"schema_name\", \"rows\", \"bytes\", \"comment\", \"retention_time\" "
             + "FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-        answer("SHOW TERSE OBJECTS LIKE 'SV%' IN SCHEMA TEST_SCHEMA");
+        engine.execute("SHOW TERSE OBJECTS LIKE 'SV%' IN SCHEMA TEST_SCHEMA");
         assertAnswer("SV1|VIEW ;; SV2|VIEW ;; SV3|VIEW",
             "SELECT \"name\", \"kind\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
     }

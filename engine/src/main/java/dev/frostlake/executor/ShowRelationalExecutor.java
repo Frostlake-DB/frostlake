@@ -641,8 +641,7 @@ final class ShowRelationalExecutor {
                         dt.getRefreshedRows(),
                         0L,
                         ShowResultHelpers.text(dt.getOwner()),
-                        dt.isDataRetentionSet() ? String.valueOf(dt.getDataRetentionDays())
-                            : effectiveRetention(databaseOrNull(dbName), schema, null),
+                        String.valueOf(RetentionChain.dynamicTableDays(databaseOrNull(dbName), schema, dt)),
                         "OFF",
                         // A dynamic table tracks its changes whether it was asked to or not: the
                         // refresh that keeps it current is what reads them.
@@ -1439,7 +1438,7 @@ final class ShowRelationalExecutor {
                     // plain TABLE — SHOW TABLES is the one that spells the transience.
                     dbName, scName, "TABLE", dt.getComment(), "", dt.getRefreshedRows(),
                     ShowResultHelpers.text(dt.getOwner()),
-                    effectiveRetention(databaseOrNull(dbName), schema, null), false, true));
+                    String.valueOf(RetentionChain.dynamicTableDays(databaseOrNull(dbName), schema, dt)), false, true));
             }
         }
         return new ResultSet(columns, new ArrayList<>(byName.values()));

@@ -98,27 +98,12 @@ public class PercentileContAccumulator implements AggregateFunction.Accumulator,
             // Its double weights are taken over the values as ordered, so a descending order is no complement.
             return DecfloatAggregates.percentileCont(values, percentile, descending, perGroup);
         }
-        // Interpolation reads the same from either end: a fraction counted downwards is its complement upwards.
-        final double upwards = descending ? 1 - percentile : percentile;
-        return coercedArgument
-            ? AggregateNumerics.percentileContOverCoerced(values, upwards, descending ? 0 : jsonNulls)
-            : AggregateNumerics.percentileCont(values, upwards, approximateArgument, descending ? 0 : jsonNulls);
-    }
-
-    @Override
-    public void reset() {
-        values.clear();
-        jsonNulls = 0;
-        jsonNull = null;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final PercentileContAccumulator merged = (PercentileContAccumulator) other;
-        values.addAll(merged.values);
-        jsonNulls += merged.jsonNulls;
-        if (merged.jsonNull != null) {
-            jsonNull = merged.jsonNull;
+        if (descending) {
+            return coercedArgument ? AggregateNumerics.percentileContOverCoercedDescending(values, percentile)
+                : AggregateNumerics.percentileContDescending(values, percentile, approximateArgument);
         }
+        return coercedArgument
+            ? AggregateNumerics.percentileContOverCoerced(values, percentile, jsonNulls)
+            : AggregateNumerics.percentileCont(values, percentile, approximateArgument, jsonNulls);
     }
 }

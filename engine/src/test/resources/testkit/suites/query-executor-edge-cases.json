@@ -8,7 +8,7 @@
       {"sql": "INSERT INTO emp VALUES (1, 'Alice')"},
       {"sql": "CREATE TABLE departments (name VARCHAR)"},
       {"sql": "INSERT INTO departments VALUES ('Eng'), ('Sales'), ('HR')"},
-      {"sql": "SELECT name, (SELECT name FROM departments) FROM emp WHERE id = 1", "expect": {"error": {}}}
+      {"sql": "SELECT name, (SELECT name FROM departments) FROM emp WHERE id = 1", "expect": {"error": {"messageContains": "Single-row subquery returns more than one row"}}}
     ]},
     {"name": "greater-than-all-with-a-null-member-excludes-every-row", "steps": [
       {"sql": "CREATE TABLE emp (sal INTEGER)"},

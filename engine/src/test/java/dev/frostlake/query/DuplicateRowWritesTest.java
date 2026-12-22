@@ -198,7 +198,7 @@ public class DuplicateRowWritesTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }

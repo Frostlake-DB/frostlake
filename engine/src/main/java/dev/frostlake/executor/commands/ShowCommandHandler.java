@@ -907,7 +907,7 @@ public class ShowCommandHandler implements CommandHandler {
             // SHOW LOCKS [IN ACCOUNT] — the account scope prepends a session column (live shape).
             return showExecutor.showLocks(ctx.ACCOUNT() != null);
         } else if (ctx.TRANSACTIONS() != null) {
-            return showExecutor.showTransactions(null);
+            return showExecutor.showTransactions(null, ctx.ACCOUNT() != null);
         } else if (ctx.VARIABLES() != null) {
             // SHOW VARIABLES [LIKE '<pattern>'] — the pattern matches the variable's name, and matches it
             // case-insensitively as every other listing's does (live-verified). There is no IN scope.

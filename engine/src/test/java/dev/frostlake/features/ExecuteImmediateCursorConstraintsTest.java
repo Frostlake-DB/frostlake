@@ -18,14 +18,19 @@ package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class ExecuteImmediateCursorConstraintsTest extends BaseDatabaseTest {
+
     private static final Logger logger = LoggerFactory.getLogger(ExecuteImmediateCursorConstraintsTest.class);
+
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     @Override
     protected void setupTest() {
@@ -37,7 +42,7 @@ public class ExecuteImmediateCursorConstraintsTest extends BaseDatabaseTest {
     public void testExecuteImmediateCursorQueryConstraints() {
         logger.info("Testing EXECUTE IMMEDIATE with cursor querying constraints");
 
-        engine.execute("CREATE TABLE s1.t2 (c1 INTEGER)");
+        engine.execute("CREATE TABLE s1.t2 (c1 INTEGER, CONSTRAINT t2_key PRIMARY KEY (c1))");
 
         final String query = """
             EXECUTE IMMEDIATE $$
@@ -46,8 +51,8 @@ public class ExecuteImmediateCursorConstraintsTest extends BaseDatabaseTest {
                 LET fks CURSOR FOR
                     SELECT constraint_name, table_schema, table_name, constraint_type
                     FROM information_schema.table_constraints
-                    WHERE table_schema = 's1'
-                        AND table_name = 't2';
+                    WHERE table_schema = 'S1'
+                        AND table_name = 'T2';
 
                 FOR rec IN fks DO
                     res := ARRAY_APPEND(res, 'Found constraint: ' || rec.constraint_name);
@@ -58,12 +63,7 @@ public class ExecuteImmediateCursorConstraintsTest extends BaseDatabaseTest {
             $$;
             """;
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.execute(query);
-            }
-        });
+        assertEquals("[\"Found constraint: T2_KEY\"]", answerOf(query).replaceAll("\\n *", ""));
 
         logger.info("EXECUTE IMMEDIATE with cursor querying constraints executed successfully");
     }

@@ -94,4 +94,12 @@ public class WindowFaultingOrderKeyTest extends BaseDatabaseTest {
         assertEquals("1|1", rows("SELECT n, FIRST_VALUE(n) OVER (ORDER BY c RANGE BETWEEN UNBOUNDED PRECEDING AND "
             + "CURRENT ROW) FROM nc_v"));
     }
+
+    @Test
+    public void aPartitionedWindowOverOneRowReadsItsKey() {
+        assertEquals(FAULT, refusal("SELECT n, FIRST_VALUE(n) OVER (PARTITION BY n ORDER BY c) FROM nc_v"));
+        assertEquals(FAULT, refusal("SELECT n, LAST_VALUE(n) OVER (PARTITION BY n ORDER BY c) FROM nc_v"));
+        assertEquals(FAULT, refusal("SELECT n, LAST_VALUE(n) OVER (PARTITION BY n ORDER BY c ROWS BETWEEN UNBOUNDED "
+            + "PRECEDING AND UNBOUNDED FOLLOWING) FROM nc_v"));
+    }
 }

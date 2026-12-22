@@ -32,19 +32,19 @@ public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
     public void createTables() {
-        answer("CREATE OR REPLACE TABLE i (k INT, v INT)");
-        answer("INSERT INTO i VALUES (1, 10), (NULL, 20)");
-        answer("CREATE OR REPLACE TABLE tm (k INT, a INT, b BOOLEAN, s VARCHAR)");
-        answer("INSERT INTO tm VALUES (1, 1, TRUE, 'x'), (NULL, 1, FALSE, 'y'), (2, 1, NULL, 'z')");
+        engine.execute("CREATE OR REPLACE TABLE i (k INT, v INT)");
+        engine.execute("INSERT INTO i VALUES (1, 10), (NULL, 20)");
+        engine.execute("CREATE OR REPLACE TABLE tm (k INT, a INT, b BOOLEAN, s VARCHAR)");
+        engine.execute("INSERT INTO tm VALUES (1, 1, TRUE, 'x'), (NULL, 1, FALSE, 'y'), (2, 1, NULL, 'z')");
     }
 
     @Test
     public void anOrSettledTrueLeavesItsExistsUnjudged() {
         assertAnswer("true ;; true ;; true", "SELECT a = 1 OR " + NULL_KEY + " FROM tm");
-        answer("UPDATE tm SET b = a = 1 OR " + NULL_KEY);
+        engine.execute("UPDATE tm SET b = a = 1 OR " + NULL_KEY);
         assertAnswer("1|true ;; 2|true ;; null|true", "SELECT k, b FROM tm ORDER BY k");
-        answer("UPDATE tm SET b = FALSE");
-        answer("MERGE INTO tm USING (SELECT 1 q) src ON tm.a = src.q WHEN MATCHED THEN UPDATE SET b = a = 1 OR "
+        engine.execute("UPDATE tm SET b = FALSE");
+        engine.execute("MERGE INTO tm USING (SELECT 1 q) src ON tm.a = src.q WHEN MATCHED THEN UPDATE SET b = a = 1 OR "
             + NULL_KEY);
         assertAnswer("1|true ;; 2|true ;; null|true", "SELECT k, b FROM tm ORDER BY k");
     }
@@ -61,9 +61,9 @@ public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatAConditionalReadsFirstIsJudged() {
-        answer("UPDATE tm SET a = 2 WHERE k = 1");
-        answer("UPDATE tm SET a = 3 WHERE k IS NULL");
-        answer("UPDATE tm SET a = 5 WHERE k = 2");
+        engine.execute("UPDATE tm SET a = 2 WHERE k = 1");
+        engine.execute("UPDATE tm SET a = 3 WHERE k IS NULL");
+        engine.execute("UPDATE tm SET a = 5 WHERE k = 2");
         assertAnswer(unsupportedAt(20), "SELECT a, CASE WHEN " + NULL_KEY + " THEN TRUE END FROM tm ORDER BY a");
         assertAnswer(unsupportedAt(14), "SELECT a, IFF(" + NULL_KEY + ", 1, 0) FROM tm ORDER BY a");
         assertAnswer(unsupportedAt(15), "SELECT a, CASE " + NULL_KEY + " WHEN TRUE THEN 1 END FROM tm ORDER BY a");
@@ -77,9 +77,9 @@ public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anOrOrAnAndTheStatisticsDoNotSettleIsJudged() {
-        answer("UPDATE tm SET a = 2 WHERE k = 1");
-        answer("UPDATE tm SET a = 3 WHERE k IS NULL");
-        answer("UPDATE tm SET a = 5 WHERE k = 2");
+        engine.execute("UPDATE tm SET a = 2 WHERE k = 1");
+        engine.execute("UPDATE tm SET a = 3 WHERE k IS NULL");
+        engine.execute("UPDATE tm SET a = 5 WHERE k = 2");
         assertAnswer(unsupportedAt(16), "SELECT a = 1 OR " + NULL_KEY + " FROM tm ORDER BY a");
         assertAnswer("2|true ;; 3|true ;; 5|true", "SELECT a, a > 1 OR " + NULL_KEY + " FROM tm ORDER BY a");
         assertAnswer("false ;; false ;; false", "SELECT a = 1 AND " + NULL_KEY + " FROM tm ORDER BY a");
@@ -89,8 +89,8 @@ public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aDerivedUnionCarryingTheOuterRowIsRefusedWhereFiltered() {
-        answer("CREATE OR REPLACE TABLE t (id VARCHAR, n INT)");
-        answer("INSERT INTO t SELECT 'p1', 2 UNION ALL SELECT 'p2', 3 UNION ALL SELECT 'p3', NULL");
+        engine.execute("CREATE OR REPLACE TABLE t (id VARCHAR, n INT)");
+        engine.execute("INSERT INTO t SELECT 'p1', 2 UNION ALL SELECT 'p2', 3 UNION ALL SELECT 'p3', NULL");
         assertAnswer(unsupportedAt(13),
             "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d WHERE d.v > 2) FROM t x ORDER BY 1");
         assertAnswer(unsupportedAt(13),

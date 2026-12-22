@@ -42,8 +42,12 @@
       {"sql": "CREATE TASK srv_task SCHEDULE = '60 MINUTE' AS INSERT INTO srv_sink VALUES (1)"},
       {"sql": "ALTER TASK srv_task SET USER_TASK_MANAGED_INITIAL_WAREHOUSE_SIZE = 'XSMALL'"},
       {"sql": "ALTER TASK srv_task SET WAREHOUSE = srv_wh"},
+      {"sql": "SHOW TASKS LIKE 'SRV_TASK' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"warehouse\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["SRV_TASK", "SRV_WH"]]}},
       {"sql": "CREATE TASK wh_task2 WAREHOUSE = srv_wh SCHEDULE = '60 MINUTE' AS INSERT INTO srv_sink VALUES (1)"},
       {"sql": "ALTER TASK wh_task2 UNSET WAREHOUSE"},
+      {"sql": "SHOW TASKS LIKE 'WH_TASK2' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"warehouse\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["WH_TASK2", null]]}},
       {"sql": "DROP WAREHOUSE IF EXISTS srv_wh"}
     ]},
     {"name": "a-serverless-task-accepts-every-option-and-runs", "steps": [

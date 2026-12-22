@@ -16,6 +16,7 @@
 
 package dev.frostlake.features;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.http.SessionContext;
@@ -71,7 +72,7 @@ public class StatementClockAcrossSessionsTest {
             }
         });
         thread.start();
-        thread.join();
+        BoundedWait.join(thread);
         if (failure[0] != null) {
             throw failure[0];
         }
@@ -113,7 +114,7 @@ public class StatementClockAcrossSessionsTest {
                 public void run() {
                     try {
                         final SessionContext own = concurrent.createSession();
-                        go.await();
+                        BoundedWait.await(go);
                         for (int i = 0; i < 100; i++) {
                             concurrent.executeQuery("CREATE NOTEBOOK tk.PUBLIC.nb_" + session + "_" + i, own);
                         }
@@ -130,7 +131,7 @@ public class StatementClockAcrossSessionsTest {
         }
         go.countDown();
         for (final Thread thread : threads) {
-            thread.join();
+            BoundedWait.join(thread);
         }
         assertTrue(errors.isEmpty(), "the sessions threw: " + errors);
         concurrent.executeQuery("SHOW NOTEBOOKS IN SCHEMA tk.PUBLIC", setup);

@@ -23,7 +23,7 @@
       {"sql": "CREATE TABLE arity_t (a INTEGER, b INTEGER, c INTEGER)"},
       {"sql": "INSERT INTO arity_t VALUES (1, 2)",
        "expect": {"error": {"messageContains": "expecting 3 but got 2"}}},
-      {"sql": "INSERT INTO arity_t VALUES (1, 2, 3, 4)", "expect": {"error": {}}},
+      {"sql": "INSERT INTO arity_t VALUES (1, 2, 3, 4)", "expect": {"error": {"messageContains": "Insert value list does not match column list expecting 3 but got 4"}}},
       {"sql": "INSERT INTO arity_t (a, b) VALUES (1, 2)"},
       {"sql": "SELECT COUNT(*) FROM arity_t", "expect": {"value": "1"}}
     ]},
@@ -47,9 +47,11 @@
       {"sql": "CREATE DATABASE drop_sem_db"},
       {"sql": "USE SCHEMA information_schema"},
       {"sql": "DROP SCHEMA drop_sem_db.PUBLIC"},
+      {"sql": "SHOW SCHEMAS LIKE 'PUBLIC' IN DATABASE drop_sem_db", "expect": {"rowCount": 0}},
       {"sql": "CREATE SCHEMA drop_sem_db.rs"},
       {"sql": "CREATE TABLE drop_sem_db.rs.t (id INTEGER)"},
       {"sql": "DROP SCHEMA drop_sem_db.rs RESTRICT"},
+      {"sql": "SHOW SCHEMAS LIKE 'RS' IN DATABASE drop_sem_db", "expect": {"rowCount": 0}},
       {"sql": "USE DATABASE test_db"},
       {"sql": "USE SCHEMA test_schema"},
       {"sql": "DROP DATABASE IF EXISTS drop_sem_db"}

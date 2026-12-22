@@ -18,6 +18,7 @@ package dev.frostlake.functions.table;
 
 import dev.frostlake.BuildInfo;
 import dev.frostlake.executor.ShowResultHelpers;
+import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.QueryHistoryTracker;
@@ -37,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -52,7 +54,8 @@ import java.util.TreeMap;
  * captured live); the engine populates what its tracker records (see StatementHistoryCells), answers the cells the
  * account answers alike for every statement — no data transferred, no external function called, version 2 and 1 of
  * the two hashes — and leaves the rest NULL. Most recent queries first; RESULT_LIMIT defaults to 100 like
- * Snowflake.
+ * Snowflake. The caller's own statements are listed, and another user's where the caller holds MONITOR or OPERATE on the
+ * warehouse it ran on (documented; see {@link QueryHistorySight}).
  */
 public class QueryHistoryFunction extends TableFunction {
 
@@ -92,10 +95,7 @@ public class QueryHistoryFunction extends TableFunction {
     private final QueryHistoryTracker tracker;
     private final QueryHistoryScope scope;
     private final QueryHistoryScopeDefaults defaults;
-
-    public QueryHistoryFunction(final QueryHistoryTracker tracker) {
-        this(tracker, QueryHistoryScope.ALL, null);
-    }
+    private final QueryHistorySight sight;
 
     /**
      * One of the query-history listings: the unscoped one, or a scoped variant filtering by one session, user
@@ -105,13 +105,15 @@ public class QueryHistoryFunction extends TableFunction {
      * @param scope    what the listing is limited to
      * @param defaults the caller's session, user and warehouse, read when the call names none; may be null
      *                 for the unscoped listing
+     * @param sight    which statements the caller sees
      */
     public QueryHistoryFunction(final QueryHistoryTracker tracker, final QueryHistoryScope scope,
-                                final QueryHistoryScopeDefaults defaults) {
+                                final QueryHistoryScopeDefaults defaults, final QueryHistorySight sight) {
         super(scope.functionName());
         this.tracker = tracker;
         this.scope = scope;
         this.defaults = defaults;
+        this.sight = sight;
     }
 
     @Override
@@ -149,11 +151,9 @@ public class QueryHistoryFunction extends TableFunction {
 
     private ResultSet listing(final Map<String, Object> namedArgs) {
         final Object filter = scope.parameter() == null ? null : scopeValue(namedArgs.get(scope.parameter()));
-        int limit = 100;
-        final Object resultLimit = namedArgs.get("RESULT_LIMIT");
-        if (resultLimit instanceof Number) {
-            limit = ((Number) resultLimit).intValue();
-        }
+        final int limit = TaskGraphRuns.limit(namedArgs.get("RESULT_LIMIT"), 100);
+        final HistoryTimeRange range = new HistoryTimeRange(scope.functionName(), "END_TIME_RANGE", namedArgs,
+            HistoryTimeRange.KEPT_FOR);
         final List<ResultSetColumn> columns = columns();
         // The statements still running are listed too, the one reading the listing among them; they began after
         // every statement that has ended, so they come last here and first once reversed.
@@ -165,7 +165,11 @@ public class QueryHistoryFunction extends TableFunction {
             if (rows.size() >= limit) {
                 break;
             }
-            if (scope.parameter() != null && !inScope(q, filter)) {
+            if (scope.parameter() != null && !inScope(q, filter) || !sight.sees(q)) {
+                continue;
+            }
+            // A statement still running has no end: it is listed unless the range names one.
+            if (q.getEndTime() == null ? range.isEnded() : !range.holds(q.getEndTime().toInstant(ZoneOffset.UTC))) {
                 continue;
             }
             final List<Object> values = new ArrayList<Object>(COLUMN_NAMES.length);
@@ -197,7 +201,7 @@ public class QueryHistoryFunction extends TableFunction {
      */
     private Object scopeValue(final Object given) {
         if (given != null) {
-            return given;
+            return scope == QueryHistoryScope.SESSION ? given : namedObject(String.valueOf(given));
         }
         if (defaults == null) {
             return null;
@@ -210,6 +214,20 @@ public class QueryHistoryFunction extends TableFunction {
         }
     }
 
+    /**
+     * The user or warehouse a call names in a string, read as an identifier: a bare name folds to upper case, and one
+     * with spaces, mixed case or special characters is "double-quoted within the single quotes" (documented).
+     */
+    private static String namedObject(final String written) {
+        final String[] parts;
+        try {
+            parts = SqlIdentifiers.canonicalTextParts(written.trim());
+        } catch (final RuntimeException unreadable) {
+            return written.toUpperCase(Locale.ROOT);
+        }
+        return parts.length == 1 ? parts[0] : written.toUpperCase(Locale.ROOT);
+    }
+
     /** Whether one recorded statement falls inside the scope's value. */
     private boolean inScope(final QueryHistory q, final Object filter) {
         if (filter == null) {
@@ -219,9 +237,9 @@ public class QueryHistoryFunction extends TableFunction {
             case SESSION:
                 return q.getSessionId() != null && sameNumber(q.getSessionId(), filter);
             case USER:
-                return q.getUser() != null && q.getUser().equalsIgnoreCase(String.valueOf(filter));
+                return q.getUser() != null && q.getUser().equals(String.valueOf(filter));
             case WAREHOUSE:
-                return q.getWarehouse() != null && q.getWarehouse().equalsIgnoreCase(String.valueOf(filter));
+                return q.getWarehouse() != null && q.getWarehouse().equals(String.valueOf(filter));
             default:
                 return true;
         }

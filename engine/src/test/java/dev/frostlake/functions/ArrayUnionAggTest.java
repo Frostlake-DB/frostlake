@@ -86,4 +86,17 @@ public class ArrayUnionAggTest extends BaseDatabaseTest {
             "SELECT ARRAY_UNION_AGG(a) FROM arr_n GROUP BY g").getRows().get(0).getValue(0);
         assertEquals("[]", result.toString());
     }
+
+    /** A call of the wrong number of arguments is counted with its echo. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ARRAY_UNION_AGG()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_UNION_AGG()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ARRAY_UNION_AGG([1], [2])] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_UNION_AGG([1], [2])"));
+    }
 }

@@ -110,7 +110,7 @@ final class AlterStageHandler {
         // Named exactly: a quoted name in another case is another stage, which is not there (live-verified).
         final Stage stage = catalog.getStageExact(stageName);
         if (action.RENAME() == null) {
-            queryExecutor.requirePrivilege(Privilege.MODIFY, "STAGE", stageName);
+            queryExecutor.requireToAlter("STAGE", QualifiedName.parse(stageName).parts());
         }
         if (action.REFRESH() != null) {
             return refresh(stage, stageName, action);
@@ -137,6 +137,7 @@ final class AlterStageHandler {
             final String[] newParts = ParseTreeText.qualifiedNameParts(action.qualifiedName());
             final Schema target = newParts.length == 1 ? catalog.resolveOwningSchema(stageName)
                 : catalog.resolveOwningSchema(newName);
+            queryExecutor.refuseHiddenName("STAGE", target, newParts, false, null);
             DDLCommandHandler.refuseTakenName(true, target.hasStageExact(newParts[newParts.length - 1]), newParts);
             queryExecutor.requireCreatePrivilege(Privilege.CREATE_STAGE, target);
             final Schema source = catalog.resolveOwningSchema(stageName);
@@ -477,7 +478,7 @@ final class AlterStageHandler {
         final Schema schema = catalog.resolveOwningSchema(stageName);
         final String qualified = schema.getDatabaseName() + "." + schema.getName() + "." + stage.getName();
         final ResultSet answer = new ResultSet(StageDirectoryRefresh.columns(),
-            StageDirectoryRefresh.refresh(queryExecutor, stage, schema.getDatabaseName(), qualified, subpath));
+            StageDirectoryRefresh.refresh(queryExecutor, stage, qualified, subpath));
         logger.trace("Refreshed directory of stage: {}", stageName);
         return answer;
     }

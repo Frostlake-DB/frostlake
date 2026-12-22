@@ -46,7 +46,7 @@
       {"sql": "SELECT id, value FROM target ORDER BY id", "expect": {"rows": [[2, "Y"]], "ordered": true}}
     ]},
     {"name": "a-cte-requires-the-as-keyword", "steps": [
-      {"sql": "WITH t (SELECT 1 AS c) SELECT c FROM t", "expect": {"error": {}}},
+      {"sql": "WITH t (SELECT 1 AS c) SELECT c FROM t", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "WITH t AS (SELECT 1 AS c) SELECT * FROM t", "expect": {"rows": [[1]]}},
       {"sql": "WITH t (c) AS (SELECT 2) SELECT c FROM t", "expect": {"rows": [[2]], "columns": ["C"]}}
     ]}

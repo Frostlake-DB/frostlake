@@ -45,6 +45,11 @@ public class DynamicTableTest extends BaseDatabaseTest {
 
     private static final Logger logger = LoggerFactory.getLogger(DynamicTableTest.class);
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     private static final String NO_SQL_SURFACE =
         "this dynamic-table property has no SQL read surface yet (not a SHOW DYNAMIC TABLES cell), "
         + "so it is asserted off the model, embedded only";
@@ -207,7 +212,8 @@ public class DynamicTableTest extends BaseDatabaseTest {
         assertDoesNotThrow(new Executable() {
             @Override
             public void execute() throws Throwable {
-                engine.execute("DROP DYNAMIC TABLE IF EXISTS nonexistent_dt");
+                assertEquals("Drop statement executed successfully (NONEXISTENT_DT already dropped).",
+            answerOf("DROP DYNAMIC TABLE IF EXISTS nonexistent_dt"));
             }
         });
     }
@@ -359,14 +365,9 @@ public class DynamicTableTest extends BaseDatabaseTest {
     // ── INFORMATION_SCHEMA ───────────────────────────────────────────────────
 
     @Test
-    public void testDynamicTablesViewExistsInInformationSchema() {
-        // INFORMATION_SCHEMA.DYNAMIC_TABLES view should be registered
-        // Verify by using SHOW DYNAMIC TABLES (avoids keyword parsing issue)
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SHOW DYNAMIC TABLES");
-            }
-        });
+    public void testDynamicTableAppearsInInformationSchemaTables() {
+        engine.execute("CREATE DYNAMIC TABLE is_dt TARGET_LAG = '1 minutes' WAREHOUSE = wh1 AS SELECT id FROM source");
+        assertEquals("BASE TABLE YES", answerOf("SELECT table_type || ' ' || is_dynamic FROM INFORMATION_SCHEMA.TABLES"
+            + " WHERE table_name = 'IS_DT'"));
     }
 }

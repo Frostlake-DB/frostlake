@@ -71,14 +71,4 @@ public class AvgAccumulator
         }
         return AggregateNumerics.avg(values, approximateArgument);
     }
-
-    @Override
-    public void reset() {
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        values.addAll(((AvgAccumulator) other).values);
-    }
 }

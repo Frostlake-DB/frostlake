@@ -33,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class IdentifierCallAndReservedWordTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         final ResultSet rs = engine.executeQuery(sql);
         return rs.getRows().get(0).getValue(0);
@@ -52,12 +63,8 @@ public class IdentifierCallAndReservedWordTest extends BaseDatabaseTest {
     @Test
     public void groupIsRejectedAsBareIdentifier() {
         // GROUP is reserved (live-verified): it cannot be used as a bare column name.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TABLE gwords (id INTEGER, group VARCHAR)");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 33 unexpected 'group'.",
+            refusal("CREATE TABLE gwords (id INTEGER, group VARCHAR)"));
     }
 
     @Test
@@ -81,29 +88,17 @@ public class IdentifierCallAndReservedWordTest extends BaseDatabaseTest {
         // Live-verified: a table must say what its columns ARE. A body-less `CREATE TABLE t`, or one
         // carrying only tail options (`TAG (…)`, `CLUSTER BY (…)`), is a syntax error — the shape has to
         // come from a column list, CTAS, LIKE or CLONE.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TABLE bare_none");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 22 unexpected '<EOF>'.",
+            refusal("CREATE TABLE bare_none"));
         // A TAG (…) clause also requires the tag to exist — live-verified, an unknown tag
         // fails "Tag 'KEY1' does not exist or not authorized." Create them so the shape, not the tag
         // reference, is what these assertions are about.
         engine.execute("CREATE TAG IF NOT EXISTS key1");
         engine.execute("CREATE TAG IF NOT EXISTS key2");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TABLE bare_tagged TAG (key1='value_1', key2='value_2')");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TABLE bare_clustered CLUSTER BY (n1, n2)");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 61 unexpected '<EOF>'.",
+            refusal("CREATE TABLE bare_tagged TAG (key1='value_1', key2='value_2')"));
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 47 unexpected '<EOF>'.",
+            refusal("CREATE TABLE bare_clustered CLUSTER BY (n1, n2)"));
         // With a column list the very same tail options parse.
         engine.execute("CREATE TABLE tagged (id INTEGER) TAG (key1='value_1', key2='value_2')");
         engine.execute("CREATE TABLE clustered (n1 INTEGER, n2 INTEGER) CLUSTER BY (n1, n2)");
@@ -115,11 +110,7 @@ public class IdentifierCallAndReservedWordTest extends BaseDatabaseTest {
     @Test
     public void tableIsRejectedAsAQualifiedNamePart() {
         // TABLE is reserved (live-verified): it cannot be the final part of a qualified table name.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TABLE test_db.test_schema.table (id INTEGER)");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 32 unexpected '.'.\nsyntax error line 1 at position 40 unexpected 'id'.",
+            refusal("CREATE TABLE test_db.test_schema.table (id INTEGER)"));
     }
 }

@@ -82,6 +82,27 @@ final class ValuesRefusedFunctions {
     }
 
     /**
+     * Judge the argument types of an item's calls of user-defined functions, as a select item's are: a call no
+     * overload takes is refused at the call, before any overload runs.
+     *
+     * @param typer the evaluator that types the item
+     * @param item  the item, parsed, or null when it did not parse
+     * @param start the item's first token in the statement
+     */
+    static void judgeRoutineArguments(final ExpressionEvaluator typer, final Expression item, final Token start) {
+        if (item == null) {
+            return;
+        }
+        final SourcePosition displaced = ExpressionSource.begin(
+            new SourcePosition(start.getLine(), start.getCharPositionInLine()));
+        try {
+            typer.validateUdfArguments(item);
+        } finally {
+            ExpressionSource.end(displaced);
+        }
+    }
+
+    /**
      * Whether a refused function appears anywhere under {@code node}: as a call, or inside a call's arguments, a
      * cast or an operator.
      *

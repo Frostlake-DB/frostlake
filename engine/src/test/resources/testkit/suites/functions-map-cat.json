@@ -18,8 +18,8 @@
        "expect": {"value": "{\"a\":\"1\"}"}}
     ]},
     {"name": "a-bare-map-cast-is-rejected", "steps": [
-      {"sql": "SELECT NULL::MAP", "expect": {"error": {}}},
-      {"sql": "SELECT CAST(OBJECT_CONSTRUCT('a','1') AS MAP)", "expect": {"error": {}}}
+      {"sql": "SELECT NULL::MAP", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT CAST(OBJECT_CONSTRUCT('a','1') AS MAP)", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "the-loader-shape-map-cat-of-casts-back-to-variant", "steps": [
       {"sql": "SELECT MAP_CAT(OBJECT_CONSTRUCT('a','1')::MAP(VARCHAR,VARCHAR)::MAP(VARCHAR,VARCHAR), OBJECT_CONSTRUCT('b','2')::MAP(VARCHAR,VARCHAR)::MAP(VARCHAR,VARCHAR))::VARIANT",

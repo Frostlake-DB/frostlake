@@ -67,7 +67,9 @@ public class ToNumber extends BuiltInFunction {
 
     @Override
     public Object evaluate(final List<Object> args) {
-        if (args.get(0) == null) return null;
+        // A NULL value or a format a row holds NULL answers NULL, as every other conversion does; the bare NULL
+        // literal in the format's place is refused while the statement compiles.
+        if (anyNull(args)) return null;
         // A SQL BOOLEAN converts to 1 or 0 at the declared scale: TO_NUMBER(TRUE) is 1 and TO_DECIMAL(TRUE, 5, 1)
         // 1.0 (live-verified); an approximate conversion of the same value is refused at compile time.
         if (args.get(0) instanceof Boolean) {

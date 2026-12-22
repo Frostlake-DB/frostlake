@@ -59,6 +59,7 @@ public class CTETest extends BaseDatabaseTest {
 
         assertNotNull(result);
         assertEquals(2, result.getRowCount());
+        assertEquals("2|Bob|20|60000 ;; 4|Diana|30|70000", rowsInAnyOrder(result));
 
         // Should have Bob (60000) and Diana (70000)
         logger.info("Simple CTE returned {} rows", result.getRowCount());
@@ -79,6 +80,7 @@ public class CTETest extends BaseDatabaseTest {
 
         assertNotNull(result);
         assertEquals(2, result.getRowCount());
+        assertEquals("Alice|Engineering ;; Charlie|Engineering", rowsInAnyOrder(result));
 
         // Should have Alice and Charlie from Engineering
         logger.info("CTE with JOIN returned {} rows", result.getRowCount());
@@ -123,6 +125,7 @@ public class CTETest extends BaseDatabaseTest {
 
         assertNotNull(result);
         assertEquals(1, result.getRowCount());
+        assertEquals("10|2|52500.000000", rowsInAnyOrder(result));
 
         // Only dept 10 has more than 1 employee (Alice and Charlie)
         logger.info("CTE with aggregation returned {} rows", result.getRowCount());
@@ -145,6 +148,7 @@ public class CTETest extends BaseDatabaseTest {
         assertNotNull(result);
         // Bob (60k) and Diana (70k) -> only one pair where id1 < id2
         assertEquals(1, result.getRowCount());
+        assertEquals("Bob|Diana", rowsInAnyOrder(result));
 
         logger.info("CTE referenced multiple times returned {} rows", result.getRowCount());
     }
@@ -191,6 +195,8 @@ public class CTETest extends BaseDatabaseTest {
     @Test
     public void testCTEWithJoinOnCTE() {
         logger.info("Testing CTE used in JOIN");
+        // A colleague for each high earner: Eve beside Bob in dept 20, Frank beside Diana in dept 30.
+        engine.execute("INSERT INTO employees VALUES (5, 'Eve', 20, 40000), (6, 'Frank', 30, 45000)");
 
         final ResultSet result = engine.executeQuery("""
             WITH high_earners AS (
@@ -200,10 +206,16 @@ public class CTETest extends BaseDatabaseTest {
             FROM employees e
             JOIN high_earners h ON e.dept_id = h.dept_id
             WHERE e.id <> h.id
+            ORDER BY e.name
             """);
 
-        assertNotNull(result);
-        // This will match employees in the same department as high earners (excluding self)
+        // Each employee pairs with the high earners of their department, never with themselves;
+        // dept 10 has no high earner, so Alice and Charlie drop out.
+        assertEquals(2, result.getRowCount());
+        assertEquals("Eve", result.getRows().get(0).getValue(0));
+        assertEquals(60000L, ((Number) result.getRows().get(0).getValue(1)).longValue());
+        assertEquals("Frank", result.getRows().get(1).getValue(0));
+        assertEquals(70000L, ((Number) result.getRows().get(1).getValue(1)).longValue());
         logger.info("CTE used in JOIN returned {} rows", result.getRowCount());
     }
 
@@ -247,6 +259,7 @@ public class CTETest extends BaseDatabaseTest {
 
         assertNotNull(result);
         assertEquals(3, result.getRowCount());
+        assertEquals("Alice ;; Bob ;; Charlie", rowsInAnyOrder(result));
 
         // Alice, Charlie from Engineering + Bob from Sales
         logger.info("CTE with UNION returned {} rows", result.getRowCount());

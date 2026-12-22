@@ -112,7 +112,8 @@ public class AggregateAsWindowFunctionTest extends BaseDatabaseTest {
 
     @Test
     public void plainWindowAndPlainGroupedQueriesAreUnchanged() {
-        assertEquals(4, q("SELECT g, ROW_NUMBER() OVER (PARTITION BY g ORDER BY m) FROM t").getRowCount());
-        assertEquals(2, q("SELECT g, SUM(m) FROM t GROUP BY g").getRowCount());
+        assertEquals("1|1 ;; 1|2 ;; 1|3 ;; 2|1",
+            rowsInAnyOrder(q("SELECT g, ROW_NUMBER() OVER (PARTITION BY g ORDER BY m) FROM t")));
+        assertEquals("1|35 ;; 2|7", rowsInAnyOrder(q("SELECT g, SUM(m) FROM t GROUP BY g")));
     }
 }

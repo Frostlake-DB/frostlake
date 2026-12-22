@@ -265,7 +265,8 @@ within that much of reaching its timeout. Ending one rolls back a transaction it
   refuses then.
 - `SYSTEM$ABORT_SESSION(<CURRENT_SESSION() of a session>)` ends that session as `DELETE /api/sessions/{id}`
   does, once the request that called it is answered: its open transaction is rolled back, and its next
-  request is refused (404). A session may abort itself; the request still answers.
+  request is refused (404). A session may abort itself; the request still answers. Another user's session needs
+  OWNERSHIP of that user or an account administrator.
 
 ### `POST /api/sessions`
 
@@ -360,9 +361,10 @@ session is for:
 - A request whose name and password stand for nobody — an unknown name, a wrong password, a user with no password
   or a disabled one — is answered `401` with `WWW-Authenticate: Basic` and the account's sentence for a failed
   login, `Incorrect username or password was specified.` Nothing runs and no session is opened.
-- A request naming a session resumes it by its id alone, which the server chose and only the user who opened it
-  was told. A request cannot name the id of a session to open, and a session nobody signed in to is no session to
-  a request.
+- A request naming a session resumes it by its id alone, which the server chose and only the user who opened it was
+  told. Once that user is disabled or dropped the session is served no further: it answers as one that is not there
+  (404), and a Snowflake driver's as an expired one (`390112`). A request cannot name the id of a session to open, and
+  a session nobody signed in to is no session to a request.
 - A Snowflake driver's login gives its `user` and `password` as it gives them to an account, and is refused with
   the account's code `390100`. Key-pair and OAuth logins are not read.
 - `GET /api/sessions` asks for a name and a password too; `GET /api/health` asks for nothing.

@@ -48,6 +48,11 @@ public class CortexSearchServiceTest extends BaseDatabaseTest {
           AS (SELECT id, body, cat FROM docs)
         """;
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     /**
      * A trial account carries no Cortex AI functions, so every service here would fail with the
      * account's own refusal. Probe once and SKIP with that sentence rather than reporting thirty
@@ -324,7 +329,8 @@ public class CortexSearchServiceTest extends BaseDatabaseTest {
     /** DROP … IF EXISTS over a name that is not taken succeeds silently. */
     @Test
     public void dropIfExistsForgivesAMissingService() {
-        engine.execute("DROP CORTEX SEARCH SERVICE IF EXISTS nosuch");
+        assertEquals("Drop statement executed successfully (NOSUCH already dropped).",
+            answerOf("DROP CORTEX SEARCH SERVICE IF EXISTS nosuch"));
     }
 
     @Test
@@ -430,7 +436,8 @@ public class CortexSearchServiceTest extends BaseDatabaseTest {
 
     @Test
     public void alterIfExistsForgivesAMissingService() {
-        engine.execute("ALTER CORTEX SEARCH SERVICE IF EXISTS nosuch SET COMMENT = 'x'");
+        assertEquals("Cortex Search Service NOSUCH does not exist.",
+            answerOf("ALTER CORTEX SEARCH SERVICE IF EXISTS nosuch SET COMMENT = 'x'"));
     }
 
     @Test

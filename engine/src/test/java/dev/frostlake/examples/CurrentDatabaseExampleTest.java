@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 public class CurrentDatabaseExampleTest {
     private static final Logger logger = LoggerFactory.getLogger(CurrentDatabaseExampleTest.class);
 
@@ -35,6 +37,7 @@ public class CurrentDatabaseExampleTest {
             // Example 1: Get current database
             logger.info("\n1. Get current database:");
             final ResultSet rs1 = engine.executeQuery("SELECT CURRENT_DATABASE() AS db_name");
+            assertEquals("null", ExampleRows.of(rs1));
             logger.info("Current database: {}", rs1.getRows().get(0).getValue(0));
 
             // Example 2: Create and switch databases
@@ -44,10 +47,12 @@ public class CurrentDatabaseExampleTest {
 
             engine.execute("USE DATABASE production_db");
             final ResultSet rs2 = engine.executeQuery("SELECT CURRENT_DATABASE()");
+            assertEquals("PRODUCTION_DB", ExampleRows.of(rs2));
             logger.info("After switching to production: {}", rs2.getRows().get(0).getValue(0));
 
             engine.execute("USE DATABASE staging_db");
             final ResultSet rs3 = engine.executeQuery("SELECT CURRENT_DATABASE()");
+            assertEquals("STAGING_DB", ExampleRows.of(rs3));
             logger.info("After switching to staging: {}", rs3.getRows().get(0).getValue(0));
 
             // Example 3: Track database context in audit table
@@ -57,6 +62,7 @@ public class CurrentDatabaseExampleTest {
             engine.execute("INSERT INTO audit_log VALUES (2, CURRENT_DATABASE(), 'Report generated')");
 
             final ResultSet rs4 = engine.executeQuery("SELECT * FROM audit_log ORDER BY id");
+            assertEquals("1|STAGING_DB|Data loaded ;; 2|STAGING_DB|Report generated", ExampleRows.of(rs4));
             logger.info("Audit log entries:");
             for (int i = 0; i < rs4.getRowCount(); i++) {
                 logger.info("  ID {}: {} - {} ",
@@ -77,6 +83,7 @@ public class CurrentDatabaseExampleTest {
             final ResultSet rs5 = engine.executeQuery(
                 "SELECT setting, value FROM database_configs WHERE db_name = CURRENT_DATABASE()"
             );
+            assertEquals("max_connections|100 ;; timeout|30", ExampleRows.of(rs5));
             logger.info("Settings for current database:");
             for (int i = 0; i < rs5.getRowCount(); i++) {
                 logger.info("  {}: {}",
@@ -90,6 +97,7 @@ public class CurrentDatabaseExampleTest {
             final ResultSet rs6 = engine.executeQuery(
                 "SELECT 'Connected to: ' || CURRENT_DATABASE() AS message"
             );
+            assertEquals("Connected to: PRODUCTION_DB", ExampleRows.of(rs6));
             logger.info("{}", rs6.getRows().get(0).getValue(0));
 
         } finally {

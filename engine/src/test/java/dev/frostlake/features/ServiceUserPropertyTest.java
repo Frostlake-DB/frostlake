@@ -18,6 +18,7 @@ package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
 
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -53,6 +54,12 @@ public class ServiceUserPropertyTest extends BaseDatabaseTest {
             }
         });
         return error.getMessage();
+    }
+
+    /** The value DESCRIBE USER lists for one property. */
+    private String described(final String user, final String property) {
+        final ResultSet listed = engine.executeQuery("DESCRIBE USER " + user);
+        return cell(listed, soleRowWhere(listed, "property", property), "value");
     }
 
     // ── the names: refused by BOTH service types ──────────────────────────────────
@@ -97,6 +104,7 @@ public class ServiceUserPropertyTest extends BaseDatabaseTest {
         engine.execute("CREATE USER legacy TYPE = LEGACY_SERVICE");
         engine.execute("ALTER USER legacy SET PASSWORD = 'Abcd1234!xyz'");
         engine.execute("ALTER USER legacy SET MUST_CHANGE_PASSWORD = TRUE");
+        assertEquals("true", described("legacy", "MUST_CHANGE_PASSWORD"));
     }
 
     // ── what every type carries ───────────────────────────────────────────────────
@@ -108,6 +116,9 @@ public class ServiceUserPropertyTest extends BaseDatabaseTest {
             engine.execute("ALTER USER shared_" + type + " SET EMAIL = 'e@x.com'");
             engine.execute("ALTER USER shared_" + type + " SET DISPLAY_NAME = 'D'");
             engine.execute("ALTER USER shared_" + type + " SET COMMENT = 'c'");
+            assertEquals("e@x.com", described("shared_" + type, "EMAIL"));
+            assertEquals("D", described("shared_" + type, "DISPLAY_NAME"));
+            assertEquals("c", described("shared_" + type, "COMMENT"));
         }
     }
 
@@ -117,6 +128,10 @@ public class ServiceUserPropertyTest extends BaseDatabaseTest {
         engine.execute("ALTER USER person SET FIRST_NAME = 'F' MIDDLE_NAME = 'M' LAST_NAME = 'L'");
         engine.execute("ALTER USER person SET PASSWORD = 'Abcd1234!xyz'");
         engine.execute("ALTER USER person SET MUST_CHANGE_PASSWORD = TRUE");
+        assertEquals("F", described("person", "FIRST_NAME"));
+        assertEquals("M", described("person", "MIDDLE_NAME"));
+        assertEquals("L", described("person", "LAST_NAME"));
+        assertEquals("true", described("person", "MUST_CHANGE_PASSWORD"));
     }
 
     // ── CREATE refuses the same combinations ALTER does ───────────────────────────
@@ -136,6 +151,12 @@ public class ServiceUserPropertyTest extends BaseDatabaseTest {
     public void createAcceptsWhatTheTypeMayCarry() {
         engine.execute("CREATE USER c4 TYPE = LEGACY_SERVICE PASSWORD = 'Abcd1234!xyz'"
             + " MUST_CHANGE_PASSWORD = TRUE EMAIL = 'e@x.com'");
+        assertEquals("LEGACY_SERVICE", described("c4", "TYPE"));
+        assertEquals("true", described("c4", "MUST_CHANGE_PASSWORD"));
+        assertEquals("e@x.com", described("c4", "EMAIL"));
         engine.execute("CREATE USER c5 TYPE = SERVICE EMAIL = 'e@x.com' COMMENT = 'c'");
+        assertEquals("SERVICE", described("c5", "TYPE"));
+        assertEquals("e@x.com", described("c5", "EMAIL"));
+        assertEquals("c", described("c5", "COMMENT"));
     }
 }

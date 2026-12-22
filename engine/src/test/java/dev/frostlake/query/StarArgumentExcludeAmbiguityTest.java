@@ -43,7 +43,7 @@ public class StarArgumentExcludeAmbiguityTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | ambiguous column name 'ID'",
             "SELECT ARRAY_CONSTRUCT(* EXCLUDE id) FROM fz f JOIN fy y ON f.id = y.id");
         assertAnswer("{\"B\":true}", "SELECT TO_JSON({f.* EXCLUDE id}) FROM fz f JOIN fy y ON f.id = y.id");
-        answer("SELECT HASH(f.* EXCLUDE id) FROM fz f JOIN fy y ON f.id = y.id");
+        assertAnswer("true", "SELECT HASH(f.* EXCLUDE id) = HASH(f.b) FROM fz f JOIN fy y ON f.id = y.id");
         assertAnswer("REFUSED Duplicate field key 'ID'",
             "SELECT TO_JSON({* EXCLUDE b}) FROM fz f JOIN fy y ON f.id = y.id");
         assertAnswer("REFUSED Duplicate field key 'ID'",

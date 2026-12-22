@@ -78,12 +78,12 @@ public class UseRoleTest extends BaseDatabaseTest {
 
     @Test
     public void useNonexistentRoleFails() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nObject does not exist, or operation cannot be performed.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("USE ROLE no_such_role");
             }
-        });
+        }).getMessage());
     }
 
     @Test

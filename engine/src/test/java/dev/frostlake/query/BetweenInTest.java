@@ -125,6 +125,9 @@ public class BetweenInTest extends BaseDatabaseTest {
 
         // Should return all products
         assertEquals(7, result.getRows().size());
+        assertEquals("Chair|Furniture ;; Desk|Furniture ;; Keyboard|Electronics ;; Lamp|Furniture ;; "
+            + "Laptop|Electronics ;; Monitor|Electronics ;; Mouse|Electronics",
+            rowsInAnyOrder(result));
     }
 
     @Test
@@ -164,6 +167,9 @@ public class BetweenInTest extends BaseDatabaseTest {
 
         // Should return all products that match categories in the categories table
         assertEquals(7, result.getRows().size());
+        assertEquals("Chair|Furniture ;; Desk|Furniture ;; Keyboard|Electronics ;; Lamp|Furniture ;; "
+            + "Laptop|Electronics ;; Monitor|Electronics ;; Mouse|Electronics",
+            rowsInAnyOrder(result));
     }
 
     @Test
@@ -210,6 +216,7 @@ public class BetweenInTest extends BaseDatabaseTest {
 
         // All products should be returned
         assertEquals(7, result.getRows().size());
+        assertEquals("Chair ;; Desk ;; Keyboard ;; Lamp ;; Laptop ;; Monitor ;; Mouse", rowsInAnyOrder(result));
     }
 
     // Combined tests

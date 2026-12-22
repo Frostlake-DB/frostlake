@@ -47,8 +47,8 @@
     {"name": "user-and-builtin-modifiers-are-mutually-exclusive",
      "skip": {"backends": ["snowflake"], "reason": "the live driver reports Snowflake's own syntax error, not Frostlake's exception type (Java test had the same assumption)"},
      "steps": [
-      {"sql": "SHOW BUILTIN USER FUNCTIONS", "expect": {"error": {}}},
-      {"sql": "SHOW USER BUILTIN FUNCTIONS", "expect": {"error": {}}}
+      {"sql": "SHOW BUILTIN USER FUNCTIONS", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW USER BUILTIN FUNCTIONS", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "builtin-is-still-usable-as-an-identifier", "steps": [
       {"sql": "CREATE TABLE builtin (builtin INTEGER)"},

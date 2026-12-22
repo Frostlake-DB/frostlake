@@ -71,6 +71,7 @@ public class DdlPrivilegeEnforcementTest {
     @Test
     public void nonOwnerCustomRoleCannotDropTable() {
         engine.execute("CREATE TABLE t (id INTEGER)"); // owned by SYSADMIN (created as SYSTEM)
+        engine.execute("GRANT USAGE ON SCHEMA db.public TO ROLE app_role");
         asAppRole();
         final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
@@ -78,8 +79,8 @@ public class DdlPrivilegeEnforcementTest {
                 engine.execute("DROP TABLE t");
             }
         });
-        assertEquals("SQL access control error:\nInsufficient privileges to operate on table 'T'. "
-            + "Your primary role APP_ROLE must have OWNERSHIP granted on TABLE DB.PUBLIC.T.", refused.getMessage());
+        assertEquals("SQL compilation error:\nTable 'DB.PUBLIC.T' does not exist or not authorized. Your primary role "
+            + "APP_ROLE or one of your secondary roles must have at least one privilege granted on TABLE DB.PUBLIC.T.", refused.getMessage());
     }
 
     @Test
@@ -126,12 +127,12 @@ public class DdlPrivilegeEnforcementTest {
     @Test
     public void customRoleWithoutGrantCannotCreateTable() {
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'PUBLIC'. Your primary role APP_ROLE must have CREATE TABLE granted on SCHEMA DB.PUBLIC.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE newt (id INTEGER)");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -152,13 +153,14 @@ public class DdlPrivilegeEnforcementTest {
     @Test
     public void customRoleCannotGrantOnObjectItDoesNotOwn() {
         engine.execute("CREATE TABLE t (id INTEGER)"); // owned by SYSADMIN
+        engine.execute("GRANT SELECT ON TABLE t TO ROLE app_role");
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("Grant not executed: Insufficient privileges.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("GRANT SELECT ON TABLE t TO ROLE other_role");
             }
-        });
+        }).getMessage());
     }
 
     @Test

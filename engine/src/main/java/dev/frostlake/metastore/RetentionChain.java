@@ -17,6 +17,7 @@
 package dev.frostlake.metastore;
 
 import dev.frostlake.metastore.model.Database;
+import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Table;
 
@@ -56,5 +57,17 @@ public final class RetentionChain {
             return database.getDataRetentionTimeInDays();
         }
         return ACCOUNT_DEFAULT_DAYS;
+    }
+
+    /**
+     * The retention in effect for a dynamic table: its own, or what its schema has in effect.
+     *
+     * @param database the database, or null when there is none to inherit from
+     * @param schema the dynamic table's schema
+     * @param table the dynamic table
+     * @return the days
+     */
+    public static int dynamicTableDays(final Database database, final Schema schema, final DynamicTable table) {
+        return table.isDataRetentionSet() ? table.getDataRetentionDays() : effectiveDays(database, schema, null);
     }
 }

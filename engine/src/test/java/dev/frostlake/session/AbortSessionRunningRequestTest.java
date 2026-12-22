@@ -47,11 +47,11 @@ public class AbortSessionRunningRequestTest {
         engine = new ConcurrentDatabaseEngine();
         waiter = engine.createSession();
         other = engine.createSession();
-        say(other, "CREATE DATABASE d");
-        say(other, "CREATE TABLE d.PUBLIC.u (id INT, v INT)");
-        say(other, "INSERT INTO d.PUBLIC.u VALUES (1, 1)");
-        say(waiter, "USE SCHEMA d.PUBLIC");
-        say(other, "USE SCHEMA d.PUBLIC");
+        perform(other, "CREATE DATABASE d");
+        perform(other, "CREATE TABLE d.PUBLIC.u (id INT, v INT)");
+        perform(other, "INSERT INTO d.PUBLIC.u VALUES (1, 1)");
+        perform(waiter, "USE SCHEMA d.PUBLIC");
+        perform(other, "USE SCHEMA d.PUBLIC");
     }
 
     @AfterEach
@@ -73,6 +73,12 @@ public class AbortSessionRunningRequestTest {
         } catch (final RuntimeException refused) {
             return "REFUSED " + refused.getMessage();
         }
+    }
+
+    /** Runs a statement a later one stands on, which must not be refused. */
+    private void perform(final SessionContext session, final String sql) {
+        final String answered = say(session, sql);
+        assertFalse(answered.startsWith("REFUSED"), sql + " => " + answered);
     }
 
     /** Whether the session of that number holds an explicit transaction, looked at for up to thirty seconds. */
@@ -107,7 +113,7 @@ public class AbortSessionRunningRequestTest {
         assertFalse(thread.isAlive(), "the request ended");
         assertTrue(answered[0].startsWith("REFUSED") && answered[0].contains("SQL execution canceled"), answered[0]);
         // The request's transaction is rolled back with its session: u holds what it held, and is free.
-        say(other, "ALTER SESSION SET LOCK_TIMEOUT = 1");
+        perform(other, "ALTER SESSION SET LOCK_TIMEOUT = 1");
         assertEquals("1|1", say(other, "SELECT id, v FROM u"));
         assertEquals("1|0", say(other, "UPDATE u SET v = 9 WHERE id = 1"));
     }
@@ -115,9 +121,9 @@ public class AbortSessionRunningRequestTest {
     @Test
     public void anAbortWrittenOtherwiseStillEndsTheSessionAfterItsRequest() {
         final String session = say(waiter, "SELECT CURRENT_SESSION()");
-        say(waiter, "BEGIN");
-        say(waiter, "UPDATE u SET v = 5 WHERE id = 1");
-        say(other, "SET s = " + session);
+        perform(waiter, "BEGIN");
+        perform(waiter, "UPDATE u SET v = 5 WHERE id = 1");
+        perform(other, "SET s = " + session);
         assertEquals("session [" + session + "] terminated.", say(other, "SELECT SYSTEM$ABORT_SESSION($s)"));
         assertEquals("1|1", say(other, "SELECT id, v FROM u"));
     }
@@ -130,8 +136,8 @@ public class AbortSessionRunningRequestTest {
     @Test
     public void anAbortedSessionRunsNothingMoreItsCommitIncluded() {
         final String session = say(waiter, "SELECT CURRENT_SESSION()");
-        say(waiter, "BEGIN");
-        say(waiter, "INSERT INTO u VALUES (2, 2)");
+        perform(waiter, "BEGIN");
+        perform(waiter, "INSERT INTO u VALUES (2, 2)");
         assertEquals("session [" + session + "] terminated.",
             say(other, "SELECT SYSTEM$ABORT_SESSION(" + session + ")"));
         final String gone = "REFUSED Session no longer exists.  New login required to access the service.";

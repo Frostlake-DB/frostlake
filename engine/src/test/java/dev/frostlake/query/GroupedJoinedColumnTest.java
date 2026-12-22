@@ -53,10 +53,6 @@ public class GroupedJoinedColumnTest extends BaseDatabaseTest {
             + "' in select clause is neither an aggregate nor in the group by clause.";
     }
 
-    private int rows(final String sql) {
-        return engine.executeQuery(sql).getRowCount();
-    }
-
     @Test
     public void theOtherRelationsColumnIsNotGrouped() {
         assertEquals(neither("AB.X"), refusal("SELECT AB.x, COUNT(*) FROM A JOIN AB ON TRUE GROUP BY A.x"));
@@ -72,15 +68,25 @@ public class GroupedJoinedColumnTest extends BaseDatabaseTest {
 
     @Test
     public void theGroupedRelationsColumnStaysGrouped() {
-        assertEquals(4, rows("SELECT a.x, b.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x, b.x"));
-        assertEquals(2, rows("SELECT a.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x"));
-        assertEquals(2, rows("SELECT a.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY A.x"));
-        assertEquals(2, rows("SELECT A.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x"));
-        assertEquals(2, rows("SELECT a.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY 1"));
-        assertEquals(2, rows("SELECT a.x AS k, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY k"));
-        assertEquals(2, rows("SELECT AB.x, COUNT(*) FROM A JOIN AB ON TRUE GROUP BY AB.x"));
-        assertEquals(1, rows("SELECT b.x, COUNT(*) FROM A a JOIN AB b USING (x) GROUP BY a.x"));
-        assertEquals(1, rows("SELECT x, COUNT(*) FROM A a JOIN AB b USING (x) GROUP BY a.x"));
-        assertEquals(2, rows("SELECT COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x HAVING a.x > 0 ORDER BY a.x"));
+        assertEquals("1|2|1 ;; 1|3|1 ;; 2|2|1 ;; 2|3|1",
+            rowsInAnyOrder(engine.executeQuery("SELECT a.x, b.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x, b.x")));
+        assertEquals("1|2 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT a.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x")));
+        assertEquals("1|2 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT a.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY A.x")));
+        assertEquals("1|2 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT A.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x")));
+        assertEquals("1|2 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT a.x, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY 1")));
+        assertEquals("1|2 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT a.x AS k, COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY k")));
+        assertEquals("2|2 ;; 3|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT AB.x, COUNT(*) FROM A JOIN AB ON TRUE GROUP BY AB.x")));
+        assertEquals("2|1",
+            rowsInAnyOrder(engine.executeQuery("SELECT b.x, COUNT(*) FROM A a JOIN AB b USING (x) GROUP BY a.x")));
+        assertEquals("2|1",
+            rowsInAnyOrder(engine.executeQuery("SELECT x, COUNT(*) FROM A a JOIN AB b USING (x) GROUP BY a.x")));
+        assertEquals("2 ;; 2",
+            rowsInAnyOrder(engine.executeQuery("SELECT COUNT(*) FROM A a JOIN AB b ON TRUE GROUP BY a.x HAVING a.x > 0 ORDER BY a.x")));
     }
 }

@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.AggregationPolicyViolation;
 import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.executor.ChangeTrackedQuery;
 import dev.frostlake.executor.ClusteringKeySpelling;
@@ -324,6 +325,18 @@ public class CreateRelationalHandler implements CommandHandler {
         return null;
     }
 
+    /** Refuses to materialize the rows of a table under an aggregation policy. */
+    private void rejectPolicedSource(final String[] source) {
+        if (source == null) {
+            return;
+        }
+        final Table table = catalog.resolveTable(QualifiedName.of(source));
+        if (queryExecutor.constrainsAggregation(table)) {
+            throw new RuntimeException(SqlCompilationError.inline("Cannot perform operation because table '"
+                + table.getName() + "' has aggregation policy attached."));
+        }
+    }
+
     /**
      * The owner and future grants of a new view or materialized view. With COPY GRANTS the view inherits none of the
      * future grants of its schema or database: the creating role owns it and holds only the privileges copied onto
@@ -387,7 +400,7 @@ public class CreateRelationalHandler implements CommandHandler {
             schema.rejectNameHeldByOtherKind(viewName, RelationKind.VIEW, temporaryView);
             // Replacing a view needs OWNERSHIP of it, asked ahead of the privilege to create one.
             if (orReplace && !temporaryView) {
-                queryExecutor.requireOwnership("VIEW", parts, null);
+                queryExecutor.requireOwnershipToReplace("VIEW", parts);
             }
             // A temporary view needs no privilege on its schema, and a plain CREATE of a name a view already
             // holds is refused for the name ahead of the privilege (live-verified, both).
@@ -1030,13 +1043,24 @@ public class CreateRelationalHandler implements CommandHandler {
             final CreationGrants grantsOfNew = grantsOfNew("MATERIALIZED_VIEW", schema, mvName, ctx);
             mv.setOwner(grantsOfNew.owner());
             mv.setLastDdlBy(catalog.currentUserForDdl());
+            if (ctx.tagList() != null) {
+                InlineTags.apply(mv, ctx.tagList(), queryExecutor);
+            }
             // Live POPULATES a materialized view at CREATE, as a CTAS fills its table. The body compiles,
             // its columns must be named, and then its rows are produced, so a value that faults refuses the
             // CREATE inside the write envelope. An existing view that is not being replaced is never rebuilt.
             final boolean creates = orReplace || !schema.hasMaterializedView(mvName);
             final SourcePosition displacedMvBody = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
             try {
-                mv.setResolvedColumns(queryExecutor.resolveRelationShape(selectQuery, mv.getColumnNames()));
+                try {
+                    // The body compiles as a definition, as a view's does, so a table it misses is named in full.
+                    mv.setResolvedColumns(queryExecutor.resolveViewShapeInScope(catalog.getCurrentDatabase(),
+                        catalog.getCurrentSchema(), selectQuery, mv.getColumnNames()));
+                } catch (final AggregationPolicyViolation refused) {
+                    rejectPolicedSource(source);
+                    throw refused;
+                }
+                rejectPolicedSource(source);
                 if (declaredColumns == null) {
                     rejectUnnamedColumns(ctx.selectStatement());
                 }

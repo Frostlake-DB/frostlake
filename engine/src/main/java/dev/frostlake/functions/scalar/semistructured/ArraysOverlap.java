@@ -21,6 +21,7 @@ import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.types.BooleanType;
+import dev.frostlake.values.VariantOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
@@ -28,7 +29,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** ARRAYS_OVERLAP(array1, array2) — returns TRUE if the arrays share at least one element. */
+/**
+ * ARRAYS_OVERLAP(array1, array2) — returns TRUE if the arrays share at least one element. Elements are keyed exactly,
+ * as DISTINCT and an equi-join key them: 1 is 1.0 and 1::FLOAT whatever family holds it, while a number no double
+ * holds does not meet the double it rounds to, which ARRAY_CONTAINS finds equal (live-verified for the latter).
+ */
 public class ArraysOverlap extends BuiltInFunction {
     public ArraysOverlap() { super("ARRAYS_OVERLAP", new BooleanType()); }
 
@@ -38,8 +43,8 @@ public class ArraysOverlap extends BuiltInFunction {
         final ArrayNode a2 = ArrayFunctionHelper.parseArrayOrSingle(args.get(1));
         if (a1 == null || a2 == null) return null;
         final Set<String> set = new HashSet<>();
-        for (final JsonNode el : a1) set.add(ArrayFunctionHelper.elementKey(el));
-        for (final JsonNode el : a2) { if (set.contains(ArrayFunctionHelper.elementKey(el))) return true; }
+        for (final JsonNode el : a1) set.add(VariantOrder.comparisonKey(el));
+        for (final JsonNode el : a2) { if (set.contains(VariantOrder.comparisonKey(el))) return true; }
         return false;
     }
 

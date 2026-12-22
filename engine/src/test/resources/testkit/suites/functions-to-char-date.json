@@ -54,7 +54,7 @@
     ]},
     {"name": "a-non-date-string-passes-through-without-a-format", "steps": [
       {"sql": "SELECT TO_CHAR('hello') AS r", "expect": {"value": "hello"}},
-      {"sql": "SELECT TO_CHAR('hello', 'YYYY-MM-DD') AS r", "expect": {"error": {}}}
+      {"sql": "SELECT TO_CHAR('hello', 'YYYY-MM-DD') AS r", "expect": {"error": {"messageContains": "too many arguments for function [TO_CHAR('hello', 'YYYY-MM-DD')] expected 1, got 2"}}}
     ]}
   ]
 }

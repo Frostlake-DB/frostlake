@@ -168,13 +168,13 @@ public class MaterializedViewBaseTableTest extends MeasuredCellsTestSupport {
                 + "not accessible or been deleted.",
             "SELECT * FROM mc_mv");
         assertAnswer("Statement executed successfully.", "ALTER TABLE md SWAP WITH md_other");
-        answer("SHOW MATERIALIZED VIEWS LIKE 'MD_MV'");
+        engine.execute("SHOW MATERIALIZED VIEWS LIKE 'MD_MV'");
         assertAnswer("false|null", "SELECT \"invalid\", \"invalid_reason\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer("REFUSED SQL compilation error: | Failure during expansion of view 'MD_MV': SQL compilation "
                 + "error: error line 1 at position 14 | Invalid materialized view definition. Source table used in "
                 + "the definition is not accessible or been deleted.",
             "SELECT * FROM md_mv");
-        answer("SHOW MATERIALIZED VIEWS LIKE 'MD_MV'");
+        engine.execute("SHOW MATERIALIZED VIEWS LIKE 'MD_MV'");
         assertAnswer("true|SQL compilation error: error line 1 at position 14 | Invalid materialized view definition. "
                 + "Source table used in the definition is not accessible or been deleted.",
             "SELECT \"invalid\", \"invalid_reason\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
@@ -236,7 +236,7 @@ public class MaterializedViewBaseTableTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | Failure during expansion of view 'MK_MV': DDL Statement was "
                 + "executed on the base table 'MK'. Marked Materialized View as invalid.",
             "SELECT * FROM mk_mv");
-        answer("SHOW MATERIALIZED VIEWS LIKE 'MK_MV'");
+        engine.execute("SHOW MATERIALIZED VIEWS LIKE 'MK_MV'");
         assertAnswer("true|DDL Statement was executed on the base table 'MK'. Marked Materialized View as invalid.",
             "SELECT \"invalid\", \"invalid_reason\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer("Statement executed successfully.", "ALTER TABLE ml ALTER COLUMN c SET NOT NULL");

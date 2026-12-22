@@ -36,7 +36,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * forgiven and leaves the existing column (and its type) untouched.
  */
 public class AddColumnIfNotExistsTest extends BaseDatabaseTest {
+
     private static final Logger logger = LoggerFactory.getLogger(AddColumnIfNotExistsTest.class);
+
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     private ResultSet describe(final String table) {
         return engine.executeQuery("DESCRIBE TABLE " + table);
@@ -69,12 +75,12 @@ public class AddColumnIfNotExistsTest extends BaseDatabaseTest {
 
         engine.execute("CREATE TABLE users (id INTEGER, name VARCHAR)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ncolumn 'NAME' already exists", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE users ADD COLUMN name VARCHAR");
             }
-        });
+        }).getMessage());
 
         logger.info("ADD COLUMN without IF NOT EXISTS correctly throws exception on duplicate");
     }
@@ -170,7 +176,8 @@ public class AddColumnIfNotExistsTest extends BaseDatabaseTest {
     public void testAddColumnIfNotExistsOnNonExistentTableWithTableIfExists() {
         logger.info("Testing ADD COLUMN IF NOT EXISTS on non-existent table with ALTER TABLE IF EXISTS");
 
-        engine.execute("ALTER TABLE IF EXISTS non_existent ADD COLUMN IF NOT EXISTS col1 VARCHAR");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS non_existent ADD COLUMN IF NOT EXISTS col1 VARCHAR"));
 
         logger.info("ADD COLUMN IF NOT EXISTS with ALTER TABLE IF EXISTS on non-existent table succeeds");
     }
@@ -259,12 +266,12 @@ public class AddColumnIfNotExistsTest extends BaseDatabaseTest {
         engine.execute("ALTER TABLE mixed ADD COLUMN IF NOT EXISTS col2 INTEGER");
         engine.execute("ALTER TABLE mixed ADD COLUMN IF NOT EXISTS col1 VARCHAR");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ncolumn 'COL2' already exists", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE mixed ADD COLUMN col2 INTEGER");
             }
-        });
+        }).getMessage());
 
         assertEquals(3, columnCount("mixed"));
 

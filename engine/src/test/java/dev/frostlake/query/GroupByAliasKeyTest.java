@@ -54,8 +54,8 @@ public class GroupByAliasKeyTest extends BaseDatabaseTest {
     @Test
     public void aRealColumnWinsOverASameNamedAlias() {
         // GROUP BY c must group by the COLUMN c ('x','X','y' — case-sensitive), not by UPPER(c).
-        assertEquals(3, engine.executeQuery(
-            "SELECT UPPER(c) AS c, SUM(v) FROM t GROUP BY c ORDER BY 1, 2").getRowCount());
+        assertEquals("X|1.00 ;; X|2.00 ;; Y|3.00", rowsInAnyOrder(engine.executeQuery(
+            "SELECT UPPER(c) AS c, SUM(v) FROM t GROUP BY c ORDER BY 1, 2")));
     }
 
     @Test
@@ -74,9 +74,9 @@ public class GroupByAliasKeyTest extends BaseDatabaseTest {
 
     @Test
     public void ordinalAndExpressionFormsStillWork() {
-        assertEquals(2, engine.executeQuery(
-            "SELECT UPPER(c) AS uc, SUM(v) FROM t GROUP BY 1 ORDER BY 1").getRowCount());
-        assertEquals(2, engine.executeQuery(
-            "SELECT UPPER(c) AS uc, SUM(v) FROM t GROUP BY UPPER(c) ORDER BY 1").getRowCount());
+        assertEquals("X|3.00 ;; Y|3.00", rowsInAnyOrder(engine.executeQuery(
+            "SELECT UPPER(c) AS uc, SUM(v) FROM t GROUP BY 1 ORDER BY 1")));
+        assertEquals("X|3.00 ;; Y|3.00", rowsInAnyOrder(engine.executeQuery(
+            "SELECT UPPER(c) AS uc, SUM(v) FROM t GROUP BY UPPER(c) ORDER BY 1")));
     }
 }

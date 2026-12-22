@@ -21,6 +21,7 @@ import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.StreamVersion;
 import dev.frostlake.metastore.model.StreamVersionKind;
+import dev.frostlake.storage.AppliedRows;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
@@ -597,6 +598,62 @@ public class TransactionWriteSet {
         return ins == null ? Collections.<Row>emptyList() : new ArrayList<>(ins);
     }
 
+    /**
+     * Every row this transaction has written into {@code table} as it stands: the new images of the rows it updated
+     * and the rows it inserted.
+     *
+     * @param table the table's stored name
+     * @return the rows
+     */
+    public synchronized List<Row> writtenRows(final String table) {
+        final Map<Long, Row> upd = updates.get(table);
+        final List<Row> written = upd == null ? new ArrayList<>() : new ArrayList<>(upd.values());
+        written.addAll(pendingInserts(table));
+        return written;
+    }
+
+    /** Whether this transaction gives {@code table} a row or a row's new image. */
+    synchronized boolean writesRows(final String table) {
+        final List<Row> ins = inserts.get(table);
+        final Map<Long, Row> upd = updates.get(table);
+        return ins != null && !ins.isEmpty() || upd != null && !upd.isEmpty();
+    }
+
+    /** Whether this transaction deletes a committed row of {@code table} or gives it a new image. */
+    synchronized boolean replacesRows(final String table) {
+        final Map<Long, Row> upd = updates.get(table);
+        final Set<Long> del = deletes.get(table);
+        return upd != null && !upd.isEmpty() || del != null && !del.isEmpty();
+    }
+
+    /**
+     * Every row a COMMIT changes in {@code table}: its committed row beside its new image, null for a row it adds and
+     * for one it deletes. A change of a row no longer stored is passed over, as the COMMIT passes it over.
+     *
+     * @param table  the table's stored name
+     * @param base   the table's committed rows
+     * @param before takes the committed rows
+     * @param after  takes the images, in the same order
+     */
+    synchronized void changedRows(final String table, final TableStorage base, final List<Row> before,
+                                  final List<Row> after) {
+        if (replacesRows(table)) {
+            final int count = base.getRowCount();
+            for (int i = 0; i < count; i++) {
+                final long id = base.getRowId(i);
+                final Row image = pendingUpdate(table, id);
+                if (image != null || isDeleted(table, id)) {
+                    before.add(base.getRow(i));
+                    after.add(isDeleted(table, id) ? null : image);
+                }
+            }
+        }
+        for (final Row row : pendingInserts(table)) {
+            before.add(null);
+            after.add(row);
+        }
+    }
+
     /** Replace a not-yet-committed inserted row (in-transaction UPDATE of a row this txn just inserted). */
     public synchronized void setPendingInsert(final String table, final int index, final Row newRow) {
         snapshotForSavepoint(table);
@@ -675,12 +732,46 @@ public class TransactionWriteSet {
     }
 
     /**
+     * Flush this write set to the base store, complete at once (see {@link #apply}).
+     *
+     * @param storage       the tables' storage
+     * @param streamManager what captures the changes, or null for nothing
+     */
+    public synchronized void applyTo(final StorageEngine storage, final StreamManager streamManager) {
+        apply(storage, streamManager).end();
+    }
+
+    /**
+     * Refuses the buffered changes where a table cannot take them, before any table is written (see
+     * {@link TableStorage#requireApplicable}): a COMMIT applies every table's or none's.
+     *
+     * @param storage the tables' storage
+     */
+    public synchronized void requireApplicable(final StorageEngine storage) {
+        for (final String table : changedTables()) {
+            if (storage.hasTable(table)) {
+                storage.getTableStorage(table)
+                    .requireApplicable(updates.get(table), deletes.get(table), inserts.get(table));
+            }
+        }
+    }
+
+    /**
      * Flush this write set to the base store (the COMMIT step): updates, then deletes, then inserts. When
      * {@code streamManager} is non-null, change-tracking (CDC) events are emitted HERE — at apply/commit
      * time, not at DML time — so streams observe only committed changes and a rolled-back write set emits
-     * nothing. Pre-change values for updates/deletes are read before the row is mutated.
+     * nothing. Pre-change values for updates/deletes are read before the row is mutated. A failure takes back what
+     * was written.
+     *
+     * @param storage       the tables' storage
+     * @param streamManager what captures the changes, or null for nothing
+     * @return what was written, which the caller ends once its COMMIT is complete, or takes back
      */
-    public synchronized void applyTo(final StorageEngine storage, final StreamManager streamManager) {
+    synchronized AppliedWriteSet apply(final StorageEngine storage, final StreamManager streamManager) {
+        // A table dropped (or replaced) after these writes were buffered has no storage to flush to —
+        // its buffered changes are void. forgetTable() normally purges them at drop time; this is the
+        // safety net so a commit can never crash with "Table storage does not exist".
+        final Map<String, TableStorage> bases = new LinkedHashMap<>();
         final Set<String> tables = new LinkedHashSet<>();
         tables.addAll(updates.keySet());
         tables.addAll(deletes.keySet());
@@ -688,38 +779,36 @@ public class TransactionWriteSet {
         for (final StatementTableChange change : statementChanges.values()) {
             tables.add(change.getTable());
         }
-
-        // A table dropped (or replaced) after these writes were buffered has no storage to flush to —
-        // its buffered changes are void. forgetTable() normally purges them at drop time; this is the
-        // safety net so a commit can never crash with "Table storage does not exist".
-        final Map<String, TableStorage> bases = new LinkedHashMap<>();
         for (final String table : tables) {
             if (storage.hasTable(table)) {
                 bases.put(table, storage.getTableStorage(table));
             }
         }
         // Readers that do not hold the engine's data see the tables part-way meanwhile (see TableStorage): every
-        // table is marked before the first is written and until the last is, so that none of them is read as the
-        // commit left it beside another it has yet to reach.
-        for (final TableStorage base : bases.values()) {
-            base.beginApply();
-        }
+        // table is marked before the first is written and until the commit is complete, so that none of them is read
+        // as the commit left it beside another it has yet to reach.
+        final AppliedWriteSet applied = new AppliedWriteSet(bases.values());
         final long number = SnapshotSequence.beginCommit();
         try {
             for (final Map.Entry<String, TableStorage> base : bases.entrySet()) {
-                applyTo(base.getValue(), base.getKey(), streamManager, number);
+                applyTo(base.getValue(), base.getKey(), streamManager, number, applied);
             }
+        } catch (final RuntimeException | Error notApplied) {
+            try {
+                applied.undo();
+            } finally {
+                applied.end();
+            }
+            throw notApplied;
         } finally {
             SnapshotSequence.endCommit();
-            for (final TableStorage base : bases.values()) {
-                base.endApply();
-            }
         }
+        return applied;
     }
 
     /** Applies the changes buffered for one table to its rows: updates, then deletes, then inserts. */
     private void applyTo(final TableStorage base, final String table, final StreamManager streamManager,
-                         final long number) {
+                         final long number, final AppliedWriteSet applied) {
         // Resolve stable ids to positions in ONE pass (O(n)) instead of an O(n) scan per changed row,
         // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2). Built only when there are updates or
         // deletes to apply (inserts just append). Updates set-in-place, so the map stays valid for the
@@ -744,6 +833,8 @@ public class TransactionWriteSet {
             ? streamManager.capturingStreams(table) : Collections.emptyList();
         final boolean captured = !capturing.isEmpty();
         final long rowsBefore = base.getRowCount();
+        final AppliedRows written = applied.begin(base);
+        applied.capturing(capturing);
 
         // 1. Updates first.
         if (upd != null) {
@@ -751,7 +842,7 @@ public class TransactionWriteSet {
                 final Integer idx = idToIndex.get(entry.getKey());
                 if (idx != null) {
                     final Row oldRow = captured ? base.getRow(idx).copy() : null;
-                    base.update(idx, entry.getValue());
+                    written.update(idx, entry.getValue());
                     if (captured) {
                         streamManager.trackUpdate(capturing, table, oldRow, entry.getValue(),
                             entry.getKey().longValue());
@@ -777,7 +868,7 @@ public class TransactionWriteSet {
                 oldRows.add(captured ? base.getRow(idx).copy() : null);
                 oldIds.add(captured ? Long.valueOf(base.getRowId(idx)) : null);
             }
-            base.deleteAll(indices);
+            written.deleteAll(indices);
             if (captured) {
                 for (int i = 0; i < oldRows.size(); i++) {
                     streamManager.trackDelete(capturing, table, oldRows.get(i), oldIds.get(i).longValue());
@@ -789,7 +880,7 @@ public class TransactionWriteSet {
         final List<Row> ins = inserts.get(table);
         if (ins != null) {
             for (final Row row : ins) {
-                base.insert(row);
+                written.append(row);
                 if (captured) {
                     streamManager.trackInsert(capturing, table, row, base.getRowId(base.getRowCount() - 1));
                 }

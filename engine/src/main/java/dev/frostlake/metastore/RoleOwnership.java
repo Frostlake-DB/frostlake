@@ -184,6 +184,6 @@ public final class RoleOwnership {
     }
 
     private static boolean owns(final String role, final String owner) {
-        return owner != null && owner.equalsIgnoreCase(role);
+        return owner != null && owner.equals(role);
     }
 }

@@ -17,6 +17,7 @@
 package dev.frostlake.task;
 
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.storage.ResultSet;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +118,19 @@ public interface TaskExecutor {
      */
     default void runScheduled(final Runnable work) {
         work.run();
+    }
+
+    /**
+     * Start watching the table or the view an alert on new data reads, in the session's current schema. This default
+     * watches nothing.
+     *
+     * @param alertName the alert's name
+     * @param condition the alert's condition
+     * @param replaced  whether the source took the place of the one watched before, whose every row is then new
+     * @return the watch, or null when there is nothing to watch
+     */
+    default NewDataWatch watchNewData(final String alertName, final String condition, final boolean replaced) {
+        return null;
     }
 
     /**

@@ -101,12 +101,12 @@ public class ContainerParametersTest extends BaseDatabaseTest {
         assertTrue(refused.getMessage().contains("invalid property 'NO_SUCH_PROPERTY' for 'DATABASE'"),
             refused.getMessage());
         assertEquals(0, engine.executeQuery("SHOW DATABASES LIKE 'CP_DB4'").getRows().size());
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nExceeds maximum allowable retention time (90 day(s)).", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE DATABASE cp_db4 DATA_RETENTION_TIME_IN_DAYS = 100");
             }
-        });
+        }).getMessage());
         assertEquals(0, engine.executeQuery("SHOW DATABASES LIKE 'CP_DB4'").getRows().size(),
             "a refused retention leaves no database behind");
     }

@@ -345,4 +345,46 @@ public class ApproxTopKTest extends BaseDatabaseTest {
         assertRefusal("SELECT APPROX_TOP_K_COMBINE(PARSE_JSON('{\"a\":1}')) FROM wf",
             "Invalid parameter value: ApproxTopK state. Reason: invalid type");
     }
+
+    @Test
+    public void theStateFormsCountTheirArguments() {
+        final String at = "SQL compilation error: error line 1 at position 7\n";
+        assertEquals(at + "not enough arguments for function [APPROX_TOP_K_ACCUMULATE()], expected 2, got 0",
+            refusal("SELECT APPROX_TOP_K_ACCUMULATE() FROM wf"));
+        assertEquals(at + "too many arguments for function [APPROX_TOP_K_ACCUMULATE(WF.N, 10, 1)] expected 2, got 3",
+            refusal("SELECT APPROX_TOP_K_ACCUMULATE(n, 10, 1) FROM wf"));
+        assertEquals(at + "not enough arguments for function [APPROX_TOP_K_COMBINE()], expected 1, got 0",
+            refusal("SELECT APPROX_TOP_K_COMBINE() FROM wf"));
+        assertEquals(at + "too many arguments for function [APPROX_TOP_K_COMBINE(\"values\".ST, 1, 2)] expected 2, got 3",
+            refusal("SELECT APPROX_TOP_K_COMBINE(st, 1, 2) FROM (SELECT APPROX_TOP_K_ACCUMULATE(n, 10) AS st FROM wf)"));
+        assertEquals(at + "not enough arguments for function [APPROX_TOP_K_ESTIMATE()], expected 1, got 0",
+            refusal("SELECT APPROX_TOP_K_ESTIMATE()"));
+        assertEquals(at + "too many arguments for function [APPROX_TOP_K_ESTIMATE(APPROX_TOP_K_ACCUMULATE(WF.N, 10), 1, 2)] "
+            + "expected 2, got 3", refusal("SELECT APPROX_TOP_K_ESTIMATE(APPROX_TOP_K_ACCUMULATE(n, 10), 1, 2) FROM wf"));
+    }
+
+    @Test
+    public void aNullStateIsLeftOutOfTheMergeAndEstimatesNull() {
+        assertEquals(TOP_K_STATE_OF_WF, text("SELECT APPROX_TOP_K_COMBINE(st) FROM "
+            + "(SELECT APPROX_TOP_K_ACCUMULATE(n, 10) AS st FROM wf UNION ALL SELECT NULL)"));
+        assertNull(row("SELECT APPROX_TOP_K_ESTIMATE(NULL::OBJECT)").getValue(0));
+        assertNull(row("SELECT APPROX_TOP_K_ESTIMATE(NULL::OBJECT, 2)").getValue(0));
+    }
+
+    @Test
+    public void statesMergeAndEstimatePerGroup() {
+        final List<Row> merged = rows("SELECT k, APPROX_TOP_K_ESTIMATE(APPROX_TOP_K_COMBINE(st), 5), APPROX_TOP_K_COMBINE(st) FROM "
+            + "(SELECT k, s, APPROX_TOP_K_ACCUMULATE(n, 10) AS st FROM wf WHERE n IS NOT NULL GROUP BY k, s) GROUP BY k ORDER BY k");
+        assertEquals(2, merged.size());
+        assertEquals("x", String.valueOf(merged.get(0).getValue(0)));
+        assertEquals("[[2.5,1],[1.5,1]]", String.valueOf(merged.get(0).getValue(1)));
+        assertEquals("{\"counters\":10,\"datatype\":\"FIXED\",\"precision\":10,\"scale\":2,\"state\":[[2.5,1],[1.5,1]],"
+            + "\"type\":\"approx_top_k\"}", String.valueOf(merged.get(0).getValue(2)));
+        assertEquals("y", String.valueOf(merged.get(1).getValue(0)));
+        assertEquals("[[3.5,2]]", String.valueOf(merged.get(1).getValue(1)));
+        // What the merged states estimate is what the one-step form answers over the same groups.
+        final List<Row> direct = rows("SELECT k, APPROX_TOP_K(n, 5) FROM wf GROUP BY k ORDER BY k");
+        assertEquals(String.valueOf(direct.get(0).getValue(1)), String.valueOf(merged.get(0).getValue(1)));
+        assertEquals(String.valueOf(direct.get(1).getValue(1)), String.valueOf(merged.get(1).getValue(1)));
+    }
 }

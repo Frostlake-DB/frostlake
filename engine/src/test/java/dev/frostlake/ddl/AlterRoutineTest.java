@@ -38,12 +38,12 @@ public class AlterRoutineTest extends BaseDatabaseTest {
         final ResultSet rs = engine.executeQuery("SELECT plus1(5)");
         assertEquals(6, ((Number) rs.getRows().get(0).getValue(0)).intValue());
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nUnknown function ADD1.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT add1(5)");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -65,17 +65,17 @@ public class AlterRoutineTest extends BaseDatabaseTest {
         // — live-verified on a real account, the bare DESCRIBE PROCEDURE qr fails
         // "Argument types of function 'QR' must be specified." while DESCRIBE PROCEDURE qr() describes.
         engine.executeQuery("DESCRIBE PROCEDURE qr()");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Argument types of function 'QR' must be specified.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("DESCRIBE PROCEDURE qr");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals(hinted("SQL compilation error:\nProcedure 'TEST_DB.TEST_SCHEMA.PR' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("DESCRIBE PROCEDURE pr()");
             }
-        });
+        }).getMessage());
     }
 }

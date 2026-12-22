@@ -141,12 +141,12 @@ public class WalAppendOutsideTransactionTest {
     public void aStatementTheLogCannotKeepRefusesTheWritesAfterIt() throws ReflectiveOperationException, IOException {
         final DatabaseEngine engine = started(crashingEngine());
         breakTheLog(engine);
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: null", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE u (i INT)");
             }
-        });
+        }).getMessage());
         final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
@@ -154,12 +154,12 @@ public class WalAppendOutsideTransactionTest {
             }
         });
         assertTrue(refused.getMessage().contains("no statement that writes runs"), refused.getMessage());
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("The write-ahead log could not record work already applied, and no checkpoint could be written since; no statement that writes runs until one is", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE v (i INT)");
             }
-        });
+        }).getMessage());
         // A read still runs.
         assertEquals("1", answer(engine, "SELECT i FROM t ORDER BY 1"));
         // The process ends here: what it holds is what ran before the log broke.
@@ -172,12 +172,12 @@ public class WalAppendOutsideTransactionTest {
     public void aCheckpointOnceTheLogMendsLetsWritesRunAgain() throws ReflectiveOperationException, IOException {
         final DatabaseEngine engine = started(crashingEngine());
         breakTheLog(engine);
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: null", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE u (i INT)");
             }
-        });
+        }).getMessage());
         mendTheLog(engine);
         engine.execute("INSERT INTO u VALUES (7)");
         engine.execute("INSERT INTO t VALUES (2)");

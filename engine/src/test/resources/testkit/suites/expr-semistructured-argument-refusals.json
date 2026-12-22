@@ -40,8 +40,8 @@
     {"name": "no-empty-view-is-created", "steps": [
       {"sql": "CREATE TABLE ss (o OBJECT, a ARRAY, s VARCHAR(10), n NUMBER)"},
       {"sql": "INSERT INTO ss SELECT OBJECT_CONSTRUCT('k', 1), ARRAY_CONSTRUCT(1, 2), 'abc', 1"},
-      {"sql": "CREATE OR REPLACE VIEW ss_v AS SELECT UPPER(o) AS c FROM ss", "expect": {"error": {}}},
-      {"sql": "SHOW COLUMNS IN TABLE test_db.test_schema.ss_v", "expect": {"error": {}}}
+      {"sql": "CREATE OR REPLACE VIEW ss_v AS SELECT UPPER(o) AS c FROM ss", "expect": {"error": {"messageContains": "Invalid argument types for function 'UPPER': (OBJECT)"}}},
+      {"sql": "SHOW COLUMNS IN TABLE test_db.test_schema.ss_v", "expect": {"error": {"messageContains": "SS_V' does not exist or not authorized"}}}
     ]},
     {"name": "an-aggregate-reports-the-function-it-is-rewritten-into", "steps": [
       {"sql": "CREATE TABLE ss (o OBJECT, a ARRAY, s VARCHAR(10), n NUMBER)"},

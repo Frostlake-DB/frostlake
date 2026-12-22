@@ -15,6 +15,7 @@
  */
 package dev.frostlake.scripting;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -135,8 +136,8 @@ public class PythonProcedureBesideTest {
         beside.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS) / 2);
         final boolean ranBeside = !beside.isAlive();
         done.countDown();
-        beside.join();
-        call.join();
+        BoundedWait.join(beside);
+        BoundedWait.join(call);
 
         assertNull(failed.get(), "no statement failed");
         assertTrue(ranBeside, "the other session's statements ran while the handler was still running");

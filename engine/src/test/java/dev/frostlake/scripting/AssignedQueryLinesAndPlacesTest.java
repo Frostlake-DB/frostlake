@@ -31,9 +31,9 @@ public class AssignedQueryLinesAndPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theQuerysOwnSyntaxLines() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 107 unexpected ')'.",
@@ -103,9 +103,9 @@ public class AssignedQueryLinesAndPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void placesCountFromTheParenthesis() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 53 : SQL compilation "
@@ -166,9 +166,9 @@ public class AssignedQueryLinesAndPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void rowCountsAndListsOfNames() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 90 unexpected ')'.",
@@ -198,17 +198,17 @@ public class AssignedQueryLinesAndPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theDeclaredFormsAndQueriesInsideConstructs() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tq VALUES (1.5, 'ab')");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 53 : SQL compilation "

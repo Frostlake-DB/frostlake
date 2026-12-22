@@ -38,6 +38,11 @@ final class AbortableHttpSession implements AbortableSession {
     }
 
     @Override
+    public String getSignedInUser() {
+        return session.getSettings().getUser();
+    }
+
+    @Override
     public void abort() {
         // The session ends as soon as the aborting request is over. What it runs now ends at its next checkpoint, and
         // a statement it is waiting in for a table lock at once, rather than going on once the lock is free (see

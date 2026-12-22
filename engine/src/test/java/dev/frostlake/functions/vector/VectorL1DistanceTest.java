@@ -57,9 +57,13 @@ public class VectorL1DistanceTest extends BaseVectorFunctionTest {
     @Test
     public void mismatchedOrNonVectorArgumentsAreRejected() {
         // Live: "Invalid argument types for function 'VECTOR_L1_DISTANCE': (ARRAY, VECTOR(FLOAT, 3))"
-        assertRejected("SELECT VECTOR_L1_DISTANCE([1,2,3], " + V123 + ")");
-        assertRejected("SELECT VECTOR_L1_DISTANCE(" + V123 + ", " + I123 + ")");
-        assertRejected("SELECT VECTOR_L1_DISTANCE([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
-        assertRejected("SELECT VECTOR_L1_DISTANCE(NULL, " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L1_DISTANCE': (ARRAY, VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_L1_DISTANCE([1,2,3], " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L1_DISTANCE': (VECTOR(FLOAT, 3), VECTOR(INT, 3))",
+            "SELECT VECTOR_L1_DISTANCE(" + V123 + ", " + I123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L1_DISTANCE': (VECTOR(FLOAT, 2), VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_L1_DISTANCE([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L1_DISTANCE': (NULL, VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_L1_DISTANCE(NULL, " + V123 + ")");
     }
 }

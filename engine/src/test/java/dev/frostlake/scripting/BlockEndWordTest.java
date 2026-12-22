@@ -153,9 +153,9 @@ public class BlockEndWordTest extends MeasuredCellsTestSupport {
                 "1",
                 "EXECUTE IMMEDIATE 'BEGIN RETURN 1; END CASE'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pe()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pe2()");
         }
     }
@@ -249,9 +249,9 @@ public class BlockEndWordTest extends MeasuredCellsTestSupport {
                 "2",
                 "CALL pe2()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pe1()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pe2()");
         }
     }

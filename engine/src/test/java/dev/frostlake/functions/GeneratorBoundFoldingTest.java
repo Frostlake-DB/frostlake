@@ -37,18 +37,28 @@ public class GeneratorBoundFoldingTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'LENGTH('abc')'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LENGTH('abc')))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DATEDIFF(day, '2024-01-01'::DATE, "
-            + "'2024-01-03'::DATE)))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DATEDIFF(day, CURRENT_DATE, CURRENT_DATE) + 2))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => CURRENT_DATE - CURRENT_DATE + 2))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => SQRT(9)))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'DATE_DIFFDATEINDAYS('2024-01-01', '2024-01-03')'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DATEDIFF(day, '2024-01-01'::DATE, "
+                + "'2024-01-03'::DATE)))");
+        assertEngineListing("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(CAST(DATE_DIFFDATEINDAYS('<DATE>', '<DATE>') AS NUMBER(9,0))) + 2'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DATEDIFF(day, CURRENT_DATE, CURRENT_DATE) + 2))");
+        assertEngineListing("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(CAST(DATE_DIFFDATEINDAYS('<DATE>', '<DATE>') AS NUMBER(9,0))) + 2'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => CURRENT_DATE - CURRENT_DATE + 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'SQRT(9.0)'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => SQRT(9)))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'TRUNC(2.9)'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => TRUNC(2.9)))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'CEIL(1.1)'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => CEIL(1.1)))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => POWER(2, 2)))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'POWER(2.0, 2.0)'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => POWER(2, 2)))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'BITAND(7, 3)'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => BITAND(7, 3)))");
@@ -58,16 +68,24 @@ public class GeneratorBoundFoldingTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'REGEXP_COUNT('aaa', 'a')'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => REGEXP_COUNT('aaa', 'a')))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => MOD(ABS(HASH(1)), 3) + 1))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LENGTH(CURRENT_DATABASE()) * 0 + 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(MOD(ABS(CAST(HASH(1) AS NUMBER(19,0))), 3)) + 1'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => MOD(ABS(HASH(1)), 3) + 1))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '((CAST(LENGTH('TEST_DB') AS NUMBER(18,0))) * 0) + 2'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LENGTH(CURRENT_DATABASE()) * 0 + 2))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'0 + 2'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DAYOFMONTH(CURRENT_DATE) * 0 + 2))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'2 + 0'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => ABS(-2) + ZEROIFNULL(NULL)))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => (SELECT COUNT(*) FROM (SELECT 1 UNION ALL SELECT "
-            + "2))))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(SELECT COUNT(*) AS \"COUNT(*)\" FROM (SELECT null AS \"CNULL\" FROM (SELECT null AS "
+                + "\"CNULL\" FROM TABLE (GENERATOR(ROWCOUNT => 1, rowCount => 1))) WB$0 UNION ALL (SELECT null AS "
+                + "\"CNULL\" FROM TABLE (GENERATOR(ROWCOUNT => 1, rowCount => 1))) WB$1) values)'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => (SELECT COUNT(*) FROM (SELECT 1 UNION ALL SELECT "
+                + "2))))");
         assertAnswer("3", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 1 + 2))");
         assertAnswer("3", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 2 * 1.5))");
         assertAnswer("3", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => ABS(-3)))");
@@ -87,17 +105,27 @@ public class GeneratorBoundFoldingTest extends MeasuredCellsTestSupport {
                 + "'ROUND(2.4)'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => ROUND(2.4)))");
         assertAnswer("2", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => FLOOR(2.7)))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => SIGN(-3) + 3))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LN(1) + 2))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => EXP(0) + 1))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LOG(10, 100)))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(CAST(SIGN(-3) AS NUMBER(2,0))) + 3'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => SIGN(-3) + 3))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(LN(1.0)) + 2.0'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LN(1) + 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(EXP(0.0)) + 1.0'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => EXP(0) + 1))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'LOG(10.0, 100.0)'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LOG(10, 100)))");
         assertAnswer("1", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => MOD(7, 3)))");
         assertAnswer("2", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DIV0(4, 2)))");
         assertAnswer("3", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => NULLIF(3, 4)))");
         assertAnswer("2", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => ZEROIFNULL(2)))");
         assertAnswer("2", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => NVL2(1, 2, 3)))");
         assertAnswer("2", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DECODE(1, 1, 2, 3)))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LEN('ab')))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'LENGTH('ab')'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LEN('ab')))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'CHARINDEX('b', 'abc')'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => CHARINDEX('b', 'abc')))");
@@ -122,8 +150,12 @@ public class GeneratorBoundFoldingTest extends MeasuredCellsTestSupport {
         assertAnswer("2", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => TO_NUMBER('2') + 0))");
         assertAnswer("3", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DATE_PART(day, '2024-01-03'::DATE)))");
         assertAnswer("3", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => DAY('2024-01-03'::DATE)))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LENGTH(UUID_STRING()) - 34))");
-        answer("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => NORMAL(2, 0, RANDOM())))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(CAST(LENGTH(UUID_STRING()) AS NUMBER(18,0))) - 34'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => LENGTH(UUID_STRING()) - 34))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'NORMAL(2.0, 0.0, RANDOM())'",
+            "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => NORMAL(2, 0, RANDOM())))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'UNIFORM(1, 3, RANDOM())'",
             "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => UNIFORM(1, 3, RANDOM())))");
@@ -136,9 +168,15 @@ public class GeneratorBoundFoldingTest extends MeasuredCellsTestSupport {
         assertAnswer("0", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => NULL))");
         assertAnswer("0", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 2 + NULL))");
         assertAnswer("3", "SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => $gvar))");
-        answer("SELECT gn.n FROM gn, LATERAL (SELECT 1 AS one FROM TABLE(GENERATOR(ROWCOUNT => gn.n))) ORDER BY 1");
-        answer("SELECT (SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => gn.n))) FROM gn ORDER BY 1");
-        answer("SELECT COUNT(*) FROM gn, TABLE(GENERATOR(ROWCOUNT => (SELECT MAX(x.n) FROM gn x WHERE x.n <= gn.n)))");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'CORRELATION(GN.N)'",
+            "SELECT gn.n FROM gn, LATERAL (SELECT 1 AS one FROM TABLE(GENERATOR(ROWCOUNT => gn.n))) ORDER BY 1");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found 'CORRELATION(GN.N)'",
+            "SELECT (SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => gn.n))) FROM gn ORDER BY 1");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, "
+                + "found '(SELECT MAX(X.N) AS \"MAX(X.N)\" FROM GN AS X WHERE X.N <= CORRELATION(GN.N))'",
+            "SELECT COUNT(*) FROM gn, TABLE(GENERATOR(ROWCOUNT => (SELECT MAX(x.n) FROM gn x WHERE x.n <= gn.n)))");
         assertAnswer("6", "SELECT COUNT(*) FROM gn, TABLE(GENERATOR(ROWCOUNT => (SELECT MAX(n) FROM gn)))");
         assertAnswer("REFUSED SQL compilation error: | argument 1 to function GENERATOR needs to be constant, found "
                 + "'A.N + B.N'",

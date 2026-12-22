@@ -47,30 +47,32 @@ public class KeyRelyPerConstraintTest extends MeasuredCellsTestSupport {
 
     @Test
     public void twoKeysOverOneColumnEachKeepTheirOwnRely() {
-        answer("CREATE OR REPLACE TABLE r5 (a INT, b INT, UNIQUE (a, b) RELY, UNIQUE (b))");
+        engine.execute("CREATE OR REPLACE TABLE r5 (a INT, b INT, UNIQUE (a, b) RELY, UNIQUE (b))");
         assertCells(new String[][] {
             {ddl("r5"), "create or replace TABLE R5 ( | \tA NUMBER(38,0), | \tB NUMBER(38,0), | "
                 + "\tunique (A, B) rely , | \tunique (B) | );"},
             {constraints("R5"), "UNIQUE|NO ;; UNIQUE|YES"},
         });
-        answer("SHOW UNIQUE KEYS IN TABLE r5");
+        engine.execute("SHOW UNIQUE KEYS IN TABLE r5");
         assertAnswer("B|1|false|SYS ;; A|1|true|SYS ;; B|2|true|SYS", UNIQUE_KEYS);
-        answer("CREATE OR REPLACE TABLE r15 (a INT, b INT, CONSTRAINT k15 PRIMARY KEY (b, a) RELY, UNIQUE (a) RELY, "
-            + "UNIQUE (b) NORELY)");
+        engine.execute(
+            "CREATE OR REPLACE TABLE r15 (a INT, b INT, CONSTRAINT k15 PRIMARY KEY (b, a) RELY, UNIQUE (a) RELY, "
+                + "UNIQUE (b) NORELY)");
         assertCells(new String[][] {
             {ddl("r15"), "create or replace TABLE R15 ( | \tA NUMBER(38,0) NOT NULL, | \tB NUMBER(38,0) NOT NULL, | "
                 + "\tunique (A) rely , | \tunique (B), | \tconstraint K15 primary key (B, A) rely  | );"},
             {constraints("R15"), "PRIMARY KEY|YES ;; UNIQUE|NO ;; UNIQUE|YES"},
         });
-        answer("SHOW PRIMARY KEYS IN TABLE r15");
+        engine.execute("SHOW PRIMARY KEYS IN TABLE r15");
         assertAnswer("B|1|true ;; A|2|true", PRIMARY_KEYS);
-        answer("CREATE OR REPLACE TABLE r13 (a INT UNIQUE RELY, b INT, UNIQUE (a, b))");
+        engine.execute("CREATE OR REPLACE TABLE r13 (a INT UNIQUE RELY, b INT, UNIQUE (a, b))");
         assertCells(new String[][] {
             {ddl("r13"), "create or replace TABLE R13 ( | \tA NUMBER(38,0), | \tB NUMBER(38,0), | "
                 + "\tunique (A) rely , | \tunique (A, B) | );"},
             {constraints("R13"), "UNIQUE|NO ;; UNIQUE|YES"},
         });
-        answer("CREATE OR REPLACE TABLE r9 (a INT, b INT, CONSTRAINT u9a UNIQUE (a, b), CONSTRAINT u9b UNIQUE (b))");
+        engine.execute(
+            "CREATE OR REPLACE TABLE r9 (a INT, b INT, CONSTRAINT u9a UNIQUE (a, b), CONSTRAINT u9b UNIQUE (b))");
         assertCells(new String[][] {
             {"ALTER TABLE r9 MODIFY CONSTRAINT u9a RELY", "Statement executed successfully."},
             {ddl("r9"), "create or replace TABLE R9 ( | \tA NUMBER(38,0), | \tB NUMBER(38,0), | "
@@ -112,30 +114,30 @@ public class KeyRelyPerConstraintTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aKeyAddedWithItsColumnKeepsItsName() {
-        answer("CREATE OR REPLACE TABLE r14 (a INT)");
+        engine.execute("CREATE OR REPLACE TABLE r14 (a INT)");
         assertCells(new String[][] {
             {"ALTER TABLE r14 ADD COLUMN b INT CONSTRAINT pk14 PRIMARY KEY", "Statement executed successfully."},
             {ddl("r14"), "create or replace TABLE R14 ( | \tA NUMBER(38,0), | \tB NUMBER(38,0) NOT NULL, | "
                 + "\tconstraint PK14 primary key (B) | );"},
             {"ALTER TABLE r14 ADD COLUMN c INT CONSTRAINT u14 UNIQUE RELY", "Statement executed successfully."},
         });
-        answer("SHOW UNIQUE KEYS IN TABLE r14");
+        engine.execute("SHOW UNIQUE KEYS IN TABLE r14");
         assertAnswer("C|1|true|U14", UNIQUE_KEYS);
     }
 
     @Test
     public void aCopyKeepsThePrimaryKeysOrderAndEachKeysRely() {
-        answer("CREATE OR REPLACE TABLE rpo (a INT, b INT, c INT, PRIMARY KEY (c, a))");
-        answer("CREATE OR REPLACE TABLE rpo_l LIKE rpo");
-        answer("CREATE OR REPLACE TABLE rpo_c CLONE rpo");
+        engine.execute("CREATE OR REPLACE TABLE rpo (a INT, b INT, c INT, PRIMARY KEY (c, a))");
+        engine.execute("CREATE OR REPLACE TABLE rpo_l LIKE rpo");
+        engine.execute("CREATE OR REPLACE TABLE rpo_c CLONE rpo");
         for (final String copy : new String[] {"rpo_l", "rpo_c"}) {
             assertAnswer("create or replace TABLE " + copy.toUpperCase(Locale.ROOT) + " ( | \tA NUMBER(38,0) "
                 + "NOT NULL, | \tB NUMBER(38,0), | \tC NUMBER(38,0) NOT NULL, | \tprimary key (C, A) | );", ddl(copy));
-            answer("SHOW PRIMARY KEYS IN TABLE " + copy);
+            engine.execute("SHOW PRIMARY KEYS IN TABLE " + copy);
             assertAnswer("C|1|false ;; A|2|false", PRIMARY_KEYS);
         }
-        answer("CREATE OR REPLACE TABLE r5 (a INT, b INT, UNIQUE (a, b) RELY, UNIQUE (b))");
-        answer("CREATE OR REPLACE TABLE r5l LIKE r5");
+        engine.execute("CREATE OR REPLACE TABLE r5 (a INT, b INT, UNIQUE (a, b) RELY, UNIQUE (b))");
+        engine.execute("CREATE OR REPLACE TABLE r5l LIKE r5");
         assertAnswer("create or replace TABLE R5L ( | \tA NUMBER(38,0), | \tB NUMBER(38,0), | \tunique (A, B) rely , | "
             + "\tunique (B) | );", ddl("r5l"));
     }

@@ -205,19 +205,6 @@ public final class ArrayFunctionHelper {
      * int node and the other a long/double node). A strict {@link JsonNode#equals} distinguishes IntNode from
      * LongNode, which makes ARRAY_CONTAINS / ARRAY_REMOVE miss numeric members built by ARRAY_CONSTRUCT.
      */
-    /**
-     * The key ARRAYS_OVERLAP matches elements by (the other set functions match through {@link ArrayElementBag}):
-     * the element's JSON text, except that an element
-     * holding a UUID, a DECFLOAT or a DATE, TIME, timestamp or BINARY keys by its variant comparison key, since
-     * it prints as the string of its text and never equals it (ARRAY_DISTINCT keeps both, ARRAYS_OVERLAP finds
-     * no overlap — live-verified).
-     */
-    public static String elementKey(final JsonNode element) {
-        return UuidTextNode.anywhereIn(element) || DecfloatTextNode.anywhereIn(element)
-                || TypedScalarNode.anywhereIn(element)
-            ? "U:" + VariantOrder.comparisonKey(element) : element.toString();
-    }
-
     public static boolean nodesEqual(final JsonNode a, final JsonNode b) {
         // A UUID prints as the string of its text and never equals it, which only the variant key tells.
         if (UuidTextNode.anywhereIn(a) || UuidTextNode.anywhereIn(b)

@@ -219,4 +219,28 @@ public class StageCreateFormsTest extends MeasuredCellsTestSupport {
                 "REFUSED CREATE OR ALTER does not support setting policies or tags."},
         });
     }
+
+    @Test
+    public void createOrAlterPutsBackTheFormatOptionsItDoesNotWrite() {
+        final String options = "DESC STAGE of1 ->> SELECT \"property\" || '=' || \"property_value\" FROM $1 WHERE "
+            + "\"property\" IN ('TYPE', 'FIELD_DELIMITER', 'SKIP_HEADER') ORDER BY 1";
+        assertEngineAnswer("Stage area OF1 successfully created.",
+            "CREATE STAGE of1 FILE_FORMAT=(TYPE=CSV FIELD_DELIMITER=';' SKIP_HEADER=1)");
+        assertEngineAnswer("FIELD_DELIMITER=; ;; SKIP_HEADER=1 ;; TYPE=CSV", options);
+        assertEngineAnswer(EXECUTED, "CREATE OR ALTER STAGE of1 FILE_FORMAT=(TYPE=CSV SKIP_HEADER=2)");
+        assertEngineAnswer("FIELD_DELIMITER=, ;; SKIP_HEADER=2 ;; TYPE=CSV", options);
+        assertEngineAnswer(EXECUTED, "CREATE OR ALTER STAGE of1");
+        assertEngineAnswer("FIELD_DELIMITER=, ;; SKIP_HEADER=0 ;; TYPE=CSV", options);
+    }
+
+    @Test
+    public void createOrAlterOfAnExternalStageNeedsItsLocationForCredentials() {
+        assertEngineAnswer("Stage area OC1 successfully created.",
+            "CREATE STAGE oc1 URL='s3://bucket/a/' CREDENTIALS=(AWS_KEY_ID='a' AWS_SECRET_KEY='b')");
+        assertEngineAnswer("REFUSED SQL compilation error: | invalid stage (OC1): location not specified",
+            "CREATE OR ALTER STAGE oc1 CREDENTIALS=(AWS_KEY_ID='a' AWS_SECRET_KEY='b')");
+        assertEngineAnswer("REFUSED SQL compilation error: | invalid stage (OC2): location not specified",
+            "CREATE OR ALTER STAGE oc2 CREDENTIALS=(AWS_KEY_ID='a' AWS_SECRET_KEY='b')");
+        assertEngineAnswer("s3://bucket/a/||Y|EXTERNAL|N", "SHOW STAGES LIKE 'OC1'" + SHOWN);
+    }
 }

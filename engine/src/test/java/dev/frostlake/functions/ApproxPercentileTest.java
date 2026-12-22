@@ -67,4 +67,28 @@ public class ApproxPercentileTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE e (v DOUBLE)");
         assertNull(engine.executeQuery("SELECT APPROX_PERCENTILE(v, 0.5) FROM e").getRows().get(0).getValue(0));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [APPROX_PERCENTILE(1)], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT APPROX_PERCENTILE(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [APPROX_PERCENTILE(1, 0.5, 3)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT APPROX_PERCENTILE(1, 0.5, 3)"));
+    }
+
+    /** A NULL value is no value of the group, and a group of nothing but NULL has no percentile. */
+    @Test
+    public void nullValuesAreLeftOut() {
+        assertEquals(
+            "[4.0, 6.0]",
+            StatementAnswers.firstRowOf(engine, "SELECT APPROX_PERCENTILE(v, 0), APPROX_PERCENTILE(v, 1) FROM (SELECT NULL::NUMBER v UNION ALL SELECT 4 UNION ALL SELECT 6)").toString());
+        assertEquals(
+            "[null]",
+            StatementAnswers.firstRowOf(engine, "SELECT APPROX_PERCENTILE(v, 0.5) FROM (SELECT NULL::NUMBER v UNION ALL SELECT NULL)").toString());
+    }
 }

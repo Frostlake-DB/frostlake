@@ -294,7 +294,7 @@
         {
           "sql": "SELECT * FROM TABLE('NO_SUCH_RELATION')",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "NO_SUCH_RELATION' does not exist or not authorized"}
           }
         }
       ]
@@ -446,7 +446,7 @@
         {
           "sql": "SELECT -'abc'",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "Numeric value 'abc' is not recognized"}
           }
         },
         {
@@ -527,7 +527,7 @@
         {
           "sql": "SELECT 'x'::OBJECT",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "invalid type [CAST('x' AS OBJECT)] for parameter 'TO_OBJECT'"}
           }
         }
       ]
@@ -585,7 +585,7 @@
         {
           "sql": "SELECT a.region_id FROM ca a UNION ALL SELECT b.region_id FROM ca b ORDER BY nope",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "invalid identifier 'NOPE'"}
           }
         }
       ]
@@ -949,7 +949,7 @@
         {
           "sql": "SELECT PARSE_JSON('{not json')",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "Error parsing JSON: missing colon, pos 6"}
           }
         },
         {

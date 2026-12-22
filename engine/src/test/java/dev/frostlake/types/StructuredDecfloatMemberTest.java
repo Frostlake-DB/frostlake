@@ -82,7 +82,9 @@ public class StructuredDecfloatMemberTest extends MeasuredCellsTestSupport {
         assertAnswer("Table ST3 successfully created.", "CREATE TABLE st3 (ar ARRAY(DECFLOAT))");
         assertAnswer("REFUSED SQL compilation error: | incompatible types: [ARRAY] and [ARRAY(DECFLOAT(38))]",
             "INSERT INTO st3 SELECT ARRAY_CONSTRUCT(DECFLOAT '1e-50')");
-        answer("INSERT INTO st3 VALUES (ARRAY_CONSTRUCT(DECFLOAT '1'))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [ARRAY_CONSTRUCT(decfloat '1')] in "
+                + "VALUES clause",
+            "INSERT INTO st3 VALUES (ARRAY_CONSTRUCT(DECFLOAT '1'))");
         assertAnswer("1", "INSERT INTO st3 SELECT ['1e-50']::ARRAY(DECFLOAT)");
         assertAnswer("REFUSED DML operation to table ST3 failed on column AR with error: Typed object schema mismatch "
                 + "in conversion",
@@ -130,12 +132,16 @@ public class StructuredDecfloatMemberTest extends MeasuredCellsTestSupport {
             "INSERT INTO st4 SELECT 'x'");
         assertAnswer("REFUSED SQL compilation error: | incompatible types: [VARIANT] and [ARRAY(NUMBER(38,0))]",
             "INSERT INTO st4 SELECT PARSE_JSON('[1]')");
-        answer("INSERT INTO st4 SELECT ['a']::ARRAY(VARCHAR)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Expression type does not match column data type, "
+                + "expecting ARRAY(NUMBER(38,0)) but got ARRAY(VARCHAR(134217728)) for column AR",
+            "INSERT INTO st4 SELECT ['a']::ARRAY(VARCHAR)");
         assertAnswer("1", "INSERT INTO st4 SELECT [1]::ARRAY(INT)");
         assertAnswer("1", "INSERT INTO st4 SELECT NULL");
         assertAnswer("REFUSED SQL compilation error: | incompatible types: [ARRAY] and [OBJECT(a NUMBER(38,0))]",
             "INSERT INTO st7 SELECT ARRAY_CONSTRUCT(1)");
-        answer("INSERT INTO st7 SELECT {'a':1}::MAP(VARCHAR, INT)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Expression type does not match column data type, "
+                + "expecting OBJECT(a NUMBER(38,0)) but got MAP(VARCHAR(134217728), NUMBER(38,0)) for column O",
+            "INSERT INTO st7 SELECT {'a':1}::MAP(VARCHAR, INT)");
         assertAnswer("REFUSED SQL compilation error: | incompatible types: [VARIANT] and [OBJECT(a NUMBER(38,0))]",
             "INSERT INTO st7 SELECT TO_VARIANT(1)");
         assertAnswer("REFUSED SQL compilation error: | incompatible types: [VARIANT] and [ARRAY(NUMBER(38,0))]",
@@ -150,8 +156,10 @@ public class StructuredDecfloatMemberTest extends MeasuredCellsTestSupport {
                 + "ARRAY but got ARRAY(NUMBER(38,0)) for column A",
             "INSERT INTO sa SELECT [1]::ARRAY(INT)");
         assertAnswer("", "SELECT a, SYSTEM$TYPEOF(a) FROM sa");
-        answer("INSERT INTO st3 SELECT ['1']::ARRAY(VARCHAR)");
-        answer("SELECT ar FROM st3");
+        assertEngineAnswer("REFUSED SQL compilation error: | Expression type does not match column data type, "
+                + "expecting ARRAY(DECFLOAT(38)) but got ARRAY(VARCHAR(134217728)) for column AR",
+            "INSERT INTO st3 SELECT ['1']::ARRAY(VARCHAR)");
+        assertEngineAnswer("", "SELECT ar FROM st3");
         assertAnswer("[\"1.5\"]", "SELECT ['1.5']::ARRAY(DECFLOAT)::ARRAY(VARCHAR)");
         assertAnswer("REFUSED Typed object schema mismatch in conversion",
             "SELECT ['1.5']::ARRAY(DECFLOAT)::ARRAY(NUMBER(10,2))");

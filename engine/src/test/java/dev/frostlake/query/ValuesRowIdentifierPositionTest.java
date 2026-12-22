@@ -41,8 +41,8 @@ public class ValuesRowIdentifierPositionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNestedListNamesThePlaceInTheStatement() {
-        answer("CREATE OR REPLACE TABLE fy (id INT, b INT)");
-        answer("INSERT INTO fy VALUES (1, 1), (2, 2)");
+        engine.execute("CREATE OR REPLACE TABLE fy (id INT, b INT)");
+        engine.execute("INSERT INTO fy VALUES (1, 1), (2, 2)");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 28 | invalid identifier 'T'",
             "SELECT * FROM (VALUES (1), (t))");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 38 | invalid identifier 'ZZ'",

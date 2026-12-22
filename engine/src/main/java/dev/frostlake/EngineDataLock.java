@@ -21,6 +21,8 @@ import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.transaction.RowsToHold;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -37,8 +39,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * beforehand what it reaches, takes the lock over everything alone, as every statement that changed anything once
  * did. A statement that computed its changes beside others, and a commit of a transaction that holds rows only,
  * shares the lock over everything and takes alone the rows of the tables it changes - and shares those of the tables
- * it read - so two of them wait for each other only where they meet in a table, and a request that reads waits
- * only for the statements that change what it reads.
+ * it read, or reads to commit - so two of them wait for each other only where they meet in a table, and a request
+ * that reads waits only for the statements that change what it reads.
  *
  * <p>The rows of several tables are taken all at once or not at all: a statement waits for one of them holding
  * none, and takes the others where they are free. So a thread that holds a table's rows alone waits for no
@@ -225,7 +227,8 @@ final class EngineDataLock implements RowReader {
 
     /**
      * Takes the rows of some tables alone and shares those of others, sharing the lock over everything: for a
-     * statement that applies changes to the first and read the second, and reaches nothing else. The calling
+     * statement that applies changes to the first and read the second, or reads them to commit, and reaches nothing
+     * else. The calling
      * thread shares none of the data yet. Which tables it changes is asked once it shares the data, when no table
      * changes its place; where the answer is that it reaches more than tables' rows, it takes all of the data.
      *
@@ -236,9 +239,14 @@ final class EngineDataLock implements RowReader {
     boolean take(final RowsToHold rows, final Set<RowsLocked> read) {
         share();
         Set<RowsLocked> written = null;
+        final Set<RowsLocked> shared = Collections.newSetFromMap(new IdentityHashMap<RowsLocked, Boolean>());
         boolean told = false;
         try {
             written = rows.written();
+            if (written != null) {
+                shared.addAll(read);
+                shared.addAll(rows.readToCommit());
+            }
             told = true;
         } finally {
             if (!told) {
@@ -254,7 +262,7 @@ final class EngineDataLock implements RowReader {
         final EngineRowHolds held = holds.get();
         final List<RowsLocked> tables = new ArrayList<RowsLocked>(written);
         final int alone = tables.size();
-        for (final RowsLocked table : read) {
+        for (final RowsLocked table : shared) {
             if (!written.contains(table)) {
                 tables.add(table);
             }

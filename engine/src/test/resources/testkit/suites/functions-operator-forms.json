@@ -44,8 +44,8 @@
     {"name": "the-forms-frostlake-cannot-evaluate-stay-refused",
      "skip": {"backends": ["snowflake"], "reason": "asserts Frostlake's grammar rather than the account's"},
      "steps": [
-      {"sql": "SELECT 10 DIV 3", "expect": {"error": {}}},
-      {"sql": "SELECT INTERVAL '1 day' * 2", "expect": {"error": {}}}
+      {"sql": "SELECT 10 DIV 3", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT INTERVAL '1 day' * 2", "expect": {"error": {"messageContains": "Cannot multiply: INTERVAL 1 DAY * 2"}}}
     ]}
   ]
 }

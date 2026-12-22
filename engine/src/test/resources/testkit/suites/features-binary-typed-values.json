@@ -53,8 +53,8 @@
     {"name": "decode-binary-family-produces-binary", "steps": [
       {"sql": "SELECT HEX_DECODE_BINARY('534e4f57')", "expect": {"value": "534E4F57"}},
       {"sql": "SELECT BASE64_DECODE_BINARY('U05PVw==')", "expect": {"value": "534E4F57"}},
-      {"sql": "SELECT TRY_HEX_DECODE_BINARY('zz')", "expect": {"rows": [["NULL"]]}},
-      {"sql": "SELECT TRY_BASE64_DECODE_BINARY('!not-base64!')", "expect": {"rows": [["NULL"]]}},
+      {"sql": "SELECT TRY_HEX_DECODE_BINARY('zz')", "expect": {"rows": [[null]]}},
+      {"sql": "SELECT TRY_BASE64_DECODE_BINARY('!not-base64!')", "expect": {"rows": [[null]]}},
       {"sql": "SELECT HEX_DECODE_BINARY('534E4F57') = TO_BINARY('SNOW', 'UTF-8')", "expect": {"value": "true"}}
     ]},
     {"name": "binary-embeds-in-semi-structured-as-hex-text", "steps": [

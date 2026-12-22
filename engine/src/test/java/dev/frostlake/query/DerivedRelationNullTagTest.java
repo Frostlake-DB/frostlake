@@ -29,38 +29,38 @@ public class DerivedRelationNullTagTest extends MeasuredCellsTestSupport {
     @Test
     public void aColumnOfNullsThroughADerivedRelation() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tn (i INT, d DATE, s VARCHAR, ts TIMESTAMP_NTZ)");
-            answer(
+            engine.execute(
                 "INSERT INTO tn VALUES (NULL, NULL, NULL, NULL)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tw (d DATE)");
-            answer(
+            engine.execute(
                 "INSERT INTO tw VALUES ('2024-05-06'), (NULL)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE td (d1 DATE, d2 DATE, d3 DATE, d4 DATE, d5 DATE, d6 DATE, ts "
                     + "TIMESTAMP_NTZ)");
-            answer(
+            engine.execute(
                 "INSERT INTO td VALUES ('2024-01-10', '2024-05-01', '2023-12-30', '2024-01-10', '2023-01-05', "
                     + "'0100-01-01', '2024-01-01 10:20:30'), ('2024-03-01', '2024-06-01', '2024-01-05', '2024-12-20',"
                     + " '2024-01-10', '0120-06-01', '2024-03-31 23:59:59')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vn AS SELECT d, s FROM tn");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (c NUMBER(10,4))");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES (1.5), (120.25)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION tf_lit() RETURNS TABLE (a VARCHAR, b NUMBER) AS $$ SELECT 'abc', 1 $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_num() RETURNS TABLE (a NUMBER(5,2)) AS $$ SELECT 1.26 $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_nu() RETURNS TABLE (a NUMBER(5,2)) AS $$ SELECT NULL::NUMBER(5,2) $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_src2() RETURNS TABLE (a NUMBER(5,2)) AS $$ SELECT c FROM tsrc $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_same() RETURNS TABLE (a NUMBER(10,4)) AS $$ SELECT c FROM tsrc $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_div(n INT) RETURNS TABLE (a INT) AS $$ SELECT n $$");
             assertAnswer(
                 "NUMBER(4,0)[SB2]|NUMBER(4,0)[SB1]|NUMBER(2,0)[SB1]",
@@ -122,17 +122,17 @@ public class DerivedRelationNullTagTest extends MeasuredCellsTestSupport {
                 "NUMBER(4,0)[SB1] ;; NUMBER(4,0)[SB1]",
                 "SELECT SYSTEM$TYPEOF(DAYOFYEAR(d)) FROM (SELECT d FROM tw)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS tf_lit()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_num()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_nu()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_src2()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_same()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_div(INT)");
         }
     }
@@ -140,38 +140,38 @@ public class DerivedRelationNullTagTest extends MeasuredCellsTestSupport {
     @Test
     public void nullsOfOtherTypesAndSetOperations() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tn (i INT, d DATE, s VARCHAR, ts TIMESTAMP_NTZ)");
-            answer(
+            engine.execute(
                 "INSERT INTO tn VALUES (NULL, NULL, NULL, NULL)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tw (d DATE)");
-            answer(
+            engine.execute(
                 "INSERT INTO tw VALUES ('2024-05-06'), (NULL)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE td (d1 DATE, d2 DATE, d3 DATE, d4 DATE, d5 DATE, d6 DATE, ts "
                     + "TIMESTAMP_NTZ)");
-            answer(
+            engine.execute(
                 "INSERT INTO td VALUES ('2024-01-10', '2024-05-01', '2023-12-30', '2024-01-10', '2023-01-05', "
                     + "'0100-01-01', '2024-01-01 10:20:30'), ('2024-03-01', '2024-06-01', '2024-01-05', '2024-12-20',"
                     + " '2024-01-10', '0120-06-01', '2024-03-31 23:59:59')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vn AS SELECT d, s FROM tn");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (c NUMBER(10,4))");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES (1.5), (120.25)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION tf_lit() RETURNS TABLE (a VARCHAR, b NUMBER) AS $$ SELECT 'abc', 1 $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_num() RETURNS TABLE (a NUMBER(5,2)) AS $$ SELECT 1.26 $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_nu() RETURNS TABLE (a NUMBER(5,2)) AS $$ SELECT NULL::NUMBER(5,2) $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_src2() RETURNS TABLE (a NUMBER(5,2)) AS $$ SELECT c FROM tsrc $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_same() RETURNS TABLE (a NUMBER(10,4)) AS $$ SELECT c FROM tsrc $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_div(n INT) RETURNS TABLE (a INT) AS $$ SELECT n $$");
             assertAnswer(
                 "NUMBER(4,0)[SB1]",
@@ -198,17 +198,17 @@ public class DerivedRelationNullTagTest extends MeasuredCellsTestSupport {
                 "NUMBER(4,0)[SB2] ;; NUMBER(4,0)[SB2]",
                 "SELECT SYSTEM$TYPEOF(YEAR(d)) FROM (SELECT NULLIF(d, d) AS d FROM tw)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS tf_lit()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_num()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_nu()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_src2()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_same()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_div(INT)");
         }
     }
@@ -216,37 +216,37 @@ public class DerivedRelationNullTagTest extends MeasuredCellsTestSupport {
     @Test
     public void whatIsComputedFromAColumnOfNulls() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE td (d1 DATE, d6 DATE, ts TIMESTAMP_NTZ, t6 TIMESTAMP_NTZ, lz "
                     + "TIMESTAMP_LTZ, tz TIMESTAMP_TZ)");
-            answer(
+            engine.execute(
                 "INSERT INTO td VALUES ('2024-01-10', '0100-01-01', '2024-01-01 10:20:30', '0100-01-01 00:00:00', "
                     + "'0100-01-01 00:00:00', '0100-01-01 00:00:00 +00:00'), ('2024-03-01', '0120-06-01', "
                     + "'2024-03-31 23:59:59', '0120-06-01 00:00:00', '0120-06-01 00:00:00', '0120-06-01 00:00:00 "
                     + "+00:00')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tn (i INT, d DATE, s VARCHAR, ts TIMESTAMP_NTZ)");
-            answer(
+            engine.execute(
                 "INSERT INTO tn VALUES (NULL, NULL, NULL, NULL)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tw (d DATE)");
-            answer(
+            engine.execute(
                 "INSERT INTO tw VALUES ('2024-05-06'), (NULL)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tm (d DATE)");
-            answer(
+            engine.execute(
                 "INSERT INTO tm VALUES ('0100-01-01'), ('0120-06-01'), ('2024-05-06')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE ti (i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO ti VALUES (3), (300)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vd AS SELECT d6, d1 FROM td");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_mul(n INT) RETURNS TABLE (a INT) AS $$ SELECT n * 1000 $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_div(n INT) RETURNS TABLE (a INT) AS $$ SELECT n $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION t_d() RETURNS TABLE (a DATE) AS $$ SELECT d6 FROM td $$");
             assertAnswer(
                 "NUMBER(4,0)[SB1]",
@@ -297,11 +297,11 @@ public class DerivedRelationNullTagTest extends MeasuredCellsTestSupport {
                 "NUMBER(4,0)[SB2]|NUMBER(4,0)[SB2]",
                 "SELECT SYSTEM$TYPEOF(YEAR(d)), SYSTEM$TYPEOF(ASCII(s)) FROM (SELECT d, s FROM tn) LIMIT 1");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_mul(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_div(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS t_d()");
         }
     }

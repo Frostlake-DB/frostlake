@@ -28,11 +28,11 @@ public class ProcedureBodyReadingAtCreateTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aBodyRefusedAtCreate() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 3 at position 17 unexpected 'VIEW'. | syntax "

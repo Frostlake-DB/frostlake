@@ -127,7 +127,7 @@ final class InsertExecutor {
                     QueryExecutor.collectCteNames(ctx.selectStatement(), sourceCteNames);
                     executor.requireSelectIn(ctx.selectStatement(), sourceCteNames);
                 }
-                executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName);
+                executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName, "Table");
             }
 
             // OVERWRITE replaces the table's contents, but the truncate must happen only AFTER the source
@@ -190,8 +190,9 @@ final class InsertExecutor {
                     final List<DataType> types = new ArrayList<>();
                     for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
                         final String exprText = executor.getOriginalText(expr);
-                        rejectSemiStructuredValueExpression(exprText, evaluator, expr.getStart());
                         final Expression parsed = parsedValueOrNull(exprText);
+                        ValuesRefusedFunctions.judgeRoutineArguments(evaluator, parsed, expr.getStart());
+                        rejectSemiStructuredValueExpression(exprText, evaluator, expr.getStart());
                         cells.add(parsed);
                         types.add(valueStaticType(parsed, evaluator));
                     }
@@ -330,6 +331,8 @@ final class InsertExecutor {
             // The source rows are now materialized, so it is safe to replace the table's contents. Route through
             // the same transaction-aware path as TRUNCATE: clearing the base store directly left rows this
             // transaction had inserted earlier in place, so the OVERWRITE appended to them.
+            final HybridKeyGuard references = new HybridKeyGuard(executor);
+            final List<Row> replaced = isOverwrite ? references.rowsToOverwrite(table, fullyQualifiedName) : null;
             if (isOverwrite) {
                 // An INSERT OVERWRITE that removes rows waits for another session's transaction that holds the table,
                 // as a TRUNCATE does, where a plain INSERT never waits (live-verified).
@@ -363,12 +366,13 @@ final class InsertExecutor {
                     filledByDefault);
                 executor.enforceColumnConstraintsForDml(table, row, boundToColumnSlot, tableName, filledByDefault,
                     fitByDeclaredWidth, nullableSources, foldedSources);
-                storeInsertedRow(table, fullyQualifiedName, row, guard);
+                storeInsertedRow(table, fullyQualifiedName, row, guard, references);
                 rowsInserted++;
             }
 
             logger.trace("Inserted {} row(s) into table: {}", rowsInserted, tableName);
             if (isOverwrite) {
+                references.requireOverwritten(table, fullyQualifiedName, replaced);
                 // A stream lists the version as an INSERT_OVERWRITE, whatever it removed and added (live-verified).
                 executor.noteStatementTarget(fullyQualifiedName, StreamVersionKind.INSERT_OVERWRITE);
             } else {
@@ -1038,10 +1042,11 @@ final class InsertExecutor {
                 executor.getTransactionManager().getCurrentTransaction().getWriteSet(), fullyQualifiedName,
                 executor.getStorageEngine().isEnforcePrimaryKey(), executor.getStorageEngine().isEnforceUniqueKey());
         }
+        final HybridKeyGuard references = new HybridKeyGuard(executor);
         for (final Row row : rows) {
             // A virtual column takes no value of the load's: it is computed from the row (see VirtualColumns).
             VirtualColumns.compute(executor, table, row);
-            storeInsertedRow(table, fullyQualifiedName, row, guard);
+            storeInsertedRow(table, fullyQualifiedName, row, guard, references);
         }
     }
 
@@ -1049,6 +1054,22 @@ final class InsertExecutor {
     private void storeInsertedRow(final Table table, final String fullyQualifiedName, final Row row,
                                   final DeferredInsertGuard guard) {
         new HybridKeyGuard(executor).refuseOrphanRow(table, fullyQualifiedName, row);
+        storeJudgedRow(table, fullyQualifiedName, row, guard);
+    }
+
+    /**
+     * Write one of the rows a statement stores in a single table, whose parents' keys {@code references} reads once
+     * for them all.
+     */
+    private void storeInsertedRow(final Table table, final String fullyQualifiedName, final Row row,
+                                  final DeferredInsertGuard guard, final HybridKeyGuard references) {
+        references.refuseOrphanRowOfStatement(table, fullyQualifiedName, row);
+        storeJudgedRow(table, fullyQualifiedName, row, guard);
+    }
+
+    /** Write a row its table's foreign keys have let by. */
+    private void storeJudgedRow(final Table table, final String fullyQualifiedName, final Row row,
+                                final DeferredInsertGuard guard) {
         if (executor.isDeferredApply()) {
             final TableStorage base = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
             final TransactionWriteSet writeSet = executor.getTransactionManager().getCurrentTransaction().getWriteSet();
@@ -1144,15 +1165,22 @@ final class InsertExecutor {
             // for a transaction holding it, as INSERT OVERWRITE does - every one before any is emptied, so that a wait
             // on a later target runs the statement again over the targets as they were, not over its own half-done
             // truncation.
+            final HybridKeyGuard references = new HybridKeyGuard(executor);
+            final Map<String, List<Row>> replaced = new LinkedHashMap<>();
+            final Map<String, Table> overwritten = new LinkedHashMap<>();
             if (overwrite) {
                 final Set<String> truncated = new LinkedHashSet<>();
                 for (final FrostlakeParser.MultiInsertIntoContext into : allMultiInsertIntos(ctx)) {
                     final String tableName = intoName(into);
                     final String fqn = executor.getFullyQualifiedTableName(tableName);
                     if (truncated.add(fqn) && executor.getStorageEngine().getTableStorage(fqn).getRowCount() > 0) {
-                        executor.requireTableUnlocked(fqn,
-                            executor.getCatalog().resolveTableAsWritten(tableName, "Table").getName());
+                        final Table target = executor.getCatalog().resolveTableAsWritten(tableName, "Table");
+                        executor.requireTableUnlocked(fqn, target.getName());
+                        overwritten.put(fqn, target);
                     }
+                }
+                for (final Map.Entry<String, Table> target : overwritten.entrySet()) {
+                    replaced.put(target.getKey(), references.rowsToOverwrite(target.getValue(), target.getKey()));
                 }
                 for (final String fqn : truncated) {
                     executor.emptyTableContents(fqn);
@@ -1199,7 +1227,7 @@ final class InsertExecutor {
                     final String tableName = intoNames.get(into);
                     final Table target = executor.getCatalog().resolveTableAsWritten(tableName, "Table");
                     final String fqn = executor.getFullyQualifiedTableName(tableName);
-                    executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName);
+                    executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName, "Table");
                     List<String> columnNames = VirtualColumns.writtenNames(target);
                     if (into.columnListOptional() != null) {
                         columnNames = new ArrayList<>();
@@ -1231,6 +1259,9 @@ final class InsertExecutor {
             }
             logger.trace("Multi-table INSERT routed {} row insertion(s)", rowsInserted);
             if (overwrite) {
+                for (final Map.Entry<String, Table> target : overwritten.entrySet()) {
+                    references.requireOverwritten(target.getValue(), target.getKey(), replaced.get(target.getKey()));
+                }
                 // Each target the statement emptied lists an INSERT_OVERWRITE version, as INSERT OVERWRITE does.
                 for (final String fqn : insertedInto.keySet()) {
                     executor.noteStatementTarget(fqn, StreamVersionKind.INSERT_OVERWRITE);
@@ -1437,6 +1468,7 @@ final class InsertExecutor {
                         scope.validateColumnScope(parsed);
                     } else {
                         scope.validateFunctionNames(parsed);
+                        scope.validateUdfArguments(parsed);
                     }
                 } catch (final RuntimeException unjudged) {
                     // A function the role may not use is refused as the statement compiles too.

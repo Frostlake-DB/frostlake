@@ -15,8 +15,14 @@
     ]},
     {"name": "known-session-parameters-stay-accepted", "steps": [
       {"sql": "ALTER SESSION SET QUERY_TAG = 'validation-test'"},
+      {"sql": "SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "validation-test"}},
       {"sql": "ALTER SESSION UNSET QUERY_TAG"},
+      {"sql": "SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": ""}},
       {"sql": "ALTER SESSION SET TIMEZONE = 'UTC'"},
+      {"sql": "SHOW PARAMETERS LIKE 'TIMEZONE' IN SESSION", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "UTC"}},
       {"sql": "ALTER SESSION UNSET TIMEZONE"}
     ]},
     {"name": "unknown-table-property-refuses", "steps": [

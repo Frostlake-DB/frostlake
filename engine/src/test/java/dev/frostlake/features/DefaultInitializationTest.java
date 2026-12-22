@@ -72,7 +72,7 @@ public class DefaultInitializationTest extends BaseDatabaseTest {
                 engine.execute("DROP SCHEMA test_db.INFORMATION_SCHEMA");
             }
         });
-        assertTrue(exception.getMessage().contains("INFORMATION_SCHEMA"), exception.getMessage());
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'INFORMATION_SCHEMA'.", exception.getMessage());
     }
 
     @Test

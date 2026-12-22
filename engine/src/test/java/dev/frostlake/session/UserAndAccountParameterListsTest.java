@@ -218,13 +218,13 @@ public class UserAndAccountParameterListsTest extends MeasuredCellsTestSupport {
                 "QUERY_TAG||||String (up to 2000 characters) used to tag statements executed by the session|STRING",
                 "SHOW PARAMETERS LIKE 'QUERY_TAG' IN USER");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET JSON_INDENT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET WEEK_START");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET LOCK_TIMEOUT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
         }
     }
@@ -260,13 +260,13 @@ public class UserAndAccountParameterListsTest extends MeasuredCellsTestSupport {
                 "QUERY_TAG||||String (up to 2000 characters) used to tag statements executed by the session|STRING",
                 "SHOW PARAMETERS LIKE 'QUERY_TAG' IN USER");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET JSON_INDENT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET WEEK_START");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET LOCK_TIMEOUT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
         }
     }
@@ -438,13 +438,13 @@ public class UserAndAccountParameterListsTest extends MeasuredCellsTestSupport {
                 "QUERY_TAG||||String (up to 2000 characters) used to tag statements executed by the session|STRING",
                 "SHOW PARAMETERS LIKE 'QUERY_TAG' IN USER");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET JSON_INDENT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET WEEK_START");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET LOCK_TIMEOUT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
         }
     }
@@ -528,13 +528,13 @@ public class UserAndAccountParameterListsTest extends MeasuredCellsTestSupport {
                 "QUERY_TAG||||String (up to 2000 characters) used to tag statements executed by the session|STRING",
                 "SHOW PARAMETERS LIKE 'QUERY_TAG' IN USER");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET JSON_INDENT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET WEEK_START");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET LOCK_TIMEOUT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
         }
     }

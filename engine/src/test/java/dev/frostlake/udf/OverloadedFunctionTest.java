@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class OverloadedFunctionTest extends BaseJdbcTest {
     private static final Logger logger = LoggerFactory.getLogger(OverloadedFunctionTest.class);
@@ -178,13 +179,15 @@ public class OverloadedFunctionTest extends BaseJdbcTest {
         assertEquals(30, rs.getInt(1));
 
         // Single-parameter should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT calculate(5)");
                 
             }
         });
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'CALCULATE': (NUMBER(1,0))", refused.getMessage());
+        assertEquals(1044, refused.getErrorCode());
     }
 
     @Test
@@ -225,21 +228,25 @@ public class OverloadedFunctionTest extends BaseJdbcTest {
         statement.execute("DROP FUNCTION sum_val(INTEGER, INTEGER)");
 
         // Both should fail now
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT sum_val(5)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function SUM_VAL.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
 
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused2 = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT sum_val(5, 10)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function SUM_VAL.", refused2.getMessage());
+        assertEquals(2139, refused2.getErrorCode());
     }
 
     @Test
@@ -321,7 +328,7 @@ public class OverloadedFunctionTest extends BaseJdbcTest {
         """);
 
         // Try to create with same signature - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("""
@@ -340,6 +347,8 @@ public class OverloadedFunctionTest extends BaseJdbcTest {
                 
             }
         });
+        assertEquals("SQL compilation error:\nObject 'TEST_FUNC' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
     }
 
     @Test
@@ -409,13 +418,15 @@ public class OverloadedFunctionTest extends BaseJdbcTest {
         """);
 
         // Try to drop non-existent overload - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP FUNCTION sample_fn(STRING)");
                 
             }
         });
+        assertTrue(refused.getMessage().startsWith("SQL compilation error:\nFunction 'TEST_DB.PUBLIC.SAMPLE_FN' does not exist or not authorized."), refused.getMessage());
+        assertEquals(2003, refused.getErrorCode());
 
         // Original overload should still exist
         final ResultSet rs = statement.executeQuery("SELECT sample_fn(10)");
@@ -483,20 +494,24 @@ public class OverloadedFunctionTest extends BaseJdbcTest {
         """);
 
         // Call with wrong number of parameters
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT limited()");
                 
             }
         });
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'LIMITED': ()", refused.getMessage());
+        assertEquals(1044, refused.getErrorCode());
 
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused2 = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT limited(1, 2)");
                 
             }
         });
+        assertEquals("SQL compilation error: error line 1 at position 7\ntoo many arguments for function [LIMITED(1, 2)] expected 1, got 2", refused2.getMessage());
+        assertEquals(939, refused2.getErrorCode());
     }
 }

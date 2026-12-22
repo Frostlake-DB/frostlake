@@ -28,9 +28,9 @@ public class BlockReturnSemiStructuredTest extends MeasuredCellsTestSupport {
 
     @Test
     public void arraysAndObjects() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "[1.500000000000000e+00]",
@@ -88,9 +88,9 @@ public class BlockReturnSemiStructuredTest extends MeasuredCellsTestSupport {
     @Test
     public void fromAProcedure() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-            answer(
+            engine.execute(
                 "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
             assertAnswer(
                 "Function PA successfully created.",
@@ -100,7 +100,7 @@ public class BlockReturnSemiStructuredTest extends MeasuredCellsTestSupport {
                 "[1.500000000000000e+00]",
                 "CALL pa()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pa()");
         }
     }

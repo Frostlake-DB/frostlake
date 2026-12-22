@@ -39,7 +39,7 @@
       {"sql": "EXECUTE IMMEDIATE 'SELECT v FROM t WHERE id = 99'", "expect": {"rowCount": 0}}
     ]},
     {"name": "select-embedded-form-is-rejected", "steps": [
-      {"sql": "SELECT EXECUTE IMMEDIATE 'SELECT 1'", "expect": {"error": {}}}
+      {"sql": "SELECT EXECUTE IMMEDIATE 'SELECT 1'", "expect": {"error": {"messageContains": "syntax error"}}}
     ]}
   ]
 }

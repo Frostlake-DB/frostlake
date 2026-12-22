@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class BoolNotTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object q(final String sql) {
         final ResultSet rs = engine.executeQuery(sql);
         return rs.getRows().get(0).getValue(0);
@@ -36,12 +47,8 @@ public class BoolNotTest extends BaseDatabaseTest {
     public void testNotTrue() {
         assertEquals(false, q("SELECT BOOLNOT(1)"));
         // BOOLNOT takes numeric/variant truthiness, not a BOOLEAN (live-verified rejection).
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                q("SELECT BOOLNOT(true)");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'BOOLNOT': (BOOLEAN)",
+            refusal("SELECT BOOLNOT(true)"));
     }
 
     @Test

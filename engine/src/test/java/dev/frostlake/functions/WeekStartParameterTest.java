@@ -43,8 +43,8 @@ public class WeekStartParameterTest extends MeasuredCellsTestSupport {
 
     @AfterEach
     public void unsetTheWeek() {
-        answer("ALTER SESSION UNSET WEEK_START");
-        answer("ALTER SESSION UNSET WEEK_OF_YEAR_POLICY");
+        engine.execute("ALTER SESSION UNSET WEEK_START");
+        engine.execute("ALTER SESSION UNSET WEEK_OF_YEAR_POLICY");
     }
 
     @Test
@@ -58,14 +58,14 @@ public class WeekStartParameterTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWeekStartMovesTheWeek() {
-        answer("ALTER SESSION SET WEEK_START = 5");
+        engine.execute("ALTER SESSION SET WEEK_START = 5");
         assertAnswer("6|3|9|9|10|2020|2020|2020-02-28|6|6|9|2020-03-06|2020-02-28|2020-03-05|0", WEEK_OF_A_WEDNESDAY);
         assertAnswer("1|1|2021|52|2021-01-01|3|2", YEAR_END);
-        answer("ALTER SESSION SET WEEK_START = 1");
+        engine.execute("ALTER SESSION SET WEEK_START = 1");
         assertAnswer("3|3|10|10|10|2020|2020|2020-03-02|3|3|10|2020-03-06|2020-02-28|2020-03-08|1",
             WEEK_OF_A_WEDNESDAY);
         assertAnswer("5|53|2020|53|2020-12-28|7|6", YEAR_END);
-        answer("ALTER SESSION SET WEEK_START = 7");
+        engine.execute("ALTER SESSION SET WEEK_START = 7");
         assertAnswer("4|3|10|10|10|2020|2020|2020-03-01|4|4|10|2020-03-06|2020-02-28|2020-03-07|0",
             WEEK_OF_A_WEDNESDAY);
         assertAnswer("6|53|2020|53|2020-12-27|1|7", YEAR_END);
@@ -73,12 +73,12 @@ public class WeekStartParameterTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theFirstWeekHoldsJanuaryFirstUnderPolicyOne() {
-        answer("ALTER SESSION SET WEEK_START = 7");
-        answer("ALTER SESSION SET WEEK_OF_YEAR_POLICY = 1");
+        engine.execute("ALTER SESSION SET WEEK_START = 7");
+        engine.execute("ALTER SESSION SET WEEK_OF_YEAR_POLICY = 1");
         assertAnswer("4|3|10|10|10|2020|2020|2020-03-01|4|4|10|2020-03-06|2020-02-28|2020-03-07|0",
             WEEK_OF_A_WEDNESDAY);
         assertAnswer("6|1|2021|53|2020-12-27|1|7", YEAR_END);
-        answer("ALTER SESSION SET WEEK_START = 0");
+        engine.execute("ALTER SESSION SET WEEK_START = 0");
         assertAnswer("5|1|2021|53|2020-12-28|0|6", YEAR_END);
     }
 }

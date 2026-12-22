@@ -175,7 +175,10 @@ public class ReturnTypeParametersTest extends BaseJdbcTest {
         $$
         """);
 
-        // Procedures can be called but we just verify creation succeeded
+        try (ResultSet rs = statement.executeQuery("CALL get_message()")) {
+            assertTrue(rs.next());
+            assertEquals("Hello from procedure", rs.getString(1));
+        }
         statement.execute("DROP PROCEDURE get_message()");
     }
 

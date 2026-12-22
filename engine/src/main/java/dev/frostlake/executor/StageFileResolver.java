@@ -21,6 +21,7 @@ import dev.frostlake.functions.scalar.file.NamedStageLocator;
 import dev.frostlake.functions.scalar.file.StageFileLocator;
 import dev.frostlake.functions.scalar.file.StagedFile;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.model.Privilege;
 
 import java.nio.file.Path;
 import java.util.Locale;
@@ -81,7 +82,23 @@ public class StageFileResolver implements StageFileLocator, NamedStageLocator {
         final int slash = reference.indexOf('/');
         final String stageName = slash >= 0 ? reference.substring(0, slash) : reference;
         final String relative = slash >= 0 ? reference.substring(slash + 1) : "";
+        final NamedStage stage = namedStage(SqlIdentifiers.canonicalTextParts(stageName));
+        if (stage != null && !mayRead(stage)) {
+            // A file of a stage the session may not read is one it cannot reach.
+            return null;
+        }
         return new StagedFile(path, "@" + qualifiedStageName(stageName), relative, clientEncrypted);
+    }
+
+    @Override
+    public boolean mayRead(final NamedStage stage) {
+        try {
+            executor.requireNamedStagePrivilege(Privilege.READ,
+                new String[] {stage.getDatabase(), stage.getSchema(), stage.getName()});
+            return true;
+        } catch (final RuntimeException refused) {
+            return false;
+        }
     }
 
     @Override

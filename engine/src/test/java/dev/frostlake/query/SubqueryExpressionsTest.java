@@ -49,6 +49,7 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         );
         // Should return all employees (departments table is not empty)
         assertEquals(4, result.getRowCount());
+        assertEquals("Alice ;; Bob ;; Charlie ;; Diana", rowsInAnyOrder(result));
     }
 
     @Test
@@ -78,6 +79,7 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         );
         // Should return all rows (empty_table is empty, so NOT EXISTS is true)
         assertEquals(4, result.getRowCount());
+        assertEquals("Alice ;; Bob ;; Charlie ;; Diana", rowsInAnyOrder(result));
     }
 
     @Test
@@ -87,6 +89,7 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         );
         // Should return all employees (Engineering dept exists)
         assertEquals(4, result.getRowCount());
+        assertEquals("Alice ;; Bob ;; Charlie ;; Diana", rowsInAnyOrder(result));
     }
 
     @Test
@@ -101,10 +104,19 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
     @Test
     public void testExistsWithMultipleConditions() {
         final ResultSet result = engine.executeQuery(
-            "SELECT name FROM employees WHERE salary > 55000 AND EXISTS (SELECT 1 FROM departments)"
+            "SELECT name FROM employees WHERE salary > 55000 AND EXISTS (SELECT 1 FROM departments WHERE name = 'Sales')"
+            + " ORDER BY id"
         );
-        // Should return employees with salary > 55000 (Bob, Diana)
+        // The subquery finds a row, so the salary filter alone decides: Bob and Diana.
         assertEquals(2, result.getRowCount());
+        assertEquals("Bob", result.getRows().get(0).getValue(0));
+        assertEquals("Diana", result.getRows().get(1).getValue(0));
+
+        // The same conjunction with a subquery that finds nothing removes every row.
+        final ResultSet none = engine.executeQuery(
+            "SELECT name FROM employees WHERE salary > 55000 AND EXISTS (SELECT 1 FROM departments WHERE name = 'Finance')"
+        );
+        assertEquals(0, none.getRowCount());
     }
 
     // Scalar Subquery Tests - Simple cases only
@@ -126,6 +138,7 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         // Average salary is (50000+60000+55000+70000)/4 = 58750
         // Employees with salary > 58750: Bob (60000), Diana (70000)
         assertEquals(2, result.getRowCount());
+        assertEquals("Bob ;; Diana", rowsInAnyOrder(result));
     }
 
     @Test
@@ -149,17 +162,6 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         assertNull(result.getRows().get(0).getValue(result.getColumnIndex("max_val")));
     }
 
-    // TODO: Multi-row scalar subquery error not thrown (caught by ProjectOperator)
-    // @Test
-    // public void testScalarSubqueryMultipleRowsError() {
-    //     // Scalar subquery returning multiple rows should throw error
-    //     assertThrows(RuntimeException.class, () -> {
-    //         engine.executeQuery(
-    //             "SELECT name, (SELECT name FROM departments) as dept_name FROM employees WHERE id = 1"
-    //         );
-    //     });
-    // }
-
     @Test
     public void testScalarSubqueryInComparison() {
         final ResultSet result = engine.executeQuery(
@@ -167,6 +169,7 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         );
         // departments has 3 rows, so all employees should be returned
         assertEquals(4, result.getRowCount());
+        assertEquals("Alice ;; Bob ;; Charlie ;; Diana", rowsInAnyOrder(result));
     }
 
     @Test
@@ -294,6 +297,7 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         // Alice (dept_id=10), Bob (dept_id=20), Charlie (dept_id=10) should match
         // Diana (dept_id=30) should NOT match (no dept 30)
         assertEquals(3, result.getRowCount());
+        assertEquals("Alice ;; Bob ;; Charlie", rowsInAnyOrder(result));
     }
 
     @Test
@@ -335,6 +339,7 @@ public class SubqueryExpressionsTest extends BaseDatabaseTest {
         );
         // 60000 and 70000 are both > 55000
         assertEquals(2, result.getRowCount());
+        assertEquals("60000 ;; 70000", rowsInAnyOrder(result));
     }
 
     @Test

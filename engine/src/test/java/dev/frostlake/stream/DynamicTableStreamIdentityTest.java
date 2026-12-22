@@ -375,4 +375,34 @@ public class DynamicTableStreamIdentityTest extends MeasuredCellsTestSupport {
                 "1|2"},
         });
     }
+
+    /** Rows that are equal, in tables whose rows a refresh tells apart by their values alone. */
+    @Test
+    public void equalRowsAreCountedOneByOne() {
+        final Object wh = engine.executeQuery("SELECT CURRENT_WAREHOUSE()").getRows().get(0).getValue(0);
+        final String warehouse = wh == null ? "COMPUTE_WH" : String.valueOf(wh);
+        engine.execute("CREATE OR REPLACE TABLE de809 (a INT)");
+        engine.execute("CREATE OR REPLACE TABLE du809 (b INT)");
+        engine.execute("INSERT INTO de809 VALUES (1), (1)");
+        engine.execute("INSERT INTO du809 VALUES (7)");
+        engine.execute("CREATE OR REPLACE DYNAMIC TABLE dj809 TARGET_LAG = '1 hour' WAREHOUSE = " + warehouse
+            + " AS SELECT e.a FROM de809 e JOIN du809 u ON TRUE");
+        engine.execute("CREATE OR REPLACE DYNAMIC TABLE dc809 TARGET_LAG = '1 hour' WAREHOUSE = " + warehouse
+            + " AS SELECT 5 AS k FROM de809");
+        engine.execute("CREATE OR REPLACE DYNAMIC TABLE dl809 TARGET_LAG = '1 hour' WAREHOUSE = " + warehouse
+            + " AS SELECT a FROM de809 UNION ALL SELECT b FROM du809");
+        engine.execute("CREATE OR REPLACE STREAM sj809 ON DYNAMIC TABLE dj809");
+        engine.execute("CREATE OR REPLACE STREAM sc809 ON DYNAMIC TABLE dc809");
+        engine.execute("CREATE OR REPLACE STREAM sl809 ON DYNAMIC TABLE dl809");
+        engine.execute("INSERT INTO de809 VALUES (1), (2)");
+        for (final String table : new String[] {"dj809", "dc809", "dl809"}) {
+            engine.execute("ALTER DYNAMIC TABLE " + table + " REFRESH");
+        }
+        assertEngineAnswer("1|INSERT|false ;; 2|INSERT|false",
+            "SELECT a, METADATA$ACTION, METADATA$ISUPDATE FROM sj809 ORDER BY 1, 2");
+        assertEngineAnswer("5|INSERT|false ;; 5|INSERT|false",
+            "SELECT k, METADATA$ACTION, METADATA$ISUPDATE FROM sc809 ORDER BY 1, 2");
+        assertEngineAnswer("1|INSERT|false ;; 2|INSERT|false",
+            "SELECT a, METADATA$ACTION, METADATA$ISUPDATE FROM sl809 ORDER BY 1, 2");
+    }
 }

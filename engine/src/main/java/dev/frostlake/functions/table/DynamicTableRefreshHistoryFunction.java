@@ -18,6 +18,7 @@ package dev.frostlake.functions.table;
 
 import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.executor.commands.TargetLag;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.DynamicTableRefreshHistory;
@@ -99,6 +100,8 @@ public class DynamicTableRefreshHistoryFunction extends TableFunction {
         final Instant givenTo = instant(namedArgs.get("DATA_TIMESTAMP_END"));
         final Instant to = givenTo == null ? now : givenTo;
         final Instant givenFrom = instant(namedArgs.get("DATA_TIMESTAMP_START"));
+        HistoryTimeRange.requireKept(givenTo, DynamicTableRefreshHistory.KEPT_FOR);
+        HistoryTimeRange.requireKept(givenFrom, DynamicTableRefreshHistory.KEPT_FOR);
         final Instant from = givenFrom == null ? to.minus(DEFAULT_RANGE) : givenFrom;
         final Instant kept = now.minus(DynamicTableRefreshHistory.KEPT_FOR);
         final String named = name == null ? null : qualified(name);
@@ -211,22 +214,8 @@ public class DynamicTableRefreshHistoryFunction extends TableFunction {
 
     /** A target lag in seconds, {@code '1 hour'} 3600; none for DOWNSTREAM. */
     private static Long lagSeconds(final String lag) {
-        if (lag == null) {
-            return null;
-        }
-        final String[] parts = lag.trim().toLowerCase(Locale.ROOT).split("\\s+");
-        if (parts.length != 2) {
-            return null;
-        }
-        final long count;
-        try {
-            count = Long.parseLong(parts[0]);
-        } catch (final NumberFormatException notACount) {
-            return null;
-        }
-        final long unit = parts[1].startsWith("second") ? 1L : parts[1].startsWith("minute") ? 60L
-            : parts[1].startsWith("hour") ? 3600L : parts[1].startsWith("day") ? 86400L : -1L;
-        return unit < 0 ? null : Long.valueOf(count * unit);
+        final long seconds = TargetLag.seconds(lag);
+        return seconds < 0 ? null : Long.valueOf(seconds);
     }
 
     /** A bound on the data timestamps, or none. */

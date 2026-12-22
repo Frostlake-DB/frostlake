@@ -16,12 +16,15 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.ExternalVolumeRegistry;
+import dev.frostlake.metastore.GrantNames;
 import dev.frostlake.metastore.model.ExternalVolume;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.PropertyValue;
 import dev.frostlake.metastore.model.PropertyValueKind;
 import dev.frostlake.parser.FrostlakeParser;
@@ -44,6 +47,8 @@ import java.util.Map;
  */
 public final class ExternalVolumeCommandHandler {
 
+    private static final String KIND = "EXTERNAL_VOLUME";
+
     private static final List<String> PROVIDERS = Arrays.asList("S3", "S3GOV", "GCS", "AZURE", "S3COMPAT");
 
     private static final List<String> LOCATION_TAKES = Arrays.asList("NAME", "STORAGE_PROVIDER", "STORAGE_BASE_URL",
@@ -61,20 +66,27 @@ public final class ExternalVolumeCommandHandler {
         return catalog.getExternalVolumes();
     }
 
-    /** Runs a CREATE, ALTER, DROP or UNDROP of an external volume and answers its status. */
-    public ResultSet handle(final FrostlakeParser.ExternalVolumeStatementContext ctx) {
+    /**
+     * Runs a CREATE, ALTER, DROP or UNDROP of an external volume and answers its status. A CREATE asks CREATE
+     * EXTERNAL VOLUME on the account, and every change to a volume OWNERSHIP of it (documented).
+     */
+    public ResultSet handle(final FrostlakeParser.ExternalVolumeStatementContext ctx,
+                            final QueryExecutor queryExecutor) {
         final String name = SqlIdentifiers.canonical(ctx.identifier());
         if (ctx.CREATE() != null) {
-            return create(ctx, name);
+            return create(ctx, name, queryExecutor);
         }
         if (ctx.UNDROP() != null) {
             if (registry().find(name) != null) {
                 throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(name)
                     + "' already exists."));
             }
-            if (registry().undrop(name) == null) {
+            final ExternalVolume restored = registry().lastDropped(name);
+            if (restored == null) {
                 throw new RuntimeException("External_volume " + name + " did not exist or was purged.");
             }
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, restored);
+            registry().undrop(name);
             return StatusResults.of("External_volume " + name + " successfully restored.");
         }
         final ExternalVolume volume = registry().find(name);
@@ -85,6 +97,7 @@ public final class ExternalVolumeCommandHandler {
                 }
                 throw missing(name);
             }
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, volume);
             registry().drop(name);
             return StatusResults.dropped(name);
         }
@@ -94,11 +107,13 @@ public final class ExternalVolumeCommandHandler {
             }
             throw missing(name);
         }
+        AccountPrivileges.requireOwnership(queryExecutor, KIND, volume);
         alter(volume, ctx.externalVolumeAction());
         return StatusResults.of(StatusResults.EXECUTED);
     }
 
-    private ResultSet create(final FrostlakeParser.ExternalVolumeStatementContext ctx, final String name) {
+    private ResultSet create(final FrostlakeParser.ExternalVolumeStatementContext ctx, final String name,
+                             final QueryExecutor queryExecutor) {
         if (ctx.if_not_exists() != null && ctx.or_replace() != null) {
             throw new RuntimeException("options IF NOT EXISTS and OR REPLACE are incompatible.");
         }
@@ -122,6 +137,7 @@ public final class ExternalVolumeCommandHandler {
         if (volume.getStorageLocations().isEmpty()) {
             throw new RuntimeException("External volume " + name + " must have STORAGE_LOCATIONS defined.");
         }
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_EXTERNAL_VOLUME);
         final ExternalVolume standing = registry().find(name);
         if (standing != null && ctx.or_replace() == null) {
             if (ctx.if_not_exists() != null) {
@@ -130,8 +146,13 @@ public final class ExternalVolumeCommandHandler {
             throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(name)
                 + "' already exists."));
         }
+        if (standing != null) {
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
+        }
         registry().discard(name);
         registry().put(volume);
+        // What was granted on a dropped volume of the name, or on the one replaced, is not granted on this one.
+        GrantNames.created(catalog, KIND, volume.getName());
         return StatusResults.of(name + " successfully created.");
     }
 

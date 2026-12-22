@@ -279,14 +279,14 @@ final class ShowPipelineExecutor {
         final StringBuilder json = new StringBuilder("{");
         if (task.isFinalizer()) {
             json.append("\"FinalizedRootTask\":\"")
-                .append(qualifiedSourceName(dbName, scName, task.getFinalizedRootTask())).append("\",");
+                .append(dbName).append('.').append(scName).append('.').append(task.getFinalizedRootTask()).append("\",");
         }
         json.append("\"Predecessors\":").append(predecessorsJson(task, dbName, scName, false));
         final Schema schema = catalog.databaseExact(dbName).schemaExact(scName);
         final Task finalizer = schema == null || task.isFinalizer() ? null : TaskGraphs.finalizerOf(schema, task);
         if (finalizer != null) {
             json.append(",\"FinalizerTask\":\"")
-                .append(qualifiedSourceName(dbName, scName, finalizer.getName())).append('"');
+                .append(dbName).append('.').append(scName).append('.').append(finalizer.getName()).append('"');
         }
         return json.append('}').toString();
     }
@@ -298,7 +298,7 @@ final class ShowPipelineExecutor {
     private String predecessorsJson(final Task task, final String dbName, final String scName, final boolean sorted) {
         final List<String> names = new ArrayList<>();
         for (final String predecessor : task.getPredecessors()) {
-            names.add(qualifiedSourceName(dbName, scName, predecessor));
+            names.add(dbName + "." + scName + "." + QualifiedName.parse(predecessor).last());
         }
         if (sorted) {
             Collections.sort(names);

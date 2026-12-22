@@ -77,8 +77,9 @@ public class VariantArmUnderTextTest extends MeasuredCellsTestSupport {
             "SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT(1.50::NUMBER(5,2))) ORDER BY 1");
         assertAnswer("1.0E10 ;; x",
             "SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT(1e10::FLOAT)) ORDER BY 1");
-        answer("SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT('2024-01-01 "
-            + "10:00:00'::TIMESTAMP_NTZ)) ORDER BY 1");
+        assertEngineAnswer("2024-01-01 10:00:00.000 ;; x",
+            "SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT('2024-01-01 "
+                + "10:00:00'::TIMESTAMP_NTZ)) ORDER BY 1");
         assertAnswer("Table TV727 successfully created.",
             "CREATE OR REPLACE TABLE tv727 AS SELECT 'x'::VARCHAR v UNION ALL SELECT PARSE_JSON('{\"k\":1}')");
         engine.execute("DESCRIBE TABLE tv727");
@@ -113,8 +114,9 @@ public class VariantArmUnderTextTest extends MeasuredCellsTestSupport {
         assertAnswer("ab ;; xy", "SELECT v FROM (SELECT 'xy' v UNION ALL SELECT TO_VARIANT('ab')) ORDER BY 1");
         assertAnswer("REFUSED String '10:00:00' is too long and would be truncated",
             "SELECT v FROM (SELECT 'x' v UNION ALL SELECT TO_VARIANT('10:00:00'::TIME)) ORDER BY 1");
-        answer("SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT('2024-01-01 "
-            + "10:00:00'::TIMESTAMP_NTZ)) ORDER BY 1");
+        assertEngineAnswer("2024-01-01 10:00:00.000 ;; x",
+            "SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT('2024-01-01 "
+                + "10:00:00'::TIMESTAMP_NTZ)) ORDER BY 1");
         assertAnswer("2024-01-01 ;; x",
             "SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT('2024-01-01'::DATE)) ORDER BY 1");
         assertAnswer("AB ;; x", "SELECT v FROM (SELECT 'x'::VARCHAR v UNION ALL SELECT TO_VARIANT(X'AB')) ORDER BY 1");

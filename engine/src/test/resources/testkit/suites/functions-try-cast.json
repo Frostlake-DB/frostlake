@@ -5,7 +5,7 @@
   "tests": [
     {"name": "it-converts-valid-values", "steps": [
       {"sql": "SELECT TRY_CAST('123' AS INTEGER)", "expect": {"value": "123"}},
-      {"sql": "SELECT TRY_CAST(123 AS VARCHAR)", "expect": {"error": {}}},
+      {"sql": "SELECT TRY_CAST(123 AS VARCHAR)", "expect": {"error": {"messageContains": "Function TRY_CAST cannot be used with arguments of types NUMBER(3,0) and VARCHAR(134217728)"}}},
       {"sql": "SELECT TRY_CAST('1.5' AS FLOAT)", "expect": {"value": "1.5"}}
     ]},
     {"name": "it-returns-null-on-failure", "steps": [
@@ -23,8 +23,8 @@
       {"sql": "SELECT TRY_CAST(SPLIT_PART('sev:42', ':', 2) AS INTEGER)", "expect": {"value": "42"}}
     ]},
     {"name": "the-function-call-shapes-are-syntax-errors", "steps": [
-      {"sql": "SELECT TRY_CAST('1.5', 'NUMBER(10,2)')", "expect": {"error": {}}},
-      {"sql": "SELECT TRY_CAST('1.5')", "expect": {"error": {}}}
+      {"sql": "SELECT TRY_CAST('1.5', 'NUMBER(10,2)')", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT TRY_CAST('1.5')", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "try-cast-remains-an-identifier-in-name-positions", "steps": [
       {"sql": "SELECT 1 AS try_cast", "expect": {"value": "1"}},

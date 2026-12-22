@@ -29,9 +29,9 @@ public class TypelessDeclarationTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aDeclareSection() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected 'END'.",
@@ -79,9 +79,9 @@ public class TypelessDeclarationTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aLetAndOtherPlaces() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 6 |  variable 'Q' must have either a type or "
@@ -145,9 +145,9 @@ public class TypelessDeclarationTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theOrderWrittenAndRoutineBodies() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 6 |  variable 'Q' must have either a type or "

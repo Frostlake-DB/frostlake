@@ -144,12 +144,12 @@ public class NestedCallStatementTest extends BaseDatabaseTest {
         engine.execute(
             "CREATE OR REPLACE PROCEDURE log_bare(v VARCHAR) RETURNS VARCHAR LANGUAGE SQL "
             + "AS $$ BEGIN INSERT INTO call_log VALUES (v); RETURN 'logged'; END $$");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 7 : SQL compilation error: error line 1 at position 29\ninvalid identifier 'V'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("CALL log_bare('x')");
             }
-        });
+        }).getMessage());
         assertEquals(0L, logCount());
     }
 }

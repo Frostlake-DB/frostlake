@@ -36,7 +36,8 @@ public class SqlBodyResultTypeTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1.5",
             "CALL s00()");
-        shape(
+        assertEngineShape(
+            "S00:FLOAT(38,9)",
             "CALL s00()");
         assertAnswer(
             "FLOAT[DOUBLE] / 1.5",
@@ -195,7 +196,8 @@ public class SqlBodyResultTypeTest extends MeasuredCellsTestSupport {
         assertShape(
             "W9:BINARY",
             "CALL w9()");
-        answer(
+        assertEngineAnswer(
+            "BINARY(67108864)[LOB] / ABCD",
             "SELECT SYSTEM$TYPEOF($1) || ' / ' || NVL($1::VARCHAR, 'null') FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
     }

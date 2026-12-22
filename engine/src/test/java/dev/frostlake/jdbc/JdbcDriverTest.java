@@ -63,8 +63,9 @@ public class JdbcDriverTest {
         }
         JDBC_URL = "jdbc:frostlake://localhost:" + TEST_PORT;
         server = new DatabaseHttpServer(TEST_PORT);
+        // The server listens from its construction: a connection made before its dispatcher runs waits in the
+        // backlog, so the tests need not wait for it.
         server.start();
-        Thread.sleep(500);
     }
 
     @AfterAll

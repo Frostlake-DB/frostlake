@@ -48,4 +48,17 @@ public class ToArrayTest extends BaseDatabaseTest {
     public void nullInputIsNull() {
         assertNull(scalar("SELECT TO_ARRAY(NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [TO_ARRAY()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT TO_ARRAY()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [TO_ARRAY(1, 2)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT TO_ARRAY(1, 2)"));
+    }
 }

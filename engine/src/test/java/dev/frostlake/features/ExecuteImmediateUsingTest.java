@@ -40,15 +40,18 @@ public class ExecuteImmediateUsingTest extends BaseDatabaseTest {
 
     @Test
     public void usingIsRejectedInATopLevelStatement() {
-        // Live-verified: USING is Snowflake Scripting syntax — at session level EXECUTE IMMEDIATE takes
-        // no USING clause and fails with "Unsupported statement type 'EXECUTE'".
+        // USING is Snowflake Scripting syntax, and at session level EXECUTE IMMEDIATE takes no USING clause: a
+        // list of literals is a syntax error at each of them, where a list of names fails with "Unsupported
+        // statement type 'EXECUTE'" (see topLevelUsingWordingsMatchLive).
         engine.execute("CREATE TABLE t (id INTEGER, name VARCHAR)");
-        assertThrows(RuntimeException.class, new Executable() {
+        final String refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("EXECUTE IMMEDIATE 'INSERT INTO t VALUES (?, ?)' USING (1, 'Alice')");
             }
-        });
+        }).getMessage();
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 55 unexpected '1'.\n"
+            + "syntax error line 1 at position 58 unexpected ''Alice''.", refused);
         assertEquals(0, engine.executeQuery("SELECT name FROM t").getRowCount());
     }
 
@@ -113,7 +116,7 @@ public class ExecuteImmediateUsingTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE r (id INTEGER)");
         // EXECUTE IMMEDIATE is a statement, not an expression: RETURN (EXECUTE IMMEDIATE ...) is a
         // syntax error.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 75 unexpected 'IMMEDIATE'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(
@@ -122,7 +125,7 @@ public class ExecuteImmediateUsingTest extends BaseDatabaseTest {
                     + "  RETURN (EXECUTE IMMEDIATE :q); "
                     + "END");
             }
-        });
+        }).getMessage());
     }
 
     @Test

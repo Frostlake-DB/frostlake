@@ -312,6 +312,122 @@ public class OperatorPipelineTest {
         assertNull(result.get(2).getValue(4)); // No city for Charlie
     }
 
+    /** The cities the outer-join tests join the users to: two for one user, one for no user, one of no user id. */
+    private static List<Row> outerJoinCities() {
+        final List<Row> cities = new ArrayList<>();
+        cities.add(new Row(Arrays.asList(1L, "New York")));
+        cities.add(new Row(Arrays.asList(1L, "Newark")));
+        cities.add(new Row(Arrays.asList(2L, "Boston")));
+        cities.add(new Row(Arrays.asList(7L, "Nowhere")));
+        cities.add(new Row(Arrays.asList(null, "Lost")));
+        return cities;
+    }
+
+    private static Table cityTable() {
+        return new Table("cities", Arrays.asList(
+            new TableColumn("user_id", NumericType.INTEGER, true, null, false, false, false),
+            new TableColumn("city", StringType.VARCHAR, true, null, false, false, false)), false);
+    }
+
+    /**
+     * The users joined to cities on {@code id = user_id}, a row a line: once pair by pair and once with the keys
+     * hashed, which must answer the same rows in the same order.
+     */
+    private String outerJoined(final JoinType type, final List<Row> users, final List<Row> cities) {
+        final JoinConditionEvaluator sameId = new JoinConditionEvaluator() {
+            @Override
+            public boolean matches(final Row leftRow, final Row rightRow) {
+                final Object leftId = leftRow.getValue(0);
+                return leftId != null && leftId.equals(rightRow.getValue(0));
+            }
+        };
+        final OperatorContext context = OperatorContext.builder()
+            .table(testTable)
+            .functionRegistry(functionRegistry)
+            .build();
+        final String pairByPair = lines(new JoinOperator(testTable, cityTable(), cities, type, "id = user_id", sameId)
+            .execute(users, context));
+        final String hashed = lines(new JoinOperator(testTable, cityTable(), cities, type, "id = user_id", sameId)
+            .withEquiKeys(new int[] {0}, new int[] {0}).execute(users, context));
+        assertEquals(pairByPair, hashed, "the hashed keys join as the condition alone does");
+        return pairByPair;
+    }
+
+    private static String lines(final List<Row> rows) {
+        final StringBuilder text = new StringBuilder();
+        for (final Row row : rows) {
+            text.append(row.getValues()).append('\n');
+        }
+        return text.toString();
+    }
+
+    @Test
+    public void testRightJoinOperator() {
+        // Every city is kept: a matched one beside its user, in the users' order, then the unmatched ones after
+        // NULLs for the user, in the cities' order. A NULL key matches nothing.
+        assertEquals("""
+            [1, Alice, 30, 1, New York]
+            [1, Alice, 30, 1, Newark]
+            [2, Bob, 25, 2, Boston]
+            [null, null, null, 7, Nowhere]
+            [null, null, null, null, Lost]
+            """, outerJoined(JoinType.RIGHT, testData, outerJoinCities()));
+    }
+
+    @Test
+    public void testFullJoinOperator() {
+        // Every user and every city is kept: an unmatched user before NULLs for the city, at its place among the
+        // users, and the unmatched cities last.
+        assertEquals("""
+            [1, Alice, 30, 1, New York]
+            [1, Alice, 30, 1, Newark]
+            [2, Bob, 25, 2, Boston]
+            [3, Charlie, 35, null, null]
+            [4, David, 28, null, null]
+            [5, Eve, 32, null, null]
+            [null, null, null, 7, Nowhere]
+            [null, null, null, null, Lost]
+            """, outerJoined(JoinType.FULL, testData, outerJoinCities()));
+    }
+
+    @Test
+    public void testOuterJoinsOfANullKeyedUser() {
+        final List<Row> users = new ArrayList<>();
+        users.add(new Row(Arrays.asList(null, "Ghost", 99L)));
+        users.add(new Row(Arrays.asList(2L, "Bob", 25L)));
+        // A user of no id joins no city, not even the city of no user id.
+        assertEquals("""
+            [2, Bob, 25, 2, Boston]
+            [null, null, null, 1, New York]
+            [null, null, null, 1, Newark]
+            [null, null, null, 7, Nowhere]
+            [null, null, null, null, Lost]
+            """, outerJoined(JoinType.RIGHT, users, outerJoinCities()));
+        assertEquals("""
+            [null, Ghost, 99, null, null]
+            [2, Bob, 25, 2, Boston]
+            [null, null, null, 1, New York]
+            [null, null, null, 1, Newark]
+            [null, null, null, 7, Nowhere]
+            [null, null, null, null, Lost]
+            """, outerJoined(JoinType.FULL, users, outerJoinCities()));
+    }
+
+    @Test
+    public void testOuterJoinsOfAnEmptySide() {
+        final List<Row> noRows = new ArrayList<>();
+        final List<Row> twoUsers = testData.subList(0, 2);
+        final List<Row> oneCity = outerJoinCities().subList(2, 3);
+        assertEquals("[null, null, null, 2, Boston]\n", outerJoined(JoinType.RIGHT, noRows, oneCity));
+        assertEquals("[null, null, null, 2, Boston]\n", outerJoined(JoinType.FULL, noRows, oneCity));
+        assertEquals("", outerJoined(JoinType.RIGHT, twoUsers, noRows));
+        assertEquals("""
+            [1, Alice, 30, null, null]
+            [2, Bob, 25, null, null]
+            """, outerJoined(JoinType.FULL, twoUsers, noRows));
+        assertEquals("", outerJoined(JoinType.FULL, noRows, noRows));
+    }
+
     @Test
     public void testJoinWithWherePipeline() {
         // Create second table

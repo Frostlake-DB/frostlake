@@ -34,11 +34,11 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
     @Test
     public void tablesViewsAndFunctionsOfAnotherRole() {
         try {
-            answer(
+            engine.execute(
                 "USE ROLE ACCOUNTADMIN");
-            answer(
+            engine.execute(
                 "USE SECONDARY ROLES NONE");
-            answer(
+            engine.execute(
                 "DROP ROLE IF EXISTS flq_is_r");
             assertAnswer(
                 "Role FLQ_IS_R successfully created.",
@@ -141,7 +141,7 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "1",
                 "SELECT COUNT(*) FROM test_db.information_schema.tables WHERE table_name = 'IS_OWN'");
-            answer(
+            engine.execute(
                 "SHOW TABLES LIKE 'IS%'");
             assertAnswer(
                 "IS_GRANTED ;; IS_KEPT ;; IS_OWN",
@@ -201,20 +201,20 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "",
                 "SHOW GRANTS ON VIEW information_schema.tables");
-            answer(
+            engine.execute(
                 "GRANT ROLE flq_is_r TO ROLE ACCOUNTADMIN");
             assertAnswer(
                 "IS_GRANTED ;; IS_KEPT ;; IS_OWN ;; IS_V",
                 "SELECT table_name FROM information_schema.tables WHERE table_schema = 'TEST_SCHEMA' AND "
                     + "table_name LIKE 'IS%' ORDER BY 1");
         } finally {
-            answer(
+            engine.execute(
                 "USE ROLE ACCOUNTADMIN");
-            answer(
+            engine.execute(
                 "GRANT ROLE flq_is_r TO ROLE ACCOUNTADMIN");
-            answer(
+            engine.execute(
                 "DROP ROLE IF EXISTS flq_is_r");
-            answer(
+            engine.execute(
                 "USE SECONDARY ROLES ALL");
         }
     }
@@ -222,11 +222,11 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
     @Test
     public void everyOtherKindOfObject() {
         try {
-            answer(
+            engine.execute(
                 "USE ROLE ACCOUNTADMIN");
-            answer(
+            engine.execute(
                 "USE SECONDARY ROLES NONE");
-            answer(
+            engine.execute(
                 "DROP ROLE IF EXISTS flq_js_r");
             assertAnswer(
                 "Role FLQ_JS_R successfully created.",
@@ -237,7 +237,7 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "Table JS_IN successfully created.",
                 "CREATE OR REPLACE TABLE js_s2.js_in (a INT)");
-            answer(
+            engine.execute(
                 "USE SCHEMA test_schema");
             assertAnswer(
                 "Function JS_P successfully created.",
@@ -384,22 +384,22 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
                 "JS_IN|A ;; JS_INS|A ;; JS_PK|A ;; JS_PK_KEPT|A",
                 "SELECT table_name, column_name FROM information_schema.columns WHERE table_name LIKE 'JS%' ORDER "
                     + "BY 1, 2");
-            answer(
+            engine.execute(
                 "SHOW SCHEMAS LIKE 'JS%'");
             assertAnswer(
                 "JS_S2",
                 "SELECT \"name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-            answer(
+            engine.execute(
                 "SHOW USER FUNCTIONS LIKE 'JS%'");
             assertAnswer(
                 "JS_F ;; JS_F_USAGE",
                 "SELECT \"name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-            answer(
+            engine.execute(
                 "SHOW PROCEDURES LIKE 'JS%'");
             assertAnswer(
                 "JS_P ;; JS_P_KEPT",
                 "SELECT \"name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-            answer(
+            engine.execute(
                 "SHOW SEQUENCES LIKE 'JS%'");
             assertAnswer(
                 "JS_Q ;; JS_Q_KEPT",
@@ -407,12 +407,12 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "",
                 "SHOW VIEWS LIKE 'JS%'");
-            answer(
+            engine.execute(
                 "SHOW STAGES LIKE 'JS%'");
             assertAnswer(
                 "JS_ST ;; JS_ST_KEPT",
                 "SELECT \"name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-            answer(
+            engine.execute(
                 "GRANT ROLE flq_js_r TO ROLE ACCOUNTADMIN");
             assertAnswer(
                 "JS_P ;; JS_P_KEPT",
@@ -423,15 +423,15 @@ public class InformationSchemaVisibilityTest extends MeasuredCellsTestSupport {
                 "SELECT sequence_name FROM information_schema.sequences WHERE sequence_schema = 'TEST_SCHEMA' AND "
                     + "sequence_name LIKE 'JS%' ORDER BY 1");
         } finally {
-            answer(
+            engine.execute(
                 "USE ROLE ACCOUNTADMIN");
-            answer(
+            engine.execute(
                 "GRANT ROLE flq_js_r TO ROLE ACCOUNTADMIN");
-            answer(
+            engine.execute(
                 "DROP ROLE IF EXISTS flq_js_r");
-            answer(
+            engine.execute(
                 "USE SECONDARY ROLES ALL");
-            answer(
+            engine.execute(
                 "USE SCHEMA test_schema");
         }
     }

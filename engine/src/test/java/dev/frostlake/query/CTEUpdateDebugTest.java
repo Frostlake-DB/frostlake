@@ -18,10 +18,12 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class CTEUpdateDebugTest extends BaseDatabaseTest {
     private static final Logger logger = LoggerFactory.getLogger(CTEUpdateDebugTest.class);
@@ -38,6 +40,8 @@ public class CTEUpdateDebugTest extends BaseDatabaseTest {
     public void testSimpleUpdate() {
         logger.info("Testing simple UPDATE");
         engine.execute("UPDATE target SET value = 'Y'");
+        assertEquals("Y", engine.executeQuery("SELECT value FROM target WHERE id = 1")
+            .getRows().get(0).getValue(0).toString());
     }
 
     @Test
@@ -50,37 +54,35 @@ public class CTEUpdateDebugTest extends BaseDatabaseTest {
 
     @Test
     public void testUpdateWithCTE() {
-        logger.info("Testing UPDATE with CTE");
-        final String sql = """
+        assertRefusedAtTheUpdate("""
             WITH cte AS (
                 SELECT value FROM test_table WHERE id = 1
             )
             UPDATE target SET value = (SELECT value FROM cte)
-            """;
-        logger.info("SQL: {}", sql);
-        try {
-            engine.execute(sql);
-            logger.info("Success!");
-        } catch (final Exception e) {
-            logger.error("Failed: {}", e.getMessage());
-        }
+            """);
     }
 
     @Test
     public void testUpdateWithCTEAndQualifiedColumn() {
-        logger.info("Testing UPDATE with CTE and qualified columns");
-        final String sql = """
+        assertRefusedAtTheUpdate("""
             WITH cte AS (
                 SELECT id, value FROM test_table WHERE id = 1
             )
             UPDATE target SET value = (SELECT value FROM cte WHERE cte.id = target.id)
-            """;
-        logger.info("SQL: {}", sql);
-        try {
-            engine.execute(sql);
-            logger.info("Success!");
-        } catch (final Exception e) {
-            logger.error("Failed: {}", e.getMessage());
-        }
+            """);
+    }
+
+    /** A WITH clause leads a query only: the statement is refused at its UPDATE and the table keeps its row. */
+    private void assertRefusedAtTheUpdate(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.execute(sql);
+            }
+        });
+        assertEquals("SQL compilation error:\nsyntax error line 4 at position 0 unexpected 'UPDATE'.",
+            refused.getMessage());
+        assertEquals("X", engine.executeQuery("SELECT value FROM target WHERE id = 1")
+            .getRows().get(0).getValue(0).toString());
     }
 }

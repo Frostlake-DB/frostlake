@@ -27,6 +27,7 @@ import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Where DML applies at once ({@code transaction.deferredApply=false}), a ROLLBACK undoes the rows its transaction
@@ -126,12 +127,14 @@ public class ImmediateApplyRollbackTest {
         engine.execute("BEGIN", first);
         merge(first);
         engine.execute("ALTER SESSION SET LOCK_TIMEOUT = 1", second);
-        assertThrows(RuntimeException.class, new Executable() {
+        final String refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("UPDATE t SET v = 0 WHERE k = 3", second);
             }
-        });
+        }).getMessage();
+        assertTrue(refused.contains("has locked table 'T' in transaction"), refused);
+        assertTrue(refused.contains("was aborted because waiting for this lock is limited to 1 seconds."), refused);
         engine.execute("COMMIT", first);
         engine.execute("UPDATE t SET v = 0 WHERE k = 3", second);
         assertEquals("2:20 3:0 9:90", rows());

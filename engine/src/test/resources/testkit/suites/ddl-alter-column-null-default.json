@@ -8,7 +8,7 @@
       "steps": [
         {"sql": "CREATE TABLE nn_t (id INTEGER, name VARCHAR)"},
         {"sql": "ALTER TABLE nn_t ALTER COLUMN name SET NOT NULL"},
-        {"sql": "INSERT INTO nn_t VALUES (1, NULL)", "expect": {"error": {}}},
+        {"sql": "INSERT INTO nn_t VALUES (1, NULL)", "expect": {"error": {"messageContains": "NULL result in a non-nullable column"}}},
         {"sql": "ALTER TABLE nn_t ALTER COLUMN name DROP NOT NULL"},
         {"sql": "INSERT INTO nn_t VALUES (2, NULL)"},
         {"sql": "SELECT COUNT(*) FROM nn_t", "expect": {"value": "1"}}
@@ -18,7 +18,7 @@
       "name": "set-default-literal-is-rejected",
       "steps": [
         {"sql": "CREATE TABLE def_t (id INTEGER, qty INTEGER DEFAULT 5)"},
-        {"sql": "ALTER TABLE def_t ALTER COLUMN qty SET DEFAULT 7", "expect": {"error": {}}},
+        {"sql": "ALTER TABLE def_t ALTER COLUMN qty SET DEFAULT 7", "expect": {"error": {"messageContains": "Unsupported feature 'Alter Column Set Default'"}}},
         {"sql": "INSERT INTO def_t (id) VALUES (1)"},
         {"sql": "SELECT qty FROM def_t WHERE id = 1", "expect": {"value": "5"}}
       ]

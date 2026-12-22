@@ -34,6 +34,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class FilterClauseAggregateTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @BeforeEach
     public void seed() {
         engine.execute("CREATE TABLE ft (a INTEGER, b INTEGER, c INTEGER, g INTEGER)");
@@ -45,28 +56,30 @@ public class FilterClauseAggregateTest extends BaseDatabaseTest {
         return rs.getRows().get(0).getValue(0);
     }
 
-    private void assertRejected(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery(sql);
-            }
-        });
+    private void assertRejected(final String expected, final String sql) {
+        assertEquals(expected, refusal(sql), sql);
     }
 
     @Test
     public void filterOnAggregatesIsRejected() {
-        assertRejected("SELECT SUM(a) FILTER(WHERE c > 0) FROM ft");
-        assertRejected("SELECT COUNT(a) FILTER(WHERE c > 0) FROM ft");
-        assertRejected("SELECT g, SUM(a) FILTER(WHERE c > 0) FROM ft GROUP BY g ORDER BY g");
-        assertRejected("SELECT MIN_BY(a, b) FILTER(WHERE c = 2) FROM ft");
-        assertRejected("SELECT SUM(a) FILTER(WHERE c > 0) + 1 FROM ft");
-        assertRejected("SELECT g FROM ft GROUP BY g HAVING SUM(a) FILTER(WHERE c > 0) > 5");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 20 unexpected '('.",
+            "SELECT SUM(a) FILTER(WHERE c > 0) FROM ft");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 22 unexpected '('.",
+            "SELECT COUNT(a) FILTER(WHERE c > 0) FROM ft");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 23 unexpected '('.",
+            "SELECT g, SUM(a) FILTER(WHERE c > 0) FROM ft GROUP BY g ORDER BY g");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 26 unexpected '('.",
+            "SELECT MIN_BY(a, b) FILTER(WHERE c = 2) FROM ft");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 20 unexpected '('.",
+            "SELECT SUM(a) FILTER(WHERE c > 0) + 1 FROM ft");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 42 unexpected 'FILTER'.",
+            "SELECT g FROM ft GROUP BY g HAVING SUM(a) FILTER(WHERE c > 0) > 5");
     }
 
     @Test
     public void filterWithOverIsRejected() {
-        assertRejected("SELECT SUM(a) FILTER(WHERE c > 0) OVER (PARTITION BY g) FROM ft");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 20 unexpected '('.",
+            "SELECT SUM(a) FILTER(WHERE c > 0) OVER (PARTITION BY g) FROM ft");
     }
 
     @Test

@@ -80,7 +80,11 @@ public class SnowparkVariantReadTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "10:11:12|10:11:12|\"10:11:12\"|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException",
                 "SELECT vs(TO_VARIANT('10:11:12'::TIME))");
-            answer(
+            assertEngineAnswer(
+                "2024-03-05 10:11:12.345|2024-03-05 10:11:12.345|\"2024-03-05 "
+                    + "10:11:12.345\"|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:Unche"
+                    + "ckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:Unch"
+                    + "eckedIOException",
                 "SELECT vs(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_NTZ))");
             assertShapedAnswer(
                 "12345678901234567890|12345678901234567890|12345678901234567890|-350287150|-<ID19>|1.2345678901234567E19|12345678901234567890|EX:UncheckedIOException|12345678901234567890|2770|1.2345679E19",
@@ -195,7 +199,7 @@ public class SnowparkVariantReadTest extends MeasuredCellsTestSupport {
                 "EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|1709633472345|false|false|true|com.snowflake.snowpark_java.types.Variant",
                 "SELECT vo(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_NTZ))");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

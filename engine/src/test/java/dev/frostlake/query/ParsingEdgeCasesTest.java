@@ -23,8 +23,11 @@ import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for SQL parsing edge cases to identify any "mismatched input" errors
@@ -45,6 +48,7 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
         final ResultSet result = engine.executeQuery("SELECT * FROM test ORDER BY 1");
         assertEquals(2, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|A|10.5 ;; 2|B|20.5", rowsInAnyOrder(result));
     }
 
     @Test
@@ -93,6 +97,7 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
         final ResultSet result = engine.executeQuery("SELECT * FROM (SELECT * FROM test) AS t");
         assertEquals(2, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|A|10.5 ;; 2|B|20.5", rowsInAnyOrder(result));
     }
 
     @Test
@@ -123,6 +128,7 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
             """);
         assertEquals(2, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("1 ;; 2", rowsInAnyOrder(result));
     }
 
     @Test
@@ -132,6 +138,7 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
         // Two distinct names ('A', 'B'), each with one row.
         assertEquals(2, result.getRowCount());
         assertEquals(2, result.getColumnCount());
+        assertEquals("A|1 ;; B|1", rowsInAnyOrder(result));
     }
 
     @Test
@@ -149,6 +156,8 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
         logger.info("Testing SELECT with LIMIT");
         final ResultSet result = engine.executeQuery("SELECT * FROM test LIMIT 1");
         assertEquals(1, result.getRowCount());
+        // Which of the two rows is not defined; that it is one of them is.
+        assertTrue(List.of("1|A|10.5", "2|B|20.5").contains(rowsInAnyOrder(result)), rowsInAnyOrder(result));
     }
 
     @Test
@@ -197,13 +206,14 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
         // Names 'A' and 'B' are already distinct.
         assertEquals(2, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("A ;; B", rowsInAnyOrder(result));
     }
 
     @Test
     public void testSelectWithAllKeyword() {
         logger.info("Testing SELECT with ALL keyword");
         // SELECT ALL is the (default) DISTINCT counterpart — live-Snowflake verified.
-        assertEquals(2, engine.executeQuery("SELECT ALL name FROM test").getRowCount());
+        assertEquals("A ;; B", rowsInAnyOrder(engine.executeQuery("SELECT ALL name FROM test")));
     }
 
     @Test
@@ -212,18 +222,19 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
         final ResultSet result = engine.executeQuery("SELECT TOP 1 * FROM test ORDER BY 1");
         assertEquals(1, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|A|10.5", rowsInAnyOrder(result));
     }
 
     @Test
     public void testSelectWithOffset() {
         logger.info("Testing SELECT with OFFSET");
         // OFFSET is only valid as part of a LIMIT clause, not standalone.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 27 unexpected '<EOF>'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT * FROM test OFFSET 1");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -232,18 +243,20 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
         final ResultSet result = engine.executeQuery("SELECT * FROM test FETCH FIRST 1 ROWS ONLY");
         assertEquals(1, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        // Which of the two rows is not defined; that it is one of them is.
+        assertTrue(List.of("1|A|10.5", "2|B|20.5").contains(rowsInAnyOrder(result)), rowsInAnyOrder(result));
     }
 
     @Test
     public void testSelectForUpdate() {
         logger.info("Testing SELECT FOR UPDATE");
         // FOR UPDATE locking syntax is not part of the grammar.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Unsupported feature 'FOR UPDATE clause'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT * FROM test FOR UPDATE");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -255,6 +268,7 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
             """);
         assertEquals(2, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|A|10.5 ;; 2|B|20.5", rowsInAnyOrder(result));
     }
 
     @Test
@@ -267,5 +281,6 @@ public class ParsingEdgeCasesTest extends BaseDatabaseTest {
             """);
         assertEquals(2, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|A|10.5 ;; 2|B|20.5", rowsInAnyOrder(result));
     }
 }

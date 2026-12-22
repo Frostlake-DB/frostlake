@@ -99,14 +99,29 @@ public class GetDdlTest extends BaseDatabaseTest {
         assertTrue(ddl.contains("autoincrement start 1 increment 1"), ddl);
     }
 
+    /** A word that names no kind of object is refused by its type, before any object is looked for. */
     @Test
     public void unsupportedObjectTypeThrows() {
         engine.execute("CREATE TABLE t (a INTEGER)");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                getDdl("PIPE", "t");
-            }
-        });
+        assertEquals("SQL compilation error:\nInvalid object type: 'WIDGET'",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    getDdl("WIDGET", "t");
+                }
+            }).getMessage());
+    }
+
+    /** A supported type names the object it looks for, so a table is no pipe. */
+    @Test
+    public void aTableIsNoPipe() {
+        engine.execute("CREATE TABLE t (a INTEGER)");
+        assertEquals(hinted("SQL compilation error:\nPipe 'TEST_DB.TEST_SCHEMA.T' does not exist or not authorized."),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    getDdl("PIPE", "t");
+                }
+            }).getMessage());
     }
 }

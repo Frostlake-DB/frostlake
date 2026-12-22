@@ -28,7 +28,7 @@
       {"sql": "DECLARE x INTEGER; BEGIN x := '7'; RETURN x + 1; END", "expect": {"value": 8}}
     ]},
     {"name": "a-float-variable-holds-a-double", "steps": [
-      {"sql": "DECLARE f FLOAT; BEGIN f := 1; RETURN f::VARCHAR; END", "expect": {"value": "1.0"}}
+      {"sql": "DECLARE f FLOAT; BEGIN f := 1; RETURN f::VARCHAR; END", "expect": {"value": "1"}}
     ]},
     {"name": "fetch-into-coerces", "steps": [
       {"sql": "CREATE TABLE nums (n INTEGER)"},

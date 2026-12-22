@@ -23,6 +23,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
@@ -30,7 +31,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Over the HTTP driver {@code Connection.close()} releases the connection's resources at once (java.sql.Connection
@@ -66,12 +69,22 @@ public class ConnectionCloseCancelsTest {
         return rs.getString(1);
     }
 
-    private static void pause(final long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (final InterruptedException e) {
-            Thread.currentThread().interrupt();
+    /** Waits, for up to 20 seconds, until QUERY_HISTORY lists a statement of the text RUNNING. */
+    private static void awaitRunning(final String text) throws SQLException, InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        try (Connection watcher = DriverManager.getConnection("jdbc:frostlake://" + address)) {
+            final Statement st = watcher.createStatement();
+            while (System.nanoTime() < deadline) {
+                final ResultSet rows = st.executeQuery("""
+                    SELECT COUNT(*) FROM TABLE(ccl_db.INFORMATION_SCHEMA.QUERY_HISTORY())
+                    WHERE execution_status = 'RUNNING' AND query_text = '""" + text.replace("'", "''") + "'");
+                if (rows.next() && rows.getInt(1) > 0) {
+                    return;
+                }
+                Thread.sleep(20L);
+            }
         }
+        fail("no statement " + text + " was listed RUNNING");
     }
 
     @Test
@@ -86,21 +99,23 @@ public class ConnectionCloseCancelsTest {
         // The session the cancel names is the connection's once a request has answered.
         assertEquals("1", one(running, "SELECT 1"));
         final AtomicReference<SQLException> refused = new AtomicReference<>();
+        final String block = "BEGIN SELECT SYSTEM$WAIT(30); INSERT INTO ccl_db.public.t VALUES (1); END";
         final Thread runner = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    running.execute("BEGIN SELECT SYSTEM$WAIT(30); INSERT INTO ccl_db.public.t VALUES (1); END");
+                    running.execute(block);
                 } catch (final SQLException e) {
                     refused.set(e);
                 }
             }
         });
         runner.start();
-        // The block takes the connection before it closes.
-        pause(300);
+        // The block runs before the connection closes.
+        awaitRunning(block);
         connection.close();
-        runner.join();
+        runner.join(TimeUnit.SECONDS.toMillis(20));
+        assertFalse(runner.isAlive(), "the block ran on past the close");
         assertNotNull(refused.get());
         assertEquals("SQL execution canceled", refused.get().getMessage());
         try (Connection check = DriverManager.getConnection("jdbc:frostlake://" + address)) {

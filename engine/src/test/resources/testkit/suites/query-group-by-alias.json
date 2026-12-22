@@ -6,7 +6,7 @@
     {"name": "group-by-an-expression-alias", "steps": [
       {"sql": "CREATE TABLE t (c VARCHAR, aid VARCHAR, v NUMBER(10,2), ids ARRAY)"},
       {"sql": "INSERT INTO t SELECT 'x', 'a1', 1, ['t1','t2'] UNION ALL SELECT 'X', 'a2', 2, ['t1'] UNION ALL SELECT 'y', 'a3', 3, ['t2']"},
-      {"sql": "SELECT UPPER(c) AS uc, SUM(v) FROM t GROUP BY uc ORDER BY uc", "expect": {"rows": [["X", "3"], ["Y", "3"]], "ordered": true}}
+      {"sql": "SELECT UPPER(c) AS uc, SUM(v) FROM t GROUP BY uc ORDER BY uc", "expect": {"rows": [["X", "3.00"], ["Y", "3.00"]], "ordered": true}}
     ]},
     {"name": "a-real-column-wins-over-a-same-named-alias", "steps": [
       {"sql": "CREATE TABLE t (c VARCHAR, aid VARCHAR, v NUMBER(10,2), ids ARRAY)"},
@@ -18,7 +18,7 @@
       {"sql": "INSERT INTO t SELECT 'x', 'a1', 1, ['t1','t2'] UNION ALL SELECT 'X', 'a2', 2, ['t1'] UNION ALL SELECT 'y', 'a3', 3, ['t2']"},
       {"sql": "SELECT c, value::string AS tid, AVG(v), COUNT(DISTINCT aid) FROM t, TABLE(FLATTEN(ids)) GROUP BY c, tid ORDER BY c, tid", "expect": {"rowCount": 4}},
       {"sql": "SELECT UPPER(c) AS uc, value::string AS tid, AVG(v) FROM t, TABLE(FLATTEN(ids)) GROUP BY uc, tid ORDER BY uc, tid",
-       "expect": {"rowCount": 3, "rows": [["X", "t1", "1.500000"], ["X", "t2", "1.000000"], ["Y", "t2", "3.000000"]], "ordered": true}}
+       "expect": {"rowCount": 3, "rows": [["X", "t1", "1.50000000"], ["X", "t2", "1.00000000"], ["Y", "t2", "3.00000000"]], "ordered": true}}
     ]},
     {"name": "ordinal-and-expression-forms-still-work", "steps": [
       {"sql": "CREATE TABLE t (c VARCHAR, aid VARCHAR, v NUMBER(10,2), ids ARRAY)"},

@@ -228,7 +228,8 @@ public class JavaHandlerArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "v=2024-01-02",
             "CALL jv_varchar_string('2024-01-02'::DATE)");
-        answer(
+        assertEngineAnswer(
+            "v=2024-01-02 03:04:05.000",
             "CALL jv_varchar_string(TO_TIMESTAMP_NTZ('2024-01-02 03:04:05'))");
         assertAnswer(
             "v=03:04:05",
@@ -287,12 +288,11 @@ public class JavaHandlerArgumentTest extends MeasuredCellsTestSupport {
                 + "LANGUAGE JAVA RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = "
                 + "'H.run' AS $$ import com.snowflake.snowpark_java.*; class H { public static String run(Session s, "
                 + "java.sql.Timestamp a) { return \"v=\" + a; } } $$");
-        answer(
+        assertEngineAnswer(
+            "v=2024-01-31 10:11:12.0",
             "CALL jv_timestamp_ntz_java_sql_timestamp('2024-01-31 10:11:12')");
-        answer(
-            "CALL jv_timestamp_ntz_java_sql_timestamp('2024-01-31')");
-        answer(
-            "CALL jv_timestamp_ntz_java_sql_timestamp('2024-01-31'::DATE)");
+        assertEngineAnswer("v=2024-01-31 00:00:00.0", "CALL jv_timestamp_ntz_java_sql_timestamp('2024-01-31')");
+        assertEngineAnswer("v=2024-01-31 00:00:00.0", "CALL jv_timestamp_ntz_java_sql_timestamp('2024-01-31'::DATE)");
         assertAnswer(
             "REFUSED Timestamp 'x' is not recognized",
             "CALL jv_timestamp_ntz_java_sql_timestamp('x')");
@@ -300,7 +300,8 @@ public class JavaHandlerArgumentTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 0 at position -1 | Invalid argument types for function "
                 + "'JV_TIMESTAMP_NTZ_JAVA_SQL_TIMESTAMP': (NUMBER(10,0))",
             "CALL jv_timestamp_ntz_java_sql_timestamp(1706695872)");
-        answer(
+        assertEngineAnswer(
+            "v=2024-01-31 10:11:12.0",
             "CALL jv_timestamp_ntz_java_sql_timestamp('2024-01-31 10:11:12 +02:00')");
         assertAnswer(
             "Function JV_VARIANT_STRING successfully created.",
@@ -616,7 +617,8 @@ public class JavaHandlerArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "v=2024-01-31",
             "CALL jds('2024-01-31')");
-        answer(
+        assertRefusedHolding(
+            "error: cannot find symbol",
             "CREATE OR REPLACE PROCEDURE jvs(a VARIANT) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS $$ import "
                 + "com.snowflake.snowpark_java.*; class H { public static String run(Session s, Variant a) { return "

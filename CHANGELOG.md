@@ -12,6 +12,109 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **A CREATE TABLE … AS SELECT enforces the CHECK constraints of its column list** (documented): `CREATE TABLE t (a INT
+  CHECK (a > 0)) AS SELECT -5` is `Operation on table DB.S.T failed because CHECK constraint …, which requires that a >
+  0, was violated` and leaves no table, or the replaced one; the rows were written unjudged.
+- **A CHECK reads columns of its table**: `CHECK (zz > 0)` over a table with no column ZZ is `invalid identifier 'ZZ'`
+  at the name, in CREATE TABLE, ADD CONSTRAINT and ADD COLUMN; it was created and failed every later INSERT.
+- **A constraint ALTER TABLE adds takes no name the table has**: a second `ADD CONSTRAINT k CHECK (…)`, a CHECK under a
+  key's name, and a named constraint an added column brings are `constraint 'K' already exists for table 'T'`, as a
+  key under a taken name is; the table held two constraints of one name.
+- **CREATE OR ALTER TABLE, COPY INTO and CREATE PIPE take no CHECK constraint** (documented): a column list with a CHECK
+  is `Unsupported feature 'CREATE OR ALTER with CHECK constraints'.`, and loading a table that has one is `Unsupported
+  feature 'COPY INTO on a table with CHECK constraints'.` (`CREATE PIPE on …` for a pipe). The sentences are the
+  engine's own.
+- **A warehouse's MIN_CLUSTER_COUNT is at most its MAX_CLUSTER_COUNT, and its RESOURCE_MONITOR is there** (documented):
+  `CREATE WAREHOUSE w MIN_CLUSTER_COUNT = 5 MAX_CLUSTER_COUNT = 2`, an ALTER … SET of either count past the other and
+  `MAX_CLUSTER_COUNT = 0` are `invalid value '5' for property 'MIN_CLUSTER_COUNT'`, and a monitor the account has not
+  is `Resource monitor 'M' does not exist or not authorized.` A refused ALTER … SET applies none of its properties.
+- **A hybrid table's foreign key names a table of its own database** (documented): one to a table of another database
+  is `FOREIGN KEY constraints are supported only among hybrid tables that belong to the same database.`, in CREATE
+  HYBRID TABLE and in ADD CONSTRAINT; it was created, and its parent's rows could be deleted from under it.
+- **A materialized view's TAG clause is judged whole**: a tag given two values is `Same tag T with multiple values
+  provided, values = x, y`, as for a view.
+- **Dropping one column of a CHECK over several is refused** (live-verified): with `CONSTRAINT c CHECK (b > a)`, `ALTER
+  TABLE t DROP COLUMN b` is `Attempting to drop column B which is used in a multi-column CHECK constraint C. Please drop
+  the constraint before dropping the column.`; the column went, and every later INSERT failed on the CHECK. CREATE OR
+  ALTER TABLE refuses it too.
+- **An inline CHECK reads its own column alone** (live-verified): `b INT CHECK (b > a)`, in CREATE TABLE and in ADD
+  COLUMN, is `Cannot specify more than one referencing column for inline constraints`; it was created.
+- **ADD COLUMN enforces the inline CHECK it brings** (live-verified): it was taken and never enforced. One that the
+  value given to the rows already there fails, `ADD COLUMN b INT DEFAULT -1 CHECK (b > 0)`, is refused and the column is
+  not added, unless the CHECK says ENABLE NOVALIDATE.
+- **TO_NUMBER's precision and scale are written out** (live-verified), in TO_DECIMAL, TO_NUMERIC and the TRY_ forms too:
+  an expression, a cast, a column or a block's variable there is `argument 2 to function TO_NUMBER needs to be constant,
+  found '5 + 1'`, a BOOLEAN `needs to be an integer`, and one out of range `Invalid number precision 39 in cast function
+  'TO_NUMBER', must be between 1 and 38.`; all were taken. TO_DECFLOAT refuses a format that is no text.
+- **The history functions refuse a range that starts more than seven days ago** (live-verified): `Cannot retrieve data
+  from more than 7 days ago` from the QUERY_HISTORY functions, ALERT_HISTORY, TASK_HISTORY (three hours later) and
+  DYNAMIC_TABLE_REFRESH_HISTORY.
+- **A cycle of roles with quoted names is refused**: after `GRANT ROLE "ra" TO ROLE "rb"`, `GRANT ROLE "rb" TO ROLE
+  "ra"` was accepted, and roles that merely share the letters of a cycle's were refused.
+- **Reading a dynamic table needs SELECT on it** (documented): by its name, `IDENTIFIER(…)`, `TABLE(…)` and time
+  travel, as every other relation does; USAGE on its schema was enough.
+- **Swapping two dynamic tables needs OWNERSHIP of both** (documented): `ALTER DYNAMIC TABLE mine SWAP WITH theirs` took
+  the other role's dynamic table under the name of one's own; it is refused as a swap of tables is, `Insufficient
+  privileges to operate on dynamic table 'THEIRS'`, or as a table that is not there for a role that holds nothing on it.
+- **A stream named through `IDENTIFIER(…)` or `TABLE(…)` asks SELECT on what it tracks**, as the stream named in FROM
+  does, a MERGE's source among them: `Insufficient privileges to operate on source table 'T'`; SELECT on the stream
+  alone read it.
+- **A session nobody signed in to is judged by its role once that is an ordinary one**: after `USE ROLE r1` it creates
+  databases, users and roles, grants roles and changes the account only as R1 may, as reading a table already was. In
+  SYSADMIN, the role it starts with, and in the other system-defined roles but PUBLIC it does everything, as before.
+- **Account objects are created and changed by who may** (documented): CREATE DATABASE, WAREHOUSE, COMPUTE POOL, SHARE,
+  EXTERNAL VOLUME, FAILOVER GROUP, REPLICATION GROUP and NETWORK POLICY need that privilege on the account, resource
+  monitors and connections an account administrator; ALTER, DROP and OR REPLACE of shares, external volumes, resource
+  monitors, groups, compute pools, warehouses, users, roles and database roles need OWNERSHIP, or the OPERATE or MODIFY
+  documented for them. SYSADMIN, ACCOUNTADMIN and the default role of a new engine create as before.
+- **UNDROP needs the privilege to create what was dropped, asked first, and OWNERSHIP of it** (live-verified): for
+  tables, dynamic tables, tags, schemas and databases; an external volume needs OWNERSHIP. It asked for nothing.
+- **COMMENT ON asks for what the matching ALTER asks for**, and a role or a policy of an unrelated role's is commented
+  on, altered, replaced or dropped by its owner alone: JOIN, AGGREGATION, PROJECTION, PASSWORD, SESSION and
+  AUTHENTICATION policies, network rules, secrets, tags and semantic views among them. Setting a network, password,
+  session or authentication policy on the account or on a user needs the privilege to attach or apply it.
+- **An object of a schema a role holds no privilege on is not there for it** (live-verified): a statement that names it
+  is refused in its own words for a missing object, `Object 'T' does not exist or not authorized. Your primary role R
+  must have at least one privilege granted on TABLE T.` (2003, where it was `Insufficient privileges to operate on
+  …`, 3001), and IF EXISTS forgives it. A function or a procedure is `Unknown function FN.` and a sequence, which any
+  role read, `invalid identifier 'SQ.NEXTVAL'`, in a column's DEFAULT too. Owning the schema or holding MANAGE GRANTS
+  shows nothing more; ACCOUNTADMIN, and tags, network rules, schemas and databases, are as before. A role that holds
+  another privilege on the object still reads which one it lacks: OWNERSHIP for ALTER … SET COMMENT of a table, a view
+  or a masking policy, none named for ALTER SEQUENCE, STAGE and FILE FORMAT and for a dynamic table's REFRESH, a
+  dynamic table as `dynamic table 'DT'` with its grants `on TABLE`, and a stream's table as `source table 'T'`, or as
+  `Base table 'D.S.T' dropped, cannot read from stream 'ST' in line 1 position 21.` where the stream is joined to other
+  relations, which asked nothing of its table. A table function is `Unknown table function TF`; any role called it.
+- **A CREATE over the name of an object the role holds no privilege on is refused** (live-verified), with OR REPLACE and
+  IF NOT EXISTS too, and so is a rename to it: `Table 'T' already exists, but current role has no privileges on it. If
+  this is unexpected and you cannot resolve this problem, contact your system administrator. …`. IF NOT EXISTS
+  succeeded. A temporary table no longer hides such a table: `Cannot create temporary object 'T' as a permanent object
+  with the same name exists and user does not have ownership privileges on the permanent object.`
+- **A stage's files are read with READ or USAGE on the stage only** (documented): GET_PRESIGNED_URL,
+  BUILD_SCOPED_FILE_URL, BUILD_STAGE_FILE_URL, DIRECTORY and the FL_ and TO_FILE functions answer as for a stage that is
+  not there; INFER_SCHEMA asks for the stage before the file format.
+- **EXPLAIN of a query is refused where the query is**: it answered the plan of a query over tables the role may not
+  read.
+- **Another user's session, transaction and queries are out of reach** (documented): SYSTEM$ABORT_SESSION needs
+  OWNERSHIP of the user, SYSTEM$CANCEL_QUERY that or OPERATE on the query's warehouse, SYSTEM$ABORT_TRANSACTION an
+  account administrator; the QUERY_HISTORY functions list another user's queries only with MONITOR or OPERATE on their
+  warehouse. A user's own, and everything for an account administrator, are as before.
+- **The REST API judges a login's name and password on every request**: with `http.authentication=password` a request
+  was still served after the user was disabled, dropped or given another password or login name; it is now 401. An
+  open session of a disabled or dropped user is served no further on any endpoint.
+- **A hybrid table's UNIQUE key over part of its primary key is held** (documented): with `PRIMARY KEY (a, b), UNIQUE
+  (a)`, a second row of the same `a` is `Duplicate key value violates unique constraint "SYS_INDEX_HU_UNIQUE_A"`; it was
+  stored.
+- **A COMMIT is refused where an UPDATE took a hybrid table's key another session has committed since**: both rows were
+  stored under one primary key or UNIQUE value. An INSERT of a key the same transaction's UPDATE took is refused at the
+  statement, where only the COMMIT failed.
+- **A COMMIT is refused where it would leave a hybrid table's row without its parent**: a child row written, or given
+  another parent, whose parent row another session has deleted or renumbered since; and a parent row deleted, or its
+  key changed, that a child row another session has committed since names. The orphan was stored. The transaction rolls
+  back whole.
+- **INSERT OVERWRITE of a hybrid table keeps the keys child rows name**, as DELETE does: it left them orphans.
+- **An UPDATE is held to the keys an engine is configured to enforce** (`constraints.enforce.primaryKey`,
+  `constraints.enforce.uniqueKey`): one that repeats a primary key is `Duplicate primary key: 2`, was `Failed to commit
+  transaction`; one that repeats a UNIQUE key is refused, was stored.
 - **SQL function bodies refused at CREATE as the account refuses them** (live-verified): a query body with a FROM
   right after its FROM (`'SELECT y FROM FROM'`) is 90203 at its first word; an expression body's window the function
   takes no frame for (`'MEDIAN(y) OVER (ORDER BY y)'`) is 90203 at position 11. Both were created.
@@ -95,9 +198,42 @@ for exactly that reason.
   COMMENT 'c'` were taken; they are syntax errors, as on the account: at the token after the COMMENT where it
   opens the properties or follows a comma, and at the COMMENT itself where it follows another property with no
   comma (`ALTER TASK t SET SCHEDULE = '5 MINUTE' COMMENT 'c'`).
+- **A function called in a VALUES row refuses the arguments it refuses in a SELECT list**: `INSERT INTO t VALUES
+  (f(TRUE))`, `FROM VALUES (f(TRUE))` and `INSERT ALL INTO t VALUES (f(TRUE)) …`, with no `f` taking a BOOLEAN, are
+  `Invalid argument types for function 'F': (BOOLEAN)` at the call, where an overload that does not take one ran.
+- **An aggregation policy is no longer bypassed by reading through something**: a statement that hands out rows of the
+  table is refused (`Aggregation policy violation: aggregation required.`) whether it reads the table directly or
+  through a derived table, CTE, view, join, stream, column alias list, or a parenthesized or set-operation arm, and so
+  is a subquery that hands them to the statement around it (`… aggregation required in subquery.`), an IN or EXISTS
+  over a SELECT DISTINCT of them, a correlated aggregate over the table, and an UPDATE, DELETE or MERGE that reads
+  them; the rows were answered or written. Reading a view over such a table with an aggregating query is answered now,
+  where it was refused.
+- **An aggregation policy refuses an expression that tells a value of the table**: only COUNT, SUM, AVG, STDDEV,
+  STDDEV_SAMP, STDDEV_POP, APPROX_COUNT_DISTINCT, HLL and HLL_ACCUMULATE are answered, and any other aggregate, a
+  distinct SUM, AVG or STDDEV, and a group key told beside an aggregate by more than a sum or a text are refused by
+  their own text or name in a select item, HAVING, QUALIFY and ORDER BY, at every level: `(MAX(G.SAL)) > 1 violated
+  Aggregation Policy.`
+- **An aggregation policy refuses what cannot be answered under it**: a window function over ungrouped rows, ROLLUP,
+  CUBE or more than one grouping set, a UNION that drops duplicates, CONNECT BY, PIVOT, a recursive CTE, and an UPDATE
+  or DELETE joined with one source (`Aggregation with grouping sets is not supported when the datasets have
+  aggregation constraint attached.`), and a materialized view of the table. A plain view of its rows is created, and
+  refused where it is read.
+- **A projection policy follows its column through UNION BY NAME**: the arms were matched to the result by position, so
+  the wrong column was refused and the policed one answered where the arms list their columns in different orders.
+- **ASOF JOIN without MATCH_CONDITION is a syntax error**: `SELECT … FROM q ASOF JOIN r ON q.k = r.k` answered the
+  sentence `ASOF JOIN requires a MATCH_CONDITION clause.`; it is `syntax error line 1 at position 30 unexpected 'ON'.`,
+  at whatever stands where the clause belongs — `USING`, `WHERE`, the end of the statement.
+- **DROP SCHEMA IF EXISTS INFORMATION_SCHEMA is refused**: it answered `Drop statement executed successfully
+  (INFORMATION_SCHEMA already dropped).` for a schema that is there.
 
 ### Added
 
+- **`ConsoleClient(Terminal, Path)`**: a console on a terminal and a history file of the caller's choosing, so a
+  program (or a test) can hold the terminal's streams, type the session and read what the console answers. The
+  no-argument constructor still opens the process's own terminal and `~/.frostlake_history`.
+- **GRANT, REVOKE and SHOW GRANTS ON COMPUTE POOL** (documented): MODIFY, MONITOR, OPERATE, USAGE and OWNERSHIP; and
+  CREATE COMPUTE POOL, CREATE EXTERNAL VOLUME, CREATE FAILOVER GROUP, CREATE REPLICATION GROUP and CREATE SHARE are
+  granted ON ACCOUNT to a role.
 - **Every Snowflake driver moves the files of PUT and GET through the server over TLS**: a driver that logs in over
   `http.tls.port` sends and fetches them through the server's object store, so a stage never shows another session a
   file that is still being written. Go, .NET and Node.js were given the stage's directory and had to share the
@@ -372,6 +508,138 @@ for exactly that reason.
 
 ### Fixed
 
+- **A failed statement undoes exactly its own changes with `transaction.deferredApply=false` too**: inside an open
+  transaction a failed MERGE, UPDATE, DELETE or INSERT rolled the whole transaction back, a refused INSERT OVERWRITE
+  left the table empty, also after the COMMIT, and outside a transaction a MERGE that failed kept the rows it had
+  deleted. A statement of a block or a procedure that completed keeps its changes when a later one fails, and a
+  ROLLBACK brings back the rows a TRUNCATE or an INSERT OVERWRITE removed, as with deferred apply.
+- **An INSERT OVERWRITE into a hybrid parent is judged by its children's foreign keys where DML applies at once**; the
+  child rows were left naming rows that were gone.
+- **An UPDATE that renumbers several rows of a self-referencing hybrid table together is taken**: `UPDATE tree SET id =
+  id + 10, parent = parent + 10` was refused as a foreign key violation, each new row judged against the rows as they
+  were before the statement.
+- **An INSERT of many rows into a hybrid child reads its parent's keys once**, where every row read all the parent's
+  rows again.
+- **A materialized view's TAG clause sets its tags**: `CREATE MATERIALIZED VIEW mv WITH TAG (t = 'x') AS …` checked
+  that the tag was there and set nothing.
+- **A rename onto a taken role or warehouse name answers as every other kind does**: `SQL compilation error: Object
+  'R2' already exists.`, where it was `Role already exists: R2` and `Warehouse already exists: W2`.
+- **SHOW TRANSACTIONS and SHOW LOCKS list the current user's** (documented): both listed every user's transactions
+  and locks to any role. They list the current user's, in all of the user's sessions; `IN ACCOUNT` reaches every
+  user's for a session with the ACCOUNTADMIN role and lists the same as the plain form for any other.
+- **A COPY that waits for another session's load is listed in SHOW LOCKS**: an autocommit `COPY INTO t` waiting for
+  the open transaction that loaded the same file had no row; it is listed `WAITING` on the table, as a waiting UPDATE
+  is.
+- **A renamed stage, schema or database keeps its files loaded**: after `ALTER STAGE … RENAME TO`, `ALTER SCHEMA …
+  RENAME TO` or `ALTER DATABASE … RENAME TO`, a COPY from a named internal stage loaded the files it had already loaded
+  a second time. So after a restart that replays the rename.
+- **A warehouse, an external volume or a user that takes a dropped one's name has none of its grants**: `GRANT USAGE
+  ON WAREHOUSE w TO ROLE r`, `DROP WAREHOUSE w`, `CREATE WAREHOUSE w` left the role with USAGE on the new warehouse, and
+  SHOW GRANTS TO ROLE listed the grant while the warehouse was gone; CREATE OR REPLACE kept it too. A dropped external
+  volume's grants still come back with UNDROP.
+- **An open session follows a renamed role or user**: after another session's `ALTER ROLE r RENAME TO r2` a session
+  using `r` went on answering `R` from CURRENT_ROLE() and lost the role's privileges, and after `ALTER USER u RENAME
+  TO u2` a session of the user went on running as `U`. Each session acts with the role, and as the user, under the new
+  name, and a role or user that takes the old name later is none of its own.
+- **Tasks whose names differ only in case are two tasks to a graph**: with `KID` and `"kid"` in one schema, a child
+  or a finalizer of one was listed and run as the other's too, `ALTER TASK … ADD AFTER "kid"` was skipped on a task
+  already after `KID`, `REMOVE AFTER kid` removed both, and dropping `KID` detached the finalizer of `"kid"`.
+- **An alert on new data over a view no stream follows, or over `IDENTIFIER($variable)`, is evaluated**: it could be
+  resumed and was never evaluated. It is evaluated when a table the view reads, or the table the variable names in the
+  session that resumes the alert, takes new rows; the condition then fails (`CONDITION_FAILED`) as a table without
+  change tracking fails it, or on the variable its own session has not got, as an alert on a schedule does.
+- **TASK_HISTORY lists FAILED_AND_AUTO_SUSPENDED and CONFIG, ALERT_HISTORY its CONFIG** (documented): the failed run
+  that suspends a started task (`SUSPEND_TASK_AFTER_NUM_FAILURES`) was listed `FAILED`, and both CONFIG columns were
+  always NULL. A task's run tells the configuration it used, `EXECUTE TASK … USING CONFIG`'s included, an alert's
+  evaluation the configuration string the alert held then.
+- **QUERY_HISTORY_BY_USER and QUERY_HISTORY_BY_WAREHOUSE read their name as an identifier** (documented):
+  `USER_NAME => '"user1"'` listed the statements of `USER1`. A bare name folds to upper case, and a name of mixed case
+  or with a space is double-quoted inside the string, `'"User 1"'`.
+- **A whole-number result column is described as the NUMBER it is**, wherever the engine typed it with an integer
+  alias inside: `DATE_PART(epoch_millisecond, ...)` and its micro- and nanosecond siblings, `EXTRACT` of the same
+  parts, `MAP_SIZE` and a staged file's `METADATA$FILE_ROW_NUMBER` read `INTEGER` or `BIGINT` with precision 0 and
+  display size 0 over both JDBC drivers and the HTTP API; they read `NUMBER`, precision 38, scale 0, display size 39.
+- **A malformed XML file is refused in the same words on every host**: the parser's sentence in `Invalid XML in file
+  ...` followed the JVM's default language (German on a German host).
+- **DESCRIBE SECRET reads an OAuth refresh token's expiry in the session's time zone**: `OAUTH_REFRESH_TOKEN_EXPIRY_TIME
+  = '2030-01-01'` was read in the JVM's zone, so the timestamp shown moved with the host.
+- **The console answers a bare `!source`, `!system` and `!define` with its usage line** (and `\i`, `\!`, `\source`,
+  `\system`, `\define`): each was `Unknown command`. The example CREATE TABLE of `!help` is a statement that runs.
+- **A group key beside a window call in one select item is the group's key** (live-verified):
+  `SELECT dept || RANK() OVER (ORDER BY COUNT(*)) FROM g GROUP BY dept` was refused with `invalid identifier 'DEPT'`
+  unless the select list also projected `dept`, and over a join the key read NULL.
+- **A group key beside a window call is read in a QUALIFY and under grouping sets too**: `SELECT COUNT(*) FROM g GROUP
+  BY dept QUALIFY dept || RANK() OVER (ORDER BY COUNT(*)) = 'a3'` was refused with `invalid identifier 'DEPT'` unless
+  the select list projected `dept`, and so was `SELECT dept || RANK() OVER (ORDER BY COUNT(*)) FROM g GROUP BY ROLLUP
+  (dept)` (CUBE and GROUPING SETS alike), where the rows of a set that rolls the key up now read it as NULL. A column
+  that is no key, read in a grouped QUALIFY outside its windows, is refused as a HAVING refuses it (`[G.SAL] is not a
+  valid group by expression`) before any row is read; it was `invalid identifier 'SAL'` at the first row.
+- **An ORDER BY position after PIVOT or UNPIVOT counts the columns it answers** (live-verified):
+  `SELECT * FROM g UNPIVOT (v FOR k IN (sal)) ORDER BY 1, 3` was refused with `[3] is not a valid order by expression`
+  when the relation read had fewer columns than the result.
+- **The schemas of a cloned database keep their owners** (documented: a database clone inherits the privileges granted
+  on its source's child objects): each schema of `CREATE DATABASE c CLONE d` was owned by SYSADMIN, whoever owned the
+  source's schema and whoever cloned it. The tables, views and other objects inside already kept theirs.
+- **A GRANT one may not make is `Grant not executed: Insufficient privileges.`** (live-verified), whatever it grants,
+  and a REVOKE of a role `Revoke not executed: Insufficient privileges.` with a second line that points at SHOW GRANTS
+  TO its holder; a future grant names the MANAGE GRANTS it lacks, and a GRANT or a REVOKE on an object the role holds no
+  privilege on finds no such object. A grant that would close a loop of roles breaks its sentence after `Circular role
+  grants not allowed.`, and a database role granted to itself is such a loop.
+- **COMMENT ON SEQUENCE, STAGE and FILE FORMAT are refused with no privilege named, and COMMENT ON TABLE names
+  OWNERSHIP** (live-verified), as the ALTER that sets the same comment is.
+- **A column's DEFAULT expression reads with the rights of the table's owner**: `DEFAULT sq.NEXTVAL + 100` draws for
+  whoever may write the table, as `DEFAULT sq.NEXTVAL` does.
+- **A refused CREATE OR REPLACE keeps the object it was to replace**: the new object is made and judged before the old
+  one goes. A CTAS whose query fails, a bad column, constraint, tag, parameter or clause used to leave the old table,
+  database, schema, event table, sequence, pipe, alert, warehouse, Cortex Search service or join, aggregation,
+  projection or privacy policy dropped. A plain CTAS that fails leaves no empty table behind.
+- **A database or schema can be replaced by its own clone**: `CREATE OR REPLACE SCHEMA s CLONE s` keeps the rows.
+- **Dropping the only column a CHECK reads drops the CHECK**; it stayed and failed every later INSERT.
+- **A CHECK written with ADD COLUMN … ENABLE NOVALIDATE is enforced** on the rows written from then on.
+- **A renamed role stays granted**: SHOW GRANTS, the grants it made and the session acting with it name it anew, where
+  whoever held the role lost it.
+- **A role's rename or drop leaves the objects of a role whose name differs only in case alone.**
+- **ALTER COLUMN SET DATA TYPE checks the values of exactly the column named**, not of `"a"` for `A`.
+- **ALTER TABLE … RENAME TO reaches a schema whose name differs only in case**: `ALTER TABLE s2.t RENAME TO "s2".t9`
+  renamed the table inside S2.
+- **A COMMIT that fails applies nothing**: refused for a hybrid table's key another session committed first, it left the
+  rows of the tables it had reached, which every session, the streams and a restart from the write-ahead log then saw,
+  and a COPY among its statements kept its rows but not its load history, so the next COPY loaded the files twice. The
+  whole transaction is judged before it is logged or any table is written, and what fails later is taken back.
+- **A hybrid table's keys are judged as the transaction sees the table**: `DELETE` then `INSERT` of one key, an `INSERT`
+  of a key the transaction's UPDATE freed, an `INSERT OVERWRITE` with a key the table holds and a MERGE that inserts a
+  key it deletes were `Primary key already exists`; the same on an ordinary table whose keys are enforced.
+- **Rows of a self-referencing hybrid table leave together**: a DELETE of a row that names itself, or of a row and the
+  rows that name it in one statement, was refused for the rows it deletes; an UPDATE likewise.
+- **MERGE reads a dynamic table or a materialized view as its source**: `MERGE INTO x USING dt …` was `Object 'DT' does
+  not exist or not authorized.` for every role. A view named with its schema and no alias answers to its own name.
+- **Enforced keys stay held after a refused UPDATE, one that swaps or shifts them, and an ALTER TABLE that adds, drops
+  or renames the primary key**: a later INSERT of a key the table holds was accepted. With
+  `constraints.enforce.uniqueKey`, a UNIQUE key over several columns is held as one; it was held column by column.
+- **COPY INTO no longer loads a file twice after its table was renamed**: what a table loaded belongs to the table, so
+  the skip of loaded files, LOAD_HISTORY and COPY_HISTORY follow it through a rename, a move to another schema, a
+  swap, a drop with UNDROP and a restart, loads of an open transaction included. A table created under a freed name
+  starts with none of them.
+- **A dynamic table whose lag is kept in two units refreshes on schedule**: `TARGET_LAG = '90 seconds'` is kept as
+  `1 minute, 30 seconds`, which the scheduler could not read, so the table never refreshed;
+  DYNAMIC_TABLE_REFRESH_HISTORY's TARGET_LAG_SEC and COMPLETION_TARGET were NULL for it.
+- **An alert on new data is evaluated**: a resumed alert without a schedule runs once rows are inserted into the table
+  or view its condition reads, over the new rows alone, and is listed by ALERT_HISTORY with SCHEDULED_FROM `TRIGGER`.
+  Nothing ever evaluated it.
+- **A CRON schedule fires in both passes of the hour the clock repeats**: `0 * * * * America/New_York` skipped an hour
+  on the night daylight saving time ends.
+- **Tasks named with a dot run their graph**: the children, the finalizer and the predecessor's return value of a task
+  such as `"a.b"` were not found. Tasks whose names differ in case alone have timers of their own.
+- **TASK_HISTORY honours its arguments**: SCHEDULED_TIME_RANGE_START and _END, ERROR_ONLY and ROOT_TASK_ID were ignored,
+  and RESULT_LIMIT kept the oldest runs. Runs are listed newest first, and RETURN_VALUE is what the run gave
+  SYSTEM$SET_RETURN_VALUE. SYSTEM$GET_PREDECESSOR_RETURN_VALUE no longer answers an earlier run's value.
+- **QUERY_HISTORY and its BY_SESSION, BY_USER and BY_WAREHOUSE variants honour END_TIME_RANGE_START and _END**, and
+  refuse a RESULT_LIMIT above 10,000 as the other history functions do.
+- **ALERT_HISTORY tells the evaluation that suspended its alert** (WAS_AUTO_SUSPENDED), and its CONDITION_QUERY_ID and
+  ACTION_QUERY_ID are the ids QUERY_HISTORY lists. A time bound without a zone reads in the session's.
+- **A stream on a dynamic table or a stage of another database captures its refreshes**; it stayed empty.
+- **Rows holding equal values keep their own changes in a stream**: an update or a delete was chained to any changed row
+  of the same values, so the changes of two rows could carry one METADATA$ROW_ID.
 - **A server on CPython no longer keeps a Python process for every request thread** (`python.runtime=cpython`): a
   statement takes a worker process as it first runs Python and lets it go as it ends, and at most
   `python.maxInterpreters` (default 4) wait for the next statement. Each request thread that ever ran Python kept one
@@ -848,6 +1116,66 @@ for exactly that reason.
   `"a"`, a date among the strings. They sort BOOLEAN, NUMBER, the timestamps, TIME, DATE, STRING, BINARY, OBJECT,
   ARRAY, JSON null - in a statement's `ORDER BY`, an aggregate's `WITHIN GROUP (ORDER BY …)` and a window's
   `ORDER BY`, ascending and descending.
+- **A block that catches a failure keeps its earlier rows with AUTOCOMMIT off**: the failed statement alone is undone,
+  as in a transaction BEGIN opened, where the handler found every row the session had written since its last COMMIT
+  gone. With `transaction.deferredApply=false` the rows a failed statement had written before its failure are undone
+  too, where they stayed. A block in a SQL function that catches a failure no longer ends the INSERT calling it.
+- **A CASE statement with an operand compares as `=` does**: `CASE (x) WHEN 1` takes an `x` of 1.0 or `'1'`, a NULL
+  matches no WHEN, NULL included, and two values that do not compare fail the block as an IF comparing them does; it
+  took only a value of the same internal form.
+- **SQLROWCOUNT, SQLFOUND, SQLNOTFOUND and ACTIVITY_COUNT follow the statements of an exception handler**, where they
+  kept what the block's body had left.
+- **A foreign key's parent is the table it references, in REFERENTIAL_CONSTRAINTS and in SHOW IMPORTED and EXPORTED
+  KEYS**: a like-named table in the child's own schema lent its key where the parent was in another schema or database,
+  and a key referencing a UNIQUE column was listed as the primary key. UNIQUE_CONSTRAINT_CATALOG and
+  UNIQUE_CONSTRAINT_SCHEMA name the parent's.
+- **A dynamic table's own DATA_RETENTION_TIME_IN_DAYS shows in SHOW TABLES, SHOW OBJECTS and
+  INFORMATION_SCHEMA.TABLES**, which listed its schema's.
+- **The REGEXP functions read a subject from a position as if it began there** (live-verified), as REGEXP_REPLACE did:
+  `REGEXP_SUBSTR('abc', '^b', 2)` is `b`, was NULL, and a word boundary does not see the character before the position;
+  REGEXP_COUNT, REGEXP_INSTR and REGEXP_SUBSTR_ALL too.
+- **A CHECK constraint takes the properties a key takes** (live-verified): ENABLE, DISABLE, VALIDATE, ENFORCED, RELY and
+  the rest were syntax errors but for two spellings. DISABLE, NOT ENFORCED and DEFERRABLE leave the constraint out; NOT
+  ENFORCED was enforced.
+- **With AUTOCOMMIT off a first DML that fails over its rows leaves the session's transaction open** (live-verified), as
+  one refused while it compiles does not. A block or a procedure whose first write failed so ends with `Scoped
+  transaction started in stored procedure is incomplete and it was rolled back`, though a handler caught the failure.
+- **A NULL text format answers NULL in TO_NUMBER, TO_DOUBLE, TO_DECFLOAT and their TRY_ forms** (live-verified), as in
+  TO_CHAR and TO_DATE; it was read as no format.
+- **`%` over FLOAT answers a positive zero**, as MOD does: `-7::FLOAT % 7` is 0, was -0.
+- **ARRAYS_OVERLAP finds a FLOAT equal to the whole number it holds**, as ARRAY_CONTAINS does: `ARRAYS_OVERLAP([1],
+  [1::FLOAT])` is TRUE.
+- **PERCENTILE_CONT over a descending order counts its place from the greatest value**: the 0.9 place of the FLOATs 1 to
+  11 descending is 2, was 1.9999999999999998.
+- **An aggregation policy folds small groups however the rows are grouped**: GROUP BY ALL and a single grouping set fold
+  them as a plain GROUP BY does, and so do a grouping or a DISTINCT over a join, which counts a repeated row once, or
+  over a derived table, CTE or view. A UNION ALL shows a group only where every arm under a policy gives it enough
+  rows. The folded groups join a group whose keys are all NULL, an aggregate over fewer rows than the minimum reads
+  NULL, a COUNT over no rows too, and an expression, HAVING or ORDER BY over a folded key reads the key as NULL.
+  Rows that UNPIVOT or MATCH_RECOGNIZE made of the table's are not folded.
+- **A QUALIFY no longer hides a row's error**: a cast that fails in the predicate raises the error the same cast raises
+  in a WHERE, where the row was silently dropped.
+- **A closed engine can be garbage-collected**: threads that had used it, pool threads among them, kept its catalog and
+  rows reachable for as long as they lived.
+- **Dropping INFORMATION_SCHEMA is refused as every other change to it is**: `DROP SCHEMA INFORMATION_SCHEMA` answers
+  `SQL access control error:` `Insufficient privileges to operate on schema 'INFORMATION_SCHEMA'.` with SQLState 42501
+  and code 3001, where it said `Cannot drop INFORMATION_SCHEMA schema` with neither.
+- **CREATE MATERIALIZED VIEW names a missing table in full**, as CREATE VIEW does: `Object
+  'TEST_DB.TEST_SCHEMA.NO_SUCH_TABLE' does not exist or not authorized.`, where it named `'NO_SUCH_TABLE'`.
+- **Two vectors of different types are refused at the call**: `VECTOR_L2_DISTANCE`, `VECTOR_L1_DISTANCE`,
+  `VECTOR_INNER_PRODUCT` and `VECTOR_COSINE_SIMILARITY` over vectors of different dimensions or element types answer
+  `SQL compilation error: error line 1 at position 7` before `Invalid argument types for function …`, as every other
+  argument-type refusal does; the sentence stood alone.
+- **VECTOR_TRUNC refuses a dimension below zero in words**: a row read under `VECTOR_TRUNC(v, -1)` answers `Requested
+  truncation dimension -1 for VECTOR_TRUNC should be greater than or equal to 0.`, where the engine imitated the
+  account's internal error.
+- **A VARCHAR variable holds a timestamp's and a small decimal's own text**: in a block, a TIMESTAMP assigned to,
+  selected INTO or fetched INTO a VARCHAR variable read `2024-01-16T00:00`, and a decimal below a millionth `1E-7`;
+  they read `2024-01-16 00:00:00.000`, in the session's output format, and `0.0000001`, as a cast to VARCHAR and a
+  RETURN under a text type already did.
+- **CREATE TASK IF NOT EXISTS and CREATE COMPUTE POOL IF NOT EXISTS say what they found**: over an object that is there
+  they answer `<NAME> already exists, statement succeeded.` as every other kind does, where they answered
+  `… successfully created.`
 
 ### Changed
 

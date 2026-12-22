@@ -24,6 +24,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Time;
 import java.sql.Timestamp;
+import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
@@ -58,13 +59,14 @@ public class GetObjectClassMatchesMetadataTest extends BaseJdbcTest {
         }
     }
 
-    /** A DATE comes back as java.sql.Date, the class its metadata names. */
+    /** A DATE comes back as java.sql.Date, the class its metadata names, at the session's midnight in any JVM's zone. */
     @Test
     public void aDateIsASqlDate() throws SQLException {
+        statement.execute("ALTER SESSION SET TIMEZONE = 'Asia/Tokyo'");
         assertEquals("java.sql.Date", metaClassOf("'2024-01-15'::DATE"));
         final Object value = objectOf("'2024-01-15'::DATE");
         assertInstanceOf(Date.class, value);
-        assertEquals("2024-01-15", value.toString());
+        assertEquals(Instant.parse("2024-01-14T15:00:00Z"), Instant.ofEpochMilli(((Date) value).getTime()));
     }
 
     /** A TIME comes back as java.sql.Time, whatever fraction it carries. */

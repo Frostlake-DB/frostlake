@@ -27,8 +27,7 @@ import java.util.List;
  * Accumulator for {@link HashAgg}. Every row's ARGUMENT TUPLE is hashed with the shared scalar
  * {@link HashFn} (FNV-1a over the UTF-8 encoding, NULL included as a stable sentinel) and the per-row
  * hashes are summed. Summation is commutative and associative, so the accumulated hash is independent
- * of the order in which rows arrive and of how partial accumulators are
- * {@link #merge(AggregateFunction.Accumulator) merged}, while each occurrence still contributes
+ * of the order in which rows arrive, while each occurrence still contributes
  * (duplicates are not cancelled out as they would be with XOR). An empty group yields 0, not NULL
  * (live-verified: HASH_AGG over zero rows is 0, while a group of NULLs is not — a NULL row contributes
  * like any other).
@@ -81,15 +80,5 @@ public class HashAggAccumulator implements AggregateFunction.Accumulator, MultiA
     @Override
     public Object getResult() {
         return Long.valueOf(combined);
-    }
-
-    @Override
-    public void reset() {
-        combined = 0L;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        combined += ((HashAggAccumulator) other).combined;
     }
 }

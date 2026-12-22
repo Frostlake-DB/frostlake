@@ -130,23 +130,23 @@
     ]},
     {"name": "the-expression-leading-words-define-but-cannot-be-selected", "steps": [
       {"sql": "CREATE OR REPLACE TABLE kw_lead (case NUMBER)"},
-      {"sql": "SELECT case FROM kw_lead", "expect": {"error": {}}},
+      {"sql": "SELECT case FROM kw_lead", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE OR REPLACE TABLE kw_lead (cast NUMBER)"},
-      {"sql": "SELECT cast FROM kw_lead", "expect": {"error": {}}},
+      {"sql": "SELECT cast FROM kw_lead", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE OR REPLACE TABLE kw_lead (default NUMBER)"},
-      {"sql": "SELECT default FROM kw_lead", "expect": {"error": {}}},
+      {"sql": "SELECT default FROM kw_lead", "expect": {"error": {"messageContains": "invalid identifier 'DEFAULT'"}}},
       {"sql": "CREATE OR REPLACE TABLE kw_lead (try_cast NUMBER)"},
-      {"sql": "SELECT try_cast FROM kw_lead", "expect": {"error": {}}},
+      {"sql": "SELECT try_cast FROM kw_lead", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE OR REPLACE TABLE kw_lead (when NUMBER)"},
-      {"sql": "SELECT when FROM kw_lead", "expect": {"error": {}}}
+      {"sql": "SELECT when FROM kw_lead", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "a-reserved-word-is-still-refused", "steps": [
-      {"sql": "CREATE OR REPLACE TABLE kw_bad (select NUMBER)", "expect": {"error": {}}},
-      {"sql": "CREATE OR REPLACE TABLE kw_bad (from NUMBER)", "expect": {"error": {}}},
-      {"sql": "CREATE OR REPLACE TABLE kw_bad (where NUMBER)", "expect": {"error": {}}},
-      {"sql": "CREATE OR REPLACE TABLE kw_bad (order NUMBER)", "expect": {"error": {}}},
-      {"sql": "CREATE OR REPLACE TABLE kw_bad (table NUMBER)", "expect": {"error": {}}},
-      {"sql": "CREATE OR REPLACE TABLE kw_bad (null NUMBER)", "expect": {"error": {}}}
+      {"sql": "CREATE OR REPLACE TABLE kw_bad (select NUMBER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE OR REPLACE TABLE kw_bad (from NUMBER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE OR REPLACE TABLE kw_bad (where NUMBER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE OR REPLACE TABLE kw_bad (order NUMBER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE OR REPLACE TABLE kw_bad (table NUMBER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE OR REPLACE TABLE kw_bad (null NUMBER)", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "a-boolean-literal-wins-over-a-column-of-that-name", "steps": [
       {"sql": "CREATE OR REPLACE TABLE kw_bool (false NUMBER, true NUMBER)"},

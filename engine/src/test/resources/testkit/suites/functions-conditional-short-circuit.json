@@ -4,20 +4,20 @@
   "tags": ["functions", "converted"],
   "tests": [
     {"name": "iff-skips-the-untaken-branch", "steps": [
-      {"sql": "SELECT IFF(FALSE, 1/0, 42)", "expect": {"value": "42"}},
-      {"sql": "SELECT IFF(TRUE, 7, 1/0)", "expect": {"value": "7"}}
+      {"sql": "SELECT IFF(FALSE, 1/0, 42)", "expect": {"value": "42.000000"}},
+      {"sql": "SELECT IFF(TRUE, 7, 1/0)", "expect": {"value": "7.000000"}}
     ]},
     {"name": "coalesce-stops-at-the-first-non-null", "steps": [
-      {"sql": "SELECT COALESCE(NULL, 7, 1/0)", "expect": {"value": "7"}}
+      {"sql": "SELECT COALESCE(NULL, 7, 1/0)", "expect": {"value": "7.000000"}}
     ]},
     {"name": "nvl-and-ifnull-skip-the-fallback-when-the-value-is-present", "steps": [
-      {"sql": "SELECT NVL(3, 1/0)", "expect": {"value": "3"}},
-      {"sql": "SELECT IFNULL(2, 1/0)", "expect": {"value": "2"}},
+      {"sql": "SELECT NVL(3, 1/0)", "expect": {"value": "3.000000"}},
+      {"sql": "SELECT IFNULL(2, 1/0)", "expect": {"value": "2.000000"}},
       {"sql": "SELECT NVL(NULL, 5)", "expect": {"value": "5"}}
     ]},
     {"name": "nvl2-selects-one-branch-only", "steps": [
-      {"sql": "SELECT NVL2(NULL, 1/0, 9)", "expect": {"value": "9"}},
-      {"sql": "SELECT NVL2('x', 4, 1/0)", "expect": {"value": "4"}}
+      {"sql": "SELECT NVL2(NULL, 1/0, 9)", "expect": {"value": "9.000000"}},
+      {"sql": "SELECT NVL2('x', 4, 1/0)", "expect": {"value": "4.000000"}}
     ]},
     {"name": "a-guarded-udf-is-not-called-on-excluded-rows", "steps": [
       {"sql": "CREATE FUNCTION strict_len(s VARCHAR)\nRETURNS NUMBER\nLANGUAGE JAVA\nHANDLER = 'StrictLen.go'\nAS\n$$\nclass StrictLen {\n  public static int go(String s) {\n    return s.length();\n  }\n}\n$$"},

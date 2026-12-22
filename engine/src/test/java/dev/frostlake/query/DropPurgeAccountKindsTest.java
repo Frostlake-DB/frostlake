@@ -28,7 +28,7 @@ public class DropPurgeAccountKindsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theAccountsKindsReadTheWord() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL Compilation Error: DROP TABLE ... PURGE is only supported for unmanaged Iceberg tables "
@@ -149,7 +149,7 @@ public class DropPurgeAccountKindsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anotherKindUnderAnIcebergTablesName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | Iceberg table 'TEST_DB.TEST_SCHEMA.NOSUCH_IC_ZQ' does not exist or "
@@ -306,7 +306,7 @@ public class DropPurgeAccountKindsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anExistingObjectIsRefusedAndKept() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "Alert AL_ZQ successfully created.",
@@ -388,7 +388,7 @@ public class DropPurgeAccountKindsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void policiesAreCreatedInTheirOwnSentence() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "Aggregation policy 'AG2_ZQ' is successfully created.",
@@ -491,7 +491,7 @@ public class DropPurgeAccountKindsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void hybridIsNoKindAfterDrop() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected 'HYBRID'.",

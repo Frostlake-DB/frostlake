@@ -245,11 +245,11 @@ public class AsofMatchConditionCompileTest extends BaseDatabaseTest {
 
     @Test
     public void aSoundConditionStillJoins() {
-        assertEquals(1, engine.executeQuery(
-            "SELECT f.a FROM FULL_T f ASOF JOIN FULL2 g MATCH_CONDITION (f.a >= g.a)").getRowCount());
-        assertEquals(1, engine.executeQuery(
-            "SELECT f.a FROM FULL_T f ASOF JOIN T MATCH_CONDITION ((f.a) >= (T.a))").getRowCount());
-        assertEquals(1, engine.executeQuery(
-            "SELECT f.a FROM FULL_T f ASOF JOIN T MATCH_CONDITION (f.a >= T.a) USING (a)").getRowCount());
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery(
+            "SELECT f.a FROM FULL_T f ASOF JOIN FULL2 g MATCH_CONDITION (f.a >= g.a)")));
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery(
+            "SELECT f.a FROM FULL_T f ASOF JOIN T MATCH_CONDITION ((f.a) >= (T.a))")));
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery(
+            "SELECT f.a FROM FULL_T f ASOF JOIN T MATCH_CONDITION (f.a >= T.a) USING (a)")));
     }
 }

@@ -74,11 +74,11 @@ public class PositionalOrdinalsTest extends BaseDatabaseTest {
 
     @Test
     public void ordinalBeyondTheSelectListIsRefused() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\n[5] is not a valid order by expression", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT r, n FROM t ORDER BY 5");
             }
-        });
+        }).getMessage());
     }
 }

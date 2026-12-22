@@ -901,7 +901,7 @@ public final class StreamSources {
      * The table a recorded name reads from {@code home} - a stream's schema, or the schema of a table whose foreign
      * key records it - or null when it reads none.
      */
-    static Table named(final Catalog catalog, final Schema home, final String recorded) {
+    public static Table named(final Catalog catalog, final Schema home, final String recorded) {
         final Schema schema = schemaNamed(catalog, home, recorded);
         if (schema == null) {
             return null;

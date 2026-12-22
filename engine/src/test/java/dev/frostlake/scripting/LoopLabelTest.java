@@ -41,12 +41,12 @@ public class LoopLabelTest extends BaseDatabaseTest {
     }
 
     private void assertRejected(final String block) {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 3 at position 9 unexpected ':'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(block);
             }
-        });
+        }).getMessage());
     }
 
     @Test

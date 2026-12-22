@@ -20,6 +20,7 @@ import dev.frostlake.executor.GrantedObject;
 import dev.frostlake.executor.InformationSchemaGuard;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SQLCommandVisitor;
+import dev.frostlake.executor.SqlAccessControlError;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StatementErrors;
@@ -37,7 +38,9 @@ import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.security.GrantRefusal;
 import dev.frostlake.security.SecurityManager;
+import dev.frostlake.security.SessionContext;
 import dev.frostlake.storage.ResultSet;
 
 import org.antlr.v4.runtime.ParserRuleContext;
@@ -64,6 +67,10 @@ import java.util.Map;
 public class GrantRevokeHandler implements CommandHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(GrantRevokeHandler.class);
+
+    /** The privileges ON ACCOUNT that create its shares, volumes, pools and groups (documented). */
+    private static final List<String> ACCOUNT_CREATIONS = List.of("CREATE_COMPUTE_POOL", "CREATE_EXTERNAL_VOLUME",
+        "CREATE_FAILOVER_GROUP", "CREATE_REPLICATION_GROUP", "CREATE_SHARE");
 
     private static final String OWNERSHIP_TO_USER = "SQL execution error: Cannot grant OWNERSHIP to users.";
 
@@ -256,7 +263,7 @@ public class GrantRevokeHandler implements CommandHandler {
                     return StatusResults.of("Granting role PUBLIC has no effect.  Every user and role has role PUBLIC"
                         + " implicitly granted.");
                 }
-                requireRoleAuthority(ctx.USER() != null, roleName, targetName2);
+                requireRoleAuthority(true, ctx.USER() != null, roleName, targetName2);
                 if (ctx.USER() != null) {
                     catalog.grantRoleToUser(roleName, targetName2);
                     logger.trace("Granted role {} to user {}", roleName, targetName2);
@@ -281,7 +288,9 @@ public class GrantRevokeHandler implements CommandHandler {
                     }
                     refuseCreationToUser(named);
                 }
-                requireAccountAuthority();
+                if (!managesGrants()) {
+                    throw GrantRefusal.notGranted();
+                }
 
                 for (final FrostlakeParser.GlobalPrivilegeContext privCtx : ctx.globalPrivilegeList().globalPrivilege()) {
                     final String privilege = privilegeName(privCtx);
@@ -297,11 +306,22 @@ public class GrantRevokeHandler implements CommandHandler {
                 // A privilege the list names that is none of the account's is refused before anything else; the
                 // account's own privileges are read by the alternative before this one (live-verified).
                 if (ctx.privilegeList().ALL() == null) {
+                    final List<String> named = new ArrayList<>();
                     for (final FrostlakeParser.PrivilegeContext privCtx : ctx.privilegeList().privilege()) {
-                        refuseNoAccountPrivilege(privilegeName(privCtx));
+                        final String privilege = privilegeName(privCtx);
+                        if (!ACCOUNT_CREATIONS.contains(privilege)) {
+                            refuseNoAccountPrivilege(privilege);
+                        }
+                        named.add(privilege);
+                    }
+                    if (isUser) {
+                        requireGrantee(true, targetName);
+                        refuseCreationToUser(named);
                     }
                 }
-                requireAccountAuthority();
+                if (!managesGrants()) {
+                    throw GrantRefusal.notGranted();
+                }
 
                 if (ctx.privilegeList().ALL() != null) {
                     grantTo(null, isUser, targetName, "ALL", "ACCOUNT", "ACCOUNT", null, grantOption);
@@ -342,6 +362,7 @@ public class GrantRevokeHandler implements CommandHandler {
                 refuseSystemObject(writtenType, parts);
                 final String objectType = grantedKind(writtenType, parts);
                 final List<String> writtenTypes = writtenArgumentTypes(ctx.LPAREN() != null, ctx.identifierList());
+                queryExecutor.refuseHiddenSecurable(writtenType, objectType, parts, arity, writtenTypes);
                 // A routine's privileges are each overload's own, under its signature (GrantNames.routine).
                 final List<String> recordedNames = isRoutine(objectType)
                     ? queryExecutor.routineGrantNames(objectType, parts, writtenTypes)
@@ -498,7 +519,7 @@ public class GrantRevokeHandler implements CommandHandler {
                 // identifiers: 0=role_name, 1=target_name
                 final String roleName = principal(ctx.principalName(0));
                 final String targetName = principal(ctx.principalName(1));
-                requireRoleAuthority(ctx.USER() != null, roleName, targetName);
+                requireRoleAuthority(false, ctx.USER() != null, roleName, targetName);
 
                 if (ctx.USER() != null) {
                     catalog.revokeRoleFromUser(roleName, targetName);
@@ -517,7 +538,10 @@ public class GrantRevokeHandler implements CommandHandler {
                 if (isUser) {
                     requireGrantee(true, roleName);
                 }
-                requireAccountAuthority();
+                if (!managesGrants()) {
+                    throw GrantRefusal.notRevoked(isUser ? "USER" : "ROLE",
+                        SqlIdentifiers.spellCanonical(roleName));
+                }
 
                 requireKnown(ctx.globalPrivilegeList().globalPrivilege());
                 final RevokeTally tally = new RevokeTally();
@@ -535,7 +559,10 @@ public class GrantRevokeHandler implements CommandHandler {
                 // identifiers: 0=target_name
                 final String targetName = principal(ctx.principalName(0));
                 final boolean isUser = ctx.USER() != null;
-                requireAccountAuthority();
+                if (!managesGrants()) {
+                    throw GrantRefusal.notRevoked(isUser ? "USER" : "ROLE",
+                        SqlIdentifiers.spellCanonical(targetName));
+                }
 
                 requireKnown(ctx.privilegeList().privilege());
                 final RevokeTally tally = new RevokeTally();
@@ -571,10 +598,11 @@ public class GrantRevokeHandler implements CommandHandler {
                 queryExecutor.requireSecurable(writtenType, parts, arity);
                 refuseSystemObject(writtenType, parts);
                 final String objectType = grantedKind(writtenType, parts);
+                final List<String> writtenTypes = writtenArgumentTypes(ctx.LPAREN() != null, ctx.identifierList());
+                queryExecutor.refuseHiddenSecurable(writtenType, objectType, parts, arity, writtenTypes);
                 // A routine's privileges are each overload's own, under its signature (GrantNames.routine).
                 final List<String> recordedNames = isRoutine(objectType)
-                    ? queryExecutor.routineGrantNames(objectType, parts,
-                        writtenArgumentTypes(ctx.LPAREN() != null, ctx.identifierList()))
+                    ? queryExecutor.routineGrantNames(objectType, parts, writtenTypes)
                     : Collections.singletonList(recordedName(objectType, parts, arity, objectName));
 
                 if (ctx.OWNERSHIP() != null || namesOwnership(ctx.privilegeList())) {
@@ -789,8 +817,12 @@ public class GrantRevokeHandler implements CommandHandler {
             final Schema schema = "SCHEMA".equals(scopeType)
                 ? catalog.resolveSchema(QualifiedName.parse(scopeName)) : null;
             final boolean managed = schema != null && schema.isManagedAccess();
-            security.checkManageGrants("future grants in " + scopeType.toLowerCase(Locale.ROOT) + " '" + scopeName
-                + "'", managed ? "SCHEMA" : null, scopeName, managed ? schema.getOwner() : null);
+            if (!security.managesGrantsOf(managed ? "SCHEMA" : null, scopeName, managed ? schema.getOwner() : null)) {
+                final SessionContext session = security.getSessionContext();
+                throw new SecurityException(SqlAccessControlError.manageGrantsRequired(scopeType,
+                    SqlIdentifiers.spellCanonical(QualifiedName.parse(scopeName).last()), session.getCurrentRole(),
+                    session.isSecondaryRolesInUse(), catalog.getAccountLocator()));
+            }
             return;
         }
         for (final Map.Entry<String, String> object : ownersInScope(objectKind, scopeType, scopeName).entrySet()) {
@@ -891,9 +923,11 @@ public class GrantRevokeHandler implements CommandHandler {
 
     /**
      * GRANT ROLE and REVOKE ROLE are decided by the role's owner beside the roles that decide every grant; a system
-     * role has no owner that decides it. The grantee is found first and the role then, as the statement finds them.
+     * role has no owner that decides it. The grantee is found first and the role then, as the statement finds them. A
+     * GRANT and a REVOKE are refused each in its own words (see {@link GrantRefusal}).
      */
-    private void requireRoleAuthority(final boolean toUser, final String roleName, final String granteeName) {
+    private void requireRoleAuthority(final boolean grants, final boolean toUser, final String roleName,
+                                      final String granteeName) {
         final SecurityManager security = queryExecutor.getSecurityManager();
         if (security == null) {
             return;
@@ -904,8 +938,11 @@ public class GrantRevokeHandler implements CommandHandler {
             catalog.getRoleExact(granteeName);
         }
         final Role role = catalog.getRoleExact(roleName);
-        security.checkManageGrants("role '" + role.getName() + "'", "ROLE", role.getName(),
-            catalog.isSystemRole(role.getName()) ? null : role.getOwner());
+        final String owner = catalog.isSystemRole(role.getName()) ? null : role.getOwner();
+        if (!security.managesGrantsOf("ROLE", role.getName(), owner)) {
+            throw grants ? GrantRefusal.notGranted()
+                : GrantRefusal.notRevoked(toUser ? "USER" : "ROLE", SqlIdentifiers.spellCanonical(granteeName));
+        }
     }
 
     /**
@@ -931,8 +968,9 @@ public class GrantRevokeHandler implements CommandHandler {
                 ? ((DatabaseRole) role).getQualifiedName() : role.getName();
             final String owner = user != null ? user.getOwner()
                 : catalog.isSystemRole(role.getName()) ? null : role.getOwner();
-            security.checkManageGrants(kind.toLowerCase(Locale.ROOT).replace('_', ' ') + " '" + name + "'", kind,
-                name, owner);
+            if (!security.managesGrantsOf(kind, name, owner)) {
+                throw GrantRefusal.notGranted();
+            }
         }
         if (toUser) {
             throw new RuntimeException(OWNERSHIP_TO_USER);
@@ -968,10 +1006,9 @@ public class GrantRevokeHandler implements CommandHandler {
     }
 
     /** A privilege on the account is granted and revoked by the roles that decide every grant alone. */
-    private void requireAccountAuthority() {
-        if (queryExecutor.getSecurityManager() != null) {
-            queryExecutor.getSecurityManager().checkManageGrants("privileges on the account", null, null, null);
-        }
+    private boolean managesGrants() {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        return security == null || security.managesGrantsOf(null, null, null);
     }
 
     /**
@@ -1362,8 +1399,8 @@ public class GrantRevokeHandler implements CommandHandler {
 
     /**
      * The privileges a network policy, a network rule, a password, aggregation, authentication, join, packages or
-     * projection policy, a contact, a secret, an external volume, an integration or a task takes; null for another
-     * kind.
+     * projection policy, a contact, a secret, a compute pool, an external volume, an integration or a task takes; null
+     * for another kind.
      */
     private static List<String> securityObjectPrivileges(final String objectType) {
         switch (objectType) {
@@ -1383,6 +1420,8 @@ public class GrantRevokeHandler implements CommandHandler {
                 return List.of("APPLY", "MODIFY");
             case "SECRET":
                 return List.of("READ", "USAGE");
+            case "COMPUTE_POOL":
+                return List.of("MODIFY", "MONITOR", "OPERATE", "USAGE");
             case "TASK":
                 // "Task privileges": APPLYBUDGET, MONITOR, OPERATE and OWNERSHIP (documented); the refusal's words
                 // for a task are unmeasured on live.
@@ -1469,6 +1508,7 @@ public class GrantRevokeHandler implements CommandHandler {
             case "SECRET":
             case "EXTERNAL_VOLUME":
             case "INTEGRATION":
+            case "COMPUTE_POOL":
                 return securityObjectPrivileges(objectType);
             case "CORTEX_SEARCH_SERVICE":
                 return List.of("OPERATE", "USAGE");

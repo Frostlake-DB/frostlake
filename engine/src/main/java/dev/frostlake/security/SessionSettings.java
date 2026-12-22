@@ -16,6 +16,8 @@
 
 package dev.frostlake.security;
 
+import dev.frostlake.metastore.model.User;
+
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -66,6 +68,12 @@ public final class SessionSettings {
     private volatile SessionRoles roles;
     /** The user who signed in to the session; null for a session nobody signed in to, which runs as the engine's. */
     private volatile String user;
+
+    /** How many of the engine's renames of roles and users the session has followed; -1 before its first statement. */
+    private volatile int renamesFollowed = -1;
+
+    /** The sign-in the session began with, or null for one nobody signed in to. */
+    private volatile SignIn signIn;
     /** Whether SYSTEM$ABORT_SESSION ended the session: what it runs now ends, and it runs nothing more. */
     private volatile boolean aborted;
     /** The JSON_INDENT the session's values are laid out at while it sets none; null for the engine's own width. */
@@ -96,6 +104,16 @@ public final class SessionSettings {
         return user;
     }
 
+    /** How many of the engine's renames of roles and users the session has followed; -1 before its first statement. */
+    int getRenamesFollowed() {
+        return renamesFollowed;
+    }
+
+    /** Notes that the session has followed the first {@code count} of the engine's renames of roles and users. */
+    void setRenamesFollowed(final int count) {
+        this.renamesFollowed = count;
+    }
+
     /**
      * Makes a user the one the session's statements run as, for the session's life: a reset of its settings keeps
      * the user.
@@ -104,6 +122,21 @@ public final class SessionSettings {
      */
     public void setUser(final String user) {
         this.user = user;
+    }
+
+    /**
+     * Record the user who signed in to the session.
+     *
+     * @param signedIn the user
+     */
+    public void signIn(final User signedIn) {
+        this.signIn = new SignIn(signedIn);
+        this.user = signedIn.getName();
+    }
+
+    /** The sign-in the session began with, or null for one nobody signed in to. */
+    public SignIn getSignIn() {
+        return signIn;
     }
 
     /** Give the session roles of its own. */

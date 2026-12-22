@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** TO_OBJECT(expr) — returns an OBJECT unchanged; NULL for NULL; errors for non-object input. */
 public class ToObjectTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -43,11 +54,7 @@ public class ToObjectTest extends BaseDatabaseTest {
 
     @Test
     public void nonObjectInputThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TO_OBJECT(5)");
-            }
-        });
+        assertEquals("SQL compilation error:\ninvalid type [TO_OBJECT(5)] for parameter 'TO_OBJECT'",
+            refusal("SELECT TO_OBJECT(5)"));
     }
 }

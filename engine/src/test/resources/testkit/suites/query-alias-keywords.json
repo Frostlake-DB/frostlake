@@ -6,14 +6,14 @@
     {"name": "each-is-a-legal-select-item-alias", "steps": [
       {"sql": "CREATE TABLE ak (x NUMBER)"},
       {"sql": "INSERT INTO ak VALUES (7)"},
-      {"sql": "SELECT x AS case FROM ak", "expect": {"value": "7", "columns": ["case"]}},
-      {"sql": "SELECT x AS cast FROM ak", "expect": {"value": "7", "columns": ["cast"]}},
-      {"sql": "SELECT x AS constraint FROM ak", "expect": {"value": "7", "columns": ["constraint"]}},
-      {"sql": "SELECT x AS cross FROM ak", "expect": {"value": "7", "columns": ["cross"]}},
-      {"sql": "SELECT x AS default FROM ak", "expect": {"value": "7", "columns": ["default"]}},
-      {"sql": "SELECT x AS inner FROM ak", "expect": {"value": "7", "columns": ["inner"]}},
-      {"sql": "SELECT x AS join FROM ak", "expect": {"value": "7", "columns": ["join"]}},
-      {"sql": "SELECT x AS when FROM ak", "expect": {"value": "7", "columns": ["when"]}}
+      {"sql": "SELECT x AS case FROM ak", "expect": {"value": "7", "columns": ["CASE"]}},
+      {"sql": "SELECT x AS cast FROM ak", "expect": {"value": "7", "columns": ["CAST"]}},
+      {"sql": "SELECT x AS constraint FROM ak", "expect": {"value": "7", "columns": ["CONSTRAINT"]}},
+      {"sql": "SELECT x AS cross FROM ak", "expect": {"value": "7", "columns": ["CROSS"]}},
+      {"sql": "SELECT x AS default FROM ak", "expect": {"value": "7", "columns": ["DEFAULT"]}},
+      {"sql": "SELECT x AS inner FROM ak", "expect": {"value": "7", "columns": ["INNER"]}},
+      {"sql": "SELECT x AS join FROM ak", "expect": {"value": "7", "columns": ["JOIN"]}},
+      {"sql": "SELECT x AS when FROM ak", "expect": {"value": "7", "columns": ["WHEN"]}}
     ]},
     {"name": "each-is-a-legal-table-alias", "steps": [
       {"sql": "CREATE TABLE ak (x NUMBER)"},
@@ -30,21 +30,21 @@
     {"name": "the-table-alias-qualifies-a-column", "steps": [
       {"sql": "CREATE TABLE ak (x NUMBER)"},
       {"sql": "INSERT INTO ak VALUES (7)"},
-      {"sql": "SELECT inner.x FROM ak AS inner", "expect": {"value": "7", "columns": ["x"]}}
+      {"sql": "SELECT inner.x FROM ak AS inner", "expect": {"value": "7", "columns": ["X"]}}
     ]},
     {"name": "the-ordinary-aliases-still-work", "steps": [
       {"sql": "CREATE TABLE ak (x NUMBER)"},
       {"sql": "INSERT INTO ak VALUES (7)"},
-      {"sql": "SELECT x AS c FROM ak AS t", "expect": {"value": "7", "columns": ["c"]}},
-      {"sql": "SELECT x AS auto FROM ak AS limit", "expect": {"value": "7", "columns": ["auto"]}}
+      {"sql": "SELECT x AS c FROM ak AS t", "expect": {"value": "7", "columns": ["C"]}},
+      {"sql": "SELECT x AS auto FROM ak AS limit", "expect": {"value": "7", "columns": ["AUTO"]}}
     ]},
     {"name": "a-reserved-word-is-still-refused-as-an-alias", "steps": [
       {"sql": "CREATE TABLE ak (x NUMBER)"},
       {"sql": "INSERT INTO ak VALUES (7)"},
-      {"sql": "SELECT x AS select FROM ak", "expect": {"error": {}}},
-      {"sql": "SELECT x AS from FROM ak", "expect": {"error": {}}},
-      {"sql": "SELECT x AS where FROM ak", "expect": {"error": {}}},
-      {"sql": "SELECT x AS order FROM ak", "expect": {"error": {}}}
+      {"sql": "SELECT x AS select FROM ak", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x AS from FROM ak", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x AS where FROM ak", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x AS order FROM ak", "expect": {"error": {"messageContains": "syntax error"}}}
     ]}
   ]
 }

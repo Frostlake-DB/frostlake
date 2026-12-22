@@ -26,8 +26,10 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An object created with COPY GRANTS takes the privileges of the object it replaces or copies, all but OWNERSHIP, and
@@ -126,11 +128,14 @@ public class CopyGrantsWithoutFutureGrantsTest {
     public void aRefusedReplacementLeavesTheMaterializedViewsGrants() {
         engine.execute("CREATE MATERIALIZED VIEW mv AS SELECT x FROM base");
         engine.execute("GRANT SELECT ON MATERIALIZED VIEW mv TO ROLE r1");
-        try {
-            engine.execute("CREATE OR REPLACE MATERIALIZED VIEW mv COPY GRANTS AS SELECT nosuch FROM base");
-        } catch (final RuntimeException refused) {
-            // the replacement does not compile
-        }
+        assertEquals("SQL compilation error: error line 1 at position 61\n"
+            + "invalid identifier 'NOSUCH'",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("CREATE OR REPLACE MATERIALIZED VIEW mv COPY GRANTS AS SELECT nosuch FROM base");
+                }
+            }).getMessage());
         assertEquals("OWNERSHIP SYSADMIN | SELECT R1", grantsOn("MATERIALIZED VIEW", "mv"));
     }
 }

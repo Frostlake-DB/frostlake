@@ -52,13 +52,13 @@ public class InSubqueryMembershipTest extends BaseDatabaseTest {
     @Test
     public void testIntegerMembership() {
         // dim.i = {10, 20, NULL}; facts.n = {10, 4, 99} -> only n=10 is a member.
-        assertEquals(1, count("SELECT id FROM facts WHERE n IN (SELECT i FROM dim)"));
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery("SELECT id FROM facts WHERE n IN (SELECT i FROM dim)")));
     }
 
     @Test
     public void testNumericScaleInsensitiveAcrossTypes() {
         // dim.d = {4.0, 8.0, 16.0} (DOUBLE); facts.n is INTEGER. n=4 must match d=4.0.
-        assertEquals(1, count("SELECT id FROM facts WHERE n IN (SELECT d FROM dim)"));
+        assertEquals("2", rowsInAnyOrder(engine.executeQuery("SELECT id FROM facts WHERE n IN (SELECT d FROM dim)")));
     }
 
     @Test
@@ -71,18 +71,20 @@ public class InSubqueryMembershipTest extends BaseDatabaseTest {
     @Test
     public void testNotInWithoutNullMembers() {
         // With the NULL member excluded the misses become definite: n=4 and n=99 -> 2 rows.
-        assertEquals(2, count("SELECT id FROM facts WHERE n NOT IN (SELECT i FROM dim WHERE i IS NOT NULL)"));
+        assertEquals("2 ;; 3",
+            rowsInAnyOrder(engine.executeQuery("SELECT id FROM facts WHERE n NOT IN (SELECT i FROM dim WHERE i IS NOT NULL)")));
     }
 
     @Test
     public void testStringMembership() {
         // Every dim.s is a member of the set of all dim.s -> all 3 rows.
-        assertEquals(3, count("SELECT i FROM dim WHERE s IN (SELECT s FROM dim)"));
+        assertEquals("10 ;; 20 ;; null",
+            rowsInAnyOrder(engine.executeQuery("SELECT i FROM dim WHERE s IN (SELECT s FROM dim)")));
     }
 
     @Test
     public void testNullInSubqueryResultDoesNotMatchNonNull() {
         // dim.i contains a NULL; it must not match any non-null facts.n (only n=10 matches 10).
-        assertEquals(1, count("SELECT id FROM facts WHERE n IN (SELECT i FROM dim)"));
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery("SELECT id FROM facts WHERE n IN (SELECT i FROM dim)")));
     }
 }

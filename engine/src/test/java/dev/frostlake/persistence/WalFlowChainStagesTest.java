@@ -90,12 +90,13 @@ public class WalFlowChainStagesTest {
     }
 
     private static void fails(final DatabaseEngine engine, final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+        final String refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(sql);
             }
-        }, sql);
+        }, sql).getMessage();
+        assertTrue(refused.contains("Division by zero"), refused);
     }
 
     /** What the restarted engine answers for each check, its replay failing nowhere. */

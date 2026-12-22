@@ -19,6 +19,7 @@ import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
+import dev.frostlake.executor.SessionZone;
 import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
@@ -296,6 +297,11 @@ public final class SecurityObjectCommandHandler {
         final Schema schema = kind.isSchemaObject() ? owningSchema(ctx.qualifiedName(0)) : null;
         final String name = kind.isSchemaObject() ? lastPart(ctx.qualifiedName(0))
             : SqlIdentifiers.canonical(ctx.identifier(0));
+        if (schema != null) {
+            final boolean plain = ctx.or_replace() == null && ctx.if_not_exists() == null && ctx.or_alter() == null;
+            queryExecutor.refuseHiddenName(kind.name(), nameParts(ctx, kind, name), false,
+                plain ? null : Privilege.valueOf("CREATE_" + kind.name()));
+        }
         final SecurityObjectStore store = store(kind, schema);
         final SecurityObject existing = store.get(kind, name);
         // A password or a session policy shares its name with the schema's other policies (live-verified).
@@ -306,6 +312,8 @@ public final class SecurityObjectCommandHandler {
             && ctx.or_alter() == null && (existing != null || otherPolicy != null);
         if (schema != null && !plainOverTaken) {
             queryExecutor.requireCreatePrivilege(Privilege.valueOf("CREATE_" + kind.name()), schema);
+        } else if (schema == null) {
+            AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_NETWORK_POLICY);
         }
         if (kind == SecurityObjectKind.PACKAGES_POLICY) {
             requirePython(ctx);
@@ -318,6 +326,8 @@ public final class SecurityObjectCommandHandler {
             resolveListSettings(properties, null);
         }
         if (existing != null && ctx.or_alter() != null) {
+            // Altering an object it finds needs OWNERSHIP of it, as replacing it does (documented).
+            queryExecutor.requireOwnershipToReplace(kind.name(), nameParts(ctx, kind, name));
             recreateInPlace(existing, properties);
             // An object found is altered, and the statement answers as an ALTER does.
             ConditionalDdlOutcome.alteredInPlace();
@@ -325,7 +335,7 @@ public final class SecurityObjectCommandHandler {
         }
         if (existing != null && ctx.or_replace() != null) {
             // Replacing an object needs OWNERSHIP of it.
-            queryExecutor.requireOwnership(kind.name(), nameParts(ctx, kind, name), null);
+            queryExecutor.requireOwnershipToReplace(kind.name(), nameParts(ctx, kind, name));
         }
         // A password, an authentication or a session policy set on the account or on a user is not replaced.
         if (existing != null && ctx.or_replace() != null && kind.isSchemaObject() && holderPrefix(kind) != null
@@ -1103,6 +1113,7 @@ public final class SecurityObjectCommandHandler {
             }
             throw missing(kind, schema, objectName);
         }
+        queryExecutor.requireOwnership(kind.name(), name, null);
         target.setProperty("COMMENT", comment);
         target.setComment(comment);
     }
@@ -1125,6 +1136,13 @@ public final class SecurityObjectCommandHandler {
                 return null;
             }
             throw missing(kind, schema, name);
+        }
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        final boolean tags = ctx.tagSet() != null || ctx.tagUnset() != null;
+        if (!tags || security != null && !security.holdsAccountPrivilege(Privilege.APPLY_TAG)) {
+            // Altering an object needs OWNERSHIP of it, but for its tags, which APPLY TAG on the account sets on
+            // any object (documented).
+            queryExecutor.requireOwnership(kind.name(), nameParts(ctx, kind, name), null);
         }
         if (ctx.securityPropertyChange() != null) {
             change(target, ctx.securityPropertyChange());
@@ -1238,6 +1256,8 @@ public final class SecurityObjectCommandHandler {
         final Schema into = owningSchema(ctx.qualifiedName(1));
         into.requireCreatable(Privilege.valueOf("CREATE_" + kind.name()));
         final String renamed = lastPart(ctx.qualifiedName(1));
+        queryExecutor.refuseHiddenName(kind.name(), into, ParseTreeText.qualifiedNameParts(ctx.qualifiedName(1)), false,
+            null);
         // A name that is taken — by any policy of the schema, for a password or a session policy — is refused as
         // the statement wrote it, and the schema is then asked for the privilege to create the object
         // (live-verified).
@@ -1333,6 +1353,7 @@ public final class SecurityObjectCommandHandler {
                 : target + "|" + userType(ctx.accountUserType()));
         }
         if (ctx.UNSET() != null) {
+            requireNetworkPolicyAttachable(ctx);
             account.detach(NETWORK_POLICY_PREFIX + target);
             return null;
         }
@@ -1348,8 +1369,41 @@ public final class SecurityObjectCommandHandler {
         if (found == null || exact && !policy.equals(found.getName())) {
             throw new RuntimeException("Network policy " + policy + " does not exist or not authorized.");
         }
+        requireNetworkPolicyAttachable(ctx);
         account.attach(NETWORK_POLICY_PREFIX + target, found.getName());
         return null;
+    }
+
+    /**
+     * The right to set or unset a network policy: ATTACH POLICY on the account for the account's, which SECURITYADMIN
+     * holds (documented), and MODIFY on the user for a user's, as for the user's other properties.
+     */
+    private void requireNetworkPolicyAttachable(final FrostlakeParser.SecurityObjectStatementContext ctx) {
+        if (ctx.USER() != null) {
+            AccountPrivileges.requireModifyOnUser(queryExecutor,
+                catalog.getUserExact(SqlIdentifiers.canonical(ctx.identifier(0))));
+        } else {
+            AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.ATTACH_POLICY);
+        }
+    }
+
+    /**
+     * The right to set or unset a password, an authentication or a session policy: the kind's APPLY on the account,
+     * or for a user's policy on the user (documented).
+     */
+    private void requirePolicyApplicable(final FrostlakeParser.SecurityObjectStatementContext ctx,
+                                         final SecurityObjectKind kind) {
+        final Privilege apply = Privilege.valueOf("APPLY_" + kind.name());
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security == null || security.holdsAccountPrivilege(apply)) {
+            return;
+        }
+        if (ctx.USER() != null) {
+            final User user = catalog.getUserExact(SqlIdentifiers.canonical(ctx.identifier(0)));
+            AccountPrivileges.requireOnObject(queryExecutor, apply, "USER", user.getName(), user.getOwner());
+        } else {
+            AccountPrivileges.requireOnAccount(queryExecutor, catalog, apply);
+        }
     }
 
     /**
@@ -1368,6 +1422,7 @@ public final class SecurityObjectCommandHandler {
         final String prefix = holderPrefix(kind);
         final SecurityObjectStore account = catalog.getSecurityObjects();
         if (ctx.UNSET() != null) {
+            requirePolicyApplicable(ctx, kind);
             account.detach(prefix + target);
             return null;
         }
@@ -1376,6 +1431,7 @@ public final class SecurityObjectCommandHandler {
         if (schema.getSecurityObjects().get(kind, policy) == null) {
             throw missing(kind, schema, policy);
         }
+        requirePolicyApplicable(ctx, kind);
         final boolean held = ctx.USER() != null || kind != SecurityObjectKind.PASSWORD_POLICY;
         if (held && ctx.FORCE() == null && account.attachment(prefix + target) != null) {
             final String holder = ctx.USER() != null ? target.substring("USER|".length()) : catalog.getAccountLocator();
@@ -1747,14 +1803,18 @@ public final class SecurityObjectCommandHandler {
         return sorted(new ResultSet(showColumns(kind, false), rows)).getRows();
     }
 
-    /** An OAuth refresh token's expiry, written as a date or a timestamp, as the timestamp DESCRIBE shows. */
+    /**
+     * An OAuth refresh token's expiry, written as a date or a timestamp, as the timestamp DESCRIBE shows: the wall
+     * clock written is the session's, whatever zone the host keeps.
+     */
     private static Object expiry(final String written) {
         if (written == null) {
             return null;
         }
         try {
-            return ShowResultHelpers.createdOn(written.length() <= 10 ? LocalDate.parse(written).atStartOfDay()
-                : LocalDateTime.parse(written.trim().replace(' ', 'T')));
+            final LocalDateTime wallClock = written.length() <= 10 ? LocalDate.parse(written).atStartOfDay()
+                : LocalDateTime.parse(written.trim().replace(' ', 'T'));
+            return ShowResultHelpers.createdOn(wallClock.atZone(SessionZone.current()).toInstant());
         } catch (final DateTimeParseException unreadable) {
             return null;
         }

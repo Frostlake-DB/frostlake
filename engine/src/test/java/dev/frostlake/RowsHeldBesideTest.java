@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -247,5 +248,69 @@ public class RowsHeldBesideTest {
         // Whichever went first, the statement in the middle read the stream once: with the row or without it.
         assertTrue(held.get() == 6L || held.get() == 7L || held.get() == 107L, "read " + held.get());
         assertEquals(1L, number(writer, "SELECT COUNT(*) FROM tracked_s"));
+    }
+
+    @Test
+    public void aCommitSharesTheRowsItJudgesForeignKeysBy() {
+        engine.execute("CREATE HYBRID TABLE p (id INT PRIMARY KEY)", writer);
+        engine.execute("CREATE HYBRID TABLE c (id INT PRIMARY KEY, pid INT REFERENCES p (id))", writer);
+        engine.execute("BEGIN INSERT INTO p VALUES (1), (2); END", writer);
+        final long takes = EngineDataLock.rowTakes();
+        final long unnamed = EngineDataLock.unnamedReads();
+        engine.execute("BEGIN BEGIN TRANSACTION; INSERT INTO c VALUES (1, 1); COMMIT; END", writer);
+        engine.execute("BEGIN BEGIN TRANSACTION; DELETE FROM p WHERE id = 2; COMMIT; END", writer);
+        engine.execute("BEGIN INSERT INTO c VALUES (2, 1); UPDATE p SET id = 3 WHERE id = 9; END", writer);
+        assertTrue(EngineDataLock.rowTakes() >= takes + 6, "each statement and each COMMIT held rows, not all");
+        assertEquals(unnamed, EngineDataLock.unnamedReads(), "no COMMIT read rows it had not named");
+        assertEquals(1L, number(writer, "SELECT COUNT(*) FROM p"));
+        assertEquals(2L, number(writer, "SELECT COUNT(*) FROM c"));
+    }
+
+    @Test
+    public void ofAChildInsertedAndItsParentDeletedAtOnceOneIsRefused() throws InterruptedException {
+        final int rounds = 200;
+        engine.execute("CREATE HYBRID TABLE p (id INT PRIMARY KEY)", writer);
+        engine.execute("CREATE HYBRID TABLE c (id INT PRIMARY KEY, pid INT REFERENCES p (id))", writer);
+        engine.execute("INSERT INTO p SELECT ROW_NUMBER() OVER (ORDER BY 1) FROM TABLE(GENERATOR(ROWCOUNT => "
+            + rounds + "))", writer);
+        final String refusal = "Foreign key constraint \"SYS_INDEX_C_FOREIGN_KEY_PID_P_ID\" was violated.";
+        final CyclicBarrier begin = new CyclicBarrier(2);
+        final AtomicReference<Throwable> failed = new AtomicReference<Throwable>();
+        final AtomicLong refused = new AtomicLong();
+        final Thread[] sessions = new Thread[2];
+        for (int s = 0; s < sessions.length; s++) {
+            final SessionContext session = s == 0 ? reader : writer;
+            final String change = s == 0 ? "INSERT INTO c VALUES (%1$d, %1$d)" : "DELETE FROM p WHERE id = %1$d";
+            sessions[s] = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        for (int i = 1; i <= rounds; i++) {
+                            begin.await(PATIENCE_SECONDS, TimeUnit.SECONDS);
+                            final String answer = String.valueOf(engine.executeQuery("BEGIN BEGIN TRANSACTION; "
+                                + String.format(change, i) + "; COMMIT; RETURN 'done'; "
+                                + "EXCEPTION WHEN OTHER THEN LET why := SQLERRM; ROLLBACK; RETURN why; END", session)
+                                .getRows().get(0).getValue(0));
+                            if (answer.contains(refusal) || answer.contains("Failed to commit transaction")) {
+                                refused.incrementAndGet();
+                            } else {
+                                assertEquals("done", answer);
+                            }
+                        }
+                    } catch (final Throwable e) {
+                        failed.compareAndSet(null, e);
+                        begin.reset();
+                    }
+                }
+            });
+            sessions[s].start();
+        }
+        for (final Thread session : sessions) {
+            session.join();
+        }
+        assertNull(failed.get(), String.valueOf(failed.get()));
+        assertEquals(0L, number(writer, "SELECT COUNT(*) FROM c WHERE pid NOT IN (SELECT id FROM p)"), "no orphan");
+        assertEquals(rounds, refused.get(), "one of the two was refused each round");
+        assertEquals(number(writer, "SELECT COUNT(*) FROM c"), number(writer, "SELECT COUNT(*) FROM p"));
     }
 }

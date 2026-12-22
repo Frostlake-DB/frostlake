@@ -62,12 +62,13 @@ public class MetadataColumnNamesTest extends BaseDatabaseTest {
     @Test
     public void namesLiveReservesStayReserved() {
         for (final String reserved : List.of("INCREMENT", "ROWS")) {
-            assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery("SELECT " + reserved + " FROM (SELECT 1 AS \"" + reserved + "\")");
-                }
-            }, reserved + " is reserved on a real account and must stay reserved here");
+            assertEquals("SQL compilation error:\nsyntax error line 1 at position 7 unexpected '" + reserved + "'.",
+                assertThrows(RuntimeException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        engine.executeQuery("SELECT " + reserved + " FROM (SELECT 1 AS \"" + reserved + "\")");
+                    }
+                }, reserved + " is reserved on a real account and must stay reserved here").getMessage());
             // Quoting is the way to read them, in both engines.
             assertNotNull(engine.executeQuery(
                 "SELECT \"" + reserved + "\" FROM (SELECT 1 AS \"" + reserved + "\")"));

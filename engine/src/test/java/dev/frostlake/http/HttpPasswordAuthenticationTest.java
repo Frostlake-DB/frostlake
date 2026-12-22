@@ -358,4 +358,104 @@ public class HttpPasswordAuthenticationTest {
                 refused.get("message").asString());
         }
     }
+
+    private void setUp(final String... statements) {
+        final ConcurrentDatabaseEngine engine = server.getEngine();
+        for (final String sql : statements) {
+            final ExecutionResult result = engine.execute(sql, engine.getOrCreateSession("setup"));
+            assertTrue(result.isSuccess(), sql + ": " + result.getErrorMessage());
+        }
+    }
+
+    private JsonNode login(final String user) throws Exception {
+        final JsonNode opened = MAPPER.readTree(send("POST", "/session/v1/login-request?requestId=1",
+            "{\"data\":{\"LOGIN_NAME\":\"" + user + "\",\"PASSWORD\":\"" + PASSWORD + "\"}}", null).body());
+        assertTrue(opened.get("success").asBoolean(), opened.toString());
+        return opened.get("data");
+    }
+
+    private JsonNode driverQuery(final String token, final String sql) throws Exception {
+        return MAPPER.readTree(send("POST", "/queries/v1/query-request?requestId=2",
+            "{\"sqlText\":\"" + sql + "\",\"sequenceId\":1}", "Snowflake Token=\"" + token + "\"").body());
+    }
+
+    @Test
+    public void aDefaultSchemaTheRoleMayNotUseLeavesTheSessionInItsDatabase() throws Exception {
+        setUp("CREATE SCHEMA AUTH_DB.CLOSED_S", "ALTER USER ALICE SET DEFAULT_NAMESPACE = 'AUTH_DB.CLOSED_S'");
+        final JsonNode closed = login("ALICE").get("sessionInfo");
+        assertEquals("AUTH_DB", closed.get("databaseName").asString());
+        assertTrue(closed.path("schemaName").isNull() || closed.path("schemaName").isMissingNode(), closed.toString());
+        setUp("GRANT USAGE ON SCHEMA AUTH_DB.CLOSED_S TO ROLE ANALYST");
+        assertEquals("CLOSED_S", login("ALICE").get("sessionInfo").get("schemaName").asString());
+    }
+
+    @Test
+    public void theRestApiAsksForThePasswordThatHoldsNow() throws Exception {
+        final String path = "/api/v2/databases";
+        final String asked = basic("ALICE", PASSWORD);
+        final String[][] changes = {
+            {"ALTER USER ALICE SET DISABLED = TRUE", "ALTER USER ALICE SET DISABLED = FALSE"},
+            {"ALTER USER ALICE SET LOGIN_NAME = 'ALICIA'", "ALTER USER ALICE SET LOGIN_NAME = 'ALICE'"},
+            {"DROP USER ALICE", "CREATE USER ALICE PASSWORD = '" + PASSWORD + "'"},
+            {"ALTER USER ALICE SET PASSWORD = 'Other-Passw0rd-456'", "SELECT 1"},
+        };
+        for (final String[] change : changes) {
+            assertEquals(200, send("GET", path, null, asked).statusCode(), change[0]);
+            setUp(change[0]);
+            final HttpResponse<String> refused = send("GET", path, null, asked);
+            assertEquals(401, refused.statusCode(), change[0] + " -> " + refused.body());
+            assertTrue(refused.body().contains("Incorrect username or password was specified."), refused.body());
+            setUp(change[1]);
+        }
+        // The user of the same name created since holds none of the roles the dropped one signed in with.
+        final HttpResponse<String> listed = send("GET", path, null, basic("ALICE", "Other-Passw0rd-456"));
+        assertEquals(200, listed.statusCode(), listed.body());
+        assertFalse(listed.body().contains("AUTH_DB"), listed.body());
+    }
+
+    @Test
+    public void theRestApiOpensANewSessionForAUserCreatedAnew() throws Exception {
+        final String asked = basic("ALICE", PASSWORD);
+        assertTrue(send("GET", "/api/v2/databases", null, asked).body().contains("AUTH_DB"));
+        setUp("CREATE OR REPLACE USER ALICE PASSWORD = '" + PASSWORD + "'");
+        final HttpResponse<String> listed = send("GET", "/api/v2/databases", null, asked);
+        assertEquals(200, listed.statusCode(), listed.body());
+        assertFalse(listed.body().contains("AUTH_DB"), listed.body());
+    }
+
+    @Test
+    public void aSessionServesItsUserWhileTheUserIsThereAndEnabled() throws Exception {
+        for (final String end : new String[] {"ALTER USER ALICE SET DISABLED = TRUE", "DROP USER BOB"}) {
+            final String user = end.contains("BOB") ? "BOB" : "ALICE";
+            final String session = MAPPER.readTree(send("POST", "/api/sessions", "", basic(user, PASSWORD)).body())
+                .get("sessionId").asString();
+            final String token = login(user).get("token").asString();
+            // A new password asks a session that is open for nothing.
+            setUp("ALTER USER " + user + " SET PASSWORD = 'Other-Passw0rd-456'");
+            assertEquals(user, cell(execute("SELECT CURRENT_USER()", session, null)));
+            assertTrue(driverQuery(token, "SELECT 1").get("success").asBoolean());
+            setUp(end);
+            assertEquals(404, execute("SELECT CURRENT_USER()", session, null).statusCode(), end);
+            assertEquals("390112", driverQuery(token, "SELECT 1").get("code").asString(), end);
+        }
+    }
+
+    @Test
+    public void aDriversLogoutEndsItsSessionAndRollsItsTransactionBack() throws Exception {
+        setUp("GRANT INSERT ON TABLE AUTH_DB.PUBLIC.OPEN_T TO ROLE ANALYST");
+        final String token = login("ALICE").get("token").asString();
+        assertTrue(driverQuery(token, "BEGIN").get("success").asBoolean());
+        assertTrue(driverQuery(token, "INSERT INTO AUTH_DB.PUBLIC.OPEN_T VALUES (8)").get("success").asBoolean());
+        final JsonNode out = MAPPER.readTree(send("POST", "/session?delete=true&requestId=3", "{}",
+            "Snowflake Token=\"" + token + "\"").body());
+        assertTrue(out.get("success").asBoolean(), out.toString());
+        final JsonNode after = driverQuery(token, "SELECT 41+1");
+        assertFalse(after.get("success").asBoolean(), after.toString());
+        assertEquals("390112", after.get("code").asString());
+        final ConcurrentDatabaseEngine engine = server.getEngine();
+        final SessionContext setup = engine.getOrCreateSession("setup");
+        assertEquals(0, engine.executeQuery("SHOW TRANSACTIONS IN ACCOUNT", setup).getRowCount());
+        assertEquals("1", String.valueOf(engine.executeQuery("SELECT COUNT(*) FROM AUTH_DB.PUBLIC.OPEN_T", setup)
+            .getRows().get(0).getValue(0)));
+    }
 }

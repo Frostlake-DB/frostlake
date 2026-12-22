@@ -32,9 +32,9 @@ public class OptionListLeadingCommaTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCommaBeforeTheFirstOption() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ct (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE cs");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected ','. | syntax error "
@@ -149,7 +149,8 @@ public class OptionListLeadingCommaTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "File format PF successfully created.",
             "CREATE OR REPLACE FILE FORMAT pf TYPE = CSV, SKIP_HEADER = 1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 33 unexpected ','.",
             "CREATE OR REPLACE FILE FORMAT pf , TYPE = CSV");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 44 unexpected '<EOF>'.",
@@ -158,17 +159,17 @@ public class OptionListLeadingCommaTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected ','. | syntax error "
                 + "line 1 at position 55 unexpected ')'.",
             "CREATE OR REPLACE STAGE pc DIRECTORY = (, ENABLE = TRUE) , COMMENT = 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE pc DIRECTORY = (ENABLE = TRUE) , COMMENT = 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE pc DIRECTORY = (ENABLE = TRUE), FILE_FORMAT = (TYPE = CSV)");
     }
 
     @Test
     public void aListLeftOpen() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ct (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE cs");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected ','. | syntax error "
@@ -196,9 +197,9 @@ public class OptionListLeadingCommaTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherStatementsLists() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ct (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE cs");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected ','. | syntax error "
@@ -278,7 +279,8 @@ public class OptionListLeadingCommaTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 64 unexpected ','. | syntax error "
                 + "line 1 at position 66 unexpected ''a''. | syntax error line 1 at position 70 unexpected ')'.",
             "CREATE OR REPLACE STAGE pc FILE_FORMAT = (TYPE = CSV NULL_IF = (, 'a'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 68 unexpected ')'.",
             "CREATE OR REPLACE STAGE pc FILE_FORMAT = (TYPE = CSV NULL_IF = ('a',))");
     }
 }

@@ -398,12 +398,10 @@ public class JavaFunctionReturnTypeTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "{\"a\":[1,2]}|OBJECT",
                 "SELECT fvarr('{\"a\":[1,2]}'), TYPEOF(fvarr('{\"a\":[1,2]}'))");
-            answer(
-                "SELECT fvarr('abc'), TYPEOF(fvarr('abc'))");
-            answer(
-                "SELECT fvarr('7'), TYPEOF(fvarr('7'))");
+            assertEngineAnswer("abc|VARCHAR", "SELECT fvarr('abc'), TYPEOF(fvarr('abc'))");
+            assertEngineAnswer("7|VARCHAR", "SELECT fvarr('7'), TYPEOF(fvarr('7'))");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

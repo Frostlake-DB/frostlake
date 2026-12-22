@@ -64,7 +64,7 @@
         {"sql": "SET my_sql = 'INSERT INTO products VALUES (100, ''Variable Insert'', 999)'"},
         {"sql": "EXECUTE IMMEDIATE $my_sql"},
         {"sql": "SELECT * FROM products WHERE id = 100", "expect": {"rows": [["100", "Variable Insert", "999"]]}},
-        {"sql": "EXECUTE IMMEDIATE my_sql", "expect": {"error": {}}}
+        {"sql": "EXECUTE IMMEDIATE my_sql", "expect": {"error": {"messageContains": "syntax error"}}}
       ]
     },
     {
@@ -83,7 +83,7 @@
       "steps": [
         {"sql": "CREATE SCHEMA s1"},
         {"sql": "CREATE TABLE s1.t2 (c1 INTEGER)"},
-        {"sql": "EXECUTE IMMEDIATE $$\nDECLARE res ARRAY DEFAULT [];\nBEGIN\n    LET fks CURSOR FOR\n        SELECT constraint_name, table_schema, table_name, constraint_type\n        FROM information_schema.table_constraints\n        WHERE table_schema = 's1'\n            AND table_name = 't2';\n    FOR rec IN fks DO\n        res := ARRAY_APPEND(res, 'Found constraint: ' || rec.constraint_name);\n    END FOR;\n    RETURN res;\nEND;\n$$;"}
+        {"sql": "EXECUTE IMMEDIATE $$\nDECLARE res ARRAY DEFAULT [];\nBEGIN\n    LET fks CURSOR FOR\n        SELECT constraint_name, table_schema, table_name, constraint_type\n        FROM information_schema.table_constraints\n        WHERE table_schema = 's1'\n            AND table_name = 't2';\n    FOR rec IN fks DO\n        res := ARRAY_APPEND(res, 'Found constraint: ' || rec.constraint_name);\n    END FOR;\n    RETURN res;\nEND;\n$$;", "expect": {"value": "[]"}}
       ]
     }
   ]

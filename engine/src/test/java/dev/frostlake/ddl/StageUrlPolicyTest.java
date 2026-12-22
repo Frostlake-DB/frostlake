@@ -18,6 +18,8 @@ package dev.frostlake.ddl;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The DEFAULT stage-URL surface, matching a real account (live-verified, three refusal shapes): a
@@ -52,6 +55,14 @@ public class StageUrlPolicyTest {
     @AfterEach
     public void shutdown() {
         engine.shutdown();
+    }
+
+    /** The type and the URL the listing gives the one stage of that name. */
+    private String typeAndUrlOf(final String stage) {
+        final ResultSet stages = engine.executeQuery("SHOW STAGES LIKE '" + stage + "'");
+        assertEquals(1, stages.getRowCount(), stage);
+        final Row listed = stages.getRows().get(0);
+        return listed.getValue(stages.getColumnIndex("type")) + "|" + listed.getValue(stages.getColumnIndex("url"));
     }
 
     private void assertRefused(final String sql, final String message) {
@@ -82,11 +93,14 @@ public class StageUrlPolicyTest {
     public void cloudSpellingsAndInternalStagesStayLegal() {
         engine.execute("CREATE STAGE s4 URL='s3://bucket/path/'");
         engine.execute("CREATE STAGE s5");
+        assertEquals("EXTERNAL|s3://bucket/path/", typeAndUrlOf("S4"));
+        assertEquals("INTERNAL|", typeAndUrlOf("S5"));
     }
 
     @Test
     public void theOptInRestoresTheLocalAffordance() {
         engine.getConfig().setProperty(EngineConfig.PROP_STAGE_FILE_URL_ENABLED, "true");
         engine.execute("CREATE STAGE s6 URL='file:///tmp/frostlake_policy_optin'");
+        assertTrue(typeAndUrlOf("S6").endsWith("|file:///tmp/frostlake_policy_optin"), typeAndUrlOf("S6"));
     }
 }

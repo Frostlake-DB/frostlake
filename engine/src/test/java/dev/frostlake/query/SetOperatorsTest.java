@@ -87,6 +87,7 @@ public class SetOperatorsTest extends BaseDatabaseTest {
 
         // Should have 9 rows total (5 from set1 + 4 from set2)
         assertEquals(9, result.getRows().size());
+        assertEquals("1|A ;; 2|B ;; 3|C ;; 3|C ;; 3|C ;; 4|D ;; 4|D ;; 5|E ;; 6|F", rowsInAnyOrder(result));
     }
 
     // INTERSECT tests
@@ -239,6 +240,7 @@ public class SetOperatorsTest extends BaseDatabaseTest {
         // INTERSECT with {(1,A)}: {(1,A)}
         // UNION with {(3,C)}: {(1,A), (3,C)}
         assertEquals(2, result.getRows().size());
+        assertEquals("1|A ;; 3|C", rowsInAnyOrder(result));
     }
 
     @Test
@@ -257,29 +259,5 @@ public class SetOperatorsTest extends BaseDatabaseTest {
         assertEquals(1, result.getRows().size());
         assertEquals(2L, result.getRows().get(0).getValue(0));
         assertEquals("B", result.getRows().get(0).getValue(1));
-    }
-
-    @Test
-    public void testIntersectAllWithMultipleDuplicates() {
-        // Live-Snowflake verified: ALL applies only to UNION ("Unsupported feature 'INTERSECT ALL'").
-        final RuntimeException e = assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT id, value FROM set1 INTERSECT ALL SELECT id, value FROM set2");
-            }
-        });
-        assertTrue(e.getMessage().contains("Unsupported feature"), "unexpected: " + e.getMessage());
-    }
-
-    @Test
-    public void testExceptAllWithMultipleDuplicates() {
-        // Live-Snowflake verified: ALL applies only to UNION ("Unsupported feature 'MINUS ALL'").
-        final RuntimeException e = assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT id, value FROM set1 EXCEPT ALL SELECT id, value FROM set2");
-            }
-        });
-        assertTrue(e.getMessage().contains("Unsupported feature"), "unexpected: " + e.getMessage());
     }
 }

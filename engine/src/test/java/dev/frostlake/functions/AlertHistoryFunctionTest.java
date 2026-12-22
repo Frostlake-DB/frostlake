@@ -24,6 +24,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -154,5 +156,49 @@ public class AlertHistoryFunctionTest extends BaseDatabaseTest {
             }
         });
         assertTrue(refused.getMessage().contains("ALERT_HISTORY"), refused.getMessage());
+    }
+
+    /** The next evaluation is listed while it is due within eight days. */
+    @Test
+    public void anEvaluationFurtherThanEightDaysAheadIsNotListed() {
+        final ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
+        final String[][] alerts = {{"near", "7"}, {"far", "9"}};
+        for (final String[] alert : alerts) {
+            final ZonedDateTime due = now.plusDays(Long.parseLong(alert[1]));
+            engine.executeQuery("CREATE ALERT " + alert[0] + " SCHEDULE = 'USING CRON " + due.getMinute() + " "
+                + due.getHour() + " " + due.getDayOfMonth() + " " + due.getMonthValue()
+                + " * UTC' IF (EXISTS (SELECT 1)) THEN SELECT 1");
+            engine.executeQuery("ALTER ALERT " + alert[0] + " RESUME");
+        }
+        try {
+            assertEquals(Arrays.asList("SCHEDULED"), states(engine.executeQuery(
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.ALERT_HISTORY(ALERT_NAME => 'NEAR'))")));
+            assertEquals(0, engine.executeQuery(
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.ALERT_HISTORY(ALERT_NAME => 'FAR'))").getRowCount());
+        } finally {
+            engine.executeQuery("ALTER ALERT near SUSPEND");
+            engine.executeQuery("ALTER ALERT far SUSPEND");
+        }
+    }
+
+    @Test
+    public void anEvaluationNamesTheQueriesItRan() {
+        engine.executeQuery("CREATE TABLE q (v INT)");
+        engine.executeQuery("CREATE ALERT q1 SCHEDULE = '60 MINUTE' IF (EXISTS (SELECT v FROM q)) THEN "
+            + "INSERT INTO q VALUES (2)");
+        AlertEvaluationWait.mark(engine);
+        engine.executeQuery("EXECUTE ALERT q1");
+        AlertEvaluationWait.until(engine, "Q1", 1);
+        engine.executeQuery("INSERT INTO q VALUES (1)");
+        engine.executeQuery("EXECUTE ALERT q1");
+        AlertEvaluationWait.until(engine, "Q1", 2);
+        final ResultSet rs = engine.executeQuery("SELECT h.state, c.query_text AS condition_ran, a.query_text AS "
+            + "action_ran FROM TABLE(INFORMATION_SCHEMA.ALERT_HISTORY(SCHEDULED_TIME_RANGE_START => $alert_since, "
+            + "ALERT_NAME => 'Q1')) h LEFT JOIN TABLE(INFORMATION_SCHEMA.QUERY_HISTORY()) c ON c.query_id = "
+            + "h.condition_query_id LEFT JOIN TABLE(INFORMATION_SCHEMA.QUERY_HISTORY()) a ON a.query_id = "
+            + "h.action_query_id ORDER BY h.scheduled_time");
+        assertEquals("[CONDITION_FALSE, SELECT v FROM q, null]", String.valueOf(rs.getRows().get(0).getValues()));
+        assertEquals("[TRIGGERED, SELECT v FROM q, INSERT INTO q VALUES (2)]",
+            String.valueOf(rs.getRows().get(1).getValues()));
     }
 }

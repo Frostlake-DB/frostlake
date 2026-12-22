@@ -34,7 +34,7 @@
     {"name": "null-round-trips-through-file-column", "steps": [
       {"sql": "CREATE TABLE ft_null (id INTEGER, f FILE)"},
       {"sql": "INSERT INTO ft_null VALUES (1, NULL)"},
-      {"sql": "SELECT id, f FROM ft_null", "expect": {"rows": [["1", "NULL"]]}},
+      {"sql": "SELECT id, f FROM ft_null", "expect": {"rows": [["1", null]]}},
       {"sql": "SELECT id FROM ft_null WHERE f IS NULL", "expect": {"rowCount": 1}}
     ]},
     {"name": "write-of-a-missing-stage-file-is-rejected", "steps": [
@@ -86,7 +86,9 @@
       {"sql": "CREATE FUNCTION ft_fn_arg(x FILE) RETURNS VARCHAR AS $$ 'a' $$"},
       {"sql": "CREATE FUNCTION ft_fn_ret(x INTEGER) RETURNS FILE AS $$ NULL $$"},
       {"sql": "CREATE PROCEDURE ft_proc_arg(x FILE) RETURNS VARCHAR LANGUAGE SQL AS $$\nBEGIN\n  RETURN 'a';\nEND;\n$$"},
-      {"sql": "CREATE PROCEDURE ft_proc_ret(x INTEGER) RETURNS FILE LANGUAGE SQL AS $$\nBEGIN\n  RETURN NULL;\nEND;\n$$"}
+      {"sql": "CREATE PROCEDURE ft_proc_ret(x INTEGER) RETURNS FILE LANGUAGE SQL AS $$\nBEGIN\n  RETURN NULL;\nEND;\n$$"},
+      {"sql": "SELECT ft_fn_ret(1)", "expect": {"value": null}},
+      {"sql": "CALL ft_proc_ret(1)", "expect": {"value": null}}
     ]},
     {"name": "file-is-a-scripting-variable-type", "steps": [
       {"sql": "EXECUTE IMMEDIATE $$\nDECLARE v FILE;\nBEGIN\n  v := NULL;\n  RETURN 1;\nEND;\n$$", "expect": {"value": "1"}},

@@ -18,7 +18,7 @@
         {"sql": "CREATE TABLE events (id INTEGER, tags VARIANT)"},
         {"sql": "INSERT INTO events SELECT 1, PARSE_JSON('[\"a\",\"b\",\"c\"]')"},
         {"sql": "INSERT INTO events SELECT 2, PARSE_JSON('[\"x\",\"y\"]')"},
-        {"sql": "SELECT e.id, f.value FROM events e JOIN LATERAL FLATTEN(INPUT => e.tags) f ON TRUE", "expect": {"error": {}}},
+        {"sql": "SELECT e.id, f.value FROM events e JOIN LATERAL FLATTEN(INPUT => e.tags) f ON TRUE", "expect": {"error": {"messageContains": "Unsupported feature 'lateral table function called with OUTER JOIN syntax or a join predicate (ON clause)'"}}},
         {"sql": "SELECT e.id, f.value FROM events e, LATERAL FLATTEN(INPUT => e.tags) f ORDER BY e.id, f.value", "expect": {"rowCount": 5}}
       ]
     }

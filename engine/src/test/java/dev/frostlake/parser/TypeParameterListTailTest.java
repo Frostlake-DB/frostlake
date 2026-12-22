@@ -123,25 +123,36 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Table TP_T successfully created.",
             "CREATE OR REPLACE TABLE tp_t (a OBJECT())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '5'. | syntax error line "
+                + "1 at position 19 unexpected '5'.",
             "SELECT NULL::ARRAY(5 NOT NULL)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected '5'. | syntax error line "
+                + "1 at position 26 unexpected '5'.",
             "SELECT CAST(NULL AS ARRAY(5 NOT NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected '5'. | syntax error line "
+                + "1 at position 30 unexpected '5'.",
             "SELECT TRY_CAST(NULL AS ARRAY(5 NOT NULL))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected '5'. | syntax error "
                 + "line 1 at position 49 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a ARRAY(5 NOT NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected ')'.",
             "SELECT NULL::OBJECT(a)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ')'.",
             "SELECT CAST(NULL AS OBJECT(a))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected ')'.",
             "SELECT TRY_CAST(NULL AS OBJECT(a))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a OBJECT(a))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected '5'.",
             "SELECT NULL::OBJECT(a 5)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected '5'.",
@@ -152,13 +163,21 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected '5'.",
             "CREATE OR REPLACE TABLE tp_t (a OBJECT(a 5))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected ','. | syntax error line "
+                + "1 at position 28 unexpected ')'.",
             "SELECT NULL::ARRAY(NUMBER, 5)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected ','. | syntax error line "
+                + "1 at position 35 unexpected ')'.",
             "SELECT CAST(NULL AS ARRAY(NUMBER, 5))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected ','. | syntax error line "
+                + "1 at position 39 unexpected ')'.",
             "SELECT TRY_CAST(NULL AS ARRAY(NUMBER, 5))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 44 unexpected ','. | syntax error line "
+                + "1 at position 46 unexpected '5'. | syntax error line 1 at position 48 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a ARRAY(NUMBER, 5))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected '5'.",
@@ -188,17 +207,24 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected '-'. | syntax error "
                 + "line 1 at position 41 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a ARRAY(-1))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected ''x''. | syntax error "
+                + "line 1 at position 19 unexpected ''x''.",
             "SELECT NULL::ARRAY('x')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected ''x''. | syntax error "
+                + "line 1 at position 26 unexpected ''x''.",
             "SELECT CAST(NULL AS ARRAY('x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected ''x''. | syntax error "
+                + "line 1 at position 30 unexpected ''x''.",
             "SELECT TRY_CAST(NULL AS ARRAY('x'))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected ''x''. | syntax error "
                 + "line 1 at position 42 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a ARRAY('x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected 'NUMBER'.",
             "SELECT NULL::ARRAY(NUMBER NUMBER)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 33 unexpected 'NUMBER'.",
@@ -227,13 +253,17 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected ')'.",
             "SELECT NULL::MAP()");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected ')'.",
             "SELECT CAST(NULL AS MAP())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ')'.",
             "SELECT TRY_CAST(NULL AS MAP())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a MAP())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected ')'.",
             "SELECT NULL::MAP(VARCHAR)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected ')'. | syntax error "
@@ -243,7 +273,9 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 35 unexpected ')'. | syntax error "
                 + "line 1 at position 36 unexpected ')'.",
             "SELECT TRY_CAST(NULL AS MAP(VARCHAR))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 43 unexpected ')'. | syntax error line "
+                + "1 at position 44 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a MAP(VARCHAR))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected '5'.",
@@ -257,13 +289,21 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 45 unexpected '5'.",
             "CREATE OR REPLACE TABLE tp_t (a MAP(VARCHAR, 5))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected ','. | syntax error line "
+                + "1 at position 35 unexpected ')'.",
             "SELECT NULL::MAP(VARCHAR, NUMBER, 5)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 39 unexpected ','. | syntax error line "
+                + "1 at position 42 unexpected ')'.",
             "SELECT CAST(NULL AS MAP(VARCHAR, NUMBER, 5))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 43 unexpected ','. | syntax error line "
+                + "1 at position 46 unexpected ')'.",
             "SELECT TRY_CAST(NULL AS MAP(VARCHAR, NUMBER, 5))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 51 unexpected ','. | syntax error line "
+                + "1 at position 53 unexpected '5'. | syntax error line 1 at position 55 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a MAP(VARCHAR, NUMBER, 5))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '<EOF>'. | syntax "
@@ -309,9 +349,13 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '5'. | syntax error "
                 + "line 1 at position 19 unexpected '5'.",
             "SELECT NULL::ARRAY(5)::VARCHAR");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected '5'. | syntax error line "
+                + "1 at position 20 unexpected '5'. | syntax error line 1 at position 22 unexpected ')'.",
             "SELECT (NULL::ARRAY(5))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '5'. | syntax error line "
+                + "1 at position 28 unexpected '5'. | syntax error line 1 at position 33 unexpected ')'.",
             "SELECT COALESCE(NULL::ARRAY(5), 1)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected '5'. | syntax error "
@@ -348,7 +392,10 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '5'.",
             "BEGIN LET x OBJECT(5) := NULL; RETURN 1; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '5'. | syntax error line "
+                + "1 at position 19 unexpected '5'. | syntax error line 1 at position 41 unexpected '5'. | syntax "
+                + "error line 1 at position 41 unexpected '5'.",
             "SELECT NULL::ARRAY(5) AS a, NULL::OBJECT(5) AS b");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected '5'.",
@@ -492,7 +539,10 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error "
                 + "line 1 at position 42 unexpected '2'. | syntax error line 1 at position 45 unexpected 'NOT'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,2) NOT NULL)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error line "
+                + "1 at position 42 unexpected '2'. | syntax error line 1 at position 53 unexpected ''x''. | syntax "
+                + "error line 1 at position 56 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,2) DEFAULT 'x')");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error "
@@ -585,13 +635,19 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 57 unexpected ','. | syntax error "
                 + "line 1 at position 59 unexpected ')'.",
             "CREATE OR REPLACE VIEW tp_v (a) AS SELECT NULL::VARCHAR(5,2)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 50 unexpected ','. | syntax error line "
+                + "1 at position 51 unexpected '2'. | syntax error line 1 at position 54 unexpected 'AS'.",
             "CREATE OR REPLACE EXTERNAL TABLE tp_e (a VARCHAR(5,2) AS (value:a::VARCHAR)) LOCATION = @nosuch "
                 + "FILE_FORMAT = (TYPE = CSV)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected 'a'.",
             "CREATE OR REPLACE DYNAMIC TABLE tp_d (a VARCHAR(5,2)) TARGET_LAG = '1 minute' WAREHOUSE = nosuch AS "
                 + "SELECT 1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 48 unexpected ','. | syntax error line "
+                + "1 at position 49 unexpected '2'. | syntax error line 1 at position 60 unexpected 'KEY'. | syntax "
+                + "error line 1 at position 63 unexpected ')'.",
             "CREATE OR REPLACE HYBRID TABLE tp_h (a VARCHAR(5,2) PRIMARY KEY)");
     }
 
@@ -608,7 +664,9 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
                 + "syntax error line 1 at position 46 unexpected '4'. | syntax error line 1 at position 48 "
                 + "unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,2,3,4))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 50 unexpected ','. | syntax error line "
+                + "1 at position 51 unexpected '2'. | syntax error line 1 at position 61 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_a (a OBJECT(a VARCHAR(5,2), b INT))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 45 unexpected '5'. | syntax error "
@@ -643,15 +701,27 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected ','. | syntax error "
                 + "line 1 at position 41 unexpected '3'.",
             "ALTER TABLE tp_x ADD COLUMN a NUMBER(5,2,3)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error line "
+                + "1 at position 43 unexpected ')'. | syntax error line 1 at position 44 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,x))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error line "
+                + "1 at position 42 unexpected '2'. | syntax error line 1 at position 53 unexpected ''c''. | syntax "
+                + "error line 1 at position 56 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,2) COMMENT 'c')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error line "
+                + "1 at position 42 unexpected '2'. | syntax error line 1 at position 53 unexpected ''en''. | syntax "
+                + "error line 1 at position 57 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,2) COLLATE 'en')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error line "
+                + "1 at position 42 unexpected '2'. | syntax error line 1 at position 45 unexpected 'UNIQUE'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,2) UNIQUE)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected ','. | syntax error line "
+                + "1 at position 42 unexpected '2'. | syntax error line 1 at position 46 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_a (a VARCHAR(5,2) b)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 39 unexpected '5'. | syntax error "
@@ -666,13 +736,17 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
                 + "line 1 at position 43 unexpected ','.",
             "CREATE OR REPLACE PROCEDURE tp_p(x ARRAY(5), y INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN 1; "
                 + "END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected ','. | syntax error line "
+                + "1 at position 32 unexpected '2'. | syntax error line 1 at position 41 unexpected ')'.",
             "SELECT NULL::OBJECT(a VARCHAR(5,2), b INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected ','. | syntax error "
                 + "line 1 at position 33 unexpected '3'. | syntax error line 1 at position 35 unexpected ')'.",
             "SELECT NULL::OBJECT(a NUMBER(5,2,3))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected ','. | syntax error line "
+                + "1 at position 39 unexpected '2'. | syntax error line 1 at position 42 unexpected ')'.",
             "SELECT CAST(NULL AS OBJECT(a VARCHAR(5,2)))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 47 unexpected ','. | syntax error "
@@ -688,14 +762,20 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "null",
             "SELECT NULL::MAP(VARCHAR(), NUMBER)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected ','. | syntax error line "
+                + "1 at position 38 unexpected ')'.",
             "SELECT NULL::MAP(VARCHAR, NUMBER(5,2,3))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 35 unexpected ','. | syntax error line "
+                + "1 at position 37 unexpected ')'.",
             "SELECT NULL::MAP(VARCHAR, VARCHAR(5,2))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected '('.",
             "SELECT NULL::ARRAY(NUMBER())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ','. | syntax error line "
+                + "1 at position 30 unexpected ')'.",
             "SELECT NULL::ARRAY(VARCHAR(5,2))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '('.",
@@ -707,15 +787,26 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected '('.",
             "SELECT NULL::OBJECT(a NUMBER, b NUMBER())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 39 unexpected '('. | syntax error line "
+                + "1 at position 42 unexpected ')'.",
             "SELECT CAST(NULL AS MAP(VARCHAR, NUMBER()))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected '('. | syntax error line "
+                + "1 at position 35 unexpected ')'.",
             "SELECT CAST(NULL AS ARRAY(NUMBER()))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 51 unexpected '('. | syntax error line "
+                + "1 at position 54 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a MAP(VARCHAR, NUMBER()))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 44 unexpected '('. | syntax error line "
+                + "1 at position 47 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a ARRAY(NUMBER()))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 67 unexpected '('. | syntax error line "
+                + "1 at position 68 unexpected ')'. | syntax error line 1 at position 70 unexpected '->'. | syntax "
+                + "error line 1 at position 74 unexpected '<EOF>'.",
             "CREATE OR REPLACE MASKING POLICY tp_m2 AS (v NUMBER) RETURNS NUMBER() -> v");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 51 unexpected '('.",
@@ -736,19 +827,25 @@ public class TypeParameterListTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected ')'.",
             "SELECT NULL::VECTOR()");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected ')'.",
             "SELECT CAST(NULL AS VECTOR())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected ')'.",
             "SELECT TRY_CAST(NULL AS VECTOR())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 39 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a VECTOR())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected ')'.",
             "SELECT NULL::VECTOR(INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected ')'. | syntax error "
                 + "line 1 at position 31 unexpected ')'.",
             "SELECT CAST(NULL AS VECTOR(INT))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 42 unexpected ')'. | syntax error line "
+                + "1 at position 43 unexpected ')'.",
             "CREATE OR REPLACE TABLE tp_t (a VECTOR(INT))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected ')'.",

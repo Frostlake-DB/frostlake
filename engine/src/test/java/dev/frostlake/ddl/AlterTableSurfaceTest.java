@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -88,12 +89,21 @@ public class AlterTableSurfaceTest extends BaseDatabaseTest {
     public void columnActionListsRunParenthesizedOrBareWithComments() {
         engine.execute("CREATE TABLE cols_t (a INTEGER, b VARCHAR(10))");
         engine.execute("ALTER TABLE cols_t ALTER COLUMN b SET DATA TYPE VARCHAR(20)");
+        assertEquals("VARCHAR(20)", describeCell("cols_t", "B", "type"));
         engine.execute("ALTER TABLE cols_t ALTER COLUMN b TYPE VARCHAR(30)");
+        assertEquals("VARCHAR(30)", describeCell("cols_t", "B", "type"));
         engine.execute("ALTER TABLE cols_t MODIFY COLUMN b VARCHAR(40)");
+        assertEquals("VARCHAR(40)", describeCell("cols_t", "B", "type"));
         engine.execute("ALTER TABLE cols_t ALTER (COLUMN a SET NOT NULL, COLUMN b SET NOT NULL)");
+        assertEquals("N", describeCell("cols_t", "A", "null?"));
+        assertEquals("N", describeCell("cols_t", "B", "null?"));
         engine.execute("ALTER TABLE cols_t ALTER COLUMN a DROP NOT NULL, COLUMN b DROP NOT NULL");
+        assertEquals("Y", describeCell("cols_t", "A", "null?"));
+        assertEquals("Y", describeCell("cols_t", "B", "null?"));
         engine.execute("ALTER TABLE cols_t ALTER COLUMN b COMMENT 'col comment'");
+        assertEquals("col comment", describeCell("cols_t", "B", "comment"));
         engine.execute("ALTER TABLE cols_t ALTER COLUMN b UNSET COMMENT");
+        assertNull(describeCell("cols_t", "B", "comment"));
     }
 
     @Test
@@ -121,7 +131,15 @@ public class AlterTableSurfaceTest extends BaseDatabaseTest {
     public void clusterKeysSetAndDrop() {
         engine.execute("CREATE TABLE clu_t (a INTEGER)");
         engine.execute("ALTER TABLE clu_t CLUSTER BY (a)");
+        assertEquals("LINEAR(a)", clusterKey("clu_t"));
         engine.execute("ALTER TABLE clu_t DROP CLUSTERING KEY");
+        assertEquals("", clusterKey("clu_t"));
+    }
+
+    /** The clustering key SHOW TABLES lists. */
+    private String clusterKey(final String table) {
+        final ResultSet tables = engine.executeQuery("SHOW TABLES LIKE '" + table + "'");
+        return cell(tables, tables.getRows().get(0), "cluster_by");
     }
 
     @Test

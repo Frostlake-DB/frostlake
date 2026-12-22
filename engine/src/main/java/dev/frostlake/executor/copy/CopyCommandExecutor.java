@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.copy;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.executor.ColumnLengthException;
 import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.FileFormatClause;
@@ -33,6 +34,7 @@ import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StatementErrors;
 import dev.frostlake.executor.StorageIntegrationReference;
+import dev.frostlake.executor.commands.ColumnChecks;
 import dev.frostlake.executor.expressions.AntlrExpressionParser;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
 import dev.frostlake.executor.expressions.BinaryOperator;
@@ -103,7 +105,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -150,75 +151,72 @@ public final class CopyCommandExecutor {
 
     private final QueryExecutor executor;
 
-    // COPY load history per fully-qualified table: keys of files already loaded, so a re-COPY / pipe REFRESH
-    // skips them unless FORCE = TRUE (matching Snowflake). A permanent table's live in the catalog, which a snapshot,
-    // a clone and a restored state carry; a temporary table keeps a history apart from a permanent table of its name,
-    // here, which ends with its session.
-    private final Map<String, Set<String>> temporaryLoadHistory = new ConcurrentHashMap<>();
-
     // The files the loads of transactions still open have read, one entry per COPY statement, by transaction. The
-    // load history holds committed loads alone: a file another transaction loaded is not loaded yet, so a COPY that
+    // load history, which each table keeps (see TableLoads), holds committed loads alone: a file another transaction loaded is not loaded yet, so a COPY that
     // meets it waits for that transaction rather than skip it, and loads it once that one rolls back. Kept in the
     // shared history straight away, another session's COPY answered "0 files processed" for a file whose load then
     // rolled back, and nothing loaded it. Read and written under this executor's monitor: statements of different
     // tables, and the ends of their transactions, reach it at once.
     private final Map<Transaction, List<UncommittedLoad>> uncommittedLoads = new IdentityHashMap<>();
 
-    // The tables whose load history a transaction's TRUNCATE forgot, by table key, until the transaction ends: for its
+    // The tables whose load history a transaction's TRUNCATE forgot, until the transaction ends: for its
     // own later COPY the table has loaded nothing, and the shared history forgets at its commit (see
-    // forgetLoadHistoryAtCommit). A COPY into a table reads and writes it, and the loads above, holding the engine
+    // forgetLoadsAtCommit). A COPY into a table reads and writes it, and the loads above, holding the engine
     // alone; a TRUNCATE, and the end of its transaction, only share the engine, and so take this executor's monitor
     // for what they do to either.
-    private final Map<Transaction, Set<String>> pendingResets = new IdentityHashMap<>();
+    private final Map<Transaction, Set<Table>> pendingResets = new IdentityHashMap<>();
 
     // The ALTER PIPE … REFRESH whose COPY the thread runs, or null: the COPY loads in a session of its own inside the
     // refreshing statement and so does not wait for another session's transaction, and it loads only the files the
     // refresh names (see executeCopyRefresh). Each thread's own: the other sessions' COPYs are no refresh.
-    private final ThreadLocal<PipeRefresh> refreshing = new ThreadLocal<PipeRefresh>();
+    private final ThreadLocal<PipeRefresh> refreshing = new EngineThreadLocal<PipeRefresh>();
 
     /** How a load key names a file under the engine's internal stage root, which a copy of the engine moves. */
     private static final String INTERNAL_ROOT = "@internal/";
 
+    /** How a load key names a file under the loaded table's own stage, which moves with the table. */
+    private static final String OWN_STAGE = "@%/";
+
     /**
-     * TRUNCATE and CREATE OR REPLACE / DROP of the table discard its history; DELETE never does.
+     * Forgets the files a table has loaded, as TRUNCATE does; DELETE never does.
      *
-     * @param fullyQualifiedTableName the table's qualified name
-     * @param temporary               whether the table is the temporary one of that name
+     * @param table the table
      */
-    public void forgetLoadHistory(final String fullyQualifiedTableName, final boolean temporary) {
-        forgetLoadHistoryBut(fullyQualifiedTableName, temporary, null);
+    public void forgetLoads(final Table table) {
+        forgetLoadsBut(table, null);
     }
 
     /**
      * Forgets the files a table has loaded, but for the loads one transaction has made into it and not yet committed:
      * those its TRUNCATE left, made after it, which its commit records once the history is forgotten.
      *
-     * @param fullyQualifiedTableName the table's qualified name
-     * @param temporary               whether the table is the temporary one of that name
-     * @param kept                    the transaction whose uncommitted loads stay, or null for none
+     * @param table the table
+     * @param kept  the transaction whose uncommitted loads stay, or null for none
      */
-    private synchronized void forgetLoadHistoryBut(final String fullyQualifiedTableName, final boolean temporary,
-                                                   final Transaction kept) {
-        loadHistory(temporary).remove(fullyQualifiedTableName);
-        final String history = historyKey(fullyQualifiedTableName, temporary);
-        final Iterator<Map.Entry<Transaction, List<UncommittedLoad>>> open = uncommittedLoads.entrySet().iterator();
-        while (open.hasNext()) {
-            final Map.Entry<Transaction, List<UncommittedLoad>> entry = open.next();
-            if (entry.getKey() == kept) {
-                continue;
-            }
-            final List<UncommittedLoad> loads = entry.getValue();
-            final Iterator<UncommittedLoad> each = loads.iterator();
-            while (each.hasNext()) {
-                if (each.next().history().equals(history)) {
-                    each.remove();
-                }
-            }
-            if (loads.isEmpty()) {
-                open.remove();
+    private synchronized void forgetLoadsBut(final Table table, final Transaction kept) {
+        for (final Transaction open : new ArrayList<>(uncommittedLoads.keySet())) {
+            if (open != kept) {
+                dropUncommittedLoads(open, table);
             }
         }
-        executor.getCatalog().getLoadHistory().forget(fullyQualifiedTableName, temporary);
+        table.getLoads().clear();
+    }
+
+    /** Drops a transaction's uncommitted loads into a table. */
+    private synchronized void dropUncommittedLoads(final Transaction transaction, final Table table) {
+        final List<UncommittedLoad> loads = uncommittedLoads.get(transaction);
+        if (loads == null) {
+            return;
+        }
+        final Iterator<UncommittedLoad> each = loads.iterator();
+        while (each.hasNext()) {
+            if (each.next().table() == table) {
+                each.remove();
+            }
+        }
+        if (loads.isEmpty()) {
+            uncommittedLoads.remove(transaction);
+        }
     }
 
     /**
@@ -227,31 +225,17 @@ public final class CopyCommandExecutor {
      * keeps the rows and so the files they were loaded from. The transaction's own uncommitted loads into the table
      * are emptied with their rows.
      *
-     * @param fullyQualifiedTableName the table's qualified name
-     * @param temporary               whether the table is the temporary one of that name
-     * @param transaction             the TRUNCATE's transaction
+     * @param table       the table
+     * @param transaction the TRUNCATE's transaction
      */
-    public synchronized void forgetLoadHistoryAtCommit(final String fullyQualifiedTableName, final boolean temporary,
-                                                       final Transaction transaction) {
-        final String history = historyKey(fullyQualifiedTableName, temporary);
-        final List<UncommittedLoad> own = uncommittedLoads.get(transaction);
-        if (own != null) {
-            final Iterator<UncommittedLoad> each = own.iterator();
-            while (each.hasNext()) {
-                if (each.next().history().equals(history)) {
-                    each.remove();
-                }
-            }
-            if (own.isEmpty()) {
-                uncommittedLoads.remove(transaction);
-            }
-        }
-        Set<String> forgotten = pendingResets.get(transaction);
+    public synchronized void forgetLoadsAtCommit(final Table table, final Transaction transaction) {
+        dropUncommittedLoads(transaction, table);
+        Set<Table> forgotten = pendingResets.get(transaction);
         if (forgotten == null) {
-            forgotten = new HashSet<>();
+            forgotten = Collections.newSetFromMap(new IdentityHashMap<Table, Boolean>());
             pendingResets.put(transaction, forgotten);
         }
-        if (!forgotten.add(history)) {
+        if (!forgotten.add(table)) {
             return;
         }
         // The history is read by loads and by the views of it, each in one step: forgetting a table's is work a
@@ -259,28 +243,28 @@ public final class CopyCommandExecutor {
         transaction.onOutcome(new RowsHeldOutcome() {
             @Override
             public void committed() {
-                endPendingReset(transaction, history);
-                forgetLoadHistoryBut(fullyQualifiedTableName, temporary, transaction);
+                endPendingReset(transaction, table);
+                forgetLoadsBut(table, transaction);
             }
 
             @Override
             public void rolledBack() {
-                endPendingReset(transaction, history);
+                endPendingReset(transaction, table);
             }
         });
     }
 
     /** Whether a transaction's TRUNCATE forgot a table's load history, which it then reads as empty. */
-    private synchronized boolean resetBy(final Transaction transaction, final String history) {
-        final Set<String> forgotten = transaction == null ? null : pendingResets.get(transaction);
-        return forgotten != null && forgotten.contains(history);
+    private synchronized boolean resetBy(final Transaction transaction, final Table table) {
+        final Set<Table> forgotten = transaction == null ? null : pendingResets.get(transaction);
+        return forgotten != null && forgotten.contains(table);
     }
 
     /** Ends a transaction's pending reset of a table's load history as the transaction ends. */
-    private synchronized void endPendingReset(final Transaction transaction, final String history) {
-        final Set<String> forgotten = pendingResets.get(transaction);
+    private synchronized void endPendingReset(final Transaction transaction, final Table table) {
+        final Set<Table> forgotten = pendingResets.get(transaction);
         if (forgotten != null) {
-            forgotten.remove(history);
+            forgotten.remove(table);
             if (forgotten.isEmpty()) {
                 pendingResets.remove(transaction);
             }
@@ -288,51 +272,19 @@ public final class CopyCommandExecutor {
     }
 
     /**
-     * A table renamed or moved keeps its load history: the history follows it to its new name, and a file of its own
-     * stage, which moved with it, keeps the identity it was loaded under, so a COPY of the renamed table skips what the
-     * table already loaded (live-verified).
-     *
-     * @param oldTable  the table's qualified name before
-     * @param newTable  its qualified name after
-     * @param oldStage  its stage's directory before
-     * @param newStage  its stage's directory after
-     * @param temporary whether the table is temporary
-     */
-    public synchronized void followMovedTable(final String oldTable, final String newTable, final Path oldStage,
-                                 final Path newStage, final boolean temporary) {
-        final Map<String, Set<String>> histories = loadHistory(temporary);
-        final Set<String> loaded = histories.remove(oldTable);
-        if (loaded == null) {
-            return;
-        }
-        final String from = portable(oldStage.toAbsolutePath().normalize() + File.separator);
-        final String to = portable(newStage.toAbsolutePath().normalize() + File.separator);
-        final Set<String> followed = new HashSet<>();
-        for (final String key : loaded) {
-            followed.add(key.startsWith(from) ? to + key.substring(from.length()) : key);
-        }
-        histories.put(newTable, followed);
-    }
-
-    /** A table's key in {@link #uncommittedLoads}: a temporary table's history is apart from a permanent one's. */
-    private static String historyKey(final String fullyQualifiedTableName, final boolean temporary) {
-        return (temporary ? "TEMPORARY " : "") + fullyQualifiedTableName;
-    }
-
-    /**
      * Whether a transaction's loads into a table have read a file, which then counts as loaded for its own later COPY.
      *
      * @param transaction the transaction
-     * @param history     the table's {@link #historyKey}
+     * @param table       the table
      * @param fileKey     the file's load key
      * @return whether one did
      */
-    private synchronized boolean loadedUncommitted(final Transaction transaction, final String history,
+    private synchronized boolean loadedUncommitted(final Transaction transaction, final Table table,
                                                    final String fileKey) {
         final List<UncommittedLoad> loads = uncommittedLoads.get(transaction);
         if (loads != null) {
             for (final UncommittedLoad load : loads) {
-                if (load.history().equals(history) && load.keys().contains(fileKey)) {
+                if (load.table() == table && load.keys().contains(fileKey)) {
                     return true;
                 }
             }
@@ -344,13 +296,13 @@ public final class CopyCommandExecutor {
      * The open transaction other than the running one whose load into a table has read a file, or null.
      *
      * @param own     the running statement's transaction
-     * @param history the table's {@link #historyKey}
+     * @param table   the table
      * @param fileKey the file's load key
      * @return that transaction, or null
      */
-    private synchronized Transaction otherLoaderOf(final Transaction own, final String history, final String fileKey) {
+    private synchronized Transaction otherLoaderOf(final Transaction own, final Table table, final String fileKey) {
         for (final Transaction other : uncommittedLoads.keySet()) {
-            if (other != own && loadedUncommitted(other, history, fileKey)) {
+            if (other != own && loadedUncommitted(other, table, fileKey)) {
                 return other;
             }
         }
@@ -362,7 +314,7 @@ public final class CopyCommandExecutor {
      *
      * @param transaction the statement's transaction
      * @param load        the load
-     * @return whether the load was still there: a TRUNCATE or a DROP of the table since forgot it
+     * @return whether the load was still there: a TRUNCATE of the table since forgot it
      */
     private synchronized boolean endUncommittedLoad(final Transaction transaction, final UncommittedLoad load) {
         final List<UncommittedLoad> loads = uncommittedLoads.get(transaction);
@@ -376,11 +328,6 @@ public final class CopyCommandExecutor {
         return held;
     }
 
-    /** The load histories of the tables of one persistence, each under its table's qualified name. */
-    private Map<String, Set<String>> loadHistory(final boolean temporary) {
-        return temporary ? temporaryLoadHistory : executor.getCatalog().getCopyLoadedFiles();
-    }
-
     /**
      * A path as a load key spells it: one under the engine's internal stage root relative to the root, so a clone or
      * a restored state, whose stages hold the same files under a root of its own, still knows them.
@@ -388,6 +335,16 @@ public final class CopyCommandExecutor {
     private String portable(final String path) {
         final String root = executor.internalStageRootPath().toAbsolutePath().normalize() + File.separator;
         return path.startsWith(root) ? INTERNAL_ROOT + path.substring(root.length()) : path;
+    }
+
+    /**
+     * What the load keys of the files in a stage's directory begin with.
+     *
+     * @param stageDir the stage's directory
+     * @return the prefix, a separator last
+     */
+    public String loadKeyPrefix(final Path stageDir) {
+        return portable(stageDir.toAbsolutePath().normalize() + File.separator);
     }
 
     public CopyCommandExecutor(final QueryExecutor executor) {
@@ -487,12 +444,16 @@ public final class CopyCommandExecutor {
         // A load is an INSERT to the account: a view, a stream or an event table named as its target is refused
         // as an INSERT's is.
         executor.requireInsertTarget(tableName);
-        executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName);
-        if (!executor.getCatalog().hasTableAsWritten(written)) {
+        final boolean hidden = executor.isHidden("TABLE", written.parts());
+        if (!hidden) {
+            executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName);
+        }
+        if (hidden || !executor.getCatalog().hasTableAsWritten(written)) {
             throw new RuntimeException(SqlCompilationError.of("Table '"
                 + SqlIdentifiers.spellAlreadyCanonicalPath(String.join(".", written.parts())) + "' does not exist"));
         }
         final Table table = executor.getCatalog().resolveTable(tableName);
+        ColumnChecks.refuseLoadInto(table, "COPY INTO");
         final String fullyQualifiedTableName = executor.getFullyQualifiedTableName(tableName);
 
         // Parse options
@@ -849,10 +810,10 @@ public final class CopyCommandExecutor {
             // autocommit statement's transaction begins with its first write, so it has none of its own yet. After
             // the transaction's own TRUNCATE the table has loaded nothing, for it alone until it commits.
             final Transaction running = executor.getTransactionManager().getCurrentTransaction();
-            final String history = historyKey(fullyQualifiedTableName, table.isTemporary());
-            final Map<String, Set<String>> histories = loadHistory(table.isTemporary());
-            final Set<String> committedKeys = resetBy(running, history) ? null : histories.get(fullyQualifiedTableName);
-            final Set<String> loadedKeys = committedKeys == null ? Collections.<String>emptySet() : committedKeys;
+            final Set<String> loadedKeys = resetBy(running, table) ? Collections.<String>emptySet()
+                : new HashSet<>(table.getLoads().files());
+            final String ownStage = portable(executor.tableStageDir(fullyQualifiedTableName).toAbsolutePath()
+                .normalize() + File.separator);
 
             // Rows are buffered and inserted only after every file is parsed + validated, so an
             // ABORT_STATEMENT failure leaves the table unchanged (atomic), matching Snowflake.
@@ -882,9 +843,9 @@ public final class CopyCommandExecutor {
                         : StagePathSegments.relativeText(baseDir, file))) {
                     continue;
                 }
-                final String fileKey = copyFileKey(file);
+                final String fileKey = copyFileKey(file, ownStage);
                 // Snowflake skips already-loaded files unless FORCE = TRUE; keeps a re-COPY / pipe REFRESH idempotent.
-                if (!force && (loadedKeys.contains(fileKey) || loadedUncommitted(running, history, fileKey)
+                if (!force && (loadedKeys.contains(fileKey) || loadedUncommitted(running, table, fileKey)
                         || addedKeys.contains(fileKey))) {
                     // A skipped file is reported only when the statement named it in FILES = (…); one merely
                     // found by listing the stage (or picked by PATTERN) leaves no trace in the result.
@@ -900,7 +861,7 @@ public final class CopyCommandExecutor {
                     }
                     continue;
                 }
-                final Transaction loader = force ? null : otherLoaderOf(running, history, fileKey);
+                final Transaction loader = force ? null : otherLoaderOf(running, table, fileKey);
                 if (loader != null && refreshing.get() == null) {
                     // Another session's open transaction loaded the file: the COPY waits for it, as a writer waits
                     // for a table's holder, and runs again over what it left (see TableLockGate). Raised before
@@ -1060,7 +1021,7 @@ public final class CopyCommandExecutor {
                 // including a LOADED file that held no records at all. Live-verified: a re-COPY
                 // reported LOAD_FAILED a second time for the same file, but answered "0 files processed"
                 // for a partially loaded one and for a header-only one.
-                if (!loadFailed && !loadedKeys.contains(fileKey) && !loadedUncommitted(running, history, fileKey)) {
+                if (!loadFailed && !loadedKeys.contains(fileKey) && !loadedUncommitted(running, table, fileKey)) {
                     addedKeys.add(fileKey);
                 }
                 // A file counts as loaded — and so as purgeable — unless it is LOAD_FAILED. A clean file
@@ -1080,8 +1041,7 @@ public final class CopyCommandExecutor {
                     firstError == null ? null : firstError.getCharacter(),
                     firstError == null ? null : firstError.getColumnName())));
                 readFiles.add(file);
-                completedLoads.add(new LoadRecord(fullyQualifiedTableName, table.isTemporary(),
-                    owningSchema.getDatabaseName(), owningSchema.getName(), table.getName(),
+                completedLoads.add(new LoadRecord(
                     executor.stagedDisplayName(fromLocation, file), fromLocationDisplay,
                     executor.currentStatementInstant(), fileStatus, parsed, rowsLoaded, sizeOf(file), errors,
                     errorLimit, firstError == null ? null : firstError.getMessage(),
@@ -1122,8 +1082,7 @@ public final class CopyCommandExecutor {
             // forgets them, so the next COPY loads them again.
             executor.storeLoadedRows(table, fullyQualifiedTableName, pending);
             final Transaction own = executor.getTransactionManager().getCurrentTransaction();
-            final boolean temporary = table.isTemporary();
-            final UncommittedLoad load = new UncommittedLoad(history, addedKeys);
+            final UncommittedLoad load = new UncommittedLoad(table, addedKeys);
             synchronized (this) {
                 List<UncommittedLoad> ownLoads = uncommittedLoads.get(own);
                 if (ownLoads == null) {
@@ -1137,16 +1096,10 @@ public final class CopyCommandExecutor {
                 public void committed() {
                     synchronized (CopyCommandExecutor.this) {
                         if (endUncommittedLoad(own, load)) {
-                            final Map<String, Set<String>> committed = loadHistory(temporary);
-                            Set<String> keys = committed.get(fullyQualifiedTableName);
-                            if (keys == null) {
-                                keys = new HashSet<>();
-                                committed.put(fullyQualifiedTableName, keys);
-                            }
-                            keys.addAll(addedKeys);
+                            table.getLoads().addFiles(addedKeys);
+                            table.getLoads().addRecords(completedLoads);
                         }
                     }
-                    executor.getCatalog().getLoadHistory().add(completedLoads);
                     purgeLoadedFiles(purgeCandidates);
                 }
 
@@ -2542,13 +2495,19 @@ public final class CopyCommandExecutor {
         return new Row(values);
     }
 
-    /** A file's load-history identity: name + size + last-modified (re-staging a changed file reloads it). */
-    private String copyFileKey(final Path file) {
+    /**
+     * A file's load-history identity: name + size + last-modified (re-staging a changed file reloads it).
+     *
+     * @param file     the file
+     * @param ownStage the directory of the loaded table's own stage as {@link #portable} spells it, a separator last
+     */
+    private String copyFileKey(final Path file, final String ownStage) {
         // The whole path, not the bare name: a load reaches files at any depth, and dir/a.csv and
         // other/a.csv are two files — live loads the second after the first (live-verified).
         // A file moved inside the directory of its name, when later names continued it, keeps its key.
         final File f = file.toAbsolutePath().normalize().toFile();
-        return portable(String.valueOf(StagePathSegments.namedPath(file.toAbsolutePath().normalize()))) + "|"
+        final String path = portable(String.valueOf(StagePathSegments.namedPath(file.toAbsolutePath().normalize())));
+        return (path.startsWith(ownStage) ? OWN_STAGE + path.substring(ownStage.length()) : path) + "|"
             + f.length() + "|" + f.lastModified();
     }
 
@@ -2673,7 +2632,11 @@ public final class CopyCommandExecutor {
         final FileFormatClause clause = FileFormatClause.read(written, new FileFormat("WRITTEN", options.getType()),
             true, true);
         if (clause.formatName() != null) {
-            FileFormatReference.require(executor.getCatalog(), SqlIdentifiers.canonicalText(clause.formatName()));
+            final String formatName = SqlIdentifiers.canonicalText(clause.formatName());
+            FileFormatReference.require(executor.getCatalog(), formatName);
+            if (executor.isHidden("FILE_FORMAT", QualifiedName.parse(formatName).parts())) {
+                throw new RuntimeException(SqlCompilationError.doesNotExist("File format", formatName));
+            }
             takeNamedFormat(options, clause.formatName());
             if (clause.writtenType() == null) {
                 clause.judgeCompressionAs(options.getType());

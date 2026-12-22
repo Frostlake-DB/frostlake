@@ -8,7 +8,9 @@
       "steps": [
         {"sql": "DROP DATABASE IF EXISTS nonexistent_db"},
         {"sql": "CREATE DATABASE test_drop_db"},
+        {"sql": "SHOW DATABASES LIKE 'TEST_DROP_DB'", "expect": {"rowCount": 1}},
         {"sql": "DROP DATABASE IF EXISTS test_drop_db"},
+        {"sql": "SHOW DATABASES LIKE 'TEST_DROP_DB'", "expect": {"rowCount": 0}},
         {"sql": "DROP DATABASE IF EXISTS test_drop_db"}
       ]
     },
@@ -17,7 +19,9 @@
       "steps": [
         {"sql": "DROP SCHEMA IF EXISTS nonexistent_schema"},
         {"sql": "CREATE SCHEMA test_drop_schema"},
+        {"sql": "SHOW SCHEMAS LIKE 'TEST_DROP_SCHEMA' IN DATABASE test_db", "expect": {"rowCount": 1}},
         {"sql": "DROP SCHEMA IF EXISTS test_drop_schema"},
+        {"sql": "SHOW SCHEMAS LIKE 'TEST_DROP_SCHEMA' IN DATABASE test_db", "expect": {"rowCount": 0}},
         {"sql": "DROP SCHEMA IF EXISTS test_drop_schema"}
       ]
     },
@@ -26,7 +30,9 @@
       "steps": [
         {"sql": "DROP TABLE IF EXISTS nonexistent_table"},
         {"sql": "CREATE TABLE test_drop_table (id INTEGER, name VARCHAR)"},
+        {"sql": "SHOW TABLES LIKE 'TEST_DROP_TABLE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
         {"sql": "DROP TABLE IF EXISTS test_drop_table"},
+        {"sql": "SHOW TABLES LIKE 'TEST_DROP_TABLE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}},
         {"sql": "DROP TABLE IF EXISTS test_drop_table"}
       ]
     },
@@ -36,7 +42,9 @@
         {"sql": "DROP VIEW IF EXISTS nonexistent_view"},
         {"sql": "CREATE TABLE test_table (id INTEGER, name VARCHAR)"},
         {"sql": "CREATE VIEW test_drop_view AS SELECT * FROM test_table"},
+        {"sql": "SHOW VIEWS LIKE 'TEST_DROP_VIEW' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
         {"sql": "DROP VIEW IF EXISTS test_drop_view"},
+        {"sql": "SHOW VIEWS LIKE 'TEST_DROP_VIEW' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}},
         {"sql": "DROP VIEW IF EXISTS test_drop_view"}
       ]
     },
@@ -45,7 +53,9 @@
       "steps": [
         {"sql": "DROP FUNCTION IF EXISTS nonexistent_func()"},
         {"sql": "CREATE FUNCTION test_drop_func(x INTEGER) RETURNS INTEGER AS 'x + 1'"},
+        {"sql": "SELECT test_drop_func(1)", "expect": {"value": "2"}},
         {"sql": "DROP FUNCTION IF EXISTS test_drop_func(INTEGER)"},
+        {"sql": "SELECT test_drop_func(1)", "expect": {"error": {"messageContains": "Unknown function TEST_DROP_FUNC"}}},
         {"sql": "DROP FUNCTION IF EXISTS test_drop_func(INTEGER)"}
       ]
     },
@@ -54,7 +64,9 @@
       "steps": [
         {"sql": "DROP PROCEDURE IF EXISTS nonexistent_proc()"},
         {"sql": "CREATE PROCEDURE test_drop_proc(x INTEGER) RETURNS INTEGER AS $$BEGIN RETURN x + 1; END;$$"},
+        {"sql": "CALL test_drop_proc(1)", "expect": {"value": "2"}},
         {"sql": "DROP PROCEDURE IF EXISTS test_drop_proc(INTEGER)"},
+        {"sql": "CALL test_drop_proc(1)", "expect": {"error": {"messageContains": "Unknown function TEST_DROP_PROC"}}},
         {"sql": "DROP PROCEDURE IF EXISTS test_drop_proc(INTEGER)"}
       ]
     },
@@ -63,7 +75,9 @@
       "steps": [
         {"sql": "DROP TASK IF EXISTS nonexistent_task"},
         {"sql": "CREATE TASK test_drop_task WAREHOUSE = 'compute_wh' SCHEDULE = '60 MINUTES' AS SELECT 1"},
+        {"sql": "SHOW TASKS LIKE 'TEST_DROP_TASK' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
         {"sql": "DROP TASK IF EXISTS test_drop_task"},
+        {"sql": "SHOW TASKS LIKE 'TEST_DROP_TASK' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}},
         {"sql": "DROP TASK IF EXISTS test_drop_task"}
       ]
     },
@@ -73,7 +87,9 @@
         {"sql": "DROP STREAM IF EXISTS nonexistent_stream"},
         {"sql": "CREATE TABLE test_stream_table (id INTEGER, name VARCHAR)"},
         {"sql": "CREATE STREAM test_drop_stream ON TABLE test_stream_table"},
+        {"sql": "SHOW STREAMS LIKE 'TEST_DROP_STREAM' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
         {"sql": "DROP STREAM IF EXISTS test_drop_stream"},
+        {"sql": "SHOW STREAMS LIKE 'TEST_DROP_STREAM' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}},
         {"sql": "DROP STREAM IF EXISTS test_drop_stream"}
       ]
     },
@@ -82,7 +98,9 @@
       "steps": [
         {"sql": "DROP WAREHOUSE IF EXISTS nonexistent_wh"},
         {"sql": "CREATE WAREHOUSE test_drop_wh"},
+        {"sql": "SHOW WAREHOUSES LIKE 'TEST_DROP_WH'", "expect": {"rowCount": 1}},
         {"sql": "DROP WAREHOUSE IF EXISTS test_drop_wh"},
+        {"sql": "SHOW WAREHOUSES LIKE 'TEST_DROP_WH'", "expect": {"rowCount": 0}},
         {"sql": "DROP WAREHOUSE IF EXISTS test_drop_wh"}
       ]
     },
@@ -91,7 +109,9 @@
       "steps": [
         {"sql": "DROP STAGE IF EXISTS nonexistent_stage"},
         {"sql": "CREATE STAGE test_drop_stage URL = 's3://bucket/path'"},
+        {"sql": "SHOW STAGES LIKE 'TEST_DROP_STAGE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
         {"sql": "DROP STAGE IF EXISTS test_drop_stage"},
+        {"sql": "SHOW STAGES LIKE 'TEST_DROP_STAGE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}},
         {"sql": "DROP STAGE IF EXISTS test_drop_stage"}
       ]
     },
@@ -100,7 +120,9 @@
       "steps": [
         {"sql": "DROP USER IF EXISTS nonexistent_user"},
         {"sql": "CREATE USER test_drop_user"},
+        {"sql": "SHOW USERS LIKE 'TEST_DROP_USER'", "expect": {"rowCount": 1}},
         {"sql": "DROP USER IF EXISTS test_drop_user"},
+        {"sql": "SHOW USERS LIKE 'TEST_DROP_USER'", "expect": {"rowCount": 0}},
         {"sql": "DROP USER IF EXISTS test_drop_user"}
       ]
     },
@@ -109,7 +131,9 @@
       "steps": [
         {"sql": "DROP ROLE IF EXISTS nonexistent_role"},
         {"sql": "CREATE ROLE test_drop_role"},
+        {"sql": "SHOW ROLES LIKE 'TEST_DROP_ROLE'", "expect": {"rowCount": 1}},
         {"sql": "DROP ROLE IF EXISTS test_drop_role"},
+        {"sql": "SHOW ROLES LIKE 'TEST_DROP_ROLE'", "expect": {"rowCount": 0}},
         {"sql": "DROP ROLE IF EXISTS test_drop_role"}
       ]
     },
@@ -119,10 +143,14 @@
         {"sql": "CREATE TABLE t1 (id INTEGER)"},
         {"sql": "CREATE TABLE t2 (id INTEGER)"},
         {"sql": "CREATE VIEW v1 AS SELECT * FROM t1"},
+        {"sql": "SHOW TABLES IN SCHEMA test_db.test_schema", "expect": {"rowCount": 2}},
+        {"sql": "SHOW VIEWS IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
         {"sql": "DROP TABLE IF EXISTS t1"},
         {"sql": "DROP VIEW IF EXISTS v1"},
         {"sql": "DROP TABLE IF EXISTS t2"},
-        {"sql": "DROP TABLE IF EXISTS t1"}
+        {"sql": "DROP TABLE IF EXISTS t1"},
+        {"sql": "SHOW TABLES IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}},
+        {"sql": "SHOW VIEWS IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}}
       ]
     },
     {
@@ -130,7 +158,9 @@
       "steps": [
         {"sql": "CREATE SCHEMA qual_s"},
         {"sql": "CREATE TABLE qual_s.qualified_table (id INTEGER)"},
+        {"sql": "SHOW TABLES IN SCHEMA test_db.qual_s", "expect": {"rowCount": 1}},
         {"sql": "DROP TABLE IF EXISTS qual_s.qualified_table"},
+        {"sql": "SHOW TABLES IN SCHEMA test_db.qual_s", "expect": {"rowCount": 0}},
         {"sql": "DROP TABLE IF EXISTS qual_s.qualified_table"},
         {"sql": "DROP TABLE IF EXISTS qual_s.nonexistent"}
       ]

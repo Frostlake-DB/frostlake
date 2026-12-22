@@ -18,10 +18,10 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for complex queries combining multiple clauses
@@ -51,10 +51,10 @@ public class ComplexQueryTest extends BaseDatabaseTest {
     @Test
     public void testWhereWithOrderByAndLimit() {
         final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE salary > 70000 ORDER BY salary DESC LIMIT 2"
+            "SELECT id FROM employees WHERE salary > 70000 ORDER BY salary DESC LIMIT 2"
         );
 
-        assertEquals(2, result.getRowCount());
+        assertEquals("3|1", cells(result, 0));
     }
 
     @Test
@@ -63,7 +63,8 @@ public class ComplexQueryTest extends BaseDatabaseTest {
             "SELECT department, COUNT(*) FROM employees GROUP BY department ORDER BY COUNT(*) DESC LIMIT 2"
         );
 
-        assertEquals(2, result.getRowCount());
+        assertEquals("Engineering|Sales", cells(result, 0));
+        assertEquals("3|2", cells(result, 1));
     }
 
     @Test
@@ -77,8 +78,10 @@ public class ComplexQueryTest extends BaseDatabaseTest {
             LIMIT 2
             """);
 
-        assertTrue(result.getRowCount() <= 2);
+        // Under 35: Alice, Charlie and Eve (Engineering, average 90000) and Diana (Sales, 75000).
         assertEquals(3, result.getColumnCount());
+        assertEquals("Engineering|Sales", cells(result, 0));
+        assertEquals("3|1", cells(result, 2));
     }
 
     @Test
@@ -88,10 +91,15 @@ public class ComplexQueryTest extends BaseDatabaseTest {
             FROM employees
             WHERE salary >= 70000
             GROUP BY department
+            ORDER BY department
             """);
 
-        assertTrue(result.getRowCount() >= 1);
+        // Bob earns exactly 70000 and stays; Frank (HR, 65000) is filtered out with his department.
         assertEquals(5, result.getColumnCount());
+        assertEquals("Engineering|Sales", cells(result, 0));
+        assertEquals("3|2", cells(result, 1));
+        assertEquals("95000|75000", cells(result, 3));
+        assertEquals("28|32", cells(result, 4));
     }
 
     @Test
@@ -99,9 +107,10 @@ public class ComplexQueryTest extends BaseDatabaseTest {
         final ResultSet result = engine.executeQuery("""
             SELECT * FROM employees
             WHERE (department = 'Engineering' AND salary > 85000) OR (department = 'Sales' AND age > 30)
+            ORDER BY id
             """);
 
-        assertTrue(result.getRowCount() >= 1);
+        assertEquals("1|2|3|4", cells(result, 0));
     }
 
     @Test
@@ -117,6 +126,21 @@ public class ComplexQueryTest extends BaseDatabaseTest {
         final ResultSet deptResult = engine.executeQuery("SELECT * FROM departments");
 
         assertEquals(6, empResult.getRowCount());
+        assertEquals("1|Alice|Engineering|90000|30 ;; 2|Bob|Sales|70000|35 ;; 3|Charlie|Engineering|95000|28 ;; "
+            + "4|Diana|Sales|75000|32 ;; 5|Eve|Engineering|85000|29 ;; 6|Frank|HR|65000|40",
+            rowsInAnyOrder(empResult));
         assertEquals(3, deptResult.getRowCount());
+        assertEquals("Engineering|Building A ;; HR|Building C ;; Sales|Building B", rowsInAnyOrder(deptResult));
+    }
+
+    private String cells(final ResultSet result, final int column) {
+        final StringBuilder joined = new StringBuilder();
+        for (final Row row : result.getRows()) {
+            if (joined.length() > 0) {
+                joined.append('|');
+            }
+            joined.append(row.getValue(column));
+        }
+        return joined.toString();
     }
 }

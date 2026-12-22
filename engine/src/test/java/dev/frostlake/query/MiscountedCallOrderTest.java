@@ -28,21 +28,21 @@ public class MiscountedCallOrderTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theFirstMiscountedCallIsTheOneRefused() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x INT) RETURNS INT AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x VARCHAR) RETURNS VARCHAR AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, v VARIANT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', PARSE_JSON('[1,2]')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pa(a INT, b VARCHAR) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END;'");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [ABS(1, "
@@ -84,9 +84,13 @@ public class MiscountedCallOrderTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [F2(1)] "
                 + "expected 0, got 1",
             "SELECT f2(1), ABS(1, 2) FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [F2(1)] "
+                + "expected 0, got 1",
             "SELECT f2(1) FROM t1 WHERE ABS(1, 2) > 0");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [ABS(1, 2)] "
+                + "expected 1, got 2",
             "SELECT ABS(1, 2) FROM t1 WHERE f2(1) > 0");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 1 | too many arguments for function [ABS(1, "
@@ -207,9 +211,13 @@ public class MiscountedCallOrderTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 26 | too many arguments for function [ABS(1, "
                 + "2)] expected 1, got 2",
             "SELECT 1 FROM t1 ORDER BY ABS(1, 2), f2(1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [F2(1)] "
+                + "expected 0, got 1",
             "SELECT f2(1) FROM t1 ORDER BY ABS(1, 2)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [ABS(1, 2)] "
+                + "expected 1, got 2",
             "SELECT ABS(1, 2) FROM t1 ORDER BY f2(1)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [ABS(1, "
@@ -219,9 +227,13 @@ public class MiscountedCallOrderTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [F2(1)] "
                 + "expected 0, got 1",
             "SELECT f2(1) FROM t1 GROUP BY ABS(1, 2)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [F2(1)] "
+                + "expected 0, got 1",
             "SELECT f2(1) FROM t1 HAVING ABS(1, 2) > 0");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [F2(1)] "
+                + "expected 0, got 1",
             "SELECT f2(1) FROM t1 QUALIFY ABS(1, 2) > 0");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 40 | too many arguments for function [F2(1)] "

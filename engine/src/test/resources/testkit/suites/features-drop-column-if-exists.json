@@ -19,7 +19,7 @@
     ]},
     {"name": "drop-column-without-if-exists-throws-error", "steps": [
       {"sql": "CREATE TABLE test3 (id INTEGER, name VARCHAR)"},
-      {"sql": "ALTER TABLE test3 DROP COLUMN nonexistent", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE test3 DROP COLUMN nonexistent", "expect": {"error": {"messageContains": "column 'NONEXISTENT' does not exist"}}}
     ]},
     {"name": "drop-column-if-exists-is-idempotent", "steps": [
       {"sql": "CREATE TABLE test4 (id INTEGER, name VARCHAR, email VARCHAR)"},
@@ -90,7 +90,7 @@
       {"sql": "DESCRIBE TABLE test13", "expect": {"rowCount": 3}},
       {"sql": "ALTER TABLE test13 DROP COLUMN IF EXISTS col2"},
       {"sql": "DESCRIBE TABLE test13", "expect": {"rowCount": 2}},
-      {"sql": "ALTER TABLE test13 DROP COLUMN col1", "expect": {"error": {}}},
+      {"sql": "ALTER TABLE test13 DROP COLUMN col1", "expect": {"error": {"messageContains": "column 'COL1' does not exist"}}},
       {"sql": "ALTER TABLE test13 DROP COLUMN IF EXISTS col1"}
     ]},
     {"name": "drop-column-if-exists-in-transient-table", "steps": [

@@ -28,9 +28,9 @@ public class SelectBracketWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theBracketsOfASelectList() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax "
@@ -114,7 +114,9 @@ public class SelectBracketWordLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected 'x'.",
             "SELECT ABS((1 x y))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected 'x'. | syntax error line "
+                + "1 at position 23 unexpected ')'.",
             "SELECT ABS(ABS((1 x y)))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'x'. | syntax error "
@@ -194,9 +196,9 @@ public class SelectBracketWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void laterStatementsAndSurplusBrackets() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'x'. | syntax error "
@@ -263,9 +265,9 @@ public class SelectBracketWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void quantifiersModifiersConditionsAndSubqueries() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'x'. | syntax error "
@@ -385,9 +387,9 @@ public class SelectBracketWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theSameBracketsWider() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected 'x'. | syntax error "
@@ -551,11 +553,11 @@ public class SelectBracketWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatStillReads() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 'x', '2024-01-01')");
         assertAnswer(
             "1|x|2024-01-01",

@@ -9,7 +9,8 @@
     ]},
     {"name": "a-cast-in-the-body-changes-the-verdict", "steps": [
       {"sql": "CREATE FUNCTION rt_a2() RETURNS VARCHAR AS 'CURRENT_TIMESTAMP::VARCHAR'"},
-      {"sql": "CREATE FUNCTION rt_a3() RETURNS TIMESTAMP_LTZ AS 'CURRENT_TIMESTAMP'"}
+      {"sql": "CREATE FUNCTION rt_a3() RETURNS TIMESTAMP_LTZ AS 'CURRENT_TIMESTAMP'"},
+      {"sql": "SELECT rt_a2() IS NOT NULL, rt_a3() IS NOT NULL", "expect": {"rows": [["true", "true"]]}}
     ]},
     {"name": "timestamp-flavors-are-separate-families", "steps": [
       {"sql": "CREATE FUNCTION rt_a4() RETURNS TIMESTAMP_NTZ AS 'CURRENT_TIMESTAMP'",
@@ -33,6 +34,7 @@
     ]},
     {"name": "narrowing-inside-a-family-is-accepted", "steps": [
       {"sql": "CREATE FUNCTION rt_b3() RETURNS INTEGER AS '1.5'"},
+      {"sql": "SELECT rt_b3() BETWEEN 1 AND 2", "expect": {"value": "true"}},
       {"sql": "CREATE FUNCTION rt_b4() RETURNS NUMBER(3,0) AS '12345'"},
       {"sql": "CREATE FUNCTION rt_b5() RETURNS VARCHAR(5) AS '''abcdefgh'''"}
     ]},
@@ -55,7 +57,8 @@
       {"sql": "CREATE FUNCTION rt_d5() RETURNS ARRAY AS 'ARRAY_CONSTRUCT(1)'"}
     ]},
     {"name": "a-null-body-is-compatible-with-anything", "steps": [
-      {"sql": "CREATE FUNCTION rt_b9() RETURNS NUMBER AS 'NULL'"}
+      {"sql": "CREATE FUNCTION rt_b9() RETURNS NUMBER AS 'NULL'"},
+      {"sql": "SELECT rt_b9()", "expect": {"value": null}}
     ]},
     {"name": "parameter-references-carry-their-declared-types", "steps": [
       {"sql": "CREATE FUNCTION rt_b10(x VARCHAR) RETURNS NUMBER AS 'x'",
@@ -87,9 +90,10 @@
        "expect": {"error": {"messageContains": "Declared return type 'DATE' is incompatible with actual return type 'TIMESTAMP_LTZ(9)'"}}}
     ]},
     {"name": "procedures-are-not-checked", "steps": [
-      {"sql": "CREATE PROCEDURE rt_c1() RETURNS VARCHAR LANGUAGE SQL AS 'BEGIN RETURN CURRENT_TIMESTAMP; END'"}
+      {"sql": "CREATE PROCEDURE rt_c1() RETURNS VARCHAR LANGUAGE SQL AS 'BEGIN RETURN CURRENT_TIMESTAMP; END'"},
+      {"sql": "SHOW PROCEDURES LIKE 'RT_C1' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}}
     ]},
-    {"name": "javascript-handlers-are-not-checked", "steps": [
+    {"name": "javascript-handlers-are-not-checked", "tags": ["runs-only"], "steps": [
       {"sql": "CREATE FUNCTION rt_c2() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS 'return 42;'"}
     ]}
   ]

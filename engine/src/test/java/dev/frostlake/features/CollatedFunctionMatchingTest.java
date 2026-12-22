@@ -130,4 +130,13 @@ public class CollatedFunctionMatchingTest extends BaseDatabaseTest {
                 "unexpected refusal for " + function + ": " + refused.getMessage());
         }
     }
+
+    /** A negative part counts from the end of what the collation split. */
+    @Test
+    public void aNegativePartCountsFromTheEndUnderTheCollation() {
+        createCaseInsensitiveSource();
+        assertEquals("Z|Z", rows("SELECT SPLIT_PART(c || 'xAyaz', 'A', -1) FROM fn_coll ORDER BY s"));
+        assertEquals("Y,,|Y,,", rows("SELECT SPLIT_PART(c || 'xAyaz', 'A', -2), SPLIT_PART(c || 'xAyaz', 'A', -4), "
+            + "SPLIT_PART(c || 'xAyaz', 'A', -5) FROM fn_coll ORDER BY s"));
+    }
 }

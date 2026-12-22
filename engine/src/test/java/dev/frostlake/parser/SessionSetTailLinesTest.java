@@ -161,13 +161,13 @@ public class SessionSetTailLinesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ''a''.",
                 "SET x 'a'");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET x");
-            answer(
+            engine.execute(
                 "UNSET y");
-            answer(
+            engine.execute(
                 "UNSET z");
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -285,13 +285,13 @@ public class SessionSetTailLinesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected ','.",
                 "SET x.y, z = 1");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET x");
-            answer(
+            engine.execute(
                 "UNSET y");
-            answer(
+            engine.execute(
                 "UNSET z");
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -324,13 +324,13 @@ public class SessionSetTailLinesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 28 | invalid identifier 'Y'",
                 "BEGIN LET x INT := 0; SET y := x; RETURN x; END");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET x");
-            answer(
+            engine.execute(
                 "UNSET y");
-            answer(
+            engine.execute(
                 "UNSET z");
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -488,13 +488,13 @@ public class SessionSetTailLinesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 8 | Bind variable ? not set.",
                 "SET x = ?");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET x");
-            answer(
+            engine.execute(
                 "UNSET y");
-            answer(
+            engine.execute(
                 "UNSET z");
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -543,9 +543,9 @@ public class SessionSetTailLinesTest extends MeasuredCellsTestSupport {
                     + "equal to the number of values on right-hand side (2).",
                 "SET (x) = (1, 2)");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET x");
-            answer(
+            engine.execute(
                 "UNSET y");
         }
     }

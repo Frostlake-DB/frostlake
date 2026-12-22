@@ -37,6 +37,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ParseJsonLenientTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object one(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -74,12 +85,7 @@ public class ParseJsonLenientTest extends BaseDatabaseTest {
 
     @Test
     public void parseJsonStillThrowsOnRealGarbage() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT PARSE_JSON('{ not json at all')");
-            }
-        });
+        assertEquals("Error parsing JSON: missing colon, pos 7", refusal("SELECT PARSE_JSON('{ not json at all')"));
     }
 
     @Test

@@ -129,6 +129,9 @@ public final class Json {
             }
             at++;
             skipWhitespace();
+            if (members.containsKey(key)) {
+                throw error("the key \"" + key + "\" is given twice");
+            }
             members.put(key, value());
             skipWhitespace();
             final char c = peek();

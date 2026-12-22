@@ -33,19 +33,19 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anAverageIsTheSumOverTheCount() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -169,7 +169,8 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [AVG(DISTINCT "
                 + "CAST(FZ.N109 AS NUMBER(25,12)))] can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT AVG(DISTINCT fz.n109) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error:  | Invalid intermediate datatype: NUMBER(41,40).",
             "SELECT id FROM fz WHERE EXISTS (SELECT AVG(DISTINCT fz.n3837) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [AVG(DISTINCT "
@@ -217,19 +218,19 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aMedianIsItsPercentile() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -265,7 +266,8 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
                 + "[PERCENTILE_CONT(CAST(TO_NUMBER(FZ.VA, 9, 0) AS NUMBER(12,3)), 0.5)] can only appear in having or "
                 + "select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT MEDIAN(fz.va) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | incompatible types: [DATE] and [NUMBER(9,0)]",
             "SELECT id FROM fz WHERE EXISTS (SELECT MEDIAN(fz.dt) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -297,7 +299,8 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
                 + "[PERCENTILE_CONT(CAST(FZ.N20 AS NUMBER(23,3)), 0.5)] can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT MEDIAN(fz.n20) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error:  | Invalid intermediate datatype: NUMBER(41,40).",
             "SELECT id FROM fz WHERE EXISTS (SELECT MEDIAN(fz.n3837) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -306,7 +309,8 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'MEDIAN(DISTINCT FZ.ID)'",
             "SELECT id FROM fz WHERE EXISTS (SELECT MEDIAN(DISTINCT fz.id) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | incompatible types: [TIMESTAMP_NTZ(9)] and [NUMBER(9,0)]",
             "SELECT id FROM fz WHERE EXISTS (SELECT MEDIAN(fz.ts) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -330,25 +334,27 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
                 + "[PERCENTILE_CONT(CAST(TO_NUMBER(FZ.S, 9, 0) AS NUMBER(12,3)), 0.5)] can only appear in having or "
                 + "select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY fz.s) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 1 to function PERCENTILE_CONT needs to be constant, found "
+                + "'FZ.F'",
             "SELECT id FROM fz WHERE EXISTS (SELECT PERCENTILE_CONT(fz.f) WITHIN GROUP (ORDER BY fz.id) FROM g)");
     }
 
     @Test
     public void aCountedConditionKeepsItsPredicates() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -474,14 +480,18 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
                 + "[SUM(IFF(NOT((CAST(FZ.B AS BOOLEAN)) AND (FZ.ID > 5)), 1, 0))] can only appear in having or "
                 + "select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(NOT (fz.b AND fz.id > 5)) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
+                + "[SUM(IFF(CAST(NOT(NOT(FZ.B)) AS BOOLEAN), 1, 0))] can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(NOT (NOT fz.b)) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
                 + "[SUM(IFF((CAST(FZ.B AS BOOLEAN)) AND (CAST(FZ.B AS BOOLEAN)) AND (FZ.ID > 5), 1, 0))] can only "
                 + "appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(fz.b AND fz.b AND fz.id > 5) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [SUM(IFF(CAST((FZ.B "
+                + "OR FZ.B) OR FZ.B AS BOOLEAN), 1, 0))] can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(fz.b OR fz.b OR fz.b) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -530,7 +540,9 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
                 + "[SUM(IFF((CONTAINS(FZ.S, 'a')) AND (CAST(FZ.B AS BOOLEAN)), 1, 0))] can only appear in having or "
                 + "select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(CONTAINS(fz.s, 'a') AND fz.b) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 48 | Invalid argument types for function "
+                + "'BOOLAND': (BOOLEAN, BOOLEAN)",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(BOOLAND(fz.b, fz.b)) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'COUNT_IF(DISTINCT FZ.B)'",
@@ -552,25 +564,27 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
                 + "[SUM(IFF(CAST(NVL(FZ.B, FALSE) AS BOOLEAN), 1, 0))] can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(NVL(fz.b, FALSE)) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [SUM(IFF((CAST(FZ.ID "
+                + "> 5 AS BOOLEAN)) = TRUE, 1, 0))] can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT_IF(fz.id > 5 = TRUE) FROM g)");
     }
 
     @Test
     public void everyOtherAggregateAsThePlanHoldsIt() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [SUM(FZ.ID)] can "
@@ -639,9 +653,11 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [MODE(FZ.ID)] can "
                 + "only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT MODE(fz.id) FROM g)");
-        answer(
+        assertRefusedHolding(
+            "Subquery containing correlated aggregate function [",
             "SELECT id FROM fz WHERE EXISTS (SELECT KURTOSIS(fz.id) FROM g)");
-        answer(
+        assertRefusedHolding(
+            "Subquery containing correlated aggregate function [",
             "SELECT id FROM fz WHERE EXISTS (SELECT SKEW(fz.id) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [LISTAGG(FZ.S)] "
@@ -785,7 +801,8 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [COUNT(FZ.ID)] "
                 + "can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT COUNT(fz.id) + COUNT_IF(fz.b) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unknown function MINHASH.",
             "SELECT id FROM fz WHERE EXISTS (SELECT MINHASH(5, fz.id) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | GROUPING function without a GROUP BY.",
@@ -805,9 +822,12 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | Window function [AVG(FZ.ID) OVER ()] contains a correlation.",
             "SELECT id FROM fz WHERE EXISTS (SELECT AVG(fz.id) OVER () FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unknown functions TO_GEOGRAPHY, ST_COLLECT.",
             "SELECT id FROM fz WHERE EXISTS (SELECT ST_COLLECT(TO_GEOGRAPHY(fz.s)) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 39 | Invalid argument types for function "
+                + "'VECTOR_AVG': (VARIANT)",
             "SELECT id FROM fz WHERE EXISTS (SELECT VECTOR_AVG(fz.va) FROM g)");
         assertAnswer(
             "5 ;; 7",
@@ -825,19 +845,19 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theApproximateAndTheBooleanAggregates() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
@@ -1042,19 +1062,19 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTypeTheCallDoesNotTakeIsRefusedFirst() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 51 | Invalid argument types for function "
@@ -1086,7 +1106,13 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 39 | Invalid argument types for function "
                 + "'*': (BOOLEAN, BOOLEAN)",
             "SELECT id FROM fz WHERE EXISTS (SELECT STDDEV(fz.b) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
+                + "[(IFF((((CAST(COUNT(FZ.S) AS FLOAT)) * (SUM((CAST(FZ.S AS FLOAT)) * (CAST(FZ.S AS FLOAT))))) - "
+                + "((SUM(CAST(FZ.S AS FLOAT))) * (SUM(CAST(FZ.S AS FLOAT))))) < (CAST(0 AS FLOAT)), CAST(0 AS FLOAT), "
+                + "((CAST(COUNT(FZ.S) AS FLOAT)) * (SUM((CAST(FZ.S AS FLOAT)) * (CAST(FZ.S AS FLOAT))))) - "
+                + "((SUM(CAST(FZ.S AS FLOAT))) * (SUM(CAST(FZ.S AS FLOAT)))))) / (CAST(NULLIF((COUNT(FZ.S)) * "
+                + "((COUNT(FZ.S)) - 1), 0) AS FLOAT))] can only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT VARIANCE(fz.s) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 39 | Invalid argument types for function "
@@ -1120,9 +1146,13 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [MIN(FZ.B)] can "
                 + "only appear in having or select clause",
             "SELECT id FROM fz WHERE EXISTS (SELECT MIN(fz.b) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 39 | Invalid argument types for function "
+                + "'BITAND_AGG': (BOOLEAN)",
             "SELECT id FROM fz WHERE EXISTS (SELECT BITAND_AGG(fz.b) FROM g)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 39 | Invalid argument types for function "
+                + "'BITAND_AGG': (DATE)",
             "SELECT id FROM fz WHERE EXISTS (SELECT BITAND_AGG(fz.dt) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [MODE(FZ.B)] can "
@@ -1159,7 +1189,9 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | incompatible types: [DATE] and [NUMBER(9,0)]",
             "SELECT MEDIAN(dt) FROM fz");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
+                + "'VECTOR_AVG': (VARIANT)",
             "SELECT VECTOR_AVG(va) FROM fz");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
@@ -1227,19 +1259,19 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whereverTheSubqueryStands() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "

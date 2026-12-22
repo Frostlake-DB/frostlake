@@ -28,7 +28,7 @@ public class SystemPrefixedNameTest extends MeasuredCellsTestSupport {
 
     @Test
     public void asAnAliasAndAsAnObjectsName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "1",
@@ -108,7 +108,7 @@ public class SystemPrefixedNameTest extends MeasuredCellsTestSupport {
 
     @Test
     public void asATablesAViewsAndAColumnsName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "Table SYSTEM$T successfully created.",

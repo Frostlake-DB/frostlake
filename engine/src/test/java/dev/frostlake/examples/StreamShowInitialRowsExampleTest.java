@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 public class StreamShowInitialRowsExampleTest {
     private static final Logger logger = LoggerFactory.getLogger(StreamShowInitialRowsExampleTest.class);
 
@@ -46,6 +48,8 @@ public class StreamShowInitialRowsExampleTest {
             logger.info("  - Stream includes existing rows from the source table");
             logger.info("  - Useful for initial data population in CDC pipelines");
             logger.info("  - Existing rows appear as INSERT operations");
+            assertEquals("1|Alice|INSERT ;; 2|Bob|INSERT",
+                ExampleRows.of(engine, "SELECT id, name, METADATA$ACTION FROM customers_stream ORDER BY id"));
 
             // Example 2: SHOW_INITIAL_ROWS = FALSE (default behavior)
             logger.info("\n2. CREATE STREAM with SHOW_INITIAL_ROWS = FALSE:");
@@ -59,6 +63,9 @@ public class StreamShowInitialRowsExampleTest {
             logger.info("  - Stream only tracks changes AFTER stream creation");
             logger.info("  - Existing rows are NOT included");
             logger.info("  - Default Snowflake behavior");
+            engine.execute("INSERT INTO orders VALUES (3, 1, 20)");
+            assertEquals("3|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM orders_stream ORDER BY id"));
 
             // Example 3: Combining with APPEND_ONLY
             logger.info("\n3. Combining SHOW_INITIAL_ROWS with APPEND_ONLY:");
@@ -72,6 +79,9 @@ public class StreamShowInitialRowsExampleTest {
             logger.info("  APPEND_ONLY = TRUE: Only captures INSERT operations");
             logger.info("  SHOW_INITIAL_ROWS = TRUE: Includes existing rows as INSERTs");
             logger.info("  Use case: Event logs, audit trails, append-only data");
+            engine.execute("DELETE FROM events WHERE id = 1");
+            assertEquals("1|INSERT ;; 2|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM events_stream ORDER BY id"));
 
             // Example 4: Standard stream with SHOW_INITIAL_ROWS
             logger.info("\n4. Standard stream (captures all DML) with initial rows:");
@@ -85,6 +95,10 @@ public class StreamShowInitialRowsExampleTest {
             logger.info("  - Captures INSERT, UPDATE, DELETE operations");
             logger.info("  - Includes existing rows at creation time");
             logger.info("  - Full CDC with historical snapshot");
+            engine.execute("DELETE FROM inventory WHERE id = 1");
+            // The first read answers the rows that stood when the stream was created.
+            assertEquals("1|INSERT ;; 2|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM inventory_stream ORDER BY id"));
 
             // Example 5: Multiple streams on same table
             logger.info("\n5. Multiple streams on same table with different options:");
@@ -101,6 +115,11 @@ public class StreamShowInitialRowsExampleTest {
             logger.info("Use case:");
             logger.info("  - products_full: For initial data load + CDC");
             logger.info("  - products_changes: For ongoing CDC only");
+            engine.execute("INSERT INTO products VALUES (3, 'Pad', 5)");
+            assertEquals("1|INSERT ;; 2|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM products_full ORDER BY id"));
+            assertEquals("3|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM products_changes ORDER BY id"));
 
             // Example 6: Schema-qualified stream
             logger.info("\n6. Schema-qualified stream with SHOW_INITIAL_ROWS:");
@@ -111,6 +130,8 @@ public class StreamShowInitialRowsExampleTest {
             engine.execute("CREATE STREAM analytics.metrics_stream ON TABLE analytics.metrics SHOW_INITIAL_ROWS = TRUE");
             logger.info("Created: analytics.metrics_stream");
             logger.info("Schema-qualified streams work with SHOW_INITIAL_ROWS option");
+            assertEquals("1|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM analytics.metrics_stream ORDER BY id"));
 
             // Example 7: With COMMENT clause
             logger.info("\n7. Stream with SHOW_INITIAL_ROWS and COMMENT:");
@@ -120,6 +141,8 @@ public class StreamShowInitialRowsExampleTest {
             engine.execute("CREATE STREAM transactions_stream ON TABLE transactions SHOW_INITIAL_ROWS = TRUE COMMENT = 'CDC stream with initial snapshot'");
             logger.info("Created: transactions_stream with comment");
             logger.info("All stream options can be combined with COMMENT clause");
+            assertEquals("1|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM transactions_stream ORDER BY id"));
 
             // Example 8: IF NOT EXISTS with SHOW_INITIAL_ROWS
             logger.info("\n8. IF NOT EXISTS with SHOW_INITIAL_ROWS:");
@@ -132,6 +155,7 @@ public class StreamShowInitialRowsExampleTest {
             // Try to create again - should not fail
             engine.execute("CREATE STREAM IF NOT EXISTS logs_stream ON TABLE logs SHOW_INITIAL_ROWS = TRUE");
             logger.info("Second CREATE with IF NOT EXISTS succeeded (no error)");
+            assertEquals("1|INSERT", ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM logs_stream ORDER BY id"));
 
             logger.info("\n=== Summary ===");
             logger.info("SHOW_INITIAL_ROWS option controls whether existing table rows are included:");

@@ -40,9 +40,9 @@
       {"sql": "SELECT 1 LIKE ANY ('1') AS r", "expect": {"value": "true"}}
     ]},
     {"name": "not-like-any-and-ilike-all-are-rejected-like-snowflake", "steps": [
-      {"sql": "SELECT 'a' NOT LIKE ANY ('a', 'b')", "expect": {"error": {}}},
-      {"sql": "SELECT 'A' ILIKE ALL ('a%')", "expect": {"error": {}}},
-      {"sql": "SELECT 'a' LIKE SOME ('a', 'b')", "expect": {"error": {}}}
+      {"sql": "SELECT 'a' NOT LIKE ANY ('a', 'b')", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT 'A' ILIKE ALL ('a%')", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT 'a' LIKE SOME ('a', 'b')", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "an-escape-applies-to-every-pattern", "steps": [
       {"sql": "CREATE TABLE pct (v VARCHAR)"},

@@ -81,19 +81,19 @@ public class JavaHandlerCallPlaceTest extends MeasuredCellsTestSupport {
                 "1",
                 "SELECT jfc(1)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS jv");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ploop()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlq(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlj(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jinst(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jfc(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ct");
         }
     }
@@ -138,19 +138,19 @@ public class JavaHandlerCallPlaceTest extends MeasuredCellsTestSupport {
                 "1|1",
                 "EXECUTE IMMEDIATE $$DECLARE s VARCHAR DEFAULT ''; BEGIN RETURN jfc(1) || '|' || jfc(1); END;$$");
         } finally {
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS jv");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ploop()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlq(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlj(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jinst(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jfc(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ct");
         }
     }
@@ -190,19 +190,19 @@ public class JavaHandlerCallPlaceTest extends MeasuredCellsTestSupport {
                 "1 ;; 2 ;; 3",
                 "SELECT sqlq(v) FROM ct ORDER BY 1");
         } finally {
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS jv");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ploop()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlq(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlj(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jinst(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jfc(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ct");
         }
     }
@@ -253,19 +253,19 @@ public class JavaHandlerCallPlaceTest extends MeasuredCellsTestSupport {
                 "2",
                 "SELECT jinst(1) + jinst(1)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS jv");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ploop()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlq(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS sqlj(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jinst(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS jfc(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ct");
         }
     }

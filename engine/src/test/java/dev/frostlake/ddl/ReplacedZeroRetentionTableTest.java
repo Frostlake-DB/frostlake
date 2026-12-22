@@ -31,7 +31,7 @@ public class ReplacedZeroRetentionTableTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE TABLE t9 (a INT) DATA_RETENTION_TIME_IN_DAYS = 0");
         assertAnswer("1", "INSERT INTO t9 VALUES (1)");
         assertAnswer("Table T9 successfully created.", "CREATE OR REPLACE TABLE t9 (b INT)");
-        answer("SHOW TABLES HISTORY LIKE 'T9'");
+        engine.execute("SHOW TABLES HISTORY LIKE 'T9'");
         assertAnswer("T9|true|0 ;; T9|false|1", "SELECT \"name\", \"dropped_on\" IS NULL, \"rows\" FROM "
             + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 2 DESC, 3");
         assertAnswer("Statement executed successfully.", "ALTER TABLE t9 RENAME TO t9n");

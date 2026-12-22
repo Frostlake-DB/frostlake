@@ -32,57 +32,60 @@ public class ExplainPivotTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO et VALUES (1, 'x'), (2, 'y'), (3, 'z')");
         engine.execute("CREATE OR REPLACE TABLE ep (k INT, a INT, b VARCHAR)");
         engine.execute("INSERT INTO ep VALUES (1, 1, 'x'), (1, 2, 'y'), (2, 3, 'x')");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY ORDER BY b))");
+        engine.execute("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY ORDER BY b))");
         assertAnswer("Result>Aggregate>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT DISTINCT b FROM et))");
+        engine.execute("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT DISTINCT b FROM et))");
         assertAnswer("Result>Aggregate>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN ('x', 'y'))");
+        engine.execute("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN ('x', 'y'))");
         assertAnswer("Result>Aggregate>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM ep PIVOT (SUM(a) FOR b IN (ANY ORDER BY b))");
+        engine.execute("EXPLAIN SELECT * FROM ep PIVOT (SUM(a) FOR b IN (ANY ORDER BY b))");
         assertAnswer("Result>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM ep PIVOT (SUM(a) FOR b IN ('x', 'y'))");
+        engine.execute("EXPLAIN SELECT * FROM ep PIVOT (SUM(a) FOR b IN ('x', 'y'))");
         assertAnswer("Result>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM ep AS e PIVOT (MAX(a) FOR b IN (ANY))");
+        engine.execute("EXPLAIN SELECT * FROM ep AS e PIVOT (MAX(a) FOR b IN (ANY))");
         assertAnswer("Result>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT k FROM ep PIVOT (SUM(a) FOR b IN (ANY))");
+        engine.execute("EXPLAIN SELECT k FROM ep PIVOT (SUM(a) FOR b IN (ANY))");
         assertAnswer("Result>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM ep PIVOT (AVG(a) FOR b IN (SELECT b FROM ep WHERE k = 1))");
+        engine.execute("EXPLAIN SELECT * FROM ep PIVOT (AVG(a) FOR b IN (SELECT b FROM ep WHERE k = 1))");
         assertAnswer("Result>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM (SELECT a, b FROM ep) PIVOT (SUM(a) FOR b IN (ANY))");
+        engine.execute("EXPLAIN SELECT * FROM (SELECT a, b FROM ep) PIVOT (SUM(a) FOR b IN (ANY))");
         assertAnswer("Result>Aggregate>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM (SELECT k, a, b FROM ep) PIVOT (SUM(a) FOR b IN (ANY))");
+        engine.execute("EXPLAIN SELECT * FROM (SELECT k, a, b FROM ep) PIVOT (SUM(a) FOR b IN (ANY))");
         assertAnswer("Result>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM ep PIVOT (SUM(a) FOR b IN (ANY)) ORDER BY 1");
+        engine.execute("EXPLAIN SELECT * FROM ep PIVOT (SUM(a) FOR b IN (ANY)) ORDER BY 1");
         assertAnswer("Result>Sort>Pivot>TableScan",
             "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY)) WHERE 1 = 0");
-        answer("SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT b FROM et WHERE nosuch = 1))");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT b / 0 FROM et))");
-        answer("SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        engine.execute("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY)) WHERE 1 = 0");
+        assertEngineAnswer("Result>Generator",
+            "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 72 | invalid identifier 'NOSUCH'",
+            "EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT b FROM et WHERE nosuch = 1))");
+        engine.execute("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT b / 0 FROM et))");
+        assertEngineAnswer("Result>Aggregate>Pivot>TableScan",
+            "SELECT LISTAGG(\"operation\", '>') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
     }
 
     @Test
@@ -90,12 +93,30 @@ public class ExplainPivotTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE TABLE et (a INT, b VARCHAR)");
         engine.execute("INSERT INTO et VALUES (1, 'x'), (2, 'y'), (3, 'z')");
         assertAnswer("1|2|3", "SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY ORDER BY b))");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY ORDER BY b))");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT DISTINCT b FROM et))");
-        answer("EXPLAIN USING TEXT SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY))");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN ('x', 'y'))");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY)) WHERE 1 = 0");
-        answer("EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT b FROM et WHERE nosuch = 1))");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|*|null|null|null ;; 1|1|[0]|Aggregate|null|null|null|null|null|null ;; "
+                + "1|2|[1]|Pivot|null|null|null|null|null|null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|null|1"
+                + "|1|1024",
+            "EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY ORDER BY b))");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|*|null|null|null ;; 1|1|[0]|Aggregate|null|null|null|null|null|null ;; "
+                + "1|2|[1]|Pivot|null|null|null|null|null|null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|null|1"
+                + "|1|1024",
+            "EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT DISTINCT b FROM et))");
+        assertEngineAnswer("GlobalStats: |     partitionsTotal=1 |     partitionsAssigned=1 |     bytesAssigned=1024 "
+                + "| Operations: | 1:0     ->Result  *   | 1:1          ->Aggregate   | 1:2               ->Pivot   | "
+                + "1:3                    ->TableScan  TEST_DB.TEST_SCHEMA.ET  {partitionsTotal=1, "
+                + "partitionsAssigned=1, bytesAssigned=1024} | ",
+            "EXPLAIN USING TEXT SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY))");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|*|null|null|null ;; 1|1|[0]|Aggregate|null|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|null|1|1|1024",
+            "EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN ('x', 'y'))");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|*|null|null|null ;; 1|1|[0]|Generator|null|null|0|null|null|null",
+            "EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (ANY)) WHERE 1 = 0");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 72 | invalid identifier 'NOSUCH'",
+            "EXPLAIN SELECT * FROM et PIVOT (SUM(a) FOR b IN (SELECT b FROM et WHERE nosuch = 1))");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 15 | invalid identifier 'NOSUCH'",
             "EXPLAIN SELECT nosuch FROM et PIVOT (SUM(a) FOR b IN (ANY))");
     }

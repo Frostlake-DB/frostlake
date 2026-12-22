@@ -187,5 +187,6 @@ public class AlterColumnClauseFormsTest extends BaseDatabaseTest {
         engine.execute("ALTER TABLE f3 ALTER COLUMN s SET MASKING POLICY mp1");
         engine.execute("ALTER TABLE f3 ALTER COLUMN s SET MASKING POLICY mp1");
         engine.execute("ALTER TABLE f3 ALTER COLUMN s SET MASKING POLICY mp1 FORCE");
+        assertPolicyAttached("f3", "s");
     }
 }

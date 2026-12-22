@@ -29,9 +29,9 @@ public class GetNullArrayIndexTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theBareWordAndAColumn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED Invalid extraction path 'Extract path index cannot be null': invalid number at position {1}.",
@@ -73,13 +73,13 @@ public class GetNullArrayIndexTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatFoldsAndWhatDoesNot() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (arr ARRAY, v VARIANT, b BOOLEAN, d DATE)");
-        answer(
+        engine.execute(
             "INSERT INTO ta SELECT ARRAY_CONSTRUCT(1, 2), PARSE_JSON('[1]'), TRUE, '2024-01-02'::DATE");
         assertAnswer(
             "REFUSED Invalid extraction path 'Extract path index cannot be null': invalid number at position {1}.",
@@ -136,9 +136,9 @@ public class GetNullArrayIndexTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNullAConditionAnswers() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED Invalid extraction path 'Extract path index cannot be null': invalid number at position {1}.",

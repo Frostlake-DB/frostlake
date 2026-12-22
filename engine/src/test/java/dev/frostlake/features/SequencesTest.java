@@ -125,13 +125,15 @@ public class SequencesTest extends BaseDatabaseTest {
         logger.info("Testing duplicate sequence creation fails");
 
         engine.execute("CREATE SEQUENCE seq_dup");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("CREATE SEQUENCE seq_dup");
+        assertEquals("SQL compilation error:\n"
+            + "Object 'SEQ_DUP' already exists.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    engine.execute("CREATE SEQUENCE seq_dup");
                 
-            }
-        });
+                }
+            }).getMessage());
         logger.info("Duplicate sequence creation correctly fails");
     }
 
@@ -164,13 +166,14 @@ public class SequencesTest extends BaseDatabaseTest {
     public void testDropNonExistentSequenceFails() {
         logger.info("Testing DROP of non-existent sequence fails");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nSequence 'TEST_DB.TEST_SCHEMA.SEQ_NONEXISTENT'"
+            + " does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 engine.execute("DROP SEQUENCE seq_nonexistent");
                 
             }
-        });
+        }).getMessage());
         logger.info("Drop non-existent sequence correctly fails");
     }
 
@@ -235,32 +238,38 @@ public class SequencesTest extends BaseDatabaseTest {
         engine.execute("CREATE SEQUENCE seq_currval START WITH 1 INCREMENT BY 1");
         engine.executeQuery("SELECT seq_currval.NEXTVAL as val");
 
-        // Live-verified: Snowflake has no CURRVAL — the call form is a syntax error.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT CURRVAL('seq_currval') as val");
-            }
-        });
+        // Snowflake has no CURRVAL: the call form names an unknown function.
+        assertEquals("SQL compilation error:\n"
+            + "Unknown function CURRVAL.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT CURRVAL('seq_currval') as val");
+                }
+            }).getMessage());
 
         logger.info("CURRVAL function form correctly rejected");
     }
 
+    /**
+     * With no CURRVAL, the one way to read where a sequence stands before any NEXTVAL is SHOW SEQUENCES: its
+     * {@code next_value} is the START value until the first NEXTVAL hands that value out.
+     */
     @Test
-    public void testCurrValBeforeNextValFails() {
-        logger.info("Testing CURRVAL before NEXTVAL fails");
+    public void testNextValueBeforeAnyNextValIsTheStart() {
+        logger.info("Testing the next value SHOW SEQUENCES reports before any NEXTVAL");
 
-        engine.execute("CREATE SEQUENCE seq_currval_fail START WITH 1");
+        engine.execute("CREATE SEQUENCE seq_unread START WITH 7 INCREMENT BY 3");
+        final ResultSet shown = engine.executeQuery("SHOW SEQUENCES LIKE 'SEQ_UNREAD'");
+        assertEquals("7", cell(shown, soleRowWhere(shown, "name", "SEQ_UNREAD"), "next_value"));
+        assertEquals("3", cell(shown, soleRowWhere(shown, "name", "SEQ_UNREAD"), "interval"));
 
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT CURRVAL('seq_currval_fail') as val");
-                
-            }
-        });
-
-        logger.info("CURRVAL correctly fails when NEXTVAL not called yet");
+        assertAllocated(7L,
+            (Number) engine.executeQuery("SELECT seq_unread.NEXTVAL AS v").getRows().get(0).getValue(0));
+        if (!isLiveSnowflake()) {
+            final ResultSet after = engine.executeQuery("SHOW SEQUENCES LIKE 'SEQ_UNREAD'");
+            assertEquals("10", cell(after, soleRowWhere(after, "name", "SEQ_UNREAD"), "next_value"));
+        }
     }
 
     @Test
@@ -293,12 +302,14 @@ public class SequencesTest extends BaseDatabaseTest {
         assertAllocated(1L, (Number) val1.getRows().get(0).getValues().get(0));
 
         // Live-verified: Snowflake ALTER SEQUENCE has no RESTART form.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("ALTER SEQUENCE seq_restart RESTART WITH 10");
-            }
-        });
+        assertEquals("SQL compilation error:\n"
+            + "syntax error line 1 at position 35 unexpected 'WITH'.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("ALTER SEQUENCE seq_restart RESTART WITH 10");
+                }
+            }).getMessage());
 
         logger.info("ALTER SEQUENCE RESTART WITH correctly rejected");
     }
@@ -310,12 +321,14 @@ public class SequencesTest extends BaseDatabaseTest {
         engine.execute("CREATE SEQUENCE seq_restart_orig START WITH 100 INCREMENT BY 1");
 
         // Live-verified: the bare RESTART form is a syntax error too.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("ALTER SEQUENCE seq_restart_orig RESTART");
-            }
-        });
+        assertEquals("SQL compilation error:\n"
+            + "syntax error line 1 at position 39 unexpected '<EOF>'.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("ALTER SEQUENCE seq_restart_orig RESTART");
+                }
+            }).getMessage());
 
         logger.info("ALTER SEQUENCE RESTART correctly rejected");
     }
@@ -624,12 +637,14 @@ public class SequencesTest extends BaseDatabaseTest {
         engine.execute("CREATE SEQUENCE cseq START WITH 1 INCREMENT BY 1");
         engine.executeQuery("SELECT cseq.NEXTVAL AS v");
         // Live-verified: Snowflake has no CURRVAL pseudo-column either.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT cseq.CURRVAL AS v");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "invalid identifier 'CSEQ.CURRVAL'",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT cseq.CURRVAL AS v");
+                }
+            }).getMessage());
     }
 
     @Test

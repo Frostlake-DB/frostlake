@@ -27,10 +27,16 @@
     ]},
     {"name": "each-family-takes-the-other-kind", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dft_t (c NUMBER(5,1) DEFAULT 7)"},
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": "7.0"}},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c DATE DEFAULT 7)"},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c TIME DEFAULT 7)"},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(9) DEFAULT 'z')"},
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": "z"}},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c BOOLEAN DEFAULT 'true')"},
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": "true"}},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c VARIANT DEFAULT 'z')"}
     ]},
     {"name": "boolean-and-null-defaults-cross-every-family", "steps": [
@@ -38,13 +44,22 @@
       {"sql": "CREATE OR REPLACE TABLE dft_t (c DATE DEFAULT TRUE)"},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(9) DEFAULT FALSE)"},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c NUMBER(5,1) DEFAULT NULL)"},
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": null}},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c DATE DEFAULT NULL)"},
-      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(9) DEFAULT NULL)"}
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": null}},
+      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(9) DEFAULT NULL)"},
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": null}}
     ]},
     {"name": "object-array-and-geography-judge-nothing", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dft_t (c OBJECT DEFAULT 7)"},
+      {"sql": "SELECT data_type FROM information_schema.columns WHERE table_name = 'DFT_T' ORDER BY ordinal_position", "expect": {"value": "OBJECT"}},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c ARRAY DEFAULT 7)"},
-      {"sql": "CREATE OR REPLACE TABLE dft_t (c GEOGRAPHY DEFAULT 7)"}
+      {"sql": "SELECT data_type FROM information_schema.columns WHERE table_name = 'DFT_T' ORDER BY ordinal_position", "expect": {"value": "ARRAY"}},
+      {"sql": "CREATE OR REPLACE TABLE dft_t (c GEOGRAPHY DEFAULT 7)"},
+      {"sql": "SELECT data_type FROM information_schema.columns WHERE table_name = 'DFT_T' ORDER BY ordinal_position", "expect": {"value": "GEOGRAPHY"}}
     ]},
     {"name": "a-binary-column-takes-no-default-at-all", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dft_t (c BINARY(4) DEFAULT X'AB')",
@@ -56,11 +71,18 @@
     ]},
     {"name": "a-cast-carries-the-literal-across", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dft_t (c DATE DEFAULT '2026-01-01'::DATE)"},
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c::VARCHAR FROM dft_t", "expect": {"value": "2026-01-01"}},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c NUMBER DEFAULT '7'::NUMBER)"},
-      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(9) DEFAULT 7::VARCHAR)"}
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": "7"}},
+      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(9) DEFAULT 7::VARCHAR)"},
+      {"sql": "INSERT INTO dft_t VALUES (DEFAULT)"},
+      {"sql": "SELECT c FROM dft_t", "expect": {"value": "7"}}
     ]},
     {"name": "an-overlong-string-default-is-accepted-at-ddl-time", "steps": [
-      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(2) DEFAULT 'toolong')"}
+      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARCHAR(2) DEFAULT 'toolong')"},
+      {"sql": "SELECT character_maximum_length FROM information_schema.columns WHERE table_name = 'DFT_T' ORDER BY ordinal_position", "expect": {"value": "2"}}
     ]},
     {"name": "a-computed-default-is-judged-by-its-expression-type", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dft_t (c NUMBER DEFAULT UPPER('a'))",
@@ -102,8 +124,11 @@
     ]},
     {"name": "boolean-and-numeric-columns-take-a-temporal-default", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dft_t (c BOOLEAN DEFAULT CURRENT_DATE())"},
+      {"sql": "SELECT data_type FROM information_schema.columns WHERE table_name = 'DFT_T' ORDER BY ordinal_position", "expect": {"value": "BOOLEAN"}},
       {"sql": "CREATE OR REPLACE TABLE dft_t (c NUMBER(5,1) DEFAULT CURRENT_DATE())"},
-      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARIANT DEFAULT CURRENT_TIMESTAMP())"}
+      {"sql": "SELECT data_type FROM information_schema.columns WHERE table_name = 'DFT_T' ORDER BY ordinal_position", "expect": {"value": "NUMBER"}},
+      {"sql": "CREATE OR REPLACE TABLE dft_t (c VARIANT DEFAULT CURRENT_TIMESTAMP())"},
+      {"sql": "SELECT data_type FROM information_schema.columns WHERE table_name = 'DFT_T' ORDER BY ordinal_position", "expect": {"value": "VARIANT"}}
     ]}
   ]
 }

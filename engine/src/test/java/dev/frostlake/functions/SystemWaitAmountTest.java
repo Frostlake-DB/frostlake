@@ -27,11 +27,11 @@ public class SystemWaitAmountTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theAmount() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE cb (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 0 to function SqlIdentifier{qualifierNames=[], "

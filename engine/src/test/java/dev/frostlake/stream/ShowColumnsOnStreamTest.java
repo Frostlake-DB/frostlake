@@ -49,11 +49,11 @@ public class ShowColumnsOnStreamTest extends MeasuredCellsTestSupport {
     }
 
     private void streams() {
-        answer("CREATE OR REPLACE TABLE mt2 (id INTEGER, s STRING)");
-        answer("CREATE OR REPLACE STREAM mst ON TABLE mt2");
-        answer("CREATE OR REPLACE VIEW mv AS SELECT id FROM mt2");
-        answer("CREATE OR REPLACE STREAM vst ON VIEW mv");
-        answer("CREATE OR REPLACE STREAM aost ON TABLE mt2 APPEND_ONLY = TRUE");
+        engine.execute("CREATE OR REPLACE TABLE mt2 (id INTEGER, s STRING)");
+        engine.execute("CREATE OR REPLACE STREAM mst ON TABLE mt2");
+        engine.execute("CREATE OR REPLACE VIEW mv AS SELECT id FROM mt2");
+        engine.execute("CREATE OR REPLACE STREAM vst ON VIEW mv");
+        engine.execute("CREATE OR REPLACE STREAM aost ON TABLE mt2 APPEND_ONLY = TRUE");
     }
 
     @Test

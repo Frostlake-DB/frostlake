@@ -19,6 +19,7 @@ package dev.frostlake.executor.commands;
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.EngineDemand;
+import dev.frostlake.executor.InformationSchemaGuard;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlAccessControlError;
@@ -42,6 +43,7 @@ import dev.frostlake.metastore.model.RelationKind;
 import dev.frostlake.metastore.model.Role;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.SecurityObjectKind;
+import dev.frostlake.metastore.model.SemanticView;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.Tag;
 import dev.frostlake.metastore.model.Task;
@@ -223,13 +225,11 @@ public class DropCommandHandler implements CommandHandler {
             if (kept != null) {
                 keptOut.put(fqn, kept);
             }
-            queryExecutor.resetCopyLoadHistory(fqn, table.isTemporary());
             queryExecutor.getTransactionManager().discardBufferedWritesFor(fqn);
         }
         // The permanent tables temporary ones hid go with the schema, and come back with it.
         for (final Table hidden : schema.getShadowedTables()) {
             final String fqn = QualifiedName.key(databaseName, schema.getName(), hidden.getName());
-            queryExecutor.resetCopyLoadHistory(fqn, hidden.isTemporary());
             if (storage.hasShadowedTable(fqn)) {
                 hiddenOut.put(fqn, new ArrayList<>(storage.getShadowedTableStorage(fqn).scan()));
                 storage.dropShadowedTable(fqn);
@@ -454,7 +454,9 @@ public class DropCommandHandler implements CommandHandler {
             final RelationKind found = relationKind ? owner.relationKindOf(parts[parts.length - 1]) : null;
             if (found == RelationKind.SEMANTIC_VIEW && kind == UnmodelledDropKind.SEMANTIC_VIEW) {
                 // A semantic view that is there is dropped.
-                owner.dropSemanticViewExact(parts[parts.length - 1]);
+                final SemanticView view = owner.getSemanticViewExact(parts[parts.length - 1]);
+                new SemanticViewCommandHandler(catalog, queryExecutor).requireOwnership(view, owner);
+                owner.dropSemanticViewExact(view.getName());
                 return null;
             }
             if (found != null) {
@@ -486,17 +488,18 @@ public class DropCommandHandler implements CommandHandler {
 
     private boolean dropKept(final UnmodelledDropKind kind, final String name) {
         if (kind == UnmodelledDropKind.RESOURCE_MONITOR) {
-            return new ResourceMonitorCommandHandler(catalog).drop(name);
+            return new ResourceMonitorCommandHandler(catalog).drop(name, queryExecutor);
         }
         final AccountIdentity identity = AccountIdentity.of(queryExecutor.getEngineConfig());
         if (kind == UnmodelledDropKind.SHARE) {
-            return new ShareCommandHandler(catalog, identity).drop(name);
+            return new ShareCommandHandler(catalog, identity).drop(name, queryExecutor);
         }
         if (kind == UnmodelledDropKind.CONNECTION) {
-            return new ConnectionCommandHandler(catalog, identity).drop(name);
+            return new ConnectionCommandHandler(catalog, identity).drop(name, queryExecutor);
         }
         return (kind == UnmodelledDropKind.FAILOVER_GROUP || kind == UnmodelledDropKind.REPLICATION_GROUP)
-            && new FailoverGroupCommandHandler(catalog, identity).drop(name, kind == UnmodelledDropKind.FAILOVER_GROUP);
+            && new FailoverGroupCommandHandler(catalog, identity).drop(name, kind == UnmodelledDropKind.FAILOVER_GROUP,
+                queryExecutor);
     }
 
     /**
@@ -608,6 +611,13 @@ public class DropCommandHandler implements CommandHandler {
                         && catalog.databaseExact(inDatabase).hasSchemaExact(parts[parts.length - 1])) {
                     // The SNOWFLAKE database's schemas are its own (SystemDatabase).
                     SystemDatabase.refuseChange(inDatabase);
+                }
+                if (InformationSchemaGuard.SCHEMA.equals(parts[parts.length - 1]) && inDatabase != null
+                        && catalog.hasDatabaseExact(inDatabase)) {
+                    // A database's INFORMATION_SCHEMA is not the session's to drop, IF EXISTS or not, and it is
+                    // refused before anything of it is set aside for an UNDROP.
+                    throw new RuntimeException(SqlAccessControlError.insufficientPrivileges("schema",
+                        InformationSchemaGuard.SCHEMA));
                 }
 
                 try {
@@ -788,9 +798,8 @@ public class DropCommandHandler implements CommandHandler {
                         MaterializedViewValidity.baseTableDropped(catalog, databaseName, schema.getName(),
                             table.getName());
                     }
-                    // Its load history goes and its stage waits for an UNDROP. Both are the dropped table's own: a
-                    // permanent table a temporary one hid keeps its files and its history.
-                    queryExecutor.resetCopyLoadHistory(fullyQualifiedName, table.isTemporary());
+                    // Its stage waits for an UNDROP, as what it has loaded does with the table itself. Both are the
+                    // dropped table's own: a permanent table a temporary one hid keeps its files.
                     queryExecutor.setAsideStages("TABLE:" + fullyQualifiedName, dropped);
                     // Drop any buffered writes for this table so an uncommitted INSERT/UPDATE/DELETE earlier
                     // in the same transaction (e.g. a proc that seeds then drops a temp table) isn't flushed
@@ -899,7 +908,7 @@ public class DropCommandHandler implements CommandHandler {
                     // none left, standing alone (live-verified), and is suspended until resumed by hand: "These
                     // former child tasks are suspended by default and must be resumed manually" (documented).
                     for (final Task remaining : schema.getTasks()) {
-                        if (remaining.isFinalizer() && remaining.getFinalizedRootTask().equalsIgnoreCase(taskName)) {
+                        if (remaining.isFinalizer() && taskName.equals(remaining.getFinalizedRootTask())) {
                             remaining.setFinalizedRootTask(null);
                         }
                         final Iterator<String> predecessors = remaining.getPredecessors().iterator();
@@ -960,6 +969,10 @@ public class DropCommandHandler implements CommandHandler {
             } else if (ctx.COMPUTE() != null && ctx.POOL() != null) {
                 final String poolName = dropNameText(ctx);
                 try {
+                    if (catalog.hasComputePoolExact(poolName)) {
+                        AccountPrivileges.requireOwnership(queryExecutor, "COMPUTE_POOL",
+                            catalog.getComputePoolExact(poolName));
+                    }
                     catalog.dropComputePoolExact(poolName);
                     logger.trace("Dropped compute pool: {}", poolName);
                 } catch (final RuntimeException e) {
@@ -1025,7 +1038,7 @@ public class DropCommandHandler implements CommandHandler {
                             argumentTypes.add(RoutineSignatureForm.writtenType(columnParser, dtCtx));
                         }
                     }
-                    queryExecutor.requireFunctionOwnership(schema, functionName, argumentTypes);
+                    queryExecutor.requireFunctionOwnership(schema, functionName, argumentTypes, false);
                     schema.dropFunctionByWrittenSignature(functionName, argumentTypes);
                     logger.trace("Dropped function: {}", qualifiedName);
                 } catch (final RuntimeException e) {
@@ -1052,7 +1065,7 @@ public class DropCommandHandler implements CommandHandler {
                             argumentTypes.add(RoutineSignatureForm.writtenType(columnParser, dtCtx));
                         }
                     }
-                    queryExecutor.requireProcedureOwnership(schema, procedureName, argumentTypes);
+                    queryExecutor.requireProcedureOwnership(schema, procedureName, argumentTypes, false);
                     schema.dropProcedureByWrittenSignature(procedureName, argumentTypes);
                     logger.trace("Dropped procedure: {}", qualifiedName);
                 } catch (final RuntimeException e) {
@@ -1177,6 +1190,7 @@ public class DropCommandHandler implements CommandHandler {
                         throw new RuntimeException(SqlCompilationError.doesNotExist("Join policy",
                             schema.qualifiedName(policyName)));
                     }
+                    queryExecutor.requireOwnership("JOIN_POLICY", parts, null);
                     if (catalog.isJoinPolicyInUse(schema, policyName)) {
                         throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName
                             + " cannot be dropped/replaced as it is associated with one or more entities.");
@@ -1199,6 +1213,7 @@ public class DropCommandHandler implements CommandHandler {
                         throw new RuntimeException(SqlCompilationError.doesNotExist("Aggregation policy",
                             schema.qualifiedName(policyName)));
                     }
+                    queryExecutor.requireOwnership("AGGREGATION_POLICY", parts, null);
                     if (catalog.isAggregationPolicyInUse(schema, policyName)) {
                         throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName
                             + " cannot be dropped/replaced as it is associated with one or more entities.");
@@ -1217,6 +1232,7 @@ public class DropCommandHandler implements CommandHandler {
                         throw new RuntimeException(SqlCompilationError.doesNotExist("Projection policy",
                             schema.qualifiedName(policyName)));
                     }
+                    queryExecutor.requireOwnership("PROJECTION_POLICY", parts, null);
                     if (catalog.isProjectionPolicyInUse(schema, policyName)) {
                         // Attached to a column: live refuses the drop rather than detaching it.
                         throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName

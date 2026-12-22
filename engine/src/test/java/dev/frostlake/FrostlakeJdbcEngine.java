@@ -28,6 +28,7 @@ import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.StringType;
 import dev.frostlake.values.BinaryValue;
+import dev.frostlake.values.ClientValueText;
 import dev.frostlake.values.VariantJsonFormat;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
@@ -50,6 +51,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import static org.junit.jupiter.api.Assertions.fail;
+
 /**
  * A {@link DatabaseEngine} whose SQL surface ({@code execute} / {@code executeQuery} /
  * {@code executeUpdate}) runs through Frostlake's OWN JDBC driver — the {@code FL_JDBC=1} backend
@@ -67,13 +70,14 @@ import java.util.Locale;
  * spells, and a {@code java.sql} temporal the engine's {@code java.time} cell it agrees with. A DML statement's
  * count grid keeps the affected-row count the engine marked it with, so {@code executeUpdate} reports what
  * moved. Statement errors are rethrown as the engine's own RuntimeException — the driver carries it as the
- * SQLException's cause — preserving the embedded throw-on-error contract and its exception classes.
+ * SQLException's cause — preserving the embedded throw-on-error contract and its exception classes. What the driver
+ * itself tells of a result or a refusal is held against the engine's own by {@link DriverAnswerAudit}.
  */
 public class FrostlakeJdbcEngine extends DatabaseEngine {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    /** The days either side of 1970 whose milliseconds a long still counts: the reach of a java.sql.Date. */
+    /** The days either side of 1970 whose milliseconds a long still counts: the reach of a java.sql.Date or Timestamp. */
     private static final long SQL_DATE_REACH_DAYS = Long.MAX_VALUE / 86_400_000L;
 
     private final DirectConnection connection;
@@ -122,7 +126,7 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
                 final java.sql.ResultSet rows = statement.getResultSet();
                 if (rows != null) {
                     try (final java.sql.ResultSet rs = rows) {
-                        results.add(convert(rs));
+                        results.add(convert(sql, rs));
                     }
                 } else {
                     final int count = statement.getUpdateCount();
@@ -132,7 +136,7 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
                     // The statement still built the grid the embedded engine answers with — a DML count grid
                     // or a status line — read back through the same getters.
                     try (final java.sql.ResultSet grid = ((DirectStatement) statement).getResultGrid()) {
-                        final ResultSet engineGrid = convert(grid);
+                        final ResultSet engineGrid = convert(sql, grid);
                         requireReportedCount(sql, count, engineGrid);
                         results.add(engineGrid);
                     }
@@ -142,7 +146,7 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
             syncConnectionToEngine();
         } catch (final SQLException e) {
             syncFinallyAfterError();
-            throw unwrap(e);
+            throw unwrap(sql, e);
         }
         return new ExecutionResult(true, results, null, queryId);
     }
@@ -154,8 +158,7 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
     private static void requireReportedCount(final String sql, final int reported, final ResultSet grid) {
         final Long marked = grid.getJdbcUpdateCount();
         if (marked == null || marked.longValue() != reported) {
-            throw new IllegalStateException("The driver reported update count " + reported + " for a result the engine"
-                + " marked " + marked + ": " + sql);
+            fail("The driver reported update count " + reported + " for a result the engine marked " + marked + ": " + sql);
         }
     }
 
@@ -211,12 +214,13 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
     }
 
     /** Reads the whole JDBC result through the getters, keeping the engine-native typed columns. */
-    private ResultSet convert(final java.sql.ResultSet rs) throws SQLException {
+    private ResultSet convert(final String sql, final java.sql.ResultSet rs) throws SQLException {
         final ResultSetMetaData metaData = rs.getMetaData();
         final int columnCount = metaData.getColumnCount();
         final List<ResultSetColumn> columns;
         if (rs instanceof DirectResultSet) {
             columns = ((DirectResultSet) rs).getEngineResultSet().getColumns();
+            DriverAnswerAudit.requireColumns(sql, metaData, columns);
         } else {
             columns = new ArrayList<ResultSetColumn>(columnCount);
             for (int i = 1; i <= columnCount; i++) {
@@ -241,14 +245,32 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
                 if (interval[i - 1]) {
                     // The driver hands an interval back as the account's driver does — a BigDecimal of
                     // nanoseconds, a Duration or a Period, by the column's width — not as the engine's own
-                    // value: its text is read (so the getter path is still exercised) and the engine's cell
-                    // handed back, which is the shape the engine-level assertions compare.
+                    // value: its text is read and held against the engine's cell, and that cell is handed
+                    // back, the shape the engine-level assertions compare.
                     final String text = rs.getString(i);
+                    if (engineRow != null) {
+                        DriverAnswerAudit.requireInterval(sql, text, engineRow.getValue(i - 1));
+                    }
                     values.add(engineRow == null ? text : engineRow.getValue(i - 1));
                     continue;
                 }
-                values.add(coerce(rs.getObject(i), semiStructured[i - 1], scriptingAnswer,
-                    engineRow == null ? null : engineRow.getValue(i - 1)));
+                if (engineRow == null) {
+                    values.add(coerce(rs.getObject(i), semiStructured[i - 1], scriptingAnswer, null));
+                    continue;
+                }
+                final Object engineValue = engineRow.getValue(i - 1);
+                if (beyondSqlDate(engineValue)) {
+                    // The driver refuses such a date as an object; its text is what a client reads.
+                    DriverAnswerAudit.requireCell(sql, rs.getString(i), ClientValueText.render(engineValue,
+                        columns.get(i - 1).getDataType()), columns.get(i - 1));
+                    values.add(engineValue);
+                    continue;
+                }
+                final Object told = rs.getObject(i);
+                DriverAnswerAudit.requireScale(sql, told, engineValue, columns.get(i - 1));
+                final Object read = coerce(told, semiStructured[i - 1], scriptingAnswer, engineValue);
+                DriverAnswerAudit.requireCell(sql, read, engineValue, columns.get(i - 1));
+                values.add(read);
             }
             rows.add(new Row(values));
         }
@@ -262,6 +284,13 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
             converted.markJdbcUpdateCount(engineResult.getJdbcUpdateCount());
         }
         return converted;
+    }
+
+    /** Whether a cell is a DATE or a TIMESTAMP_NTZ farther from 1970 than a {@code java.sql} value's long reaches. */
+    private static boolean beyondSqlDate(final Object engineValue) {
+        final LocalDate day = engineValue instanceof LocalDate ? (LocalDate) engineValue
+            : engineValue instanceof LocalDateTime ? ((LocalDateTime) engineValue).toLocalDate() : null;
+        return day != null && Math.abs(day.toEpochDay()) > SQL_DATE_REACH_DAYS;
     }
 
     /**
@@ -377,9 +406,7 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
      * value is exactly the engine cell's local part, the engine cell is what comes back; otherwise the
      * driver's own value, as {@code java.time}, so a real disagreement still reaches the assertion. A
      * TIMESTAMP_LTZ or TIMESTAMP_TZ cell is the exception: the driver hands it back as its moment and the
-     * offset it prints its wall clock at, which together are the engine's zoned cell, compared whole. A
-     * DATE farther from 1970 than a {@code java.sql.Date} reaches comes back as the engine's cell, there
-     * being nothing the driver's value can carry to compare.
+     * offset it prints its wall clock at, which together are the engine's zoned cell, compared whole.
      *
      * @param value the driver's {@code java.sql.Date}, {@code Time} or {@code Timestamp}
      * @param engineValue the engine's cell behind it, or null when the result did not come from it
@@ -402,11 +429,6 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
                 : engineValue instanceof LocalDate ? ((LocalDate) engineValue).atStartOfDay()
                 : engineValue;
         } else if (value instanceof Date) {
-            if (engineValue instanceof LocalDate
-                    && Math.abs(((LocalDate) engineValue).toEpochDay()) > SQL_DATE_REACH_DAYS) {
-                // A java.sql.Date counts the milliseconds from 1970 in a long, which a date this far away overflows.
-                return engineValue;
-            }
             driverLocal = ((Date) value).toLocalDate();
             engineLocal = engineValue instanceof LocalDateTime ? ((LocalDateTime) engineValue).toLocalDate()
                 : engineValue instanceof ZonedDateTime ? ((ZonedDateTime) engineValue).toLocalDate()
@@ -419,9 +441,13 @@ public class FrostlakeJdbcEngine extends DatabaseEngine {
         return driverLocal.equals(engineLocal) ? engineValue : driverLocal;
     }
 
-    /** Rethrow the engine's own exception, which the driver carries as the SQLException cause. */
-    private RuntimeException unwrap(final SQLException e) {
+    /**
+     * Rethrow the engine's own exception, which the driver carries as the SQLException cause, once the driver is seen to
+     * report it as the engine worded it.
+     */
+    private RuntimeException unwrap(final String sql, final SQLException e) {
         if (e.getCause() instanceof RuntimeException) {
+            DriverAnswerAudit.requireRefusal(sql, e, (RuntimeException) e.getCause());
             return (RuntimeException) e.getCause();
         }
         return new RuntimeException(e.getMessage(), e);

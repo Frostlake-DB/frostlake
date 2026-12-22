@@ -56,8 +56,8 @@ public class JavaBodyCallDepthTest extends MeasuredCellsTestSupport {
             + "INTO :r; RETURN r + 1; END; $$");
         assertAnswer("14", "CALL j_rec(14)");
         assertAnswer("15", "CALL j_rec(15)");
-        answer("CALL j_rec(16)");
-        answer("CALL j_rec(20)");
+        assertEnded("CALL j_rec(16)");
+        assertEnded("CALL j_rec(20)");
         assertAnswer("FAILED_WITH_ERROR|100315",
             "SELECT EXECUTION_STATUS, ERROR_CODE FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION()) WHERE "
                 + "QUERY_TEXT = 'CALL j_rec(20)' ORDER BY START_TIME DESC LIMIT 1");

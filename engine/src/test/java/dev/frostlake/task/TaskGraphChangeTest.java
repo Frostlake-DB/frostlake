@@ -169,6 +169,9 @@ public class TaskGraphChangeTest extends BaseDatabaseTest {
             // Another root runs; this graph's root is suspended.
             engine.execute("CREATE TASK gc_x AFTER gc_b AS SELECT 3");
             engine.execute("CREATE OR ALTER TASK gc_b AFTER gc_r AS SELECT 5");
+        assertEquals("SELECT5", taskCell("gc_b", "definition"));
+        assertEquals("[\"" + PREFIX + "GC_B\"]", taskCell("gc_x", "predecessors"));
+        assertEquals("started", taskCell("gc_o", "state"));
         } finally {
             engine.execute("ALTER TASK gc_o SUSPEND");
         }

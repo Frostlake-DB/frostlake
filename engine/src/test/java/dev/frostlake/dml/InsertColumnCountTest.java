@@ -20,6 +20,7 @@ import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -31,22 +32,22 @@ public class InsertColumnCountTest extends BaseDatabaseTest {
     @Test
     public void tooFewValuesThrowsCleanly() {
         engine.execute("CREATE TABLE t (a INTEGER, b INTEGER)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nInsert value list does not match column list expecting 2 but got 1", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO t (a, b) VALUES (1)");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void tooManyValuesThrowsCleanly() {
         engine.execute("CREATE TABLE t (a INTEGER, b INTEGER)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nInsert value list does not match column list expecting 1 but got 2", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO t (a) VALUES (1, 2)");
             }
-        });
+        }).getMessage());
     }
 }

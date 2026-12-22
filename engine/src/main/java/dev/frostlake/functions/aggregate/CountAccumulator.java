@@ -29,12 +29,4 @@ public class CountAccumulator implements AggregateFunction.Accumulator {
 
     @Override
     public Object getResult() { return count; }
-
-    @Override
-    public void reset() { count = 0; }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        count += ((CountAccumulator) other).count;
-    }
 }

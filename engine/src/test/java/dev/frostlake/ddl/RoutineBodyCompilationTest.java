@@ -83,13 +83,13 @@ public class RoutineBodyCompilationTest extends BaseDatabaseTest {
 
     @Test
     public void procedureCompilationErrorIsNotSwallowedByIfNotExists() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 3 at position 4 unexpected '<EOF>'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE PROCEDURE IF NOT EXISTS p_bad3() RETURNS VARCHAR LANGUAGE SQL "
                     + "AS 'SELECT 1 + 1'");
             }
-        });
+        }).getMessage());
     }
 
     @Test

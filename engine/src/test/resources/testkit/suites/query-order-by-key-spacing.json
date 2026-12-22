@@ -45,7 +45,7 @@
       {"sql": "CREATE TABLE ob_src (x NUMBER)"},
       {"sql": "INSERT INTO ob_src VALUES (5), (2), (50)"},
       {"sql": "SELECT IFF(x IS NOT NULL, 100/x, -1) AS guarded FROM ob_src ORDER BY 1",
-       "expect": {"rows": [[2],[20],[50]], "ordered": true}}
+       "expect": {"rows": [["2.000000"],["20.000000"],["50.000000"]], "ordered": true}}
     ]},
     {"name": "a-grouped-ordinal-over-a-spaced-key", "steps": [
       {"sql": "CREATE TABLE ob_src (x NUMBER)"},

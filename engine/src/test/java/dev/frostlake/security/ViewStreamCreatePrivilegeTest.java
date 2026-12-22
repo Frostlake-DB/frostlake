@@ -102,9 +102,9 @@ public class ViewStreamCreatePrivilegeTest {
     public void aViewTheRoleMayNotReadIsRefused() {
         asUser();
         final String refused = refusal("CREATE STREAM d1.s1.vs ON VIEW d1.s1.v");
-        assertEquals("SQL access control error:\nInsufficient privileges to operate on view 'V'. Your primary role R1"
-            + " must have SELECT granted on TABLE D1.S1.V.", refused);
-        assertTrue(refusal("SELECT * FROM d1.s1.v").contains("Insufficient privileges"));
+        assertEquals("SQL compilation error:\nView 'D1.S1.V' does not exist or not authorized. Your primary role R1"
+            + " must have at least one privilege granted on TABLE D1.S1.V.", refused);
+        assertTrue(refusal("SELECT * FROM d1.s1.v").contains("Object 'D1.S1.V' does not exist or not authorized."));
         assertTrackingUntouched();
     }
 

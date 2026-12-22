@@ -85,23 +85,23 @@ public class NumberStringComparisonCoercionTest extends BaseDatabaseTest {
         // A string that CANNOT be read as a number is an error, not a mismatch. Live-verified on a real
         // account: SELECT 'abc' = 1 fails "Numeric value 'abc' is not recognized", and so
         // do 'abc' <> 1, 'other' > 0 and '' = 1.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value 'abc' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 scalar("SELECT 'abc' = 1");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("Numeric value 'abc' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 scalar("SELECT 'abc' <> 1");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("Numeric value '' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 scalar("SELECT '' = 1");
             }
-        });
+        }).getMessage());
     }
 }

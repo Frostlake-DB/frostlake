@@ -8,15 +8,15 @@
       {"sql": "SELECT 2/3", "expect": {"value": "0.666667"}}
     ]},
     {"name": "an-exact-division-keeps-its-value", "steps": [
-      {"sql": "SELECT 10/4", "expect": {"value": "2.5"}}
+      {"sql": "SELECT 10/4", "expect": {"value": "2.500000"}}
     ]},
     {"name": "a-fractional-dividend-gets-its-scale-plus-six", "steps": [
       {"sql": "SELECT 0.5/3", "expect": {"value": "0.1666667"}}
     ]},
     {"name": "div0-matches-the-operator-scale", "steps": [
       {"sql": "SELECT DIV0(1, 3)", "expect": {"value": "0.333333"}},
-      {"sql": "SELECT DIV0(1, 0)", "expect": {"value": "0"}},
-      {"sql": "SELECT DIV0NULL(1, NULL)", "expect": {"value": "0"}}
+      {"sql": "SELECT DIV0(1, 0)", "expect": {"value": "0.000000"}},
+      {"sql": "SELECT DIV0NULL(1, NULL)", "expect": {"value": "0.000000"}}
     ]},
     {"name": "negative-division-rounds-away-from-zero", "steps": [
       {"sql": "SELECT -1/3", "expect": {"value": "-0.333333"}},

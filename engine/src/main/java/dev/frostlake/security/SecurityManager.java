@@ -16,6 +16,7 @@
 
 package dev.frostlake.security;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.GrantNames;
 import dev.frostlake.metastore.QualifiedName;
@@ -51,7 +52,7 @@ public class SecurityManager {
     /** The view owner whose rights stand in for the session's while a view's own query is planned and run. */
     private final ThreadLocal<String> ownerRights = new ThreadLocal<>();
     /** The listing of objects the statement on this thread builds, while one is built (see {@link #beginListing}). */
-    private final ThreadLocal<ListingRights> listing = new ThreadLocal<>();
+    private final ThreadLocal<ListingRights> listing = new EngineThreadLocal<>();
 
     public SecurityManager(final Catalog catalog, final SessionContext sessionContext) {
         this.catalog = catalog;
@@ -69,8 +70,8 @@ public class SecurityManager {
     }
 
     /**
-     * Authorize GRANT / REVOKE of privileges on one object. Beside the roles that decide every grant (see
-     * {@link #checkManageGrants}) the object's owner decides, and a GRANT may pass on the privileges the session
+     * Authorize a GRANT of privileges on one object. Beside the roles that decide every grant (see
+     * {@link #managesGrantsOf}) the object's owner decides, and a GRANT may pass on the privileges the session
      * holds WITH GRANT OPTION. In a schema WITH MANAGED ACCESS neither of those decides: the schema's owner does.
      *
      * @param objectType the object's kind as privileges record it
@@ -89,16 +90,12 @@ public class SecurityManager {
             if (owns(managed.getOwner(), "SCHEMA", schemaName)) {
                 return;
             }
-            throw new SecurityException(String.format(
-                "Cannot grant privileges on %s '%s': schema '%s' has managed access, where only the schema's owner"
-                + " or a role with MANAGE GRANTS decides grants", objectType, objectName, schemaName));
+            throw GrantRefusal.notGranted();
         }
         if (owns(owner, objectType, objectName) || holdsGrantOptions(objectType, objectName, privileges)) {
             return;
         }
-        throw new SecurityException(String.format(
-            "Cannot grant privileges on %s '%s': requires OWNERSHIP of the object or an administrative"
-            + " role (ACCOUNTADMIN / SECURITYADMIN / SYSADMIN)", objectType, objectName));
+        throw GrantRefusal.notGranted();
     }
 
     /**
@@ -121,7 +118,7 @@ public class SecurityManager {
             return;
         }
         final boolean unchecked = !sessionContext.isSecurityEnabled()
-            || "SYSTEM".equals(sessionContext.getCurrentUser()) && !restricted();
+            || actsAsEngine() && !restricted();
         if (unchecked || decidesGrants() && owns(schema.getOwner(), "SCHEMA", schemaName)) {
             return;
         }
@@ -158,25 +155,35 @@ public class SecurityManager {
     }
 
     /**
-     * Authorize a grant or a revoke that no object's owner decides, a privilege on the account or a future grant,
-     * or that the owner of one object decides beside the roles that decide every grant: a role's owner grants the
-     * role, a managed schema's owner its future grants. The roles that decide every grant are the SYSTEM user's,
-     * an administrative role (ACCOUNTADMIN / SECURITYADMIN / SYSADMIN) and a role holding MANAGE GRANTS.
+     * Whether the session decides a grant or a revoke that no object's owner decides, a privilege on the account or a
+     * future grant, or that the owner of one object decides beside the roles that decide every grant: a role's owner
+     * grants the role, a managed schema's owner its future grants. The roles that decide every grant are the SYSTEM
+     * user's, an administrative role (ACCOUNTADMIN / SECURITYADMIN / SYSADMIN) and a role holding MANAGE GRANTS.
      *
-     * @param what      the grant's object as the refusal names it
      * @param ownedType the kind of the object whose owner decides too, or null for none
      * @param ownedName that object's name
      * @param owner     the role that owns that object, or null when none is recorded
+     * @return whether it does
      */
-    public void checkManageGrants(final String what, final String ownedType, final String ownedName,
-                                  final String owner) {
-        if (decidesGrants() || ownedType != null && owns(owner, ownedType, ownedName)) {
-            return;
+    public boolean managesGrantsOf(final String ownedType, final String ownedName, final String owner) {
+        return decidesGrants() || ownedType != null && owns(owner, ownedType, ownedName);
+    }
+
+    /**
+     * Whether the session decides the grants on an object whoever owns it: a role that decides every grant, or in a
+     * schema WITH MANAGED ACCESS the schema's owner. Such a role grants on an object it holds no privilege on.
+     *
+     * @param objectType the object's kind as privileges record it
+     * @param objectName the object's name as privileges record it
+     * @return whether it does
+     */
+    public boolean decidesGrantsOn(final String objectType, final String objectName) {
+        if (decidesGrants()) {
+            return true;
         }
-        throw new SecurityException(String.format(
-            "Cannot grant or revoke %s: requires %sMANAGE GRANTS or an administrative role"
-            + " (ACCOUNTADMIN / SECURITYADMIN / SYSADMIN)", what,
-            ownedType == null ? "" : "OWNERSHIP of the " + ownedType.toLowerCase(Locale.ROOT) + ", "));
+        final Schema managed = GrantNames.managedSchema(catalog, objectType, objectName);
+        return managed != null
+            && owns(managed.getOwner(), "SCHEMA", QualifiedName.join(managed.getDatabaseName(), managed.getName()));
     }
 
     /**
@@ -203,10 +210,13 @@ public class SecurityManager {
             && (roles.contains(catalog.resolveRoleName(grantor)) || holdsOwningDatabaseRole(roles, grantor));
     }
 
-    /** Whether the session decides every grant: the SYSTEM user, an administrative role, or MANAGE GRANTS. */
+    /**
+     * Whether the session decides every grant: the engine's own session (see {@link #actsAsEngine}), an administrative
+     * role, or MANAGE GRANTS.
+     */
     private boolean decidesGrants() {
         if (!sessionContext.isSecurityEnabled()
-                || "SYSTEM".equals(sessionContext.getCurrentUser()) && !restricted()) {
+                || actsAsEngine() && !restricted()) {
             return true;
         }
         final Set<String> roles = sessionRights();
@@ -448,7 +458,7 @@ public class SecurityManager {
      */
     private boolean callerHolds(final Privilege privilege, final String objectType, final String objectName,
                                 final String owner) {
-        if ("SYSTEM".equals(sessionContext.getCurrentUser()) || owner == null) {
+        if (actsAsEngine() || owner == null) {
             return true;
         }
         final Set<String> roles = getEffectiveRoles();
@@ -475,10 +485,30 @@ public class SecurityManager {
             final Set<String> bodyOwner = bodyOwnerRights();
             return !bodyOwner.isEmpty() && holdAny(bodyOwner, objectType, objectName, owner)
                 || callerGranted(null, objectType, objectName)
-                    && ("SYSTEM".equals(sessionContext.getCurrentUser()) || holdAny(callerRights(), objectType,
+                    && (actsAsEngine() || holdAny(callerRights(), objectType,
                         objectName, owner));
         }
         return holdAny(askedRoles(), objectType, objectName, owner);
+    }
+
+    /**
+     * Whether the session knows an object of a schema to be there: it holds a privilege on it, whichever, or acts as
+     * ACCOUNTADMIN, which sees every object of the account. Owning the schema or the database, or holding MANAGE
+     * GRANTS, shows nothing (live-verified). An object that is not seen is refused as one that is not there. A
+     * restricted body's refusals name what it lacks, so nothing is hidden from it here.
+     *
+     * @param objectType the object's kind as privileges record it
+     * @param objectName the object's name as privileges record it
+     * @param owner      the role that owns the object, or null when none is recorded
+     * @return whether the object is known to the session
+     */
+    public boolean knowsObject(final String objectType, final String objectName, final String owner) {
+        return restricted() || asksAsAccountAdmin() || holdsAnyPrivilege(objectType, objectName, owner);
+    }
+
+    /** Whether a privilege is asked of ACCOUNTADMIN, among the roles it is asked of (see {@link #askedRoles}). */
+    public boolean asksAsAccountAdmin() {
+        return !sessionContext.isSecurityEnabled() || askedRoles().contains("ACCOUNTADMIN");
     }
 
     /**
@@ -879,10 +909,21 @@ public class SecurityManager {
     }
 
     /**
+     * Whether the session is the engine's own: the SYSTEM user, whom nobody signs in as, in one of the system-defined
+     * roles. Once it uses another role it is judged by that role, as a session of a user is.
+     */
+    private boolean actsAsEngine() {
+        final String role = sessionContext.getCurrentRole();
+        return "SYSTEM".equals(sessionContext.getCurrentUser())
+            && (role == null || !"PUBLIC".equals(role) && catalog.isSystemRole(role));
+    }
+
+    /**
      * Whether the session holds a privilege on the account: one of its roles (see {@link #sessionRights}) was granted
      * it on the account, or is a system role that holds it from the start - ACCOUNTADMIN every privilege on the
      * account, SECURITYADMIN MANAGE GRANTS, USERADMIN, and so SECURITYADMIN above it, CREATE USER and CREATE ROLE
-     * (documented). The SYSTEM user holds every one, as does anything while security checks are off.
+     * (documented). The SYSTEM user holds every one while in a
+     * system-defined role, as does anything while security checks are off.
      *
      * @param privilege the privilege the statement needs
      * @return whether the statement may go on
@@ -894,7 +935,7 @@ public class SecurityManager {
         if (restricted()) {
             return false;
         }
-        if ("SYSTEM".equals(sessionContext.getCurrentUser())) {
+        if (actsAsEngine()) {
             return true;
         }
         final Set<String> roles = sessionRights();
@@ -966,7 +1007,7 @@ public class SecurityManager {
         if (restricted()) {
             return false;
         }
-        return "SYSTEM".equals(sessionContext.getCurrentUser()) || actsAsOwner(owner);
+        return actsAsEngine() || actsAsOwner(owner);
     }
 
     /**
@@ -986,7 +1027,7 @@ public class SecurityManager {
         if (restricted()) {
             return false;
         }
-        if ("SYSTEM".equals(sessionContext.getCurrentUser())) {
+        if (actsAsEngine()) {
             return true;
         }
         final Set<String> roles = sessionRights();
@@ -1114,7 +1155,7 @@ public class SecurityManager {
     /** Whether a restricted body uses a container: a caller grant names USAGE on it, and its caller may use it. */
     private boolean usesByCallerGrant(final String containerType, final String containerName) {
         return callerGranted(Privilege.USAGE.name(), containerType, containerName)
-            && ("SYSTEM".equals(sessionContext.getCurrentUser()) || uses(callerRights(), containerType, containerName));
+            && (actsAsEngine() || uses(callerRights(), containerType, containerName));
     }
 
     private boolean uses(final Set<String> roles, final String containerType, final String containerName) {
@@ -1306,6 +1347,93 @@ public class SecurityManager {
      */
     public boolean actsAsAccountAdministrator() {
         return getEffectiveRoles().contains("ACCOUNTADMIN");
+    }
+
+    /**
+     * Whether the session may do what the account's administrators alone may, which no grant passes on: its rights
+     * include ACCOUNTADMIN's. The SYSTEM user may, as it holds every privilege on the account (see
+     * {@link #holdsAccountPrivilege}), and so may anything while security checks are off.
+     *
+     * @return whether it may
+     */
+    public boolean mayAdministerAccount() {
+        if (!sessionContext.isSecurityEnabled()) {
+            return true;
+        }
+        if (restricted()) {
+            return false;
+        }
+        return actsAsEngine() || sessionRights().contains("ACCOUNTADMIN");
+    }
+
+    /**
+     * Whether a user is the session's own.
+     *
+     * @param user the user's name, or null for the user a session nobody signed in to runs as
+     */
+    private boolean isOwnUser(final String user) {
+        return (user == null ? sessionContext.getUnsignedUser() : user).equals(sessionContext.getDisplayUser());
+    }
+
+    /**
+     * Whether the session may end a transaction a user began: its own user's, and as an administrator of the account
+     * anyone's (documented).
+     *
+     * @param user the user who began it, or null for the user a session nobody signed in to runs as
+     * @return whether it may
+     */
+    public boolean mayEndTransactionOf(final String user) {
+        return !sessionContext.isSecurityEnabled() || isOwnUser(user) || mayAdministerAccount();
+    }
+
+    /**
+     * Whether the session may end a user's session: its own user's, that of a user it owns, and as an administrator
+     * of the account anyone's.
+     *
+     * @param user the session's user, or null for the user a session nobody signed in to runs as
+     * @return whether it may
+     */
+    public boolean mayEndSessionOf(final String user) {
+        if (mayEndTransactionOf(user)) {
+            return true;
+        }
+        final String name = user == null ? sessionContext.getUnsignedUser() : user;
+        final String owner = catalog.hasUserExact(name) ? catalog.getUserExact(name).getOwner() : null;
+        return owner != null && actsAsOwner(owner);
+    }
+
+    /**
+     * Whether the session may cancel a running statement: where it may end its user's session, and where it holds
+     * OPERATE on the warehouse the statement runs on, or owns it (documented).
+     *
+     * @param user      the user who runs it
+     * @param warehouse the warehouse it runs on, or null for none
+     * @return whether it may
+     */
+    public boolean mayCancelQuery(final String user, final String warehouse) {
+        return mayEndSessionOf(user) || holdsOnWarehouse(Privilege.OPERATE, warehouse);
+    }
+
+    /**
+     * Whether QUERY_HISTORY lists a statement for the session: its own user's, and those run on a warehouse it holds
+     * MONITOR or OPERATE on (documented). An administrator of the account sees them all.
+     *
+     * @param user      the user who ran it
+     * @param warehouse the warehouse it ran on, or null for none
+     * @return whether it is listed
+     */
+    public boolean seesQuery(final String user, final String warehouse) {
+        return mayEndTransactionOf(user) || holdsOnWarehouse(Privilege.MONITOR, warehouse)
+            || holdsOnWarehouse(Privilege.OPERATE, warehouse);
+    }
+
+    /** Whether the session holds a privilege on a warehouse by name; one with no recorded owner is the account's. */
+    private boolean holdsOnWarehouse(final Privilege privilege, final String warehouse) {
+        if (warehouse == null || !catalog.hasWarehouseExact(warehouse)) {
+            return false;
+        }
+        final String owner = catalog.getWarehouseExact(warehouse).getOwner();
+        return holdsPrivilege(privilege, "WAREHOUSE", warehouse, owner == null ? "ACCOUNTADMIN" : owner);
     }
 
     /**

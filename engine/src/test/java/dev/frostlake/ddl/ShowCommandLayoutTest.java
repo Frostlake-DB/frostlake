@@ -501,18 +501,18 @@ public class ShowCommandLayoutTest extends BaseDatabaseTest {
             + " COMMENT = 'c' DISABLED = TRUE");
 
         // Rejected at CREATE too, with TYPE written on either side of the personal property.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL execution error: Cannot set FIRST_NAME on users with TYPE=SERVICE.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE USER svc_probe2 TYPE = SERVICE FIRST_NAME = 'F'");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL execution error: Cannot set FIRST_NAME on users with TYPE=SERVICE.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE USER svc_probe3 FIRST_NAME = 'F' TYPE = SERVICE");
             }
-        });
+        }).getMessage());
     }
 
     /**

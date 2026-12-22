@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -54,11 +55,11 @@ public class GeoModuleAbsenceTest extends BaseDatabaseTest {
     @Test
     public void geoFunctionsAreUnknownWithoutTheModule() {
         Assumptions.assumeFalse(isLiveSnowflake(), GEO_ALWAYS_PRESENT);
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nUnknown function TO_GEOGRAPHY.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT TO_GEOGRAPHY('POINT(1 2)')");
             }
-        });
+        }).getMessage());
     }
 }

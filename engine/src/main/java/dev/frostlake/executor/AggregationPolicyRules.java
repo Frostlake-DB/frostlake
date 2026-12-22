@@ -16,69 +16,52 @@
 
 package dev.frostlake.executor;
 
-import dev.frostlake.parser.FrostlakeParser;
-
-import org.antlr.v4.runtime.tree.ParseTree;
-
 import java.util.Arrays;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Set;
 
-/** What an AGGREGATION POLICY allows: which aggregates leak a row, and what a body's verdict says. */
+/** What an AGGREGATION POLICY allows: which functions keep a row from being told, and what a body's verdict says. */
 public final class AggregationPolicyRules {
 
-    /**
-     * The aggregates an aggregation policy refuses, each measured on a live account: they can all
-     * hand back one row's own value. SUM, AVG, COUNT, STDDEV and APPROX_COUNT_DISTINCT are allowed —
-     * note that STDDEV is and VARIANCE is not, which is why this list is measured, not reasoned.
-     */
-    private static final Set<String> LEAKING = new HashSet<>(Arrays.asList(
-        "MIN", "MAX", "MEDIAN", "MODE", "ANY_VALUE", "VARIANCE", "VAR_SAMP", "VAR_POP",
-        "LISTAGG", "ARRAY_AGG", "PERCENTILE_CONT", "PERCENTILE_DISC"));
+    /** The aggregates that tell of a group as a whole; every other one can hand back a single row's own value. */
+    private static final Set<String> ALLOWED = new HashSet<>(Arrays.asList(
+        "COUNT", "SUM", "AVG", "STDDEV", "STDDEV_SAMP", "STDDEV_POP", "APPROX_COUNT_DISTINCT", "HLL",
+        "HLL_ACCUMULATE"));
+
+    /** The functions that may stand around a group's key beside an aggregate. */
+    private static final Set<String> KEY_KEEPING = new HashSet<>(Arrays.asList(
+        "CONCAT", "CONCAT_WS", "UPPER", "LOWER", "TRIM", "ROUND"));
 
     private AggregationPolicyRules() {
     }
 
     /**
-     * The FIRST select item that uses a forbidden aggregate, spelled as it was written — that text is
-     * what the refusal echoes — or null when none does.
+     * Whether an aggregate may be read under an aggregation policy.
+     *
+     * @param name     the aggregate, upper-cased
+     * @param distinct whether it is called over DISTINCT values, which COUNT alone may be
+     * @return true where it may
      */
-    public static String leakingAggregate(final FrostlakeParser.SelectClauseContext ctx) {
-        for (final FrostlakeParser.SelectItemContext item : ctx.selectList().selectItem()) {
-            final String found = leakingIn(item);
-            if (found != null) {
-                return found;
-            }
-        }
-        return null;
+    static boolean allows(final String name, final boolean distinct) {
+        return ALLOWED.contains(name) && (!distinct || "COUNT".equals(name));
     }
 
-    private static String leakingIn(final ParseTree tree) {
-        if (tree instanceof FrostlakeParser.FunctionCallExprContext) {
-            final FrostlakeParser.FunctionCallExprContext call =
-                (FrostlakeParser.FunctionCallExprContext) tree;
-            if (LEAKING.contains(call.functionName().getText().toUpperCase(Locale.ROOT))) {
-                return ParseTreeText.getOriginalText(call);
-            }
-        }
-        for (int i = 0; i < tree.getChildCount(); i++) {
-            final String found = leakingIn(tree.getChild(i));
-            if (found != null) {
-                return found;
-            }
-        }
-        return null;
+    /** Whether a function may stand around a group's key beside an aggregate. */
+    static boolean keepsKey(final String name) {
+        return KEY_KEEPING.contains(name);
     }
 
-    /** The minimum group size a body's verdict carries: AGGREGATION_CONSTRAINT's, or 0 for none. */
+    /**
+     * The minimum group size a body's verdict carries: AGGREGATION_CONSTRAINT's, which may be 0, or -1 for a verdict
+     * that constrains nothing.
+     */
     public static int minGroupSize(final String verdict) {
         if (verdict == null) {
-            return 0;
+            return -1;
         }
         final int key = verdict.indexOf("\"min_group_size\":");
         if (key < 0) {
-            return 0;
+            return -1;
         }
         final StringBuilder digits = new StringBuilder();
         for (int i = key + "\"min_group_size\":".length(); i < verdict.length(); i++) {
@@ -89,6 +72,6 @@ public final class AggregationPolicyRules {
                 break;
             }
         }
-        return digits.length() == 0 ? 0 : Integer.parseInt(digits.toString());
+        return digits.length() == 0 ? -1 : Integer.parseInt(digits.toString());
     }
 }

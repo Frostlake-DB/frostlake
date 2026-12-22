@@ -31,6 +31,11 @@ public enum Privilege {
     CREATE_WAREHOUSE,
     // The rest of what SYSADMIN and SECURITYADMIN hold on the account from the start (live-verified).
     CREATE_COMPUTE_POOL,
+    // The other creations ACCOUNTADMIN may pass on (documented).
+    CREATE_EXTERNAL_VOLUME,
+    CREATE_FAILOVER_GROUP,
+    CREATE_REPLICATION_GROUP,
+    CREATE_SHARE,
     APPLY_FEATURE_POLICY,
     APPLY_MAINTENANCE_POLICY,
     APPLY_MULTI_PARTY_APPROVAL_POLICY,

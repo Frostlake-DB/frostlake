@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** TRY_TO_BINARY(expr [, format]) — non-throwing TO_BINARY: NULL instead of an error on undecodable input. */
 public class TryToBinaryTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String scalar(final String sql) {
         final Object v = engine.executeQuery(sql).getRows().get(0).getValue(0);
         return v == null ? null : v.toString();
@@ -52,12 +63,8 @@ public class TryToBinaryTest extends BaseDatabaseTest {
         // TRY_TO_* is TRY_CAST under the hood and needs a VARCHAR source: an UNTYPED NULL errors
         // "Function TRY_CAST cannot be used with arguments of types NULL and BINARY(67108864)"
         // (live-verified), while NULL::VARCHAR converts to NULL.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                scalar("SELECT TRY_TO_BINARY(NULL)");
-            }
-        });
+        assertEquals("SQL compilation error:\nFunction TRY_CAST cannot be used with arguments of types NULL and BINARY(67108864)",
+            refusal("SELECT TRY_TO_BINARY(NULL)"));
         assertNull(scalar("SELECT TRY_TO_BINARY(NULL::VARCHAR)"));
     }
 }

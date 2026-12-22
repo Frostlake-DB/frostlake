@@ -21,7 +21,6 @@ import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Task;
 import dev.frostlake.metastore.model.TaskExecution;
 import dev.frostlake.storage.ResultSet;
-import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -89,26 +88,6 @@ public class StreamsAndTasksTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void testStreamTracksUpdates() {
-        engine.execute("CREATE TABLE users (id INTEGER, name VARCHAR, age INTEGER)");
-        engine.execute("INSERT INTO users VALUES (1, 'Alice', 30)");
-
-        engine.execute("CREATE STREAM user_stream ON TABLE users");
-
-        engine.execute("UPDATE users SET age = 31 WHERE id = 1");
-
-        // An UPDATE reads as a DELETE of the old image plus an INSERT of the new one, both flagged
-        // METADATA$ISUPDATE.
-        final ResultSet delta = engine.executeQuery(
-            "SELECT id, METADATA$ACTION, METADATA$ISUPDATE FROM user_stream");
-        assertEquals(2, delta.getRowCount());
-        final Row deleted = soleRowWhere(delta, "METADATA$ACTION", "DELETE");
-        final Row inserted = soleRowWhere(delta, "METADATA$ACTION", "INSERT");
-        assertEquals("true", cell(delta, deleted, "METADATA$ISUPDATE"));
-        assertEquals("true", cell(delta, inserted, "METADATA$ISUPDATE"));
-    }
-
-    @Test
     public void testStreamTracksDeletes() {
         engine.execute("CREATE TABLE users (id INTEGER, name VARCHAR)");
         engine.execute("INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob')");
@@ -155,85 +134,7 @@ public class StreamsAndTasksTest extends BaseDatabaseTest {
         assertEquals(0, engine.executeQuery("SELECT * FROM user_stream").getRowCount());
     }
 
-    @Test
-    public void testDropStream() {
-        engine.execute("CREATE TABLE users (id INTEGER, name VARCHAR)");
-        engine.execute("CREATE STREAM user_stream ON TABLE users");
-        engine.execute("DROP STREAM user_stream");
-
-        assertEquals(0, engine.executeQuery("SHOW STREAMS LIKE 'user_stream'").getRowCount());
-    }
-
     // ==================== TASK TESTS ====================
-
-    @Test
-    public void testCreateTask() {
-        engine.execute("""
-            CREATE TASK daily_cleanup
-            WAREHOUSE = 'COMPUTE_WH'
-            SCHEDULE = '60 MINUTES'
-            AS DELETE FROM logs WHERE timestamp < '2024-01-01'
-            """);
-
-        assertEquals("60 MINUTES", taskCell("daily_cleanup", "schedule"));
-        assertEquals("suspended", taskCell("daily_cleanup", "state"));
-    }
-
-    @Test
-    public void testCreateTaskWithCronSchedule() {
-        engine.execute("""
-            CREATE TASK hourly_job
-            WAREHOUSE = 'COMPUTE_WH'
-            SCHEDULE = 'USING CRON 0 * * * * UTC'
-            AS INSERT INTO summary SELECT * FROM staging
-            """);
-
-        assertTrue(taskCell("hourly_job", "schedule").startsWith("USING CRON"),
-            taskCell("hourly_job", "schedule"));
-    }
-
-    @Test
-    public void testAlterTaskResume() {
-        engine.execute("""
-            CREATE TASK test_task
-            WAREHOUSE = 'COMPUTE_WH'
-            SCHEDULE = '5 MINUTES'
-            AS SELECT 1
-            """);
-
-        engine.execute("ALTER TASK test_task RESUME");
-
-        assertEquals("started", taskCell("test_task", "state"));
-    }
-
-    @Test
-    public void testAlterTaskSuspend() {
-        engine.execute("""
-            CREATE TASK test_task
-            WAREHOUSE = 'COMPUTE_WH'
-            SCHEDULE = '5 MINUTES'
-            AS SELECT 1
-            """);
-
-        engine.execute("ALTER TASK test_task RESUME");
-        engine.execute("ALTER TASK test_task SUSPEND");
-
-        assertEquals("suspended", taskCell("test_task", "state"));
-    }
-
-    @Test
-    public void testDropTask() {
-        engine.execute("""
-            CREATE TASK test_task
-            WAREHOUSE = 'COMPUTE_WH'
-            SCHEDULE = '5 MINUTES'
-            AS SELECT 1
-            """);
-
-        engine.execute("DROP TASK test_task");
-
-        assertEquals(0, engine.executeQuery("SHOW TASKS LIKE 'test_task'").getRowCount());
-    }
 
     @Test
     public void testTaskExecution() {

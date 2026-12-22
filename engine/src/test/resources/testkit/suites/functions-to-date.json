@@ -10,8 +10,8 @@
       {"sql": "SELECT TO_VARCHAR(TO_DATE('01/15/2021', 'MM/DD/YYYY'))", "expect": {"value": "2021-01-15"}}
     ]},
     {"name": "a-numeric-argument-is-epoch-seconds-only-for-the-date-spelling", "steps": [
-      {"sql": "SELECT TO_DATE(1631711999)", "expect": {"error": {}}},
-      {"sql": "SELECT TRY_TO_DATE(1631711999)", "expect": {"error": {}}},
+      {"sql": "SELECT TO_DATE(1631711999)", "expect": {"error": {"messageContains": "invalid type [TO_DATE(1631711999)] for parameter 'TO_DATE'"}}},
+      {"sql": "SELECT TRY_TO_DATE(1631711999)", "expect": {"error": {"messageContains": "invalid type [TRY_TO_DATE(1631711999)] for parameter 'TO_DATE'"}}},
       {"sql": "SELECT TO_VARCHAR(DATE(1631711999))", "expect": {"value": "2021-09-15"}},
       {"sql": "SELECT TO_VARCHAR(TO_DATE('1631711999'))", "expect": {"value": "2021-09-15"}}
     ]},

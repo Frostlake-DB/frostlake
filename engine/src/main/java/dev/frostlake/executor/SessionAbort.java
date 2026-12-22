@@ -15,6 +15,8 @@
  */
 package dev.frostlake.executor;
 
+import dev.frostlake.security.AbortableSession;
+import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.types.DecimalText;
 
@@ -42,17 +44,29 @@ final class SessionAbort {
      *
      * @param argument  the argument's value
      * @param directory the engine's abortable sessions
+     * @param security  what decides whether the caller may end the session, or null for an engine without checks
      * @return the function's answer
      */
-    static String abort(final Object argument, final SessionDirectory directory) {
+    static String abort(final Object argument, final SessionDirectory directory, final SecurityManager security) {
         if (argument == null) {
             throw new RuntimeException("inputs may not be null");
         }
         final long number = number(argument);
         if (directory != null) {
+            final AbortableSession session = directory.find(number);
+            if (session != null && security != null && !security.mayEndSessionOf(session.getSignedInUser())) {
+                throw refusal(session.getSignedInUser(), security);
+            }
             directory.abort(number);
         }
         return "session [" + number + "] terminated.";
+    }
+
+    /** The refusal of ending another user's session: it asks OWNERSHIP of the user, as changing the user does. */
+    private static RuntimeException refusal(final String signedIn, final SecurityManager security) {
+        final String user = signedIn == null ? "SYSTEM" : signedIn;
+        return new RuntimeException(SqlAccessControlError.ownershipRequired("USER", user,
+            security.getSessionContext().getCurrentRole(), user));
     }
 
     private static long number(final Object argument) {

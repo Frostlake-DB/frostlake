@@ -33,6 +33,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * What a request holds of the engine's locks for a statement that changes one database alone: the engine shared,
@@ -61,6 +62,33 @@ public class EngineDatabaseLocksTest {
 
     private ReentrantReadWriteLock lockOf(final String database) {
         return databaseLocks.get(database);
+    }
+
+    /**
+     * Waits, for up to ten seconds, until the thread is parked between two tries before it has gone on, or fails
+     * saying so.
+     */
+    private static void awaitParked(final Thread thread, final CountDownLatch goneOn, final String never)
+            throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (thread.getState() != Thread.State.TIMED_WAITING || goneOn.getCount() == 0) {
+            if (System.nanoTime() > deadline || goneOn.getCount() == 0) {
+                fail(never);
+            }
+            Thread.sleep(1);
+        }
+    }
+
+    /** Waits, for up to ten seconds, until the thread waits for the lock, or fails saying so. */
+    private static void awaitQueued(final ReentrantReadWriteLock lock, final Thread thread, final String never)
+            throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!lock.hasQueuedThread(thread)) {
+            if (System.nanoTime() > deadline) {
+                fail(never);
+            }
+            Thread.sleep(1);
+        }
     }
 
     @Test
@@ -124,9 +152,7 @@ public class EngineDatabaseLocksTest {
         });
         alone.setDaemon(true);
         alone.start();
-        while (!lockOf("D1").hasQueuedThreads()) {
-            Thread.sleep(1);
-        }
+        awaitQueued(lockOf("D1"), alone, "the statement never waited to take the database alone");
         // This request holds the data shared and reads the database while it is held alone.
         final CountDownLatch read = new CountDownLatch(1);
         final Thread reader = new Thread(new Runnable() {
@@ -143,7 +169,8 @@ public class EngineDatabaseLocksTest {
         });
         reader.setDaemon(true);
         reader.start();
-        Thread.sleep(200);
+        // It shares the database past the waiting statement, retrying while the database is held on its way in.
+        awaitParked(reader, read, "the reader never waited for the database held alone");
         // The first lets the database go but for a share; the one waiting to take it alone still waits. A request
         // queued behind it would wait for good, where the share's holder waits for this request's data.
         keep.countDown();
@@ -238,16 +265,12 @@ public class EngineDatabaseLocksTest {
         });
         alone.setDaemon(true);
         alone.start();
-        while (!lockOf("Y1").hasQueuedThreads()) {
-            Thread.sleep(1);
-        }
+        awaitQueued(lockOf("Y1"), alone, "the statement never waited to take the database alone");
         go.countDown();
         assertTrue(taken.await(10, TimeUnit.SECONDS), "the request let the database go between its statements");
         // The request waits its turn behind that statement, and shares nothing meanwhile: a statement that waits for
         // the other database would otherwise wait for a request that waits for this one.
-        while (!lockOf("Y1").hasQueuedThreads()) {
-            Thread.sleep(1);
-        }
+        awaitQueued(lockOf("Y1"), sharing, "the request never waited its turn for the database");
         assertEquals(0, lockOf("X1").getReadLockCount(), "the request shares no other database while it waits");
         end.countDown();
         assertTrue(yielded.await(10, TimeUnit.SECONDS), "it shares the database again in its turn");
@@ -289,9 +312,7 @@ public class EngineDatabaseLocksTest {
         });
         alone.setDaemon(true);
         alone.start();
-        while (!lockOf("D1").hasQueuedThreads()) {
-            Thread.sleep(1);
-        }
+        awaitQueued(lockOf("D1"), alone, "the statement never waited to take the database alone");
         // This request holds the data shared, which that statement waits for after the database: it does not wait
         // behind it.
         databases.reading("d1");

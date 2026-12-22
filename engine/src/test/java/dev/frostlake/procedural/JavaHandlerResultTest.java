@@ -154,7 +154,8 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1.5",
             "CALL v07()");
-        shape(
+        assertEngineShape(
+            "V07:FLOAT(38,9)",
             "CALL v07()");
         assertAnswer(
             "FLOAT[DOUBLE] / 1.5",
@@ -168,7 +169,8 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "null",
             "CALL v08()");
-        shape(
+        assertEngineShape(
+            "V08:FLOAT(38,9)",
             "CALL v08()");
         assertAnswer(
             "FLOAT[DOUBLE] / null",
@@ -182,7 +184,8 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1.5",
             "CALL v09()");
-        shape(
+        assertEngineShape(
+            "V09:FLOAT(38,9)",
             "CALL v09()");
         assertAnswer(
             "FLOAT[DOUBLE] / 1.5",
@@ -235,7 +238,8 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
         assertShape(
             "V13:VARCHAR(2)",
             "CALL v13()");
-        answer(
+        assertEngineAnswer(
+            "REFUSED String 'abc' is too long and would be truncated",
             "SELECT SYSTEM$TYPEOF($1) || ' / ' || NVL($1::VARCHAR, 'null') FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer(
@@ -331,7 +335,8 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
         assertShape(
             "V20:TIMESTAMP_NTZ",
             "CALL v20()");
-        answer(
+        assertEngineAnswer(
+            "TIMESTAMP_NTZ(9)[SB16] / 1970-01-01 00:00:00.000",
             "SELECT SYSTEM$TYPEOF($1) || ' / ' || NVL($1::VARCHAR, 'null') FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer(
@@ -340,12 +345,12 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
                 + "PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS $$ import "
                 + "com.snowflake.snowpark_java.*; class H { public static java.sql.Timestamp run(Session s) { return "
                 + "new java.sql.Timestamp(1706695872123L); } } $$");
-        answer(
-            "CALL v21()");
+        assertEngineAnswer("2024-01-31T10:11:12.123", "CALL v21()");
         assertShape(
             "V21:TIMESTAMP_NTZ",
             "CALL v21()");
-        answer(
+        assertEngineAnswer(
+            "TIMESTAMP_NTZ(9)[SB16] / 2024-01-31 10:11:12.123",
             "SELECT SYSTEM$TYPEOF($1) || ' / ' || NVL($1::VARCHAR, 'null') FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer(
@@ -354,12 +359,12 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
                 + "PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS $$ import "
                 + "com.snowflake.snowpark_java.*; class H { public static java.sql.Timestamp run(Session s) { return "
                 + "new java.sql.Timestamp(1706695872000L); } } $$");
-        answer(
-            "CALL v22()");
+        assertEngineListing("<TIME>", "CALL v22()");
         assertShape(
             "V22:TIMESTAMP_LTZ",
             "CALL v22()");
-        answer(
+        assertEngineAnswer(
+            "TIMESTAMP_LTZ(9)[SB16] / 2024-01-31 10:11:12.000 Z",
             "SELECT SYSTEM$TYPEOF($1) || ' / ' || NVL($1::VARCHAR, 'null') FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer(
@@ -987,9 +992,10 @@ public class JavaHandlerResultTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "0102",
             "CALL java_bin()");
-        answer(
+        engine.execute(
             "DESCRIBE RESULT LAST_QUERY_ID()");
-        answer(
+        assertEngineAnswer(
+            "JAVA_BIN / BINARY(67108864) / Y",
             "SELECT \"name\" || ' / ' || \"type\" || ' / ' || \"null?\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer(
             "0102",

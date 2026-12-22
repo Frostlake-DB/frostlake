@@ -68,6 +68,39 @@ final class ForeignKeyTargets {
     }
 
     /**
+     * A table that is about to be replaced is no parent of the table that replaces it: a key that names it by a path is
+     * refused as it is where no table has the name yet. A bare name of the new table's own is a key on itself.
+     *
+     * @param catalog  the catalog the parents resolve in
+     * @param replaced the table replaced
+     * @param parents  the parents as written
+     */
+    static void refuseReplaced(final Catalog catalog, final Table replaced, final List<String> parents) {
+        for (final String parent : parents) {
+            final QualifiedName name = QualifiedName.parse(parent);
+            if (name.size() > 1 && name.last().equals(replaced.getName()) && !viewNamed(catalog, parent)
+                    && catalog.resolveTable(name) == replaced) {
+                throw new RuntimeException(SqlCompilationError.doesNotExist("Table",
+                    catalog.resolveOwningSchema(parent).qualifiedName(replaced.getName())));
+            }
+        }
+    }
+
+    /** The parents a new table's foreign keys name, as written. */
+    static List<String> parentsOf(final Table child) {
+        final List<String> parents = new ArrayList<>();
+        for (final TableColumn column : child.getColumns()) {
+            if (column.getReferencedTable() != null) {
+                parents.add(column.getReferencedTable());
+            }
+        }
+        for (final ForeignKeyConstraint key : child.getForeignKeys()) {
+            parents.add(key.getReferencedTable());
+        }
+        return parents;
+    }
+
+    /**
      * Settles every foreign key a new table declares: each one's target is judged, a key written without its
      * parent's columns is given them, and the parent is kept by its full name.
      *

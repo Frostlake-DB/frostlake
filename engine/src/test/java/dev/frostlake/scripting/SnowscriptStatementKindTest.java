@@ -31,9 +31,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aQuotedAndAnUnquotedBody() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported statement type for Snowscript UDF: SELECT",
@@ -180,9 +180,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void createsDropsAndAlters() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported statement type for Snowscript UDF: CREATE_TABLE",
@@ -322,9 +322,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void queriesWritesAndTheSession() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported statement type for Snowscript UDF: SELECT",
@@ -426,9 +426,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theFirstStatementAsWritten() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported statement type for Snowscript UDF: INSERT",
@@ -473,9 +473,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void moreCreatesAndAlters() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported statement type for Snowscript UDF: CREATE_TABLE",
@@ -668,9 +668,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void moreStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported statement type for Snowscript UDF: LIST_FILES",
@@ -774,9 +774,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aVariableAssignedAQuery() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported expression for Snowscript UDF: (SELECT 1 AS \"1\" FROM (VALUES (null)) DUAL)",
@@ -798,9 +798,9 @@ public class SnowscriptStatementKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aBodyThatIsOneStatement() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Unsupported statement type for Snowscript UDF: SELECT",

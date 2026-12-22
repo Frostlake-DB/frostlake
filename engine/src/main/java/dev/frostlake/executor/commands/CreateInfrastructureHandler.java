@@ -116,7 +116,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 ddl.resolveSchemaFromQualifiedName(taskQualifiedName));
             final Schema schema = ddl.resolveSchemaFromQualifiedName(taskQualifiedName);
             if (orReplace || orAlter && hasTaskNamed(schema, taskName)) {
-                queryExecutor.requireOwnership("TASK", taskParts, null);
+                queryExecutor.requireOwnershipToReplace("TASK", taskParts);
             }
             if (orAlter && ctx.tagList() != null) {
                 InlineTags.refuseOnOrAlter(ctx.tagList(), queryExecutor);
@@ -148,6 +148,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 properties.requireRunAsUser(task, runAs);
             }
             if (ifNotExists && hasTaskNamed(schema, taskName)) {
+                ConditionalDdlOutcome.createSkipped();
                 logger.debug("Task already exists (IF NOT EXISTS): {}", taskName);
                 return null;
             }
@@ -186,7 +187,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 final List<String> resolved = properties.requirePredecessors(task, after);
                 task.getPredecessors().clear();
                 for (final String predecessor : resolved) {
-                    task.addPredecessor(predecessor);
+                    task.addPredecessor(QualifiedName.join(predecessor));
                 }
             }
             properties.requireRootSettings(task);
@@ -274,10 +275,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final Schema pipeSchema = catalog.resolveOwningSchema(pipeQualifiedName);
         final String pipeName = QualifiedName.parse(pipeQualifiedName).last();
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("PIPE", qualifiedNameParts(ctx.qualifiedName()), null);
-            // Asked before the pipe a replacement drops is gone.
+            queryExecutor.requireOwnershipToReplace("PIPE", qualifiedNameParts(ctx.qualifiedName()));
             ddl.checkCreatePrivilege(Privilege.CREATE_PIPE, pipeSchema);
-            try { pipeSchema.dropPipe(pipeName); } catch (final RuntimeException ignored) {}
         }
         try {
             DDLCommandHandler.refuseTakenName(ctx.or_replace() == null && !ifNotExists,
@@ -370,6 +369,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
             pipe.setStreaming(streamingSource != null);
             final CreationGrants grantsOfNew = FutureGrants.ofNew(catalog, "PIPE", pipeSchema, pipe.getName());
             pipe.setOwner(grantsOfNew.owner());
+            if (ctx.or_replace() != null && hasPipeNamed(pipeSchema, pipeName)) {
+                // The new pipe is judged whole before the old one goes.
+                pipeSchema.dropPipeExact(pipeName);
+            }
             pipeSchema.addPipe(pipe);
             grantsOfNew.apply();
             logger.trace("Created pipe: {}", pipeName);
@@ -441,6 +444,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             throw new RuntimeException(SqlCompilationError.of(
                 "Table '" + written + "' does not exist"));
         }
+        ColumnChecks.refuseLoadInto(container.tableExact(parts.get(parts.size() - 1)), "CREATE PIPE");
     }
 
     /** The canonical parts of the table a pipe's COPY loads, as the COPY names it; empty when it names none. */
@@ -573,16 +577,12 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 .getSequence(ddl.extractObjectName(queryExecutor.copySourceName(ctx)));
         final Schema sequenceSchema = ddl.resolveSchemaFromQualifiedName(sequenceQualifiedName);
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("SEQUENCE", sequenceParts, null);
+            queryExecutor.requireOwnershipToReplace("SEQUENCE", sequenceParts);
         }
-        // Asked before the sequence a replacement drops is gone; a plain CREATE of a name a sequence already
-        // holds is refused for the name ahead of the privilege (live-verified).
+        // A plain CREATE of a name a sequence already holds is refused for the name ahead of the privilege
+        // (live-verified).
         if (ctx.or_replace() != null || ifNotExists || !sequenceSchema.hasSequenceExact(sequenceName)) {
             ddl.checkCreatePrivilege(Privilege.CREATE_SEQUENCE, sequenceSchema);
-        }
-        if (ctx.or_replace() != null && sequenceSchema.hasSequenceExact(sequenceName)) {
-            // A sequence whose name differs only in case is another sequence, which OR REPLACE leaves alone.
-            sequenceSchema.dropSequenceExact(sequenceName);
         }
         try {
             long startValue = 1;
@@ -633,6 +633,11 @@ public class CreateInfrastructureHandler implements CommandHandler {
             final CreationGrants grantsOfNew = FutureGrants.ofNew(catalog, "SEQUENCE", schema,
                 sequence.getName());
             sequence.setOwner(grantsOfNew.owner());
+            if (ctx.or_replace() != null && schema.hasSequenceExact(sequenceName)) {
+                // The new sequence is judged whole before the old one goes. A sequence whose name differs only in case
+                // is another sequence, which OR REPLACE leaves alone.
+                schema.dropSequenceExact(sequenceName);
+            }
             schema.addSequence(sequence);
             grantsOfNew.apply();
             logger.trace("Created sequence: {} with START={}, INCREMENT={}", sequenceQualifiedName, startValue, increment);
@@ -657,9 +662,11 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 "Invalid compute pool name: '" + poolName + "'. Name must be uppercase.");
         }
         if (ifNotExists && catalog.hasComputePoolExact(poolName)) {
+            ConditionalDdlOutcome.createSkipped();
             logger.debug("Compute pool already exists (IF NOT EXISTS): {}", poolName);
             return null;
         }
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_COMPUTE_POOL);
         final ComputePool pool = new ComputePool(poolName);
         Integer minNodes = null;
         Integer maxNodes = null;
@@ -746,6 +753,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
             InlineTags.apply(pool, ctx.tagList(), queryExecutor);
         }
         catalog.createComputePool(pool);
+        // What was granted on a dropped pool of the name is not granted on this one.
+        GrantNames.created(catalog, "COMPUTE_POOL", pool.getName());
         logger.trace("Created compute pool: {}", poolName);
         return null;
     }
@@ -775,8 +784,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
 
     public Object handleCreateWarehouse(final FrostlakeParser.CreateStatementContext ctx, final boolean ifNotExists) {
         final String warehouseName = getText(ctx.identifier(0));
-        if (ctx.or_replace() != null) {
-            try { catalog.dropWarehouseExact(warehouseName); } catch (final RuntimeException ignored) {}
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_WAREHOUSE);
+        if (ctx.or_replace() != null && catalog.hasWarehouseExact(warehouseName)) {
+            // Replacing a warehouse needs OWNERSHIP of it, as dropping it does.
+            queryExecutor.requireWarehousePrivilege(null, catalog.getWarehouseExact(warehouseName));
         }
         try {
             WarehouseSize size = WarehouseSize.X_SMALL;
@@ -784,24 +795,26 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 size = ddl.parseWarehouseSize(ctx.warehouseProperties());
             }
 
-            catalog.createWarehouse(warehouseName, size);
-
-            final Warehouse warehouse = catalog.getWarehouseExact(warehouseName);
+            if (ctx.or_replace() == null) {
+                catalog.requireWarehouseNameFree(warehouseName);
+            }
+            // A refused property leaves no warehouse behind, and the one to replace as it was.
+            final Warehouse warehouse = new Warehouse(warehouseName, size);
             if (ctx.warehouseProperties() != null) {
-                try {
-                    ddl.applyWarehouseProperties(warehouse, ctx.warehouseProperties());
-                    applyWarehouseTypeDefaults(warehouse, ctx.warehouseProperties());
-                } catch (final RuntimeException refused) {
-                    // A refused property leaves no warehouse behind.
-                    catalog.dropWarehouseExact(warehouseName);
-                    throw refused;
-                }
+                ddl.applyWarehouseProperties(warehouse, ctx.warehouseProperties());
+                applyWarehouseTypeDefaults(warehouse, ctx.warehouseProperties());
             }
 
             final String comment = ddl.extractCommentFromList(ctx.commentClause());
             if (comment != null) {
                 warehouse.setComment(comment);
             }
+            if (ctx.or_replace() != null) {
+                try { catalog.dropWarehouseExact(warehouseName); } catch (final RuntimeException ignored) {}
+            }
+            catalog.addWarehouse(warehouse);
+            // What was granted on a dropped warehouse of the name is not granted on this one.
+            GrantNames.created(catalog, "WAREHOUSE", warehouse.getName());
             // A new warehouse becomes the session's current warehouse.
             catalog.useWarehouse(warehouseName);
 
@@ -956,7 +969,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final String[] stageParts = queryExecutor.createdNameParts(ctx);
         final String stageName = QualifiedName.join(stageParts);
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("STAGE", stageParts, null);
+            queryExecutor.requireOwnershipToReplace("STAGE", stageParts);
             // Asked before the stage a replacement drops is gone.
             requireCreateUnlessTemporary(ctx, Privilege.CREATE_STAGE, stageName);
         }
@@ -1237,7 +1250,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 // A CREATE OR ALTER registers none either.
                 if (directory.enables() && directory.refreshesOnCreate() && !replayedInternal && !orAlter) {
                     final Schema owner = catalog.resolveOwningSchema(stageName);
-                    StageDirectoryRefresh.refresh(queryExecutor, created, owner.getDatabaseName(),
+                    StageDirectoryRefresh.refresh(queryExecutor, created,
                         owner.getDatabaseName() + "." + owner.getName() + "." + created.getName(), "");
                 }
             }
@@ -1336,9 +1349,6 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final String[] serviceParts = qualifiedNameParts(ctx.qualifiedName());
         final Schema serviceSchema = catalog.requireOwningSchema(QualifiedName.of(serviceParts));
         final String ownName = serviceParts[serviceParts.length - 1];
-        if (ctx.or_replace() != null && serviceSchema.hasCortexSearchServiceExact(ownName)) {
-            serviceSchema.dropCortexSearchServiceExact(ownName);
-        }
         if (ctx.or_replace() == null && serviceSchema.hasCortexSearchServiceExact(ownName)) {
             if (ifNotExists) {
                 ConditionalDdlOutcome.createSkipped();
@@ -1362,6 +1372,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
         service.setPrimaryKeyColumns(primaryKey);
         service.setInheritDataGovernancePolicies(inheritPolicies);
         service.setRefreshMode(refreshMode);
+        if (ctx.or_replace() != null && serviceSchema.hasCortexSearchServiceExact(ownName)) {
+            serviceSchema.dropCortexSearchServiceExact(ownName);
+        }
         serviceSchema.addCortexSearchService(service);
         logger.trace("Created Cortex search service: {}", serviceName);
         return null;
@@ -1447,7 +1460,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 }
             }
             if (ctx.or_replace() != null && taken && !temporary) {
-                queryExecutor.requireOwnership(kind, parts, null);
+                queryExecutor.requireOwnershipToReplace(kind, parts);
             }
             if (temporary) {
                 schema.requireCreatable(create);
@@ -1510,7 +1523,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final String name = QualifiedName.join(nameParts);
         final String simpleName = nameParts[nameParts.length - 1];
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("FILE_FORMAT", nameParts, null);
+            queryExecutor.requireOwnershipToReplace("FILE_FORMAT", nameParts);
             // Asked before the file format a replacement drops is gone.
             requireCreateUnlessTemporary(ctx, Privilege.CREATE_FILE_FORMAT, name);
         }
@@ -1599,7 +1612,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         }
         final FrostlakeParser.FileFormatActionContext action = ctx.fileFormatAction();
         if (action.RENAME() == null) {
-            queryExecutor.requirePrivilege(Privilege.MODIFY, "FILE_FORMAT", name);
+            queryExecutor.requireToAlter("FILE_FORMAT", QualifiedName.parse(name).parts());
         }
         if (action.RENAME() != null) {
             final String newName = getText(action.qualifiedName());
@@ -1610,6 +1623,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             // by its session's own temporary format or a shared one, a permanent format's by a shared one alone
             // (live-verified).
             final Schema target = catalog.resolveOwningSchema(newName);
+            queryExecutor.refuseHiddenName("FILE_FORMAT", target, newParts, false, null);
             final boolean ownTemporary = fileFormat.isTemporary() && fileFormat.getCreatedInSession() != null;
             if (target.holdsFileFormatFor(newSimple, false)
                     || ownTemporary && target.holdsFileFormatFor(newSimple, true)) {

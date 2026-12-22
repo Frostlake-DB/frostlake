@@ -116,8 +116,8 @@ final class UpdateDeleteExecutor {
             // Check UPDATE permission
             if (executor.getSecurityManager() != null) {
                 // An UPDATE reads the rows it changes: SELECT is asked first, then UPDATE (live-verified).
-                executor.requirePrivilege(Privilege.SELECT, "TABLE", tableName);
-                executor.requirePrivilege(Privilege.UPDATE, "TABLE", tableName);
+                executor.requirePrivilege(Privilege.SELECT, "TABLE", tableName, "Object");
+                executor.requirePrivilege(Privilege.UPDATE, "TABLE", tableName, "Object");
             }
             // Parse assignments, in the order written
             final Map<String, String> assignments = new LinkedHashMap<>();
@@ -247,8 +247,8 @@ final class UpdateDeleteExecutor {
             // Check DELETE permission
             if (executor.getSecurityManager() != null) {
                 // A DELETE reads the rows it removes: SELECT is asked first, then DELETE (live-verified).
-                executor.requirePrivilege(Privilege.SELECT, "TABLE", tableName);
-                executor.requirePrivilege(Privilege.DELETE, "TABLE", tableName);
+                executor.requirePrivilege(Privilege.SELECT, "TABLE", tableName, "Object");
+                executor.requirePrivilege(Privilege.DELETE, "TABLE", tableName, "Object");
             }
             compileNames(ctx, table, ctx.identifier() != null ? executor.getIdentifier(ctx.identifier()) : null,
                 new ArrayList<FrostlakeParser.AssignmentContext>(), ctx.whereClause(), ctx.tableReference(),
@@ -1642,6 +1642,7 @@ final class UpdateDeleteExecutor {
             if (subqueryRefusal != null) {
                 throw subqueryRefusal;
             }
+            requireUnpoliced(allTables);
             return;
         }
         // The SET values are type-matched against their columns as INSERT's are, before any row is read, in
@@ -1682,6 +1683,22 @@ final class UpdateDeleteExecutor {
         }
         if (subqueryRefusal != null) {
             throw subqueryRefusal;
+        }
+        requireUnpoliced(allTables);
+    }
+
+    /**
+     * Refuses an UPDATE or a DELETE that reads rows an aggregation policy guards, its target's or a source's. Joined
+     * with one source alone it is refused as the UNION its plan is.
+     *
+     * @param relations the target and every source
+     */
+    private void requireUnpoliced(final List<Table> relations) {
+        for (final Table relation : relations) {
+            if (!executor.aggregationFloors(relation).isEmpty()) {
+                throw relations.size() == 2 ? AggregationPolicyViolation.unsupported("UNION")
+                    : AggregationPolicyViolation.required();
+            }
         }
     }
 

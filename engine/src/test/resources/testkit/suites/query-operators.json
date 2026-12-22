@@ -128,7 +128,7 @@
       {"sql": "INSERT INTO employees VALUES (5, 'Eve', 'Engineering', 85000, 29)"},
       {"sql": "INSERT INTO employees VALUES (6, 'Frank', 'HR', 65000, 40)"},
       {"sql": "SELECT department, AVG(salary) FROM employees GROUP BY department",
-       "expect": {"rows": [["Engineering",90000],["HR",65000],["Sales",72500]]}}
+       "expect": {"rows": [["Engineering","90000.000000"],["HR","65000.000000"],["Sales","72500.000000"]]}}
     ]},
     {"name": "group-by-with-min-and-max", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, department VARCHAR, salary INTEGER, age INTEGER)"},
@@ -193,7 +193,7 @@
       {"sql": "INSERT INTO employees VALUES (5, 'Eve', 'Engineering', 85000, 29)"},
       {"sql": "INSERT INTO employees VALUES (6, 'Frank', 'HR', 65000, 40)"},
       {"sql": "SELECT department, AVG(salary), COUNT(*) FROM employees WHERE age < 35 GROUP BY department ORDER BY AVG(salary) DESC LIMIT 2",
-       "expect": {"rows": [["Engineering",90000,3],["Sales",75000,1]], "ordered": true}}
+       "expect": {"rows": [["Engineering","90000.000000",3],["Sales","75000.000000",1]], "ordered": true}}
     ]},
     {"name": "the-modulo-operator-on-integers", "steps": [
       {"sql": "SELECT 10 % 3", "expect": {"value": 1}}

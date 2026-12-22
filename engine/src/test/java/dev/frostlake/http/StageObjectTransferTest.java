@@ -36,6 +36,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -49,11 +50,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
@@ -208,7 +212,7 @@ public class StageObjectTransferTest {
     }
 
     @Test
-    public void aFileIsInItsStageOnlyOnceItIsWhole() throws IOException, SQLException {
+    public void aFileIsInItsStageOnlyOnceItIsWhole() throws IOException, SQLException, InterruptedException {
         final JsonNode transfer = put("@sot_db.public.st");
         final String list = "LIST @sot_db.public.st";
         try (Socket socket = new Socket("127.0.0.1", port)) {
@@ -238,10 +242,63 @@ public class StageObjectTransferTest {
             out.flush();
             awaitAsideFile();
         }
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (!asideFiles().isEmpty()) {
+            if (System.nanoTime() > deadline) {
+                fail("the upload cut short left its file aside: " + asideFiles());
+            }
             Thread.sleep(10);
         }
         assertEquals(List.of(), rows(statement, "LIST @sot_db.public.st", "name"));
+    }
+
+    /** A body sent in chunks enters the stage when it holds as many bytes as its request declares, and not otherwise. */
+    @Test
+    public void aChunkedUploadHoldingLessThanItDeclaresLeavesNothing() throws IOException, SQLException {
+        final JsonNode transfer = put("@sot_db.public.st");
+        final String chunks = "4\r\n1,a\n\r\n0\r\n\r\n";
+        final String head = "PUT " + objectPath(transfer, "h.csv") + " HTTP/1.1\r\nHost: 127.0.0.1:" + port
+            + "\r\nx-amz-content-sha256: STREAMING-UNSIGNED-PAYLOAD-TRAILER\r\nContent-Length: " + chunks.length()
+            + "\r\nConnection: close\r\nx-amz-decoded-content-length: ";
+        assertFalse(answered(head + "8\r\n\r\n" + chunks).startsWith("HTTP/1.1 200"), "a body of 4 bytes declared 8");
+        assertEquals(List.of(), asideFiles());
+        assertEquals(List.of(), rows(statement, "LIST @sot_db.public.st", "name"));
+        final String whole = answered(head + "4\r\n\r\n" + chunks);
+        assertTrue(whole.startsWith("HTTP/1.1 200"), whole);
+        assertEquals(List.of("st/h.csv"), rows(statement, "LIST @sot_db.public.st", "name"));
+    }
+
+    /** A multipart upload takes parts for the file it was begun for, and is no upload under another file's name. */
+    @Test
+    public void anUploadInPartsTakesPartsForItsOwnFileAlone() throws IOException {
+        final JsonNode transfer = put("@sot_db.public.st");
+        final String begun = answered("POST " + objectPath(transfer, "a.csv") + "?uploads HTTP/1.1\r\nHost: 127.0.0.1:"
+            + port + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        assertTrue(begun.startsWith("HTTP/1.1 200") && begun.contains("<UploadId>"), begun);
+        final String id = begun.substring(begun.indexOf("<UploadId>") + "<UploadId>".length(),
+            begun.indexOf("</UploadId>"));
+        final String part = "?partNumber=1&uploadId=" + id + " HTTP/1.1\r\nHost: 127.0.0.1:" + port
+            + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1\n";
+        final String other = answered("PUT " + objectPath(transfer, "b.csv") + part);
+        assertTrue(other.startsWith("HTTP/1.1 404"), other);
+        assertTrue(other.contains("<Code>NoSuchUpload</Code>"), other);
+        assertEquals(List.of(), asideFiles());
+        final String own = answered("PUT " + objectPath(transfer, "a.csv") + part);
+        assertTrue(own.startsWith("HTTP/1.1 200"), own);
+    }
+
+    /** A request written as it stands, and all the server answers to it, or nothing where it answers nothing. */
+    private String answered(final String request) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            final OutputStream out = socket.getOutputStream();
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            try {
+                return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            } catch (final IOException dropped) {
+                return "";
+            }
+        }
     }
 
     @Test
@@ -365,17 +422,26 @@ public class StageObjectTransferTest {
         if (aside != null) {
             try (DirectoryStream<Path> held = Files.newDirectoryStream(aside)) {
                 for (final Path file : held) {
-                    files.add(file.getFileName().toString() + ":" + Files.size(file));
+                    try {
+                        files.add(file.getFileName().toString() + ":" + Files.size(file));
+                    } catch (final NoSuchFileException dropped) {
+                        // Dropped while the directory was listed: no file held aside.
+                        continue;
+                    }
                 }
             }
         }
         return files;
     }
 
-    /** Waits until a transfer's first bytes are received. */
-    private void awaitAsideFile() throws IOException {
+    /** Waits, for up to 20 seconds, until a transfer's first bytes are received, or fails saying so. */
+    private void awaitAsideFile() throws IOException, InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (asideFiles().isEmpty() || asideFiles().get(0).endsWith(":0")) {
-            Thread.onSpinWait();
+            if (System.nanoTime() > deadline) {
+                fail("no transfer received its first bytes: " + asideFiles());
+            }
+            Thread.sleep(1);
         }
     }
 }

@@ -51,7 +51,8 @@ public class LateralFlattenTest extends BaseDatabaseTest {
                 "SELECT e.id, f.value FROM events e JOIN LATERAL FLATTEN(INPUT => e.tags) f ON TRUE");
             throw new AssertionError("lateral FLATTEN with ON must be rejected");
         } catch (final RuntimeException expected) {
-            assertNotNull(expected.getMessage());
+            assertEquals("Unsupported feature 'lateral table function called with OUTER JOIN syntax or a join predicate "
+                + "(ON clause)'.", expected.getMessage());
         }
         final ResultSet rs = engine.executeQuery(
             "SELECT e.id, f.value FROM events e, LATERAL FLATTEN(INPUT => e.tags) f ORDER BY e.id, f.value");

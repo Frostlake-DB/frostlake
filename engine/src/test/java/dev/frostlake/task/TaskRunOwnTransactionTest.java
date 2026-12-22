@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * EXECUTE TASK inside an open transaction runs the task before it answers, so a run that meets what that very
@@ -141,7 +142,11 @@ public class TaskRunOwnTransactionTest {
         waiter.setDaemon(true);
         waiter.start();
         final SessionContext third = engine.createSession();
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
         while (!say(third, "SHOW LOCKS IN ACCOUNT").contains("|WAITING|")) {
+            if (!waiter.isAlive() || System.nanoTime() > deadline) {
+                fail("the second session never waited for the first: " + waited.get());
+            }
             Thread.sleep(20L);
         }
         // The run began waiting last, so it is the one refused; the session waiting goes on once the starter ends.

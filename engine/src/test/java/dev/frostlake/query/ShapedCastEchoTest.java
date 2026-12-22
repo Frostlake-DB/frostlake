@@ -173,9 +173,11 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
                 + "[CAST(ARRAY_SIZE(FROM_VECTOR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)))) AS DATE)] for parameter "
                 + "'TO_DATE'",
             "SELECT ARRAY_SIZE(TO_ARRAY([1,2,3]::VECTOR(INT,3)))::DATE");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Failed to cast variant value 1 to DATE",
             "SELECT TO_ARRAY([1,2,3]::VECTOR(INT,3))[0]::DATE");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Failed to cast variant value 1 to DATE",
             "SELECT GET(TO_ARRAY([1,2,3]::VECTOR(INT,3)), 0)::DATE");
         assertAnswer(
             "15253",
@@ -217,9 +219,9 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void overColumns() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE vt (v VECTOR(INT,3), a ARRAY(INT), o OBJECT(a INT), p ARRAY)");
-        answer(
+        engine.execute(
             "INSERT INTO vt SELECT [1,2,3]::VECTOR(INT,3), [1,2]::ARRAY(INT), {'a': 1}::OBJECT(a INT), [1,2]");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [CAST(FROM_VECTOR(VT.V) AS NUMBER(38,0))] for "
@@ -271,7 +273,8 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [CAST(X.V2 AS NUMBER(38,0))] for parameter 'TO_NUMBER'",
             "SELECT x.v2::NUMBER FROM (SELECT TO_ARRAY(v) v2 FROM vt) x");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [CAST(FROM_VECTOR(VT.V) AS DATE)] for parameter 'TO_DATE'",
             "SELECT TO_ARRAY(vt.v)::DATE FROM vt WHERE TO_ARRAY(v)::NUMBER = 1");
     }
 
@@ -436,15 +439,14 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(STRUCTURED_CAST(ARRAY_CONSTRUCT(1, 2)))] "
                 + "for parameter 'TO_VARCHAR'",
             "SELECT TO_VARCHAR([1,2]::ARRAY(INT))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Failed to cast variant value 1 to DATE",
             "SELECT TO_ARRAY([1,2,3]::VECTOR(INT,3))[0]::DATE");
         assertAnswer(
             "REFUSED Failed to cast variant value 1 to DATE",
             "SELECT PARSE_JSON('1')::DATE");
-        answer(
-            "SELECT [1,2][0]::DATE");
-        answer(
-            "SELECT GET([1,2], 0)::DATE");
+        assertEngineAnswer("REFUSED Failed to cast variant value 1 to DATE", "SELECT [1,2][0]::DATE");
+        assertEngineAnswer("REFUSED Failed to cast variant value 1 to DATE", "SELECT GET([1,2], 0)::DATE");
         assertAnswer(
             "REFUSED Failed to cast variant value 1 to DATE",
             "SELECT TO_VARIANT(1)::DATE");

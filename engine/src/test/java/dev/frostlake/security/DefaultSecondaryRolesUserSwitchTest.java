@@ -90,7 +90,7 @@ public class DefaultSecondaryRolesUserSwitchTest {
         // R1 holds nothing in the database: the session has no current database, and a bare name finds nothing.
         assertTrue(refusal("SELECT * FROM t").contains("Object 'T' does not exist or not authorized."),
             refusal("SELECT * FROM t"));
-        assertTrue(refusal("GRANT ROLE SYSADMIN TO ROLE r1").contains("SYSADMIN"));
+        assertEquals("Grant not executed: Insufficient privileges.", refusal("GRANT ROLE SYSADMIN TO ROLE r1"));
         asSystem();
         assertEquals("1", answer("SELECT * FROM t"));
     }

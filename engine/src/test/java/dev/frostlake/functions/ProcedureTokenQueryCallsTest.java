@@ -80,8 +80,10 @@ public class ProcedureTokenQueryCallsTest extends MeasuredCellsTestSupport {
         assertAnswer("Statement executed successfully.",
             "SET btok = (SELECT SYSTEM$REFERENCE('PROCEDURE', 'pr_tab()', 'SESSION', 'USAGE'))");
         assertAnswer("1 ;; 2", "SELECT IDENTIFIER($btok)()");
-        answer("SELECT * FROM TABLE(IDENTIFIER($btok)())");
-        answer("SELECT * FROM TABLE(IDENTIFIER($atok)(4))");
+        assertEngineListing("REFUSED SQL compilation error: | Unknown table function ENT_REF_PROCEDURE_<TOKEN>",
+            "SELECT * FROM TABLE(IDENTIFIER($btok)())");
+        assertEngineListing("REFUSED SQL compilation error: | Unknown table function ENT_REF_PROCEDURE_<TOKEN>",
+            "SELECT * FROM TABLE(IDENTIFIER($atok)(4))");
         assertAnswer("Statement executed successfully.",
             "SET wtok = (SELECT SYSTEM$REFERENCE('PROCEDURE', 'pr_two(NUMBER, NUMBER)', 'SESSION', 'USAGE'))");
         assertAnswer("12", "SELECT IDENTIFIER($wtok)(1, 2)");
@@ -92,10 +94,14 @@ public class ProcedureTokenQueryCallsTest extends MeasuredCellsTestSupport {
             "SELECT IDENTIFIER($ftok)()");
         assertAnswer("Statement executed successfully.",
             "SET ctok = (SELECT SYSTEM$REFERENCE('PROCEDURE', 'pr_arg(NUMBER)', 'CALL', 'USAGE'))");
-        answer("SELECT IDENTIFIER($ctok)(4)");
+        assertEngineListing("REFUSED SQL compilation error: | Unknown function ENT_REF_PROCEDURE_<TOKEN>.",
+            "SELECT IDENTIFIER($ctok)(4)");
         assertAnswer("View VTOK successfully created.",
             "CREATE OR REPLACE VIEW vtok AS SELECT IDENTIFIER($atok)(4) AS x");
-        answer("EXPLAIN SELECT IDENTIFIER($atok)(4)");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|PR_ARG(X)|null|null|null ;; "
+                + "1|1|[0]|ValuesClause|null|null|()|null|null|null",
+            "EXPLAIN SELECT IDENTIFIER($atok)(4)");
     }
 
     @Test
@@ -122,7 +128,7 @@ public class ProcedureTokenQueryCallsTest extends MeasuredCellsTestSupport {
         assertAnswer("View VTOK successfully created.",
             "CREATE OR REPLACE VIEW vtok AS SELECT IDENTIFIER($atok)(4) AS x");
         assertAnswer("5", "SELECT * FROM vtok");
-        answer("SELECT * FROM vtok");
+        assertEngineAnswer("5", "SELECT * FROM vtok");
         assertAnswer("View VMARK successfully created.",
             "CREATE OR REPLACE VIEW vmark AS SELECT IDENTIFIER($ptok)() AS x");
         assertAnswer("0", "SELECT COUNT(*) FROM marks");
@@ -138,13 +144,30 @@ public class ProcedureTokenQueryCallsTest extends MeasuredCellsTestSupport {
         ordinaryAnswer("REFUSED SQL compilation error: | Invalid expression [PR_ARG(X)] in VALUES clause",
             "INSERT INTO marks VALUES (IDENTIFIER($atok)(4))");
         assertAnswer("1", "SELECT COUNT(*) FROM marks");
-        answer("EXPLAIN SELECT IDENTIFIER($wtok)(1, 2)");
-        answer("EXPLAIN SELECT IDENTIFIER($ptok)()");
-        answer("EXPLAIN SELECT IDENTIFIER($atok)(4) + 1");
-        answer("EXPLAIN SELECT IDENTIFIER($atok)(a) FROM tsr");
-        answer("EXPLAIN SELECT IDENTIFIER($btok)()");
-        answer("EXPLAIN SELECT IDENTIFIER($atok)(4) AS r");
-        answer("WITH t AS (SELECT IDENTIFIER($atok)(4) AS x) SELECT * FROM t");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|PR_TWO(X,Y)|null|null|null ;; "
+                + "1|1|[0]|ValuesClause|null|null|()|null|null|null",
+            "EXPLAIN SELECT IDENTIFIER($wtok)(1, 2)");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|PR_MARK()|null|null|null ;; "
+                + "1|1|[0]|ValuesClause|null|null|()|null|null|null",
+            "EXPLAIN SELECT IDENTIFIER($ptok)()");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; 1|0|null|Result|null|null|(PR_ARG(X)) "
+                + "+ 1|null|null|null ;; 1|1|[0]|ValuesClause|null|null|()|null|null|null",
+            "EXPLAIN SELECT IDENTIFIER($atok)(4) + 1");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|PR_ARG(X)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.TSR|null|A|1|1|1024",
+            "EXPLAIN SELECT IDENTIFIER($atok)(a) FROM tsr");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|PR_TAB()|null|null|null ;; "
+                + "1|1|[0]|ValuesClause|null|null|()|null|null|null",
+            "EXPLAIN SELECT IDENTIFIER($btok)()");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|PR_ARG(X)|null|null|null ;; "
+                + "1|1|[0]|ValuesClause|null|null|()|null|null|null",
+            "EXPLAIN SELECT IDENTIFIER($atok)(4) AS r");
+        assertEngineAnswer("5", "WITH t AS (SELECT IDENTIFIER($atok)(4) AS x) SELECT * FROM t");
         assertShape("PR_ARG:NUMBER(38,0)", "SELECT * FROM (SELECT IDENTIFIER($atok)(4))");
         assertShape("PR_ARG:NUMBER(38,0)", "SELECT IDENTIFIER($atok)(4) FROM tsr");
         ordinaryAnswer("5 ;; 1", "SELECT IDENTIFIER($atok)(4) UNION ALL SELECT 1");
@@ -157,6 +180,8 @@ public class ProcedureTokenQueryCallsTest extends MeasuredCellsTestSupport {
             "SELECT IDENTIFIER($btok)() FROM tsr");
         ordinaryAnswer("REFUSED SQL compilation error: | Unknown user-defined function TEST_DB.TEST_SCHEMA.PR_TAB.",
             "SELECT * FROM (SELECT IDENTIFIER($btok)())");
+        ordinaryAnswer("REFUSED SQL compilation error: | Unknown user-defined function TEST_DB.TEST_SCHEMA.PR_TAB.",
+            "SELECT DISTINCT IDENTIFIER($btok)()");
         assertAnswer("REFUSED SQL compilation error: error line 0 at position -1 | Invalid argument types for "
                 + "function 'PR_ARG': ()",
             "CALL pr_arg()");

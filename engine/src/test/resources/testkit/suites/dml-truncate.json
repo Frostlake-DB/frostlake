@@ -51,7 +51,7 @@
       {"sql": "TRUNCATE TABLE IF EXISTS existing_table"},
       {"sql": "SELECT * FROM existing_table", "expect": {"rowCount": 0}}
     ]},
-    {"name": "truncate-if-exists-non-existent", "steps": [
+    {"name": "truncate-if-exists-non-existent", "tags": ["runs-only"], "steps": [
       {"sql": "TRUNCATE TABLE IF EXISTS non_existent_table"}
     ]},
     {"name": "truncate-non-existent-table", "steps": [

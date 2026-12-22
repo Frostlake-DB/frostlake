@@ -31,7 +31,7 @@
       {"sql": "INSERT INTO s1 VALUES (42)"},
       {"sql": "SELECT STDDEV_SAMP(v) FROM s1", "expect": {"rows": [[null]]}},
       {"sql": "SELECT VAR_SAMP(v) FROM s1", "expect": {"rows": [[null]]}},
-      {"sql": "SELECT STDDEV_POP(v), VAR_POP(v) FROM s1", "expect": {"rows": [["0", "0"]]}},
+      {"sql": "SELECT STDDEV_POP(v), VAR_POP(v) FROM s1", "expect": {"rows": [["0", "0.000000"]]}},
       {"sql": "CREATE TABLE s0 (v INTEGER)"},
       {"sql": "INSERT INTO s0 VALUES (NULL), (NULL)"},
       {"sql": "SELECT AVG(v) FROM s0", "expect": {"rows": [[null]]}},
@@ -58,8 +58,8 @@
       {"sql": "CREATE TABLE d (v INTEGER)"},
       {"sql": "INSERT INTO d VALUES (1), (1), (2)"},
       {"sql": "SELECT SUM(DISTINCT v), COUNT(DISTINCT v), AVG(DISTINCT v) FROM d",
-       "expect": {"rows": [["3", "2", "1.5"]]}},
-      {"sql": "SELECT MEDIAN(v) FROM d", "expect": {"value": "1"}}
+       "expect": {"rows": [["3", "2", "1.500"]]}},
+      {"sql": "SELECT MEDIAN(v) FROM d", "expect": {"value": "1.000"}}
     ]}
   ]
 }

@@ -48,12 +48,14 @@ public class SnowflakeStrictnessRulesTest extends BaseDatabaseTest {
         // the portable form.
         assertEquals("2024-04-01",
             String.valueOf(scalar("SELECT DATE_TRUNC('month', '2024-04-08'::DATE)")));
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT DATE_TRUNC('month', '2024-04-08')");
-            }
-        });
+        assertEquals("SQL compilation error:\n"
+            + "Function DATE_TRUNC does not support VARCHAR(10) argument type",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT DATE_TRUNC('month', '2024-04-08')");
+                }
+            }).getMessage());
         // ...and a declared-VARCHAR column likewise...
         final RuntimeException e = assertThrows(RuntimeException.class, new Executable() {
             @Override
@@ -94,30 +96,37 @@ public class SnowflakeStrictnessRulesTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE sp_t (secret VARCHAR, other VARCHAR)");
         engine.execute("ALTER TABLE sp_t ALTER COLUMN secret SET MASKING POLICY sp_m1");
 
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("DROP MASKING POLICY sp_m1");
-            }
-        }, "a policy in use cannot be dropped");
+        assertEquals("SQL compilation error: Policy SP_M1 cannot be dropped/replaced as it is associated with one or"
+            + " more entities.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("DROP MASKING POLICY sp_m1");
+                }
+            }, "a policy in use cannot be dropped").getMessage());
         // Re-attaching the SAME policy is a no-op — live-verified on a real account.
         engine.execute("ALTER TABLE sp_t ALTER COLUMN secret SET MASKING POLICY sp_m1");
         // Attaching a DIFFERENT one without unsetting first is the error: "Specified column already
         // attached to another masking policy..." (live-verified).
         engine.execute("CREATE MASKING POLICY sp_m3 AS (v VARCHAR) RETURNS VARCHAR -> '###'");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("ALTER TABLE sp_t ALTER COLUMN secret SET MASKING POLICY sp_m3");
-            }
-        }, "one masking policy per column");
+        assertEquals("Specified column already attached to another masking policy. A column cannot be attached to"
+            + " multiple masking policies. Please drop the current association in order to attach a new"
+            + " masking policy.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("ALTER TABLE sp_t ALTER COLUMN secret SET MASKING POLICY sp_m3");
+                }
+            }, "one masking policy per column").getMessage());
         engine.execute("CREATE MASKING POLICY sp_m2 AS (v VARCHAR, s VARCHAR) RETURNS VARCHAR -> '***'");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("ALTER TABLE sp_t ALTER COLUMN other SET MASKING POLICY sp_m2 USING (other, secret)");
-            }
-        }, "a masked column cannot be a policy argument");
+        assertEquals("SQL compilation error: Column 'SECRET' cannot be used as policy argument because it is masked"
+            + " by another policy.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("ALTER TABLE sp_t ALTER COLUMN other SET MASKING POLICY sp_m2 USING (other, secret)");
+                }
+            }, "a masked column cannot be a policy argument").getMessage());
 
         engine.execute("ALTER TABLE sp_t ALTER COLUMN secret UNSET MASKING POLICY");
         engine.execute("DROP MASKING POLICY sp_m1");
@@ -126,18 +135,21 @@ public class SnowflakeStrictnessRulesTest extends BaseDatabaseTest {
     @Test
     public void taskCronSchedulesAreValidated() {
         engine.execute("CREATE WAREHOUSE sp_wh");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TASK sp_bad WAREHOUSE = sp_wh SCHEDULE = 'USING CRON * * * UTC' AS SELECT 1");
-            }
-        }, "too few cron fields");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TASK sp_bad2 WAREHOUSE = sp_wh SCHEDULE = 'USING CRON 0 * * * *' AS SELECT 1");
-            }
-        }, "the time zone is mandatory");
+        assertEquals("Invalid schedule was specified. Please refer to the docs on what constitutes a valid schedule.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("CREATE TASK sp_bad WAREHOUSE = sp_wh SCHEDULE = 'USING CRON * * * UTC' AS SELECT 1");
+                }
+            }, "too few cron fields").getMessage());
+        assertEquals("Invalid schedule was specified. \"*\" is not a recognized time zone. Please specify time zones"
+            + " accepted by the TIMEZONE parameter.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("CREATE TASK sp_bad2 WAREHOUSE = sp_wh SCHEDULE = 'USING CRON 0 * * * *' AS SELECT 1");
+                }
+            }, "the time zone is mandatory").getMessage());
         engine.execute("CREATE TASK sp_ok WAREHOUSE = sp_wh "
             + "SCHEDULE = 'USING CRON 0 9 * * MON America/Los_Angeles' AS SELECT 1");
         engine.execute("CREATE TASK sp_min WAREHOUSE = sp_wh SCHEDULE = '5 MINUTE' AS SELECT 1");

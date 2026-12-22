@@ -18,6 +18,7 @@ package dev.frostlake.parser;
 import org.antlr.v4.runtime.BailErrorStrategy;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.atn.PredictionMode;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -93,7 +94,7 @@ public class QualifiedNameQuickStageTest {
             ColdPrediction.arm(full);
             full.sqlScript();
             assertTrue(full.getNumberOfSyntaxErrors() > 0, "the full parse refuses: " + sql);
-            assertThrows(RuntimeException.class, new Executable() {
+            assertThrows(ParseCancellationException.class, new Executable() {
                 @Override
                 public void execute() {
                     quickReading(sql);

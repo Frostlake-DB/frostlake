@@ -246,6 +246,18 @@ public final class RegexpHelper {
     }
 
     /**
+     * Find the first match at or after an offset. The subject is read as if it began there: a {@code ^} matches at the
+     * offset and a word boundary does not see the character before it (live-verified).
+     *
+     * @param matcher the matcher
+     * @param from    the offset the search starts at
+     * @return whether there is one; when true the matcher stands on it
+     */
+    public static boolean findFrom(final Matcher matcher, final int from) {
+        return matcher.region(from, matcher.regionEnd()).find();
+    }
+
+    /**
      * Advance a matcher to the occurrence-th match at or after an offset.
      *
      * @param matcher    the matcher
@@ -254,7 +266,7 @@ public final class RegexpHelper {
      * @return whether there is one; when true the matcher stands on it
      */
     public static boolean findOccurrence(final Matcher matcher, final int from, final int occurrence) {
-        if (!matcher.find(from)) {
+        if (!findFrom(matcher, from)) {
             return false;
         }
         for (int found = 1; found < occurrence; found++) {

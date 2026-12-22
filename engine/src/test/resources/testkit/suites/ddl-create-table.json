@@ -52,7 +52,7 @@
         {"sql": "CREATE TABLE IF NOT EXISTS users (id INTEGER, email VARCHAR)"},
         {"sql": "DESCRIBE TABLE users", "expect": {"rowCount": 2}},
         {"sql": "SELECT name FROM users", "expect": {"rowCount": 0}},
-        {"sql": "SELECT email FROM users", "expect": {"error": {}}}
+        {"sql": "SELECT email FROM users", "expect": {"error": {"messageContains": "invalid identifier 'EMAIL'"}}}
       ]
     }
   ]

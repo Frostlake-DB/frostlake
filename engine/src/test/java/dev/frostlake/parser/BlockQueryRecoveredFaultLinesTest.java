@@ -29,9 +29,9 @@ public class BlockQueryRecoveredFaultLinesTest extends MeasuredCellsTestSupport 
 
     @Test
     public void aClosingParenthesisOrTheSemicolon() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ')'.",
@@ -122,9 +122,9 @@ public class BlockQueryRecoveredFaultLinesTest extends MeasuredCellsTestSupport 
 
     @Test
     public void beforeAHandler() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected ')'.",
@@ -164,9 +164,9 @@ public class BlockQueryRecoveredFaultLinesTest extends MeasuredCellsTestSupport 
 
     @Test
     public void otherClausesAndStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'FROM'. | syntax "

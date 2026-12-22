@@ -32,17 +32,17 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void theWordsAroundAMaterializedViewsKey() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tc (x INT, y INT) CLUSTER BY (y, x)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW mv1 CLUSTER BY (y, x) AS SELECT x, y FROM t1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW mv0 AS SELECT x, y FROM t1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v1 AS SELECT x, y FROM t1");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 62 unexpected 'GRANTS'.",
@@ -68,14 +68,18 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
         assertAnswer(
             "Materialized view MV_OR successfully created.",
             "CREATE OR REPLACE MATERIALIZED VIEW mv_or (a, b) CLUSTER BY (a) AS SELECT x, y FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 54 | invalid identifier 'X'",
             "CREATE OR REPLACE MATERIALIZED VIEW mv_or CLUSTER BY (x) (a, b) AS SELECT x, y FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 62 unexpected 'GRANTS'. | syntax error "
+                + "line 1 at position 68 unexpected '<EOF>'.",
             "CREATE OR REPLACE MATERIALIZED VIEW mv_or CLUSTER BY (x) COPY GRANTS");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 64 unexpected 'AS'.",
             "CREATE OR REPLACE MATERIALIZED VIEW mv_or CLUSTER BY (x) GRANTS AS SELECT x, y FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 59 unexpected 'GRANTS'.",
             "CREATE OR REPLACE MATERIALIZED VIEW mv_or COPY GRANTS COPY GRANTS AS SELECT x, y FROM t1");
         assertAnswer(
             "Materialized view MV_OR successfully created.",
@@ -83,7 +87,8 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
         assertAnswer(
             "View V_OR successfully created.",
             "CREATE OR REPLACE VIEW v_or COPY GRANTS COPY GRANTS AS SELECT x, y FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'BY'.",
             "CREATE OR REPLACE VIEW v_or CLUSTER BY (x) AS SELECT x, y FROM t1");
         assertAnswer(
             "REFUSED SQL compilation error: | Table 'TEST_DB.TEST_SCHEMA.NOSUCH_MV' does not exist or not "
@@ -205,7 +210,10 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
         assertAnswer(
             "Statement executed successfully.",
             "ALTER TABLE IF EXISTS nosuch_t ADD CONSTRAINT pk PRIMARY KEY (z)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.NOSUCH_T' does not exist or not authorized. "
+                + "Your primary role <ROLE> must have at least one privilege granted on TABLE "
+                + "TEST_DB.TEST_SCHEMA.NOSUCH_T.",
             "ALTER TABLE IF EXISTS nosuch_t ADD SEARCH OPTIMIZATION ON EQUALITY(z)");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported data type 'NOSUCHTYPE'.",
@@ -221,11 +229,13 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
         assertAnswer(
             "Statement executed successfully.",
             "ALTER VIEW IF EXISTS nosuch_v SET COMMENT = 'c'");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'CLUSTER'.",
             "ALTER VIEW nosuch_v CLUSTER BY (x)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | cannot use ALTER TABLE on a view; use ALTER VIEW instead",
             "ALTER MATERIALIZED VIEW v1 CLUSTER BY (x)");
-        answer(
+        engine.execute(
             "ALTER MATERIALIZED VIEW t1 CLUSTER BY (x)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 40 | invalid identifier 'NOSUCHCOL'",
@@ -236,15 +246,19 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 50 | invalid identifier 'NOSUCHCOL'",
             "ALTER MATERIALIZED VIEW IF EXISTS mv0 CLUSTER BY (nosuchcol)");
-        answer(
+        engine.execute(
             "ALTER TABLE mv0 CLUSTER BY (y)");
-        answer(
+        engine.execute(
             "ALTER TABLE mv0 DROP CLUSTERING KEY");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: Object found is of type 'MATERIALIZED_VIEW', not specified type 'VIEW'.",
             "ALTER VIEW mv0 SET COMMENT = 'c'");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | cannot use ALTER TABLE on a view; use ALTER VIEW instead",
             "ALTER TABLE v1 CLUSTER BY (x)");
-        answer(
+        assertEngineAnswer(
+            "MV0|MATERIALIZED VIEW|null ;; MV1|MATERIALIZED VIEW|LINEAR(y, x) ;; T1|BASE TABLE|LINEAR(x) ;; TC|BASE "
+                + "TABLE|LINEAR(y, x) ;; V1|VIEW|null",
             "SELECT table_name, table_type, clustering_key FROM information_schema.tables WHERE table_schema = "
                 + "'TEST_SCHEMA' AND table_name IN ('TC', 'MV1', 'MV0', 'T1', 'V1') ORDER BY table_name");
         assertShape(
@@ -272,7 +286,8 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
                 + "comment:VARCHAR(16777216), text:VARCHAR(16777216), is_secure:VARCHAR(16777216), "
                 + "automatic_clustering:VARCHAR(16777216), owner_role_type:VARCHAR(16777216)",
             "SHOW MATERIALIZED VIEWS LIKE 'MV%' IN SCHEMA test_db.test_schema");
-        answer(
+        assertEngineAnswer(
+            "MV0| ;; MV1|LINEAR(y, x) ;; MV_OR|",
             "SELECT \"name\", \"cluster_by\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
         assertAnswer(
             "create or replace TABLE TC cluster by (y, x)( | \tX NUMBER(38,0), | \tY NUMBER(38,0) | );",
@@ -312,13 +327,13 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void secureAndSuspend() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW mv0 AS SELECT x, y FROM t1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x OBJECT(a INT)) RETURNS VARCHAR AS $$ 's' $$");
         assertAnswer(
             "REFUSED SQL compilation error: | Materialized view 'TEST_DB.TEST_SCHEMA.NOSUCH_MV' does not exist or "
@@ -377,7 +392,8 @@ public class MaterializedViewClusteringWordsTest extends MeasuredCellsTestSuppor
         assertAnswer(
             "Statement executed successfully.",
             "ALTER MATERIALIZED VIEW IF EXISTS mv0 RESUME");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid property 'SECURE' for 'MATERIALIZED_VIEW'",
             "ALTER MATERIALIZED VIEW mv0 SET SECURE = TRUE");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'SECURE'.",

@@ -25,6 +25,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.Table;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
@@ -100,14 +101,11 @@ public class CopyHistoryFunction extends TableFunction {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Table", canonical));
         }
         final Schema schema = catalog.resolveOwningSchema(canonical);
+        final Table table = catalog.resolveTable(canonical);
         final Instant start = instantOf(startTime);
         final Instant end = instantOf(endTime);
         final List<Row> rows = new ArrayList<Row>();
-        for (final LoadRecord load : catalog.getLoadHistory().records()) {
-            if (!load.getDatabase().equals(schema.getDatabaseName()) || !load.getSchema().equals(schema.getName())
-                    || !load.getTable().equals(name.last())) {
-                continue;
-            }
+        for (final LoadRecord load : table.getLoads().records()) {
             if (start != null && load.getLoadTime().isBefore(start) || end != null && load.getLoadTime().isAfter(end)) {
                 continue;
             }
@@ -117,7 +115,7 @@ public class CopyHistoryFunction extends TableFunction {
                 load.getFirstErrorLine() == null ? null : Long.valueOf(load.getFirstErrorLine().longValue()),
                 load.getFirstErrorCharacter() == null ? null : Long.valueOf(load.getFirstErrorCharacter().longValue()),
                 load.getFirstErrorColumnName(), load.getErrorCount(), load.getErrorLimit(), status(load.getStatus()),
-                load.getDatabase(), load.getSchema(), load.getTable(), null, null, null, null, null));
+                schema.getDatabaseName(), schema.getName(), table.getName(), null, null, null, null, null));
         }
         return new ResultSet(columns(), rows);
     }

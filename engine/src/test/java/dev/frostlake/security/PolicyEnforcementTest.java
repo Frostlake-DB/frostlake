@@ -239,12 +239,12 @@ public class PolicyEnforcementTest {
 
     @Test
     public void testRenameMaskingPolicyNotFoundThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nMasking policy 'TEST_DB.PUBLIC.NO_SUCH_MP' does not exist or not authorized. Your primary role SYSADMIN must have at least one privilege granted on POLICY TEST_DB.PUBLIC.NO_SUCH_MP.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER MASKING POLICY no_such_mp RENAME TO whatever");
             }
-        });
+        }).getMessage());
     }
 
     @Test

@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 /**
  * Example demonstrating exception handling in Snowflake SQL scripting.
  *
@@ -39,24 +41,25 @@ public class ExceptionHandlingExampleTest {
         try {
             engine.execute("CREATE DATABASE demo_db");
             engine.execute("USE DATABASE demo_db");
-            engine.execute("CREATE TABLE employees (id INTEGER PRIMARY KEY, name VARCHAR)");
+            engine.execute("CREATE TABLE employees (id INTEGER, name VARCHAR)");
             engine.execute("CREATE TABLE error_log (operation VARCHAR, error_message VARCHAR)");
 
             logger.info("Example 1: Basic exception handling with OTHER");
             logger.info("=".repeat(50));
 
-            // Try to insert duplicate primary key - exception will be caught
+            // The second value is no number - exception will be caught
             engine.execute("""
                 BEGIN
                     INSERT INTO employees VALUES (1, 'Alice');
-                    INSERT INTO employees VALUES (1, 'Bob');
+                    INSERT INTO employees VALUES ('one', 'Bob');
                 EXCEPTION
                     WHEN OTHER THEN
-                        INSERT INTO error_log VALUES ('Insert', 'Duplicate key error');
+                        INSERT INTO error_log VALUES ('Insert', 'Not a number');
                 END;
                 """);
 
             ResultSet rs = engine.executeQuery("SELECT * FROM employees");
+            assertEquals("1|Alice", ExampleRows.of(rs));
             logger.info("Employees table: {} rows", rs.getRows().size());
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Employee: id={}, name={}",
@@ -65,6 +68,7 @@ public class ExceptionHandlingExampleTest {
             }
 
             rs = engine.executeQuery("SELECT * FROM error_log");
+            assertEquals("Insert|Not a number", ExampleRows.of(rs));
             logger.info("Error log: {} entries", rs.getRows().size());
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Error: operation={}, message={}",
@@ -83,7 +87,7 @@ public class ExceptionHandlingExampleTest {
             engine.execute("""
                 BEGIN
                     INSERT INTO employees VALUES (10, 'Charlie');
-                    INSERT INTO employees VALUES (10, 'Diana');
+                    INSERT INTO employees VALUES ('ten', 'Diana');
                 EXCEPTION
                     WHEN OTHER THEN
                         INSERT INTO error_log VALUES ('Batch insert', 'Error in batch');
@@ -92,6 +96,7 @@ public class ExceptionHandlingExampleTest {
                 """);
 
             rs = engine.executeQuery("SELECT * FROM employees ORDER BY id");
+            assertEquals("10|Charlie ;; 11|Diana", ExampleRows.of(rs));
             logger.info("Employees table after recovery: {} rows", rs.getRows().size());
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Employee: id={}, name={}",
@@ -113,7 +118,7 @@ public class ExceptionHandlingExampleTest {
 
                     BEGIN
                         INSERT INTO employees VALUES (2, 'Bob');
-                        INSERT INTO employees VALUES (2, 'Charlie');
+                        INSERT INTO employees VALUES ('two', 'Charlie');
                     EXCEPTION
                         WHEN OTHER THEN
                             INSERT INTO error_log VALUES ('Inner block', 'Inner error');
@@ -128,6 +133,7 @@ public class ExceptionHandlingExampleTest {
                 """);
 
             rs = engine.executeQuery("SELECT * FROM employees ORDER BY id");
+            assertEquals("1|Alice ;; 2|Bob ;; 3|Charlie ;; 4|Diana", ExampleRows.of(rs));
             logger.info("Employees table after nested handling: {} rows", rs.getRows().size());
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Employee: id={}, name={}",
@@ -136,6 +142,7 @@ public class ExceptionHandlingExampleTest {
             }
 
             rs = engine.executeQuery("SELECT * FROM error_log");
+            assertEquals("Inner block|Inner error", ExampleRows.of(rs));
             logger.info("Error log: {} entries", rs.getRows().size());
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Error: operation={}, message={}",
@@ -158,7 +165,7 @@ public class ExceptionHandlingExampleTest {
         try {
             engine.execute("CREATE DATABASE demo_db");
             engine.execute("USE DATABASE demo_db");
-            engine.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER, amount NUMBER)");
+            engine.execute("CREATE TABLE orders (id INTEGER, customer_id INTEGER, amount NUMBER)");
             engine.execute("CREATE TABLE failed_orders (id INTEGER, customer_id INTEGER, error VARCHAR)");
 
             logger.info("Use Case: Robust batch processing with error handling");
@@ -183,13 +190,13 @@ public class ExceptionHandlingExampleTest {
                 END;
                 """);
 
-            // This one will fail (duplicate key)
+            // This one will fail (the ID is no number)
             engine.execute("""
                 BEGIN
-                    INSERT INTO orders VALUES (1, 300, 100.00);
+                    INSERT INTO orders VALUES ('first', 300, 100.00);
                 EXCEPTION
                     WHEN OTHER THEN
-                        INSERT INTO failed_orders VALUES (1, 300, 'Duplicate order ID');
+                        INSERT INTO failed_orders VALUES (1, 300, 'Invalid order ID');
                 END;
                 """);
 
@@ -203,12 +210,15 @@ public class ExceptionHandlingExampleTest {
                 """);
 
             ResultSet rs = engine.executeQuery("SELECT COUNT(*) as cnt FROM orders");
+            assertEquals("3", ExampleRows.of(rs));
             logger.info("Successfully processed orders: {}", rs.getRows().get(0).getValue(0));
 
             rs = engine.executeQuery("SELECT COUNT(*) as cnt FROM failed_orders");
+            assertEquals("1", ExampleRows.of(rs));
             logger.info("Failed orders: {}", rs.getRows().get(0).getValue(0));
 
             rs = engine.executeQuery("SELECT * FROM failed_orders");
+            assertEquals("1|300|Invalid order ID", ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Failed order: id={}, customer_id={}, error={}",
                     rs.getRows().get(i).getValue(0),

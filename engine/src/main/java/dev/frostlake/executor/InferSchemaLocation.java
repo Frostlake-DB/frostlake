@@ -105,6 +105,15 @@ final class InferSchemaLocation {
     }
 
     /**
+     * The named stage's name parts.
+     *
+     * @return the canonical parts, or null for the user's stage or a table's
+     */
+    String[] namedStage() {
+        return kind == StageKind.NAMED ? nameParts.toArray(new String[0]) : null;
+    }
+
+    /**
      * The location as the executor's stage resolution reads one, path included.
      *
      * @return {@code @name/path}, {@code @%table/path} or {@code @~/path}

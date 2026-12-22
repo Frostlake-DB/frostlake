@@ -15,6 +15,7 @@
  */
 package dev.frostlake.scripting;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -98,7 +99,7 @@ public class PythonInterpretersSharedTest {
                 }
             });
             thread.start();
-            thread.join();
+            BoundedWait.join(thread);
         }
         assertNull(failed.get(), String.valueOf(failed.get()));
         assertEquals(built, PythonRuntime.builtInterpreters(), "twelve threads in turn built no interpreter");
@@ -130,7 +131,7 @@ public class PythonInterpretersSharedTest {
             thread.start();
         }
         for (final Thread thread : threads) {
-            thread.join();
+            BoundedWait.join(thread);
         }
         assertNull(failed.get(), String.valueOf(failed.get()));
         final int more = PythonRuntime.builtInterpreters() - built;

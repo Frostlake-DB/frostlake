@@ -263,6 +263,6 @@ public class ArithmeticCarrierOverflowTest extends BaseDatabaseTest {
     @Test
     public void approximateArithmeticIsExempt() {
         // A FLOAT operand leaves the exact carrier entirely — no window applies.
-        assertEquals(1, engine.executeQuery("SELECT a::FLOAT * 3 FROM ar").getRows().size());
+        assertEquals("3.0E38", rowsInAnyOrder(engine.executeQuery("SELECT a::FLOAT * 3 FROM ar")));
     }
 }

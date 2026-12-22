@@ -15,6 +15,7 @@
  */
 package dev.frostlake.transaction;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -165,7 +166,7 @@ public class TruncateBesideTest {
             thread.start();
         }
         for (final Thread thread : threads) {
-            thread.join();
+            BoundedWait.join(thread);
         }
         assertEquals(0, failures.get(), "no statement failed");
         assertEquals(0, torn.get(), "every read saw whole statements");

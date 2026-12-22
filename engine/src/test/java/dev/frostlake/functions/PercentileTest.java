@@ -70,4 +70,17 @@ public class PercentileTest extends BaseDatabaseTest {
         assertEquals(30.0, ((Number) r.getRows().get(0).getValue(r.getColumnIndex("r"))).doubleValue(), 1e-9);
         assertEquals(10.0, ((Number) r.getRows().get(1).getValue(r.getColumnIndex("r"))).doubleValue(), 1e-9);
     }
+
+    /** Numbers wider than a DOUBLE holds exactly are ordered digit by digit. */
+    @Test
+    public void discreteOrdersWideNumbersExactly() {
+        final String values = " FROM VALUES (12345678901234567893), (12345678901234567891), (12345678901234567892)";
+        assertEquals("12345678901234567891", String.valueOf(engine.executeQuery(
+            "SELECT PERCENTILE_DISC(0.1) WITHIN GROUP (ORDER BY column1)" + values).getRows().get(0).getValue(0)));
+        assertEquals("12345678901234567892", String.valueOf(engine.executeQuery(
+            "SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY column1)" + values).getRows().get(0).getValue(0)));
+        assertEquals("12345678901234567893", String.valueOf(engine.executeQuery(
+            "SELECT PERCENTILE_DISC(0.1) WITHIN GROUP (ORDER BY column1 DESC)" + values).getRows().get(0)
+            .getValue(0)));
+    }
 }

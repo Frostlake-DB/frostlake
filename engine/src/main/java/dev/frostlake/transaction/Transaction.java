@@ -78,6 +78,7 @@ public class Transaction {
     private boolean explicit;   // started by an explicit BEGIN → suspends statement-end autocommit
     /** Whether a statement of an autocommit session began the transaction, to end with that statement. */
     private boolean statementScoped;
+    private boolean leftByFailure;
     /** The user whose SYSTEM$ABORT_TRANSACTION ended the transaction, or null while nobody has. */
     private volatile String abortedBy;
     private boolean begunInBlock;
@@ -118,6 +119,9 @@ public class Transaction {
     /** The number of the session that began the transaction — SHOW TRANSACTIONS' and SHOW LOCKS'
      *  session cell — or null for a transaction begun with no session context wired. */
     private volatile Long sessionNumber;
+
+    /** The user whose session began the transaction, or null as the session's number is. */
+    private volatile String user;
 
     public Transaction(final long id, final Catalog catalog, final StorageEngine storageEngine,
                        final StreamManager streamManager) {
@@ -212,6 +216,16 @@ public class Transaction {
         this.sessionNumber = sessionNumber;
     }
 
+    /** The user whose session began this transaction, or null when none was known. */
+    public String getUser() {
+        return user;
+    }
+
+    /** Record the user whose session began this transaction. */
+    public void setUser(final String user) {
+        this.user = user;
+    }
+
     public TransactionState getState() {
         return state;
     }
@@ -271,6 +285,7 @@ public class Transaction {
         final WriteSetSavepoint savepoint = writeSet.beginStatementSavepoint();
         savepoint.noteStreamReads(new LinkedHashMap<>(streamsToConsume));
         savepoint.noteOutcomes(outcomes.size());
+        savepoint.noteLogs(getLogCount());
         return savepoint;
     }
 
@@ -301,6 +316,19 @@ public class Transaction {
             if (savepoint.outcomesBefore() >= 0) {
                 undoOutcomesFrom(savepoint.outcomesBefore());
             }
+            if (savepoint.logsBefore() >= 0) {
+                undoLogsFrom(savepoint.logsBefore());
+            }
+        }
+    }
+
+    /**
+     * Undoes the operations logged from an index on, the latest first, and forgets them: what a statement wrote in
+     * the tables' storage where DML applies at once, the operations logged before it left as they are.
+     */
+    private synchronized void undoLogsFrom(final int first) {
+        for (int i = logs.size() - 1; i >= first; i--) {
+            undoOperation(logs.remove(i));
         }
     }
 
@@ -502,6 +530,21 @@ public class Transaction {
      */
     public boolean isLasting() {
         return explicit || !statementScoped;
+    }
+
+    /** Marks the transaction as the empty one a statement that failed over its rows left open. */
+    void setLeftByFailure(final boolean leftByFailure) {
+        this.leftByFailure = leftByFailure;
+    }
+
+    /** Notes that the statement that left this transaction open has ended: what fails from here on is another. */
+    public void endFailure() {
+        leftByFailure = false;
+    }
+
+    /** Whether a failed statement left this transaction open, holding nothing of the statement's. */
+    public boolean isLeftByFailure() {
+        return leftByFailure;
     }
 
     /**
@@ -842,32 +885,69 @@ public class Transaction {
         return merged;
     }
 
+    /**
+     * Refuses the COMMIT where a table cannot take a change buffered for it (see
+     * {@link TransactionWriteSet#requireApplicable}), or where a hybrid table's row would name a parent row that is
+     * not there (see {@link ForeignKeyCommitCheck}), before the log keeps it and before anything is written.
+     */
+    void requireApplicable() {
+        if (!writeSet.isEmpty()) {
+            writeSet.requireApplicable(storageEngine);
+            new ForeignKeyCommitCheck(writeSet, catalog, storageEngine).requireHeld();
+        }
+    }
+
+    /**
+     * Commits: the buffered writes flush to storage, the streams capture them, the work the statements left for the
+     * end is done, and the streams they read move on. Either all of it happens or, where a step fails, what was
+     * written is taken back and the transaction rolls back; no reader keeps anything it read of the tables meanwhile.
+     */
     public void commit() {
         // Deferred-apply path: flush buffered writes to storage now (atomically), emit stream CDC at
         // apply time, then snapshot for time travel — so committed state (not per-DML state) is what
         // streams and time-travel observe. The immediate path leaves the write set empty (nothing here).
         // A DML statement that changed no row still writes the version a stream's backlog lists.
-        if (!writeSet.isEmpty() || writeSet.notesStatements()) {
-            try {
-                writeSet.applyTo(storageEngine, streamManager);
-                storageEngine.snapshotDirtyTables();
-            } catch (final RuntimeException notApplied) {
-                // The writes did not apply, so what the statements left for the transaction's end is taken back as a
-                // rollback takes it: a load's files are not recorded as loaded, and a TRUNCATE keeps the history.
-                undoOutcomesFrom(0);
-                throw notApplied;
+        AppliedWriteSet applied = null;
+        try {
+            if (!writeSet.isEmpty() || writeSet.notesStatements()) {
+                applied = writeSet.apply(storageEngine, streamManager);
             }
+            while (!outcomes.isEmpty()) {
+                // Off the list once done: a later one that fails leaves the ones still on it to be rolled back.
+                outcomes.get(0).committed();
+                outcomes.remove(0);
+            }
+        } catch (final RuntimeException | Error notApplied) {
+            try {
+                if (applied != null) {
+                    applied.undo();
+                }
+                // What the statements left for the transaction's end is taken back as a rollback takes it: a load's
+                // files are not recorded as loaded, and a TRUNCATE keeps the history.
+                rollback();
+            } catch (final RuntimeException notRolledBack) {
+                notApplied.addSuppressed(notRolledBack);
+            } finally {
+                if (applied != null) {
+                    applied.end();
+                }
+            }
+            throw notApplied;
         }
-        // A stream used as a source in a committed DML advances its offset on commit to the transaction's start:
-        // the changes committed since, the transaction's own among them, stay unconsumed (live-verified).
-        for (final Map.Entry<Stream, StreamReadScope> entry : streamsToConsume.entrySet()) {
-            entry.getKey().consumeTo(entry.getValue().getCut(), entry.getValue().getSequence());
-        }
-        streamsToConsume.clear();
-        final List<TransactionOutcome> ended = new ArrayList<>(outcomes);
-        outcomes.clear();
-        for (final TransactionOutcome outcome : ended) {
-            outcome.committed();
+        try {
+            // A stream used as a source in a committed DML advances its offset on commit to the transaction's start:
+            // the changes committed since, the transaction's own among them, stay unconsumed (live-verified).
+            for (final Map.Entry<Stream, StreamReadScope> entry : streamsToConsume.entrySet()) {
+                entry.getKey().consumeTo(entry.getValue().getCut(), entry.getValue().getSequence());
+            }
+            streamsToConsume.clear();
+            if (applied != null) {
+                storageEngine.snapshotDirtyTables();
+            }
+        } finally {
+            if (applied != null) {
+                applied.end();
+            }
         }
         ended();
     }

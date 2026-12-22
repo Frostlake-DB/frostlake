@@ -44,13 +44,13 @@ public class DmlKeyedJoinTest extends BaseDatabaseTest {
         return values;
     }
 
-    private void refused(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+    private void refused(final String sql, final String expected) {
+        assertEquals(expected, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(sql);
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -71,7 +71,8 @@ public class DmlKeyedJoinTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE s (id INT, k INT)");
         engine.execute("INSERT INTO s VALUES (2, 20), (1, 10), (2, 21)");
         engine.execute("ALTER SESSION SET ERROR_ON_NONDETERMINISTIC_UPDATE = TRUE");
-        refused("UPDATE t SET n = s.k FROM s WHERE t.id = s.id");
+        refused("UPDATE t SET n = s.k FROM s WHERE t.id = s.id",
+            "Duplicate row detected during DML action\nRow Values: [2, 0]");
         engine.execute("UPDATE t SET n = s.k FROM s WHERE t.id = s.id AND s.id = 1");
         assertEquals(List.of("[1, 10]", "[2, 0]"), rows("SELECT id, n FROM t ORDER BY id"));
     }
@@ -141,7 +142,8 @@ public class DmlKeyedJoinTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t VALUES (1, 0), (2, 0)");
         engine.execute("CREATE TABLE s (id INT, k INT)");
         engine.execute("INSERT INTO s VALUES (1, 10), (2, 20), (1, 11)");
-        refused("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET n = s.k");
+        refused("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET n = s.k",
+            "Duplicate row detected during DML action\nRow Values: [1, 0]");
         engine.execute("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE");
         assertEquals(List.of(), rows("SELECT id, n FROM t"));
     }

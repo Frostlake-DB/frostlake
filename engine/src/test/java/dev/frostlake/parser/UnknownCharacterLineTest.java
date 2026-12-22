@@ -29,9 +29,9 @@ public class UnknownCharacterLineTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aStrayCharacterIsOneToken() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected '\ud83d\ude00'.",
@@ -97,9 +97,9 @@ public class UnknownCharacterLineTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theRecoveryReadingsBesideOne() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected 'y'.",

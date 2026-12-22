@@ -308,7 +308,7 @@ public final class TaskGraphRuns {
     }
 
     /** The rows ordered by the instant in the given column, newest first, cut to the limit. */
-    private static List<Row> newestFirst(final List<Row> rows, final int column, final int limit) {
+    static List<Row> newestFirst(final List<Row> rows, final int column, final int limit) {
         Collections.sort(rows, new Comparator<Row>() {
             @Override
             public int compare(final Row a, final Row b) {

@@ -55,15 +55,16 @@ public class DefaultLocaleDigitsTest extends MeasuredCellsTestSupport {
     @Test
     public void textsOfTemporalsAndNumbers() {
         assertAnswer("2024-01-02", "SELECT TO_VARCHAR(TO_DATE('2024-01-02'))");
-        answer("SELECT '2024-01-02 03:04:05.123'::TIMESTAMP_NTZ::VARCHAR");
+        assertEngineAnswer("2024-01-02 03:04:05.123", "SELECT '2024-01-02 03:04:05.123'::TIMESTAMP_NTZ::VARCHAR");
         assertAnswer("03:04:05", "SELECT TO_VARCHAR('03:04:05'::TIME)");
         assertAnswer("2024-01-02", "SELECT TO_VARIANT(TO_DATE('2024-01-02'))::VARCHAR");
-        answer("SELECT '2024-01-02 03:04:05 +01:30'::TIMESTAMP_TZ::VARCHAR");
+        assertEngineListing("<TIME>", "SELECT '2024-01-02 03:04:05 +01:30'::TIMESTAMP_TZ::VARCHAR");
         assertAnswer("2024-01-03", "SELECT DATEADD(day, 1, '2024-01-02'::DATE)::VARCHAR");
         assertAnswer("{\"d\":\"2024-01-02\"}", "SELECT TO_JSON(OBJECT_CONSTRUCT('d', '2024-01-02'::DATE))");
         assertAnswer("[\"2024-01-02\",\"03:04:05\"]",
             "SELECT ARRAY_CONSTRUCT('2024-01-02'::DATE, '03:04:05'::TIME)::VARCHAR");
-        answer("SELECT TO_VARCHAR('2024-01-02 03:04:05'::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS')");
+        assertEngineAnswer("2024-01-02 03:04:05",
+            "SELECT TO_VARCHAR('2024-01-02 03:04:05'::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS')");
         assertAnswer("0001-01-02", "SELECT '0001-01-02'::DATE::VARCHAR");
         assertAnswer("12345.678|1.5|12345",
             "SELECT TO_VARCHAR(12345.678::NUMBER(10,3)), TO_VARCHAR(1.5::FLOAT), 12345::VARCHAR");

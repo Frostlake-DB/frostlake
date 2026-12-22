@@ -28,7 +28,7 @@ public class SubqueryAliasFaultMoreLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void parenthesesAfterTheAlias() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected '('.",
@@ -107,7 +107,7 @@ public class SubqueryAliasFaultMoreLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anOperatorAfterTheAlias() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected '='. | syntax error "
@@ -175,7 +175,7 @@ public class SubqueryAliasFaultMoreLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void existsAndOtherSubqueries() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 42 unexpected ''y''. | syntax error "
@@ -232,7 +232,7 @@ public class SubqueryAliasFaultMoreLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void joinedQueriesAndBlocks() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected ''y''. | syntax error "

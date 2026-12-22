@@ -117,4 +117,17 @@ public class PivotValueMatchingTest extends BaseDatabaseTest {
         assertEquals(List.of("FALSE=2", "TRUE=1", "NULL=3"),
             pivoted("SELECT * FROM fn PIVOT(SUM(id) FOR b IN (SELECT DISTINCT b FROM fn ORDER BY b))"));
     }
+
+    /** Values a subquery answers that are equal, however they are held, make one column: the first of them. */
+    @Test
+    public void aSubquerysEqualValuesMakeOneColumn() {
+        engine.execute("CREATE OR REPLACE TABLE pn (k VARCHAR, p NUMBER(10,1), a INT)");
+        engine.execute("INSERT INTO pn VALUES ('x', 1, 10), ('x', 2, 20)");
+        assertEquals(List.of("K=x", "1=10", "2=20"), pivoted("SELECT * FROM pn PIVOT(SUM(a) FOR p IN "
+            + "(SELECT column1 FROM VALUES (1), (1.0), (2.00), (2)))"));
+        engine.execute("CREATE OR REPLACE TABLE pz (k VARCHAR, p FLOAT, a INT)");
+        engine.execute("INSERT INTO pz VALUES ('x', 0, 10), ('x', 2, 20)");
+        assertEquals(List.of("K=x", "0=10", "2=20"), pivoted("SELECT * FROM pz PIVOT(SUM(a) FOR p IN "
+            + "(SELECT column1 FROM VALUES (0::FLOAT), (-0.0::FLOAT), (2::FLOAT)))"));
+    }
 }

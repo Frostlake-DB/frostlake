@@ -309,7 +309,6 @@ public class SqlTableFunctionArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "BINARY[LOB]",
             "SELECT * FROM TABLE(u9_tb(TO_BINARY('AB', 'HEX')))");
-        answer(
-            "SELECT * FROM TABLE(u9_tb(X'AB'))");
+        assertEngineAnswer("BINARY(1)[LOB]", "SELECT * FROM TABLE(u9_tb(X'AB'))");
     }
 }

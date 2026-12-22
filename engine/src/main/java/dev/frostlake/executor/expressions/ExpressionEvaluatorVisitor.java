@@ -38,6 +38,7 @@ import dev.frostlake.executor.NamedArguments;
 import dev.frostlake.executor.NumericRangeRefusal;
 import dev.frostlake.executor.ParameterReferences;
 import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.PrivilegeRefusal;
 import dev.frostlake.executor.ProceduralExecutor;
 import dev.frostlake.executor.ProcedureTokenCalls;
 import dev.frostlake.executor.QueryExecutor;
@@ -114,7 +115,6 @@ import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.JoinedRelations;
 import dev.frostlake.metastore.model.Parameter;
-import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationSlot;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
@@ -224,6 +224,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /** The relation a SQL function's parameters are read from while its body is typed for a call. */
     private static final String ROUTINE_PARAMETERS = "$ROUTINE_PARAMETERS";
     private Row row;
+    /** The sequence last found among those the session knows, whose privileges are not asked again for every row. */
+    private Sequence knownSequence;
     private final FunctionRegistry functionRegistry;
     /** The judge of whether a value may be NULL, made on first use (see mayBeNull). */
     private ResultNullability valueNullability;
@@ -2597,24 +2599,38 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
     }
 
-    /** The sequence {@code parts} name, canonical, or a refusal when a part names nothing. */
+    /**
+     * The sequence {@code parts} name, canonical, or a refusal when a part names nothing; null for one the session
+     * holds no privilege on, which its name does not reach (live-verified).
+     */
     private Sequence sequenceNamedBy(final Catalog cat, final String[] parts) {
+        final Schema home = sequenceHome(cat, parts);
+        final Sequence sequence = home.getSequenceExact(parts[parts.length - 1]);
+        if (sequence == null || sequence == knownSequence || queryExecutor == null) {
+            return sequence;
+        }
+        if (queryExecutor.hidesSequence(home, sequence)) {
+            return null;
+        }
+        knownSequence = sequence;
+        return sequence;
+    }
+
+    /** The schema a sequence's name reaches it in: along the session's SEARCH_PATH where the name is unqualified. */
+    private Schema sequenceHome(final Catalog cat, final String[] parts) {
         if (parts.length == 1) {
-            // An unqualified sequence is looked for along the session's SEARCH_PATH.
             if (queryExecutor != null) {
                 for (final Schema schema : queryExecutor.searchPathSchemas()) {
                     if (schema.hasSequenceExact(parts[0])) {
-                        return schema.getSequence(parts[0]);
+                        return schema;
                     }
                 }
             }
-            // A quoted name in another case names another sequence, which is not there (live-verified).
-            return cat.getDatabase(cat.getCurrentDatabase()).getSchema(cat.getCurrentSchema())
-                .getSequenceExact(parts[0]);
+            return cat.getDatabase(cat.getCurrentDatabase()).getSchema(cat.getCurrentSchema());
         } else if (parts.length == 2) {
-            return cat.getDatabase(cat.getCurrentDatabase()).getSchema(parts[0]).getSequenceExact(parts[1]);
+            return cat.getDatabase(cat.getCurrentDatabase()).getSchema(parts[0]);
         }
-        return cat.getDatabase(parts[0]).getSchema(parts[1]).getSequenceExact(parts[2]);
+        return cat.getDatabase(parts[0]).getSchema(parts[1]);
     }
 
     /**
@@ -5288,9 +5304,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 // Function not found in catalog, udf remains null
             }
 
-            if (udf != null && udfHome != null && queryExecutor != null) {
-                // Calling another role's function asks for USAGE on it.
-                queryExecutor.requireRoutinePrivilege(Privilege.USAGE, udfHome, udf);
+            if (udf != null && udfHome != null && queryExecutor != null
+                    && !queryExecutor.usesRoutine(udfHome, udf)) {
+                // Calling another role's function asks for USAGE on it; one the role holds nothing on is no function
+                // to it.
+                udf = null;
             }
             if (udf != null) {
                 rejectStructuredUdfArgument(udf, funcName, expr);
@@ -5799,8 +5817,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         } catch (final RuntimeException unresolved) {
             return;
         }
-        if (home != null) {
-            queryExecutor.requireRoutinePrivilege(Privilege.USAGE, home, udf);
+        if (home != null && !queryExecutor.usesRoutine(home, udf)) {
+            throw PrivilegeRefusal.hidden(SqlCompilationError.of(unknownFunctionSentence(call)));
         }
     }
 
@@ -9941,7 +9959,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /**
-     * TO_CHAR's and TO_VARCHAR's format must be a text: the bare word NULL and a value of any other type — a
+     * TO_CHAR's, TO_VARCHAR's and TO_DECFLOAT's format must be a text: the bare word NULL and a value of any other type — a
      * number, a BOOLEAN, a date, a VARIANT, written or read from a column — are refused while the statement
      * compiles, by the name the call is written with: "Format argument for function 'TO_VARCHAR' needs to be a
      * string", whatever is formatted, a NULL column too. A format that is a NULL text, a typed NULL or a
@@ -9951,7 +9969,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * @param args     its arguments
      */
     private void rejectNonStringToCharFormat(final String funcName, final List<Expression> args) {
-        if (!funcName.equals("TO_CHAR") && !funcName.equals("TO_VARCHAR") || args.size() != 2) {
+        if (!funcName.equals("TO_CHAR") && !funcName.equals("TO_VARCHAR") && !funcName.equals("TO_DECFLOAT")
+                || args.size() != 2) {
             return;
         }
         final Expression format = args.get(1);
@@ -14079,7 +14098,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // A block's variable written by its bare name is that variable, as its bind is.
         if (namesBlockVariable(argument)) {
             return TransactionAbort.answer(TransactionAbort.byValue(argument.accept(this)),
-                queryExecutor.getTransactionManager(), true);
+                queryExecutor.getTransactionManager(), queryExecutor.getSecurityManager(), true);
         }
         final TransactionAbortConstantWalk walk = new TransactionAbortConstantWalk();
         argument.accept(walk);
@@ -14098,10 +14117,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 // What does not compile is refused for itself.
                 throw failed;
             }
-            return TransactionAbort.answer(TransactionAbort.BAD, queryExecutor.getTransactionManager(), inBlock);
+            return TransactionAbort.answer(TransactionAbort.BAD, queryExecutor.getTransactionManager(),
+                queryExecutor.getSecurityManager(), inBlock);
         }
         return TransactionAbort.answer(TransactionAbortArgument.read(argument, value, this, inBlock),
-            queryExecutor.getTransactionManager(), inBlock);
+            queryExecutor.getTransactionManager(), queryExecutor.getSecurityManager(), inBlock);
     }
 
     /**
@@ -16665,8 +16685,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (pair) {
             final VectorType second = declaredVectorType(funcName, args, args.get(1), call);
             if (first != null && second != null && !first.equals(second)) {
-                throw new RuntimeException("Invalid argument types for function '" + funcName
-                    + "': (" + strictArgTypeList(args) + ")");
+                throw argumentTypesRefusal(funcName, args, call);
             }
         }
         if (funcName.equals("VECTOR_TRUNC") || funcName.equals("VECTOR_TRUNCATE")) {
@@ -17577,11 +17596,17 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      *   TO_NUMBER(NULL, 10.5)           … found: '10.5'
      *   TO_NUMBER('12', '99', 5, NULL)  argument 4 …, a format ahead of the precision and scale moving them along
      *   TRY_TO_NUMBER('12', NULL)       argument 2 to function TO_NUMBER …
+     *   TO_NUMBER('12', TRUE)           argument 2 to function TO_NUMBER needs to be an integer, found: 'TRUE'
+     *   TO_NUMBER('12', 5 + 1)          argument 2 to function TO_NUMBER needs to be constant, found '5 + 1'
+     *   TO_NUMBER(s, n)                 … found 'T.N', and NULL::INT is 'SYSTEM$NULL_TO_FIXED(null)'
+     *   TO_NUMBER('12', 39)             Invalid number precision 39 in cast function 'TO_NUMBER', must be between …
+     *   TO_NUMBER('12', 5, 6)           Invalid number scale 6 in cast function 'TO_NUMBER', must be between 0 and 5.
      * </pre>
      *
-     * <p>A precision or scale is a constant integer, so a NULL or a decimal literal there is refused, the
-     * string rule first ({@code TO_NUMBER(NULL, '999', NULL)} is the string sentence). Live-verified, every
-     * cell; an empty table refuses alike.
+     * <p>A precision or scale is a whole number written out, 5.0 one of them, so a NULL, a BOOLEAN or a fraction
+     * there is refused, and so is every expression, a cast or a unary plus among them; the string rule comes first
+     * ({@code TO_NUMBER(NULL, '999', NULL)} is the string sentence). Live-verified, every cell; an empty table
+     * refuses alike.
      */
     private void rejectNumberConversionArguments(final String funcName, final List<Expression> args) {
         final String base = TRY_TO_CONVERSION_PARAMETERS.containsKey(funcName)
@@ -17595,15 +17620,44 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 && ((LiteralExpression) source).getType() == LiteralType.NULL) {
             throw new RuntimeException(SqlCompilationError.of("argument needs to be a string: 'null'"));
         }
-        for (int i = formatted ? 2 : 1; i < args.size(); i++) {
+        final int first = formatted ? 2 : 1;
+        for (int i = first; i < args.size(); i++) {
             final Expression argument = args.get(i);
-            if (argument instanceof LiteralExpression && integerLiteral(argument) == null
-                    && (((LiteralExpression) argument).getType() == LiteralType.NULL
-                    || ((LiteralExpression) argument).getType() == LiteralType.DECIMAL)) {
+            if (argument instanceof LiteralExpression) {
+                final LiteralExpression literal = (LiteralExpression) argument;
+                if (literal.getType() == LiteralType.NULL || literal.getType() == LiteralType.BOOLEAN
+                        || literal.getType() == LiteralType.DECIMAL && !isWhole(literal.getValue())) {
+                    throw new RuntimeException(SqlCompilationError.of("argument " + (i + 1) + " to function " + base
+                        + " needs to be an integer, found: '" + strictText(argument) + "'"));
+                }
+            } else if (integerLiteral(argument) == null && !(argument instanceof SessionVarExpression)) {
                 throw new RuntimeException(SqlCompilationError.of("argument " + (i + 1) + " to function " + base
-                    + " needs to be an integer, found: '" + strictText(argument) + "'"));
+                    + " needs to be constant, found '" + strictPlanText(argument) + "'"));
             }
         }
+        requireNumberBounds(base, first < args.size() ? integerLiteral(args.get(first)) : null,
+            first + 1 < args.size() ? integerLiteral(args.get(first + 1)) : null);
+    }
+
+    /** Refuses a written precision outside 0 to 38 and a written scale no number of the precision has. */
+    private static void requireNumberBounds(final String base, final Long precision, final Long scale) {
+        if (precision == null) {
+            return;
+        }
+        // The sentence starts the range at 1, and a precision of 0 is taken all the same.
+        if (precision.longValue() < 0 || precision.longValue() > 38) {
+            throw new RuntimeException("Invalid number precision " + precision + " in cast function '" + base
+                + "', must be between 1 and 38.");
+        }
+        final long widest = Math.min(precision.longValue(), 37);
+        if (scale != null && (scale.longValue() < 0 || scale.longValue() > widest)) {
+            throw new RuntimeException("Invalid number scale " + scale + " in cast function '" + base
+                + "', must be between 0 and " + widest + ".");
+        }
+    }
+
+    private static boolean isWhole(final Object value) {
+        return value instanceof BigDecimal && ((BigDecimal) value).stripTrailingZeros().scale() <= 0;
     }
 
     /** An integer literal's value, a negated one included, or null when the argument is not one. */
@@ -19233,7 +19287,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         expression.accept(walk);
         RuntimeException waiting = null;
         for (final SubqueryExpression subquery : walk.subqueries()) {
-            final RuntimeException refused = subqueryEvaluator.compile(subquery, enclosingNames);
+            final RuntimeException refused = subqueryEvaluator.compile(subquery, enclosingNames,
+                walk.isMembership(subquery));
             if (waiting == null) {
                 waiting = refused;
             }
@@ -19243,7 +19298,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     /** Compile one subquery in this scope, as {@link #compileSubqueries} compiles each. */
     public RuntimeException compileSubquery(final SubqueryExpression subquery, final Map<String, Object> enclosingNames) {
-        return queryExecutor == null ? null : subqueryEvaluator.compile(subquery, enclosingNames);
+        return queryExecutor == null ? null : subqueryEvaluator.compile(subquery, enclosingNames, false);
     }
 
     /** PHASE ONE of the plan-time walk: every column reference in {@code expression}, nothing else. */

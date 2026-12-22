@@ -15,6 +15,7 @@
  */
 package dev.frostlake.transaction;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.SessionOnlyRequest;
@@ -155,8 +156,8 @@ public class SessionOnlyRequestsTest {
         statements.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS) / 2);
         final boolean ranBeside = !statements.isAlive();
         done.countDown();
-        statements.join();
-        query.join();
+        BoundedWait.join(statements);
+        BoundedWait.join(query);
 
         assertNull(failed.get(), "no statement failed");
         assertTrue(ranBeside, "the session's statements ran while the other session's query was still running");

@@ -61,7 +61,8 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "0.0000001|0.0000001|0.0000001|0.00000012",
             "SELECT 0.0000001::VARCHAR, TO_VARCHAR(0.0000001), 0.0000001 || '', TO_CHAR(0.00000012)");
-        answer(
+        assertEngineAnswer(
+            "DECIMAL|1E-7|0.0000001",
             "SELECT TYPEOF(0.0000001::VARIANT), 0.0000001::VARIANT, TO_JSON(0.0000001::VARIANT)");
         assertAnswer(
             "1E-7|NUMBER(8,7)[SB1]|NUMBER(9,8)[SB1]",
@@ -85,7 +86,9 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function "
                 + "[LEFT('abc', 0.0000001, 1)] expected 2, got 3",
             "SELECT LEFT('abc', 0.0000001, 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | not enough arguments for function "
+                + "[DATEADD('DAY', 0.0000001)], expected 3, got 2",
             "SELECT DATEADD(day, 0.0000001)");
         assertAnswer(
             "[0.0000001]|{\"a\":0.0000001}",
@@ -125,10 +128,15 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSmallDecimalInJsonAndInARefusal() {
-        answer(
-            "SELECT 0.0000001::VARIANT, 0.00000012::VARIANT, 0.000001::VARIANT, 0.00001::VARIANT, 1.5::VARIANT, "
-                + "TO_VARIANT(0.0000001)");
-        answer(
+        assertEngineAnswer(
+            "1E-7|1.2E-7|0.000001|0.00001|1.5",
+            "SELECT 0.0000001::VARIANT, 0.00000012::VARIANT, 0.000001::VARIANT, 0.00001::VARIANT, 1.5::VARIANT");
+        // Must answer; what it answers is left open, as the account's answer is not known.
+        engine.execute("SELECT TO_VARIANT(0.0000001)");
+        // Snowflake's driver spells the cells of a parsed small decimal its own way.
+        assertEngineAnswer(
+            readsThroughSnowflakeDriver() ? "1.0E-7|1.0E-7|1.2E-7|1.5E-7|1.0E-6"
+                : "0.0000001|1.0E-7|0.00000012|1.5E-7|0.000001",
             "SELECT PARSE_JSON('0.0000001'), PARSE_JSON('1e-7'), PARSE_JSON('0.00000012'), PARSE_JSON('1.5e-7'), "
                 + "PARSE_JSON('0.000001')");
         assertAnswer(
@@ -150,7 +158,8 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
             "true|1.0E-7|1.0E-7",
             "SELECT 0.0000001::VARIANT = 0.0000001, 0.0000001::VARIANT::NUMBER(10,8), "
                 + "ARRAY_CONSTRUCT(0.0000001)[0]::NUMBER(10,8)");
-        answer(
+        assertEngineAnswer(
+            "1E-7|1E-7|1.2E-7",
             "SELECT ARRAY_CONSTRUCT(0.0000001)[0], OBJECT_CONSTRUCT('a', 0.0000001):a, "
                 + "GET(ARRAY_CONSTRUCT(0.00000012), 0)");
         assertAnswer(
@@ -162,7 +171,8 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "0.0000001|0.00000012|0.0000001",
             "SELECT TO_VARCHAR(0.0000001::VARIANT), TO_CHAR(0.00000012::VARIANT), 0.0000001::VARIANT || ''");
-        answer(
+        assertEngineAnswer(
+            "-1.0E-7|1E-7|100.0000001|1.2E-11",
             "SELECT -0.0000001::VARIANT, 0.00000010::VARIANT, 100.0000001::VARIANT, 0.000000000012::VARIANT");
         assertAnswer(
             "[-0.0000001,0.0000001,100.0000001,0.000000000012]",
@@ -212,7 +222,8 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "null",
             "SELECT GET(0.0000001, 1)");
-        answer(
+        assertEngineAnswer(
+            "0.0000001|9|false|0.0000001x",
             "SELECT UPPER(0.0000001), LENGTH(0.0000001), 0.0000001 LIKE '%E%', CONCAT(0.0000001, 'x')");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_DATE(0.0000001)] for parameter 'TO_DATE'",
@@ -228,7 +239,9 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function "
                 + "[SUM(0.0000001, 1)] expected 1, got 2",
             "SELECT SUM(0.0000001, 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 36 | too many arguments for function [Window "
+                + "function COUNT(DISTINCT ...)] expected 1, got 2",
             "SELECT COUNT(DISTINCT 0.0000001, 1) OVER (ORDER BY 0.0000001 ROWS 1 PRECEDING)");
         assertAnswer(
             "REFUSED SQL compilation error: | [0.0000001] is not a valid group by expression",

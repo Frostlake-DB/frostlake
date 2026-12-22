@@ -18,6 +18,7 @@ package dev.frostlake.ddl;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -86,9 +87,14 @@ public class ShowCommandsExtTest extends BaseDatabaseTest {
 
     @Test
     public void testShowParametersInSession() {
+        // The session's scope lists every session parameter, as plain SHOW PARAMETERS does, and a value the
+        // session set is shown at the SESSION level.
+        engine.execute("ALTER SESSION SET TIMEZONE = 'Asia/Tokyo'");
         final ResultSet rs = engine.executeQuery("SHOW PARAMETERS IN SESSION");
-        assertNotNull(rs);
-        assertTrue(rs.getRowCount() >= 0);
+        assertEquals(engine.executeQuery("SHOW PARAMETERS").getRowCount(), rs.getRowCount());
+        final Row timezone = soleRowWhere(rs, "key", "TIMEZONE");
+        assertEquals("Asia/Tokyo", cell(rs, timezone, "value"));
+        assertEquals("SESSION", cell(rs, timezone, "level"));
     }
 
     @Test
@@ -112,12 +118,13 @@ public class ShowCommandsExtTest extends BaseDatabaseTest {
      */
     @Test
     public void showSessionsIsNotAStatement() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SHOW SESSIONS");
-            }
-        });
+        assertEquals("SQL compilation error: Object type or Class 'SESSIONS' does not exist or not authorized.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SHOW SESSIONS");
+                }
+            }).getMessage());
     }
 
     /** SESSIONS survives as an ordinary identifier, which it was before and still is. */
@@ -319,7 +326,7 @@ public class ShowCommandsExtTest extends BaseDatabaseTest {
     @Test
     public void testShowVariablesEmpty() {
         final ResultSet rs = engine.executeQuery("SHOW VARIABLES");
-        assertNotNull(rs);
+        assertEquals(0, rs.getRowCount(), "a fresh session has set no variable");
         assertNotNull(rs.getColumnIndex("name"));
         assertNotNull(rs.getColumnIndex("value"));
     }

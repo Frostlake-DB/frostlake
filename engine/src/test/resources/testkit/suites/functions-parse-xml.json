@@ -62,7 +62,7 @@
     ]},
     {"name": "malformed-xml-raises-a-parse-error", "steps": [
       {"sql": "SELECT PARSE_XML('not xml')", "expect": {"error": {"messageContains": "Error parsing XML"}}},
-      {"sql": "SELECT PARSE_XML('<a><b></a>')", "expect": {"error": {}}}
+      {"sql": "SELECT PARSE_XML('<a><b></a>')", "expect": {"error": {"messageContains": "Error parsing XML: missing closing tags: </b>, pos 10"}}}
     ]},
     {"name": "the-xml-shape-is-structural-even-from-parse-json", "steps": [
       {"sql": "SELECT PARSE_JSON('{\"$\":1,\"@\":\"b\"}')::VARCHAR", "expect": {"value": "<b>1</b>"}},

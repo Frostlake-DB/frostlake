@@ -143,6 +143,15 @@ ACCOUNTADMIN does not see a table that another role owns and it was granted noth
 procedure that runs with owner's rights the rights are the owner's. The SHOW commands are not filtered this
 way: they list every object, as the account's do.
 
+A STATEMENT KNOWS THE OBJECTS ITS ROLE HOLDS A PRIVILEGE ON. One that names a table, a view, a sequence, a stage, a
+routine or another object of a schema on which the role holds no privilege at all is refused as if it were not
+there, in the words it has for a missing one; with some other privilege held, the refusal names the one it lacks.
+Owning the schema or holding MANAGE GRANTS shows nothing more. ACCOUNTADMIN knows every object, and tags, network
+rules, schemas and databases are known to whoever reaches them. A view, a procedure with owner's rights, a task, a
+dynamic table's refresh and a column's DEFAULT read with the rights of their owner. The name of an object the role does
+not know is taken all the same: a CREATE or a rename that would use it is refused, with OR REPLACE and IF NOT EXISTS too.
+A role that decides every grant, or owns the object's managed access schema, grants on objects it does not know.
+
 ## A Python handler catching a refused statement under a JavaScript procedure — a known limit with `-ea`
 
 The JavaScript and the Python runtimes are separate GraalVM polyglot engines: JavaScript builds a context per

@@ -85,7 +85,7 @@
     ]},
     {"name": "a-labelled-loop-is-rejected-and-the-bare-loop-stands", "steps": [
       {"sql": "DECLARE counter INTEGER DEFAULT 0; BEGIN my_loop: LOOP counter := counter + 1; IF (counter >= 5) THEN BREAK my_loop; END IF; END LOOP my_loop; RETURN counter; END;",
-       "expect": {"error": {}}},
+       "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "DECLARE counter INTEGER DEFAULT 0; BEGIN LOOP counter := counter + 1; IF (counter >= 5) THEN BREAK; END IF; END LOOP; RETURN counter; END;",
        "expect": {"value": 5}}
     ]},

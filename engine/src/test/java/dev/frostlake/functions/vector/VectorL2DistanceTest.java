@@ -69,16 +69,21 @@ public class VectorL2DistanceTest extends BaseVectorFunctionTest {
         assertFloat64(4.242640687119285, "SELECT VECTOR_L2_DISTANCE(VECTOR_TRUNC(" + V123
             + ", 2), VECTOR_TRUNC(" + V456 + ", 2))");
         // … while truncating only ONE side is the dimension mismatch, rejected at compile time.
-        assertRejected("SELECT VECTOR_L2_DISTANCE(VECTOR_TRUNC(" + V123 + ", 2), " + V456 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L2_DISTANCE': (VECTOR(FLOAT, 2), VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_L2_DISTANCE(VECTOR_TRUNC(" + V123 + ", 2), " + V456 + ")");
     }
 
     @Test
     public void mismatchedOrNonVectorArgumentsAreRejected() {
         // Live: "Invalid argument types for function 'VECTOR_L2_DISTANCE': (VECTOR(FLOAT, 3),
         // VECTOR(INT, 3))" for mixed element types, and the same shape for the other three.
-        assertRejected("SELECT VECTOR_L2_DISTANCE(" + V123 + ", " + I123 + ")");
-        assertRejected("SELECT VECTOR_L2_DISTANCE([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
-        assertRejected("SELECT VECTOR_L2_DISTANCE([1,2,3], " + V123 + ")");
-        assertRejected("SELECT VECTOR_L2_DISTANCE(" + V123 + ", NULL)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L2_DISTANCE': (VECTOR(FLOAT, 3), VECTOR(INT, 3))",
+            "SELECT VECTOR_L2_DISTANCE(" + V123 + ", " + I123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L2_DISTANCE': (VECTOR(FLOAT, 2), VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_L2_DISTANCE([1,2]::VECTOR(FLOAT,2), " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L2_DISTANCE': (ARRAY, VECTOR(FLOAT, 3))",
+            "SELECT VECTOR_L2_DISTANCE([1,2,3], " + V123 + ")");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_L2_DISTANCE': (VECTOR(FLOAT, 3), NULL)",
+            "SELECT VECTOR_L2_DISTANCE(" + V123 + ", NULL)");
     }
 }

@@ -22,7 +22,7 @@
       {"sql": "SELECT CURRENT_ROLE()", "expect": {"value": "ACCOUNTADMIN"}}
     ]},
     {"name": "a-nonexistent-role-is-refused", "steps": [
-      {"sql": "USE ROLE no_such_role", "expect": {"error": {}}}
+      {"sql": "USE ROLE no_such_role", "expect": {"error": {"messageContains": "Object does not exist, or operation cannot be performed"}}}
     ]},
     {"name": "use-secondary-roles-all-then-none", "steps": [
       {"sql": "CREATE ROLE IF NOT EXISTS r1"},

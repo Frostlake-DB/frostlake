@@ -142,12 +142,12 @@ public class WalDurabilityTest {
         e1.execute("CREATE TABLE t (id INTEGER)");
         e1.execute("ALTER SESSION SET MULTI_STATEMENT_COUNT = 0");
         e1.execute("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("JavaScript execution error: Uncaught Execution of multiple statements failed on statement \"SELECT * FROM nowhere_xyz\" (at line 1, position 52).\nSQL compilation error:\nObject 'NOWHERE_XYZ' does not exist or not authorized. Your primary role SYSADMIN must have at least one privilege granted on TABLE NOWHERE_XYZ. in SYSTEM$MULTISTMT at '    throw `Execution of multiple statements failed on statement {0} (at line {1}, position {2}).`.replace('{1}', LINES[i])' position 4\nstackstrace: \nSYSTEM$MULTISTMT line: 10", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 e1.execute("INSERT INTO t VALUES (3); INSERT INTO t VALUES (4); SELECT * FROM nowhere_xyz");
             }
-        });
+        }).getMessage());
         e1.shutdown();
 
         // Each statement of a request commits on its own, so each is logged on its own: the two that

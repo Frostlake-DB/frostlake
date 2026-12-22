@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CastExpressionsTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @Override
     protected void setupTest() {
         // Create test table with various data types
@@ -197,13 +208,8 @@ public class CastExpressionsTest extends BaseDatabaseTest {
 
     @Test
     public void testInvalidCastStringToInteger() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT CAST(name AS INTEGER) FROM cast_test WHERE id = 1");
-                
-            }
-        });
+        assertEquals("Numeric value 'Alice' is not recognized",
+            refusal("SELECT CAST(name AS INTEGER) FROM cast_test WHERE id = 1"));
     }
 
     @Test

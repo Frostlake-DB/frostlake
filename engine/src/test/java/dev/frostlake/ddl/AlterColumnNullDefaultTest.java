@@ -37,12 +37,12 @@ public class AlterColumnNullDefaultTest extends BaseDatabaseTest {
         engine.execute("ALTER TABLE nn_t ALTER COLUMN name SET NOT NULL");
 
         // A NULL into the now-NOT-NULL column is rejected.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("DML operation to table NN_T failed on column NAME with error: NULL result in a non-nullable column", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO nn_t VALUES (1, NULL)");
             }
-        });
+        }).getMessage());
 
         // DROP NOT NULL makes it nullable again.
         engine.execute("ALTER TABLE nn_t ALTER COLUMN name DROP NOT NULL");
@@ -57,12 +57,12 @@ public class AlterColumnNullDefaultTest extends BaseDatabaseTest {
         // Live-Snowflake verified: ALTER COLUMN ... SET DEFAULT <literal> is unsupported (sequence
         // defaults only); a CREATE-time default still fills the omitted column.
         engine.execute("CREATE TABLE def_t (id INTEGER, qty INTEGER DEFAULT 5)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Unsupported feature 'Alter Column Set Default'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE def_t ALTER COLUMN qty SET DEFAULT 7");
             }
-        });
+        }).getMessage());
 
         engine.execute("INSERT INTO def_t (id) VALUES (1)");
         final ResultSet rs = engine.executeQuery("SELECT qty FROM def_t WHERE id = 1");

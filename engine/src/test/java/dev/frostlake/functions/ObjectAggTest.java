@@ -83,4 +83,21 @@ public class ObjectAggTest extends BaseDatabaseTest {
         assertEquals("s", str(
             "SELECT MAX_BY(k, srt) OVER (PARTITION BY g) FROM (SELECT 1 AS g, 's' AS k, 9 AS srt UNION ALL SELECT 1, 't', 1) LIMIT 1"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [OBJECT_AGG('a')], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT OBJECT_AGG('a')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [OBJECT_AGG('a', 1, 2)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT OBJECT_AGG('a', 1, 2)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'OBJECT_AGG': (ARRAY, NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT OBJECT_AGG([1], 1)"));
+    }
 }

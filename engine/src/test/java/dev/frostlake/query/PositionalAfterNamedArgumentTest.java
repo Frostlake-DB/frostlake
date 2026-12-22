@@ -31,21 +31,21 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aPositionalArgumentAfterANamedOneIsRefusedByTheCallsName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x INT) RETURNS INT AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x VARCHAR) RETURNS VARCHAR AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, v VARIANT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', PARSE_JSON('[1,2]')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pa(a INT, b VARCHAR) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END;'");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 18 | positional argument cannot follow named "
@@ -281,7 +281,8 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 26 | positional argument cannot follow named "
                 + "argument in function call 'N1'",
             "EXPLAIN SELECT n1(a => 1, 2)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected '2'.",
             "SELECT m!PREDICT(a => 1, 2)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 0 unexpected 'VALUES'.",
@@ -366,7 +367,9 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 18 | positional argument cannot follow named "
                 + "argument in function call 'N1'",
             "SELECT n1(a => 1, $1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 0 at position 0 | positional argument cannot follow named "
+                + "argument in function call 'N1'",
             "SELECT n1(a => 1, *)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected 'DISTINCT'.",
@@ -390,17 +393,17 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theRefusalStandsAtTheArgumentsOwnPlace() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION jsf() RETURNS FLOAT LANGUAGE JAVASCRIPT AS 'return 1;'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, v VARIANT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', PARSE_JSON('[1,2]'), TRUE");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | positional argument cannot follow named "
@@ -478,7 +481,9 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 18 | positional argument cannot follow named "
                 + "argument in function call 'N1'",
             "SELECT n1(a => 1, +2) FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 23 | positional argument cannot follow named "
+                + "argument in function call 'N1'",
             "SELECT n1(a => 1, DATE '2020-01-01') FROM t1");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 18 | positional argument cannot follow named "
@@ -492,7 +497,9 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 18 | positional argument cannot follow named "
                 + "argument in function call 'N1'",
             "SELECT n1(a => 1, EXISTS (SELECT 1)) FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 20 | positional argument cannot follow named "
+                + "argument in function call 'N1'",
             "SELECT n1(a => 1, s COLLATE 'en') FROM t1");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 27 | positional argument cannot follow named "
@@ -542,7 +549,9 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 20 | positional argument cannot follow named "
                 + "argument in function call 'N1'",
             "SELECT n1(a => 1, c IS NOT NULL) FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 20 | positional argument cannot follow named "
+                + "argument in function call 'N1'",
             "SELECT n1(a => 1, c NOT IN (1)) FROM t1");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | positional argument cannot follow named "
@@ -683,15 +692,15 @@ public class PositionalAfterNamedArgumentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWithClauseIsReadAfterTheStatementItHeads() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tn(a NUMBER(5,2)) RETURNS TABLE (v NUMBER(5,2)) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x'");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 73 | positional argument cannot follow named "

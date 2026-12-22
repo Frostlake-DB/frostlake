@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.file;
 
+import dev.frostlake.functions.StatementAnswers;
 import org.junit.jupiter.api.Test;
 
 import java.util.Locale;
@@ -98,5 +99,18 @@ public class FlIsImageTest extends FileFunctionTestSupport {
     public void nullFileIsFalseNotNull() {
         assertEquals("FALSE", scalar("SELECT FL_IS_IMAGE(NULL)").toUpperCase(Locale.ROOT));
         assertEquals("FALSE", scalar("SELECT FL_IS_IMAGE(TO_FILE(NULL))").toUpperCase(Locale.ROOT));
+    }
+
+    /** The function reads one file: none is too few and two are too many, each counted with its echo. */
+    @Test
+    public void theFileIsItsOneArgument() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [FL_IS_IMAGE()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT FL_IS_IMAGE()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [FL_IS_IMAGE(null, null)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT FL_IS_IMAGE(NULL, NULL)"));
     }
 }

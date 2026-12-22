@@ -15,6 +15,7 @@
  */
 package dev.frostlake.scripting;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -94,7 +95,7 @@ public class PythonOnPoolWorkersTest {
                 }
             });
             // Not the task's own get or join, which would run it on this thread.
-            done.await();
+            BoundedWait.await(done);
         }
         assertNull(failed.get(), String.valueOf(failed.get()));
     }

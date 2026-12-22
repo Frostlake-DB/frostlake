@@ -34,14 +34,4 @@ public class PercentileDigestCombineAccumulator implements AggregateFunction.Acc
     public Object getResult() {
         return digest.toState();
     }
-
-    @Override
-    public void reset() {
-        digest = new PercentileDigest();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        digest.absorb(((PercentileDigestCombineAccumulator) other).digest);
-    }
 }

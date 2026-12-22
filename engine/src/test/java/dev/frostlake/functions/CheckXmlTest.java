@@ -20,6 +20,7 @@ import dev.frostlake.BaseDatabaseTest;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -50,5 +51,18 @@ public class CheckXmlTest extends BaseDatabaseTest {
         assertFalse(notXml.toString().startsWith("Error parsing XML"),
             "CHECK_XML returns the bare message, without PARSE_XML's prefix");
         assertNotNull(scalar("SELECT CHECK_XML('<a><b></a>')"));
+    }
+
+    /** A call of the wrong number of arguments is counted with its echo. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [CHECK_XML()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT CHECK_XML()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CHECK_XML('<a/>', TRUE, 3)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT CHECK_XML('<a/>', TRUE, 3)"));
     }
 }

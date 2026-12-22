@@ -39,8 +39,8 @@
        "expect": {"error": {"messageContains": "invalid identifier 'NAME'"}}}
     ]},
     {"name": "information-schema-columns-answer-to-the-bare-form", "steps": [
-      {"sql": "SELECT table_name, table_schema FROM INFORMATION_SCHEMA.TABLES"},
-      {"sql": "SELECT \"TABLE_NAME\" FROM INFORMATION_SCHEMA.TABLES"}
+      {"sql": "SELECT table_name, table_schema FROM INFORMATION_SCHEMA.TABLES", "expect": {"columns": ["TABLE_NAME", "TABLE_SCHEMA"]}},
+      {"sql": "SELECT \"TABLE_NAME\" FROM INFORMATION_SCHEMA.TABLES", "expect": {"columns": ["TABLE_NAME"]}}
     ]}
   ]
 }

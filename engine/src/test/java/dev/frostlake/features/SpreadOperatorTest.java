@@ -53,23 +53,23 @@ public class SpreadOperatorTest extends BaseDatabaseTest {
     @Test
     public void testSpreadOperatorIsRejected() {
         // SELECT e.** — the ** spread is not Snowflake syntax; e.* is the supported projection.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 9 unexpected '**'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT e.** FROM employees e ORDER BY e.id");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void testSpreadOperatorWithAdditionalColumnIsRejected() {
         // SELECT e.**, extra_expr — rejected in a mixed select list too.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 9 unexpected '**'.\nsyntax error line 1 at position 19 unexpected 'e'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT e.**, UPPER(e.name) AS upper_name FROM employees e ORDER BY e.id");
             }
-        });
+        }).getMessage());
     }
 
     @Test

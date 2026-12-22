@@ -175,8 +175,15 @@ public class FlattenTest extends BaseDatabaseTest {
     @Test
     public void testFlattenWithOrderBy() {
         final ResultSet result = engine.executeQuery(
-            "SELECT SEQ, VALUE FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[3,1,2]'))) ORDER BY VALUE");
+            "SELECT INDEX, VALUE::INTEGER FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[3,1,2]'))) ORDER BY VALUE");
         assertEquals(3, result.getRowCount());
+        // The values come back sorted; INDEX still names each one's place in the input array.
+        assertEquals(1L, ((Number) result.getRows().get(0).getValue(1)).longValue());
+        assertEquals(2L, ((Number) result.getRows().get(1).getValue(1)).longValue());
+        assertEquals(3L, ((Number) result.getRows().get(2).getValue(1)).longValue());
+        assertEquals(1L, ((Number) result.getRows().get(0).getValue(0)).longValue());
+        assertEquals(2L, ((Number) result.getRows().get(1).getValue(0)).longValue());
+        assertEquals(0L, ((Number) result.getRows().get(2).getValue(0)).longValue());
     }
 
     /**

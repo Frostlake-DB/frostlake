@@ -186,7 +186,8 @@ public final class RestApiHandler implements HttpHandler {
     /**
      * The session a call runs in when it is not one of its own: the one {@code X-Sfc-Session} names, else the one
      * kept for the call's {@code Authorization} value (started on the value's first call, and again once it has
-     * expired); null for a call with neither.
+     * expired); null for a call with neither. Where sessions are signed in to, the value has to hold on every call: one
+     * whose user has been disabled or dropped, or has another password by now, opens nothing.
      */
     private SessionContext keptSession(final Map<String, String> headers) {
         final ConcurrentDatabaseEngine engine = context.engine();
@@ -204,10 +205,17 @@ public final class RestApiHandler implements HttpHandler {
         synchronized (tokenSessions) {
             final String id = tokenSessions.get(token);
             SessionContext session = id == null ? null : engine.getSession(id);
+            if (session != null && !engine.credentialsHold(session)) {
+                // The user's password or login name has changed since: the value is judged anew.
+                engine.endSession(session);
+                session = null;
+            }
             if (session == null) {
                 session = SessionAdmission.open(engine, token, null);
                 if (session != null) {
                     tokenSessions.put(token, session.getSessionId());
+                } else {
+                    tokenSessions.remove(token);
                 }
             }
             return session;

@@ -16,6 +16,7 @@
 
 package dev.frostlake.storage;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.StatementClock;
@@ -117,7 +118,7 @@ public class StorageEngine {
      * itself: another session's statement that ends meanwhile - a query that reads beside it - must not take a
      * snapshot of a table this one is part-way through writing.
      */
-    private final ThreadLocal<Set<TableStorage>> dirtyTables = new ThreadLocal<Set<TableStorage>>() {
+    private final ThreadLocal<Set<TableStorage>> dirtyTables = new EngineThreadLocal<Set<TableStorage>>() {
         @Override
         protected Set<TableStorage> initialValue() {
             return new LinkedHashSet<TableStorage>();
@@ -151,7 +152,7 @@ public class StorageEngine {
      * The tables each thread wrote since {@link #takeWrittenRows} last asked on it, whatever the time-travel snapshots
      * took: a statement counts what it wrote itself, whichever other statements begin and end beside it.
      */
-    private final ThreadLocal<Set<TableStorage>> writtenTables = new ThreadLocal<Set<TableStorage>>() {
+    private final ThreadLocal<Set<TableStorage>> writtenTables = new EngineThreadLocal<Set<TableStorage>>() {
         @Override
         protected Set<TableStorage> initialValue() {
             return new HashSet<TableStorage>();
@@ -229,12 +230,34 @@ public class StorageEngine {
     }
 
     public void createTable(final String qualifiedName, final Table tableMetadata) {
+        createTable(qualifiedName, tableMetadata, detachedTable(tableMetadata));
+    }
+
+    /**
+     * Storage for a table that has no name yet: a statement that makes a table fills it here, and gives it its name
+     * with {@link #createTable(String, Table, TableStorage)} once no row was refused.
+     *
+     * @param tableMetadata the table
+     * @return its storage, empty
+     */
+    public TableStorage detachedTable(final Table tableMetadata) {
+        return new TableStorage(this, tableMetadata);
+    }
+
+    /**
+     * Gives a table's storage its name.
+     *
+     * @param qualifiedName the table's storage name, which no storage has
+     * @param tableMetadata the table
+     * @param storage       its storage, made by {@link #detachedTable}
+     */
+    public void createTable(final String qualifiedName, final Table tableMetadata, final TableStorage storage) {
         final Map<String, TableStorage> held = tableMetadata.isSessionTemporary()
             ? sessionMap(sessionTables, tableMetadata.getCreatedInSession()) : tables;
         if (held.containsKey(qualifiedName)) {
             throw new RuntimeException("Table storage already exists: " + qualifiedName);
         }
-        held.put(qualifiedName, new TableStorage(this, tableMetadata));
+        held.put(qualifiedName, storage);
     }
 
     public void dropTable(final String qualifiedName) {

@@ -40,19 +40,4 @@ public class BitAndAccumulator implements AggregateFunction.Accumulator {
 
     @Override
     public Object getResult() { return hasValue ? BitwiseOperand.result(result) : null; }
-
-    @Override
-    public void reset() {
-        result = BigInteger.ONE.negate();
-        hasValue = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final BitAndAccumulator o = (BitAndAccumulator) other;
-        if (o.hasValue) {
-            hasValue = true;
-            result = result.and(o.result);
-        }
-    }
 }

@@ -29,7 +29,7 @@ public class SignatureSemicolonAndColonLinesTest extends MeasuredCellsTestSuppor
 
     @Test
     public void aSemicolonInsideBrackets() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected '@s'.",
@@ -87,7 +87,7 @@ public class SignatureSemicolonAndColonLinesTest extends MeasuredCellsTestSuppor
 
     @Test
     public void valuesTheAccountReadsWhole() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid parameter 'x'",
@@ -132,7 +132,7 @@ public class SignatureSemicolonAndColonLinesTest extends MeasuredCellsTestSuppor
 
     @Test
     public void aColonAfterAWordValue() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ':'. | syntax error "

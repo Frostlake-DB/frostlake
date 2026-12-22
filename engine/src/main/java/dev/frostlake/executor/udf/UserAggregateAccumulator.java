@@ -62,18 +62,4 @@ public final class UserAggregateAccumulator implements AggregateFunction.Accumul
         }
         return answer;
     }
-
-    @Override
-    public void reset() {
-        rows.clear();
-        answered = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        if (other instanceof UserAggregateAccumulator) {
-            rows.addAll(((UserAggregateAccumulator) other).rows);
-            answered = false;
-        }
-    }
 }

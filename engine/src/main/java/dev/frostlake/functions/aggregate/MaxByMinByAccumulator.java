@@ -127,33 +127,6 @@ public class MaxByMinByAccumulator implements AggregateFunction.Accumulator {
         return ArrayFunctionHelper.toCanonicalVariant(array);
     }
 
-    @Override
-    public void reset() {
-        has = false;
-        bestValue = null;
-        bestKey = null;
-        pairValues.clear();
-        pairKeys.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final MaxByMinByAccumulator o = (MaxByMinByAccumulator) other;
-        if (limit >= 0) {
-            pairValues.addAll(o.pairValues);
-            pairKeys.addAll(o.pairKeys);
-            return;
-        }
-        if (!o.has) {
-            return;
-        }
-        if (!has || beatsBest(o.bestKey)) {
-            bestValue = o.bestValue;
-            bestKey = o.bestKey;
-            has = true;
-        }
-    }
-
     /**
      * Numeric-aware comparison of two non-NULL keys: two numbers compare by value (via BigDecimal, tolerating
      * mixed runtime numeric types), NaN above every number and the infinities at the ends (live-verified), two

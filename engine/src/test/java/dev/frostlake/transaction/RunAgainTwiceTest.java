@@ -15,6 +15,7 @@
  */
 package dev.frostlake.transaction;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -77,7 +78,7 @@ public class RunAgainTwiceTest {
                     }
                 });
                 storing.start();
-                storing.join();
+                BoundedWait.join(storing);
             } else if (call == 2) {
                 // The statement runs again, holding the data: the transaction's statement goes on, reads the stream
                 // and takes it.
@@ -163,7 +164,7 @@ public class RunAgainTwiceTest {
         engine.execute("INSERT INTO tgt SELECT poke(k) FROM s WHERE k NOT IN (SELECT k FROM side)", session);
         final Thread other = holding;
         if (other != null) {
-            other.join();
+            BoundedWait.join(other);
         }
 
         assertTrue(streamWasHeld, "the other session's transaction took the stream while the statement ran again");

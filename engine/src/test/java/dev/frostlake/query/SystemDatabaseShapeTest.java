@@ -89,7 +89,7 @@ public class SystemDatabaseShapeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theSystemDatabasesRoles() {
-        answer("SHOW DATABASE ROLES IN DATABASE SNOWFLAKE");
+        engine.execute("SHOW DATABASE ROLES IN DATABASE SNOWFLAKE");
         assertAnswer(
             "AI_FUNCTIONS_USER|N|N|Y|0|0||| ;; ALERT_VIEWER|N|N|Y|0|0||| ;;"
             + " ANACONDA_REPOSITORY_USER|N|N|Y|0|0||| ;; BUDGET_CREATOR|N|N|Y|0|0||| ;;"

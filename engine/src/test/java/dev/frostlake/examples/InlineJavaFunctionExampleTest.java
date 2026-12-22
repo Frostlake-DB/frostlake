@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 public class InlineJavaFunctionExampleTest {
     private static final Logger logger = LoggerFactory.getLogger(InlineJavaFunctionExampleTest.class);
 
@@ -52,6 +54,7 @@ public class InlineJavaFunctionExampleTest {
             engine.execute(simpleFunction);
             logger.info("Created function: jfn()");
             logger.info("Returns: hello");
+            assertEquals("hello", ExampleRows.of(engine, "SELECT jfn()"));
             logger.info("Usage: SELECT jfn()");
 
             // Example 2: Java function with single parameter
@@ -73,6 +76,7 @@ public class InlineJavaFunctionExampleTest {
             logger.info("Created function: greet(name STRING)");
             logger.info("Usage: SELECT greet('World')");
             logger.info("Returns: Hello, World!");
+            assertEquals("Hello, World!", ExampleRows.of(engine, "SELECT greet('World')"));
 
             // Example 3: Java function with integer parameter
             logger.info("\n3. Java function with integer parameter:");
@@ -92,6 +96,7 @@ public class InlineJavaFunctionExampleTest {
             engine.execute(doubleFunction);
             logger.info("Created function: double_value(x INTEGER)");
             logger.info("Usage: SELECT double_value(21)");
+            assertEquals("42", ExampleRows.of(engine, "SELECT double_value(21)"));
             logger.info("Returns: 42");
 
             // Example 4: Java function with multiple parameters
@@ -112,6 +117,7 @@ public class InlineJavaFunctionExampleTest {
             engine.execute(addFunction);
             logger.info("Created function: add_numbers(a INTEGER, b INTEGER)");
             logger.info("Usage: SELECT add_numbers(10, 32)");
+            assertEquals("42", ExampleRows.of(engine, "SELECT add_numbers(10, 32)"));
             logger.info("Returns: 42");
 
             // Example 5: Java function with boolean return type
@@ -133,6 +139,8 @@ public class InlineJavaFunctionExampleTest {
             logger.info("Created function: is_even(n INTEGER)");
             logger.info("Usage in WHERE clause: SELECT * FROM table WHERE is_even(value)");
             logger.info("Returns: true/false");
+            assertEquals("2 ;; 4",
+                ExampleRows.of(engine, "SELECT column1 FROM VALUES (1), (2), (3), (4) WHERE is_even(column1) ORDER BY 1"));
 
             // Example 6: Java function with complex logic
             logger.info("\n6. Java function with complex logic (factorial):");
@@ -160,6 +168,7 @@ public class InlineJavaFunctionExampleTest {
             logger.info("Created function: factorial(n INTEGER)");
             logger.info("Usage: SELECT factorial(5)");
             logger.info("Returns: 120 (5! = 5*4*3*2*1)");
+            assertEquals("120", ExampleRows.of(engine, "SELECT factorial(5)"));
 
             // Example 7: Java function used in table operations
             logger.info("\n7. Java function used in table operations:");
@@ -184,6 +193,8 @@ public class InlineJavaFunctionExampleTest {
             logger.info("Created table: employees");
             logger.info("Usage: SELECT format_name(first_name, last_name) FROM employees");
             logger.info("Returns: Doe, John / Smith, Jane");
+            assertEquals("Doe, John ;; Smith, Jane",
+                ExampleRows.of(engine, "SELECT format_name(first_name, last_name) FROM employees ORDER BY 1"));
 
             // Example 8: Java function combined with built-in functions
             logger.info("\n8. Java function combined with built-in functions:");
@@ -204,6 +215,7 @@ public class InlineJavaFunctionExampleTest {
             logger.info("Created function: add_prefix(text STRING)");
             logger.info("Usage: SELECT UPPER(add_prefix('test'))");
             logger.info("Returns: PREFIX_TEST");
+            assertEquals("PREFIX_TEST", ExampleRows.of(engine, "SELECT UPPER(add_prefix('test'))"));
             logger.info("Demonstrates: Java UDFs can be composed with built-in functions");
 
             // Example 9: OR REPLACE behavior
@@ -223,6 +235,7 @@ public class InlineJavaFunctionExampleTest {
             """;
             engine.execute(version1);
             logger.info("Created version 1: returns 'version 1'");
+            assertEquals("version 1", ExampleRows.of(engine, "SELECT versioned_func()"));
 
             final String version2 = """
             CREATE OR REPLACE FUNCTION versioned_func()
@@ -239,6 +252,7 @@ public class InlineJavaFunctionExampleTest {
             """;
             engine.execute(version2);
             logger.info("Replaced with version 2: returns 'version 2'");
+            assertEquals("version 2", ExampleRows.of(engine, "SELECT versioned_func()"));
             logger.info("OR REPLACE allows updating function definitions");
 
             // Example 10: Function returning null
@@ -259,6 +273,7 @@ public class InlineJavaFunctionExampleTest {
             engine.execute(nullFunction);
             logger.info("Created function: get_nullable()");
             logger.info("Returns: NULL");
+            assertEquals("null", ExampleRows.of(engine, "SELECT get_nullable()"));
             logger.info("Java UDFs can return null values");
 
             logger.info("\n=== Summary ===");

@@ -36,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A statement that holds one database alone sharing the data: statements in other databases run beside it, and it
@@ -77,6 +78,18 @@ public class DatabaseHeldSharingDataTest {
             latch.await(PATIENCE_SECONDS, TimeUnit.SECONDS);
         } catch (final InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Waits, for up to {@link #PATIENCE_SECONDS}, until the thread waits for the lock, or fails saying so. */
+    private static void awaitQueued(final ReentrantReadWriteLock lock, final Thread thread, final String never)
+            throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PATIENCE_SECONDS);
+        while (!lock.hasQueuedThread(thread)) {
+            if (System.nanoTime() > deadline) {
+                fail(never);
+            }
+            Thread.sleep(1);
         }
     }
 
@@ -157,9 +170,7 @@ public class DatabaseHeldSharingDataTest {
         });
         writer.setDaemon(true);
         writer.start();
-        while (!allData.hasQueuedThreads()) {
-            Thread.sleep(1);
-        }
+        awaitQueued(allData, writer, "the writer never waited for all of the data");
         // Waiting behind that statement, holding its database, it would wait for every request that shares the data:
         // one of them may wait for the database. It shares the data past it.
         go.countDown();
@@ -204,8 +215,7 @@ public class DatabaseHeldSharingDataTest {
         local.start();
         assertTrue(refused.await(PATIENCE_SECONDS, TimeUnit.SECONDS));
         // It runs again once the other statement lets the data go, holding its database and all of the data.
-        Thread.sleep(50);
-        assertTrue(local.isAlive(), "it waits for all of the data holding nothing");
+        awaitQueued(allData, local, "it never waited for all of the data");
         assertFalse(databaseLocks.get("D1").isWriteLocked(), "and not its database meanwhile");
         end.countDown();
         local.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));

@@ -71,16 +71,14 @@ public class FromPartsNormalisationTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "2013-04-05T11:00",
             "SELECT TIMESTAMP_FROM_PARTS(2013, 4, 5, 12, 0, -3600)");
-        answer(
-            "SELECT TIMESTAMP_FROM_PARTS(2013, 4, 5, 12, 0, 0, -1)");
-        answer(
-            "SELECT TIMESTAMP_FROM_PARTS(2013, 4, 5, 12, 0, 0, 1000000000)");
-        answer(
-            "SELECT TIMESTAMP_FROM_PARTS(2013, 13, 32, 25, 61, 61)");
+        assertEngineAnswer("2013-04-05T11:59:59.999999999", "SELECT TIMESTAMP_FROM_PARTS(2013, 4, 5, 12, 0, 0, -1)");
+        assertEngineAnswer("2013-04-05T12:00:01", "SELECT TIMESTAMP_FROM_PARTS(2013, 4, 5, 12, 0, 0, 1000000000)");
+        assertEngineAnswer("2014-02-02T02:02:01", "SELECT TIMESTAMP_FROM_PARTS(2013, 13, 32, 25, 61, 61)");
         assertAnswer(
             "2012-11-30T00:00",
             "SELECT TIMESTAMP_NTZ_FROM_PARTS(2013, 0, 0, 0, 0, 0)");
-        answer(
+        assertEngineListing(
+            "<TIME>",
             "SELECT TIMESTAMP_TZ_FROM_PARTS(2013, 4, 5, 24, 0, 0, 0, 'America/Los_Angeles')::VARCHAR");
         assertAnswer(
             "2013-04-05T11:00",
@@ -101,7 +99,8 @@ public class FromPartsNormalisationTest extends MeasuredCellsTestSupport {
                 + "[TIMESTAMP_TZ_FROM_PARTS(CAST('2013-04-05' AS DATE), CAST('12:00:00' AS TIME(9)))], expected 6, "
                 + "got 2",
             "SELECT TIMESTAMP_TZ_FROM_PARTS(TO_DATE('2013-04-05'), TO_TIME('12:00:00'))");
-        answer(
+        assertEngineAnswer(
+            "2013-04-05T12:00:00.123456789",
             "SELECT TIMESTAMP_FROM_PARTS(TO_DATE('2013-04-05'), TO_TIME('12:00:00.123456789'))");
         assertAnswer(
             "null|null",
@@ -130,8 +129,7 @@ public class FromPartsNormalisationTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "02:00",
             "SELECT TIME_FROM_PARTS(1.5, 0.4, 0)");
-        answer(
-            "SELECT TIMESTAMP_FROM_PARTS('2004', '2', '3', '4', '5', '6')");
+        assertEngineAnswer("2004-02-03T04:05:06", "SELECT TIMESTAMP_FROM_PARTS('2004', '2', '3', '4', '5', '6')");
         assertAnswer(
             "01:02:03",
             "SELECT TIME_FROM_PARTS('1', '2', '3')");

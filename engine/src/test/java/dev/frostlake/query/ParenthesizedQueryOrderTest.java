@@ -31,7 +31,7 @@ public class ParenthesizedQueryOrderTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO tt VALUES (3, 4), (1, 2), (2, 9)");
         assertAnswer("1|2 ;; 2|9 ;; 3|4", "(SELECT * FROM tt) ORDER BY 1");
         assertAnswer("3|4 ;; 2|9 ;; 1|2", "(SELECT * FROM tt) ORDER BY a DESC");
-        answer("(SELECT * FROM tt ORDER BY a DESC) LIMIT 1");
+        assertEngineAnswer("3|4", "(SELECT * FROM tt ORDER BY a DESC) LIMIT 1");
         assertAnswer("1|2", "(SELECT * FROM tt) ORDER BY a LIMIT 1");
         assertAnswer("2|9", "(SELECT * FROM tt) ORDER BY a LIMIT 1 OFFSET 1");
         assertAnswer("1|2 ;; 2|9 ;; 3|4", "(TABLE tt) ORDER BY 1");
@@ -43,7 +43,7 @@ public class ParenthesizedQueryOrderTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | [2] is not a valid order by expression",
             "(SELECT a FROM tt) ORDER BY 2");
         assertAnswer("3 ;; 2 ;; 1", "(SELECT a FROM tt) ORDER BY a + 0 DESC");
-        answer("(SELECT a FROM tt) ORDER BY b");
+        assertEngineAnswer("1 ;; 3 ;; 2", "(SELECT a FROM tt) ORDER BY b");
         assertAnswer("1 ;; 2", "SELECT * FROM ((SELECT a FROM tt) ORDER BY 1 LIMIT 2) ORDER BY 1");
     }
 }

@@ -37,16 +37,4 @@ public class MaxAccumulator implements AggregateFunction.Accumulator {
     @Override
     /** The value kept; a folded FLOAT in a VARIANT leaves the aggregate as a computed double (live-verified). */
     public Object getResult() { return FloatOriginNode.withoutOrigin(max); }
-
-    @Override
-    public void reset() { max = null; }
-
-    @Override
-    @SuppressWarnings("unchecked")
-    public void merge(final AggregateFunction.Accumulator other) {
-        final Comparable otherMax = ((MaxAccumulator) other).max;
-        if (otherMax != null && (max == null || ValueComparisons.compareForExtreme(otherMax, max) > 0)) {
-            max = otherMax;
-        }
-    }
 }

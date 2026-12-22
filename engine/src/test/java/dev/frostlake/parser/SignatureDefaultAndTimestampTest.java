@@ -29,7 +29,7 @@ public class SignatureDefaultAndTimestampTest extends MeasuredCellsTestSupport {
 
     @Test
     public void defaultAsAnItem() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected ')'.",
@@ -154,7 +154,7 @@ public class SignatureDefaultAndTimestampTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTypesWordHeadingAPath() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '.'. | syntax error "
@@ -201,7 +201,9 @@ public class SignatureDefaultAndTimestampTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'a'.",
             "DESCRIBE TABLE t1 (TIMESTAMP a)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected '1'. | syntax error line "
+                + "1 at position 29 unexpected '1'. | syntax error line 1 at position 30 unexpected ')'.",
             "DESCRIBE TABLE t1 (TIMESTAMP 1)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected '.'. | syntax error "
@@ -239,20 +241,28 @@ public class SignatureDefaultAndTimestampTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected 'd'.",
             "DESCRIBE TABLE t1 (TABLE(a.b.c.d.e))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 33 unexpected ')'. | syntax error line "
+                + "1 at position 29 unexpected 'WITH'.",
             "DESCRIBE TABLE t1 (TIMESTAMP WITH)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected ')'. | syntax error line "
+                + "1 at position 29 unexpected 'WITH'. | syntax error line 1 at position 38 unexpected ')'.",
             "DESCRIBE TABLE t1 (TIMESTAMP WITH TIME)");
         assertAnswer(
             "X|NUMBER(38,0)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
             "DESCRIBE TABLE t1 (TIMESTAMP WITH LOCAL TIME ZONE)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'WITH'.",
             "DESCRIBE TABLE t1 (TIME WITH TIME ZONE)");
-        answer(
+        assertEngineAnswer(
+            "X|NUMBER(38,0)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
             "DESCRIBE TABLE t1 (TIMESTAMP WITH TIME ZONE)");
-        answer(
+        assertEngineAnswer(
+            "X|NUMBER(38,0)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
             "DESCRIBE TABLE t1 (TIMESTAMP WITHOUT TIME ZONE)");
-        answer(
+        assertEngineAnswer(
+            "X|NUMBER(38,0)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
             "DESCRIBE TABLE t1 (TIMESTAMP WITH TIME ZONE, INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected '.'.",
@@ -317,11 +327,14 @@ public class SignatureDefaultAndTimestampTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 37 unexpected 'd'.",
             "DROP TABLE IF EXISTS nosuch_x (a.b.c.d.e)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 43 unexpected 'd'.",
             "DROP TABLE IF EXISTS nosuch_x (TABLE(a.b.c.d.e))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'WITH'.",
             "DROP TABLE IF EXISTS nosuch_x (TIMESTAMP WITH)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'WITH'.",
             "DROP TABLE IF EXISTS nosuch_x (TIMESTAMP WITH TIME)");
         assertAnswer(
             "Drop statement executed successfully (NOSUCH_X already dropped).",
@@ -329,17 +342,17 @@ public class SignatureDefaultAndTimestampTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'WITH'.",
             "DROP TABLE IF EXISTS nosuch_x (TIME WITH TIME ZONE)");
-        answer(
+        engine.execute(
             "DROP TABLE IF EXISTS nosuch_x (TIMESTAMP WITH TIME ZONE)");
-        answer(
+        engine.execute(
             "DROP TABLE IF EXISTS nosuch_x (TIMESTAMP WITHOUT TIME ZONE)");
-        answer(
+        engine.execute(
             "DROP TABLE IF EXISTS nosuch_x (TIMESTAMP WITH TIME ZONE, INT)");
     }
 
     @Test
     public void fieldsElementsAndBrackets() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
         assertAnswer(
             "X|NUMBER(38,0)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
@@ -415,7 +428,7 @@ public class SignatureDefaultAndTimestampTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected ')'.",

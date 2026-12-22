@@ -27,17 +27,19 @@ public class BareCallInFromLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aBareCallAndWhatFollowsIt() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE cb (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '('. | syntax error "
                 + "line 1 at position 39 unexpected ')'.",
             "SELECT * FROM SPLIT_TO_TABLE('a,b', ',')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected '('. | syntax error line "
+                + "1 at position 33 unexpected 'INPUT'. | syntax error line 1 at position 59 unexpected ')'.",
             "WITH c AS (SELECT * FROM FLATTEN(INPUT => PARSE_JSON('[1]'))) SELECT COUNT(*) FROM c");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected '('.",
@@ -61,7 +63,9 @@ public class BareCallInFromLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '('. | syntax error "
                 + "line 1 at position 39 unexpected ')'.",
             "SELECT * FROM SPLIT_TO_TABLE('a,b', ','), FZ");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 20 unexpected '('.",
             "SELECT (SELECT COUNT(*) FROM FLATTEN(INPUT => PARSE_JSON('[1]')))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 51 unexpected '('. | syntax error "
@@ -97,37 +101,49 @@ public class BareCallInFromLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void inARoutinesBodyAndABlock() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE cb (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position 1 "
+                + "unexpected 'SELECT'. | syntax error line 1 at position 27 unexpected 'INPUT'.",
             "CREATE FUNCTION fb() RETURNS TABLE (v VARIANT) AS 'SELECT value FROM FLATTEN(INPUT => "
                 + "PARSE_JSON(''[1]''))'");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position 2 "
+                + "unexpected 'SELECT'. | syntax error line 1 at position 15 unexpected '*'. | syntax error line 1 at "
+                + "position 16 unexpected ')'. | syntax error line 1 at position 18 unexpected 'FROM'.",
             "CREATE FUNCTION fs() RETURNS INT AS $$(SELECT COUNT(*) FROM FLATTEN(INPUT => PARSE_JSON('[1]')))$$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 45 unexpected '('.",
             "EXECUTE IMMEDIATE $$ BEGIN LET c := (SELECT COUNT(*) FROM FLATTEN(INPUT => PARSE_JSON('[1]'))); "
                 + "RETURN c; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 45 unexpected '('.",
             "CREATE PROCEDURE pb() RETURNS INT LANGUAGE SQL AS $$ BEGIN LET c := (SELECT COUNT(*) FROM "
                 + "FLATTEN(INPUT => PARSE_JSON('[1]'))); RETURN c; END; $$");
-        answer(
-            "CALL pb()");
+        assertEngineAnswer("REFUSED SQL compilation error: | Unknown function PB.", "CALL pb()");
         assertAnswer(
             "Function PB2 successfully created.",
             "CREATE PROCEDURE pb2() RETURNS INT LANGUAGE SQL AS $$ BEGIN SELECT * FROM nosuchtable; RETURN 1; "
                 + "END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 35 unexpected 'z'.",
             "CREATE PROCEDURE pb3() RETURNS INT LANGUAGE SQL AS $$ BEGIN LET c := (SELECT 1 FROM x y z); RETURN "
                 + "c; END; $$");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'z'. | syntax error "
                 + "line 1 at position 28 unexpected 'RETURN'.",
             "CREATE PROCEDURE pb4() RETURNS INT LANGUAGE SQL AS $$ BEGIN SELECT 1 FROM x y z; RETURN 1; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 33 unexpected 'z'.",
             "CREATE PROCEDURE pb5() RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN (SELECT 1 FROM x y z); END; $$");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'z'. | syntax error "

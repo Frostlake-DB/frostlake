@@ -21,6 +21,7 @@ import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -43,11 +44,11 @@ public class NullWordFoldTest extends BaseDatabaseTest {
 
     @Test
     public void withoutTheNullTheCastStillFails() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value 'abc' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT 'abc'::INT + 1");
             }
-        });
+        }).getMessage());
     }
 }

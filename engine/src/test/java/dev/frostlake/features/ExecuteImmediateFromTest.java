@@ -100,12 +100,12 @@ public class ExecuteImmediateFromTest {
 
     @Test
     public void missingScriptFileThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("File '/does_not_exist.sql' not found in stage 'DB.S.SCRIPTS'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("EXECUTE IMMEDIATE FROM @scripts/does_not_exist.sql");
             }
-        });
+        }).getMessage());
     }
 
     private static void deleteRecursively(final File f) {

@@ -71,7 +71,9 @@ public class LoopControlPlacementTest extends MeasuredCellsTestSupport {
                 + "error: error line 1 at position 7 |  Break used outside of loop",
             "EXECUTE IMMEDIATE $$ DECLARE s VARCHAR DEFAULT ''; x NUMBER; BEGIN FOR i IN 1 TO 3 DO s := s || 'a' "
                 + "|| i; CALL continuer(); s := s || 'b' || i; END FOR; RETURN s; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 91 : SQL compilation error: "
+                + "error line 1 at position 7 |  Break used outside of loop",
             "EXECUTE IMMEDIATE $$ DECLARE s VARCHAR DEFAULT ''; x NUMBER; BEGIN FOR i IN 1 TO 3 DO s := s || 'a' "
                 + "|| i; x := (SELECT fbreak()); s := s || 'b' || i; END FOR; RETURN s; END; $$");
         assertAnswer(
@@ -189,7 +191,8 @@ public class LoopControlPlacementTest extends MeasuredCellsTestSupport {
             "EXECUTE IMMEDIATE $$ DECLARE s VARCHAR DEFAULT ''; BEGIN FOR i IN 1 TO 2 DO FOR j IN 1 TO 3 DO IF (j "
                 + "= 2) THEN EXIT outer; END IF; s := s || i || j || ' '; END FOR inner; END FOR outer; RETURN s; "
                 + "END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 73 unexpected 's'.",
             "EXECUTE IMMEDIATE $$ DECLARE s VARCHAR DEFAULT ''; BEGIN FOR i IN 1 TO 3 DO EXIT WHEN i = 2; s := s "
                 + "|| i; END FOR; RETURN s; END; $$");
         assertAnswer(

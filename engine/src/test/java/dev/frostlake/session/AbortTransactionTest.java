@@ -195,19 +195,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -312,19 +312,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -427,19 +427,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -673,19 +673,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -742,19 +742,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -846,19 +846,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -1140,19 +1140,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -1215,7 +1215,8 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "Could not abort txn: 12",
                 "SELECT (SELECT SYSTEM$ABORT_TRANSACTION(12))");
-            answer(
+            assertEngineAnswer(
+                "Could not abort txn: 12 ;; Could not abort txn: 13",
                 "SELECT SYSTEM$ABORT_TRANSACTION(12) UNION ALL SELECT SYSTEM$ABORT_TRANSACTION(13)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 0 unexpected 'VALUES'.",
@@ -1362,19 +1363,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }
@@ -1575,19 +1576,19 @@ public class AbortTransactionTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET AUTOCOMMIT");
-            answer(
+            engine.execute(
                 "ROLLBACK");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET QUERY_TAG");
-            answer(
+            engine.execute(
                 "UNSET txid");
-            answer(
+            engine.execute(
                 "UNSET v");
-            answer(
+            engine.execute(
                 "UNSET x");
         }
     }

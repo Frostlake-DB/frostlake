@@ -16,6 +16,7 @@
 
 package dev.frostlake.rt.py;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import org.junit.jupiter.api.AfterEach;
@@ -132,7 +133,7 @@ public class PythonBackendPerEngineTest {
                 }
             });
             thread.start();
-            thread.join();
+            BoundedWait.join(thread);
         }
 
         assertEquals(20, answers.size());
@@ -165,7 +166,7 @@ public class PythonBackendPerEngineTest {
                     @Override
                     public void run() {
                         try {
-                            start.await();
+                            BoundedWait.await(start);
                             for (int i = 0; i < statements; i++) {
                                 answers.add(cell(engine, "SELECT pf(1)"));
                             }
@@ -230,7 +231,7 @@ public class PythonBackendPerEngineTest {
             }
         });
         other.start();
-        other.join();
+        BoundedWait.join(other);
         assertEquals(String.valueOf(first), String.valueOf(answers.get(0)), "the second statement started a worker");
     }
 }

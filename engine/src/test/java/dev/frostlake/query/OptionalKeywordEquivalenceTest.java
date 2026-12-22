@@ -107,9 +107,11 @@ public class OptionalKeywordEquivalenceTest extends BaseDatabaseTest {
         final ResultSet plain = engine.executeQuery(
             "SELECT k FROM a WHERE k <= 2 UNION SELECT k FROM b WHERE k <= 2 ORDER BY k");
         assertEquals(2, plain.getRowCount());
+        assertEquals("1 ;; 2", rowsInAnyOrder(plain));
         final ResultSet all = engine.executeQuery(
             "SELECT k FROM a WHERE k <= 2 UNION ALL SELECT k FROM b WHERE k <= 2 ORDER BY k");
         assertEquals(3, all.getRowCount());
+        assertEquals("1 ;; 2 ;; 2", rowsInAnyOrder(all));
         assertTrue(plain.getRowCount() < all.getRowCount());
     }
 }

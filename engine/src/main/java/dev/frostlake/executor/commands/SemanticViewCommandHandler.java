@@ -17,6 +17,7 @@
 package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.ConditionalDdlOutcome;
+import dev.frostlake.executor.HiddenObject;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
@@ -142,6 +143,8 @@ public final class SemanticViewCommandHandler {
         }
         new SemanticViewTypes(queryExecutor).type(tables, expressions, writtenExpressions);
         if (exists) {
+            AccountPrivileges.requireOwnership(queryExecutor, "SEMANTIC_VIEW", schema.getSemanticViewExact(name),
+                schema.qualifiedName(name));
             schema.dropSemanticViewExact(name);
         }
         final SemanticView view = new SemanticView(name, new ArrayList<SemanticTable>(tables.values()),
@@ -497,6 +500,21 @@ public final class SemanticViewCommandHandler {
     }
 
     /**
+     * Refuses a change to a semantic view the session does not own (documented), one it holds no privilege on as
+     * missing.
+     *
+     * @param view   the view
+     * @param schema the schema that holds it
+     */
+    void requireOwnership(final SemanticView view, final Schema schema) {
+        final String fullName = schema.qualifiedName(view.getName());
+        if (HiddenObject.hides(queryExecutor.getSecurityManager(), "SEMANTIC_VIEW", fullName, view.getOwner())) {
+            throw HiddenObject.refusal("SEMANTIC_VIEW", fullName);
+        }
+        AccountPrivileges.requireOwnership(queryExecutor, "SEMANTIC_VIEW", view, fullName);
+    }
+
+    /**
      * ALTER SEMANTIC VIEW ... SET COMMENT or UNSET COMMENT, and COMMENT ON SEMANTIC VIEW.
      *
      * @param view    the view
@@ -521,6 +539,7 @@ public final class SemanticViewCommandHandler {
             return null;
         }
         final Schema from = catalog.requireOwningSchema(QualifiedName.of(parts));
+        requireOwnership(view, from);
         final String[] target = queryExecutor.resolveObjectNameParts(ctx.objectName());
         final Schema to = target.length > 1 ? catalog.requireOwningSchema(QualifiedName.of(target)) : from;
         final String newName = target[target.length - 1];

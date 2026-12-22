@@ -32,13 +32,13 @@ public class InsideNullTreatmentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTreatmentAmongNamedArguments() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected 'IGNORE'.",
@@ -78,13 +78,13 @@ public class InsideNullTreatmentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void insideAndAfterTheParentheses() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "1 ;; 1 ;; 1",
@@ -200,13 +200,13 @@ public class InsideNullTreatmentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whereTheCallStands() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'IGNORE'. | syntax "

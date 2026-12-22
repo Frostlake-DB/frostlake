@@ -31,13 +31,13 @@ public class ApproxPercentileConstantTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theSecondArgumentWritten() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "REFUSED SQL compilation error: | Invalid value [RT2.N] for function 'APPROX_PERCENTILE', parameter "
@@ -117,13 +117,13 @@ public class ApproxPercentileConstantTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNumberWrittenOut() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "REFUSED SQL compilation error: | Invalid value [0.5 + 0.1] for function 'APPROX_PERCENTILE', "

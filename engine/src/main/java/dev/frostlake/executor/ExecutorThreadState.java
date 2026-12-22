@@ -38,6 +38,9 @@ final class ExecutorThreadState {
     /** True while CREATE VIEW compiles its body in the view's own schema. */
     boolean compilingViewBody;
 
+    /** The select reading a MATCH_RECOGNIZE's input, whose rows no aggregation policy guards; null for none. */
+    FrostlakeParser.SelectClauseContext unpolicedSelect;
+
     /** Whether the view body planned next is read so (see DuplicateBlindReading); taken by planRelationBody. */
     boolean duplicateBlindView;
 

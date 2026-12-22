@@ -36,6 +36,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class RandomUniformTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE TABLE t (id INTEGER)");
@@ -96,12 +107,8 @@ public class RandomUniformTest extends BaseDatabaseTest {
     public void uniformRequiresAGeneratorArgument() {
         // Snowflake's UNIFORM is strictly three-argument: UNIFORM(5, 10) errors "not enough
         // arguments for function [UNIFORM(5, 10)], expected 3, got 2" (live-verified).
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT UNIFORM(5, 10) AS r FROM t");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 7\nnot enough arguments for function [UNIFORM(5, 10)], expected 3, got 2",
+            refusal("SELECT UNIFORM(5, 10) AS r FROM t"));
         final ResultSet rs = engine.executeQuery("SELECT UNIFORM(5, 10, RANDOM()) AS r FROM t");
         for (final Row row : rs.getRows()) {
             final long v = ((Number) row.getValue(0)).longValue();

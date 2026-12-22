@@ -82,16 +82,4 @@ public class KurtosisAccumulator
         // The answer is a NUMBER of twelve fractional digits.
         return BigDecimal.valueOf(kurtosis).setScale(SCALE, RoundingMode.HALF_UP);
     }
-
-    @Override
-    public void reset() {
-        decfloatMoments.reset();
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        decfloatMoments.merge(((KurtosisAccumulator) other).decfloatMoments);
-        values.addAll(((KurtosisAccumulator) other).values);
-    }
 }

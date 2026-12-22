@@ -35,6 +35,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class SessionVariableStorageTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     /** SET of a parameter's name defines a VARIABLE — the session parameter keeps its own value. */
     @Test
     public void setDoesNotWriteTheSessionParameter() {
@@ -48,12 +53,12 @@ public class SessionVariableStorageTest extends BaseDatabaseTest {
         } finally {
             engine.execute("UNSET timezone");
         }
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 1 at position 7\nSession variable '$TIMEZONE' does not exist", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT $timezone");
             }
-        });
+        }).getMessage());
     }
 
     /** An ALTER SESSION parameter is not a variable: {@code $name} does not see it, SHOW VARIABLES omits it. */
@@ -92,7 +97,7 @@ public class SessionVariableStorageTest extends BaseDatabaseTest {
     /** UNSET of a name no SET defined is accepted silently. */
     @Test
     public void unsetOfAnUndefinedNameIsAccepted() {
-        engine.execute("UNSET sv_never_defined");
+        assertEquals("Statement executed successfully.", answerOf("UNSET sv_never_defined"));
     }
 
     /** The value SHOW VARIABLES lists for a name, or null when it lists no such variable. */

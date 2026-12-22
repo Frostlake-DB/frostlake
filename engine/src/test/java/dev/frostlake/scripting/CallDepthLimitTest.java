@@ -172,7 +172,7 @@ public class CallDepthLimitTest extends MeasuredCellsTestSupport {
                 "true",
                 "SELECT CURRENT_TRANSACTION() IS NOT NULL");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
         assertAnswer(

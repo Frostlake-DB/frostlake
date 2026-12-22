@@ -269,7 +269,7 @@ public class MergedViewSumRefusalTest extends MeasuredCellsTestSupport {
                 + "FZ3.ID AS NUMBER(38,0))) AS NUMBER(38,0))) + (1 * (CAST(COUNT(DISTINCT FZ3.ID) AS "
                 + "NUMBER(18,0))))))]",
             "SELECT id, (SELECT SUM(x) FROM (SELECT SUM(DISTINCT vz3e.id) AS x FROM g3)) FROM vz3e ORDER BY id");
-        answer("EXPLAIN SELECT SUM(id) FROM vz4f");
+        engine.execute("EXPLAIN SELECT SUM(id) FROM vz4f");
         assertAnswer("Result|SUM(FZF.F + 1.0) ;; Aggregate|aggExprs: [SUM(FZF.F + 1.0)]",
             "SELECT \"operation\", \"expressions\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"operation\" IN "
                 + "('Result', 'Aggregate') ORDER BY \"id\"");

@@ -412,12 +412,12 @@ public class CopyColumnCountTest {
     public void theDefaultOnErrorFailsTheStatement() throws IOException {
         stage("t", "extrafirst.csv", EXTRA_ON_FIRST);
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Number of columns in file (3) does not match that of the corresponding table (2), use file format option error_on_column_count_mismatch=false to ignore this error\n  File 'extrafirst.csv', line 3, character 1\n  Row 1, column \"T\"[3]\n  If you would like to continue loading when an error is encountered, use other values such as 'SKIP_FILE' or 'CONTINUE' for the ON_ERROR option. For more information on loading options, please run 'info loading_data' in a SQL client.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 copy("t", "");
             }
-        });
+        }).getMessage());
         assertEquals(0, count("t"), "an aborting COPY loads nothing at all");
     }
 
@@ -736,12 +736,12 @@ public class CopyColumnCountTest {
     public void validationModeReturnRowsThrowsOnTheCountMismatch() throws IOException {
         stage("t", "extrafirst.csv", EXTRA_ON_FIRST);
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("COPY validation failed on file extrafirst.csv line 2: Number of columns in file (3) does not match that of the corresponding table (2), use file format option error_on_column_count_mismatch=false to ignore this error", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 copy("t", "VALIDATION_MODE = RETURN_2_ROWS");
             }
-        });
+        }).getMessage());
         assertEquals(0, count("t"));
     }
 

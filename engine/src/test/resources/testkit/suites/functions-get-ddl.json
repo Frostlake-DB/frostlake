@@ -39,7 +39,7 @@
     ]},
     {"name": "an-unsupported-object-type-is-refused", "steps": [
       {"sql": "CREATE TABLE t (a INTEGER)"},
-      {"sql": "SELECT GET_DDL('PIPE', 't')", "expect": {"error": {}}}
+      {"sql": "SELECT GET_DDL('NOKIND', 't')", "expect": {"error": {"messageContains": "Invalid object type: 'NOKIND'"}}}
     ]}
   ]
 }

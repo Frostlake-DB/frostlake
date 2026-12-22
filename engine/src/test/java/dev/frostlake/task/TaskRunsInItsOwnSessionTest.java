@@ -16,6 +16,7 @@
 
 package dev.frostlake.task;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.metastore.model.Task;
@@ -138,7 +139,7 @@ public class TaskRunsInItsOwnSessionTest {
             }
         });
         scheduler.start();
-        scheduler.join();
+        BoundedWait.join(scheduler);
         if (failed[0] != null) {
             throw failed[0];
         }

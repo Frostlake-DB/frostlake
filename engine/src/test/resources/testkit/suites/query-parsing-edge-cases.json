@@ -94,7 +94,7 @@
     {"name": "bare-offset-is-rejected", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER, name VARCHAR, value DOUBLE)"},
       {"sql": "INSERT INTO test VALUES (1, 'A', 10.5), (2, 'B', 20.5)"},
-      {"sql": "SELECT * FROM test OFFSET 1", "expect": {"error": {}}}
+      {"sql": "SELECT * FROM test OFFSET 1", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "select-with-fetch", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER, name VARCHAR, value DOUBLE)"},
@@ -104,7 +104,7 @@
     {"name": "select-for-update-is-rejected", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER, name VARCHAR, value DOUBLE)"},
       {"sql": "INSERT INTO test VALUES (1, 'A', 10.5), (2, 'B', 20.5)"},
-      {"sql": "SELECT * FROM test FOR UPDATE", "expect": {"error": {}}}
+      {"sql": "SELECT * FROM test FOR UPDATE", "expect": {"error": {"messageContains": "Unsupported feature 'FOR UPDATE clause'"}}}
     ]},
     {"name": "comment-in-sql", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER, name VARCHAR, value DOUBLE)"},

@@ -72,14 +72,5 @@ public abstract class AggregateFunction extends BuiltInFunction {
          *     NULL
          */
         Object getResult();
-        /** Clears the state back to the empty-group starting point so the accumulator can be reused. */
-        void reset();
-        /**
-         * Folds another accumulator's state into this one, combining two partial aggregations of the
-         * same group.
-         *
-         * @param other a partial state of the same aggregate implementation
-         */
-        void merge(final Accumulator other);
     }
 }

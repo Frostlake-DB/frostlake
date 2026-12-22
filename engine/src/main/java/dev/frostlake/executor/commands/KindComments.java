@@ -163,7 +163,7 @@ final class KindComments {
         if (unmodelled == UnmodelledDropKind.CONNECTION) {
             new ConnectionCommandHandler(catalog, AccountIdentity.of(queryExecutor.getEngineConfig()))
                 .comment(parts, comment, action == null || action.RENAME() == null ? null
-                    : queryExecutor.resolveObjectNameParts(action.objectName()), ifExists);
+                    : queryExecutor.resolveObjectNameParts(action.objectName()), ifExists, queryExecutor);
             return;
         }
         if (!unmodelled.isSchemaObject()) {
@@ -216,7 +216,9 @@ final class KindComments {
         } else if (action != null && action.tagUnset() != null) {
             new AlteredTags(queryExecutor, visitor).unset(view, action.tagUnset());
         } else {
-            new SemanticViewCommandHandler(catalog, queryExecutor).comment(view, comment);
+            final SemanticViewCommandHandler views = new SemanticViewCommandHandler(catalog, queryExecutor);
+            views.requireOwnership(view, owner);
+            views.comment(view, comment);
         }
         return true;
     }

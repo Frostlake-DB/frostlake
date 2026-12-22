@@ -18,10 +18,10 @@ package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Tests for LET with CURSOR declaration
@@ -35,6 +35,11 @@ public class LetCursorTest extends BaseDatabaseTest {
         logger.info("DatabaseEngine initialized for LET CURSOR tests");
     }
 
+    /** What a block returns, as text. */
+    private String returned(final String block) {
+        return String.valueOf(engine.executeQuery(block).getRows().get(0).getValue(0));
+    }
+
     @Test
     public void testLetCursorBasic() {
         logger.info("Testing basic LET CURSOR");
@@ -43,20 +48,18 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO users VALUES (1, 'Alice')");
         engine.execute("INSERT INTO users VALUES (2, 'Bob')");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR SELECT id, name FROM users;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("3", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out INTEGER DEFAULT 0;
+            BEGIN
+                LET cur CURSOR FOR SELECT id, name FROM users;
+                FOR rec IN cur DO
+                    out := out + rec.id;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("Basic LET CURSOR works correctly");
     }
@@ -69,20 +72,18 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO products VALUES (1, 'Widget', 100)");
         engine.execute("INSERT INTO products VALUES (2, 'Gadget', 200)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR SELECT id, name FROM products WHERE price > 50;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("3", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out INTEGER DEFAULT 0;
+            BEGIN
+                LET cur CURSOR FOR SELECT id, name FROM products WHERE price > 50;
+                FOR rec IN cur DO
+                    out := out + rec.id;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with WHERE clause works correctly");
     }
@@ -95,24 +96,18 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO items VALUES (1, 'Item1')");
         engine.execute("INSERT INTO items VALUES (2, 'Item2')");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    DECLARE result ARRAY DEFAULT [];
-                    BEGIN
-                        LET cur CURSOR FOR SELECT id, name FROM items;
-                        FOR rec IN cur DO
-                            result := ARRAY_APPEND(result, rec.name);
-                        END FOR;
-                        RETURN result;
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("Item1,Item2", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE result ARRAY DEFAULT [];
+            BEGIN
+                LET cur CURSOR FOR SELECT id, name FROM items;
+                FOR rec IN cur DO
+                    result := ARRAY_APPEND(result, rec.name);
+                END FOR;
+                RETURN ARRAY_TO_STRING(ARRAY_SORT(result), ',');
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with FOR loop works correctly");
     }
@@ -126,21 +121,22 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO users VALUES (1, 'Alice')");
         engine.execute("INSERT INTO products VALUES (1, 'Widget')");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur1 CURSOR FOR SELECT id, name FROM users;
-                        LET cur2 CURSOR FOR SELECT id, name FROM products;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("11", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out INTEGER DEFAULT 0;
+            BEGIN
+                LET cur1 CURSOR FOR SELECT id, name FROM users;
+                LET cur2 CURSOR FOR SELECT id, name FROM products;
+                FOR rec IN cur1 DO
+                    out := out + rec.id;
+                END FOR;
+                FOR rec IN cur2 DO
+                    out := out + 10 * rec.id;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("Multiple LET CURSOR declarations work correctly");
     }
@@ -154,23 +150,21 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO users VALUES (1, 'Alice')");
         engine.execute("INSERT INTO orders VALUES (100, 1)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR
-                            SELECT o.id, u.name
-                            FROM orders o
-                            JOIN users u ON o.user_id = u.id;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("100 Alice", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out VARCHAR DEFAULT '';
+            BEGIN
+                LET cur CURSOR FOR
+                    SELECT o.id, u.name
+                    FROM orders o
+                    JOIN users u ON o.user_id = u.id;
+                FOR rec IN cur DO
+                    out := out || rec.id || ' ' || rec.name;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with JOIN works correctly");
     }
@@ -183,20 +177,18 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO scores VALUES (1, 100)");
         engine.execute("INSERT INTO scores VALUES (2, 200)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR SELECT id, score FROM scores ORDER BY score DESC;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("2,1,", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out VARCHAR DEFAULT '';
+            BEGIN
+                LET cur CURSOR FOR SELECT id, score FROM scores ORDER BY score DESC;
+                FOR rec IN cur DO
+                    out := out || rec.id || ',';
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with ORDER BY works correctly");
     }
@@ -209,23 +201,21 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO sales VALUES ('Widget', 100)");
         engine.execute("INSERT INTO sales VALUES ('Widget', 200)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR
-                            SELECT product, SUM(amount) as total
-                            FROM sales
-                            GROUP BY product;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("Widget 300", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out VARCHAR DEFAULT '';
+            BEGIN
+                LET cur CURSOR FOR
+                    SELECT product, SUM(amount) as total
+                    FROM sales
+                    GROUP BY product;
+                FOR rec IN cur DO
+                    out := out || rec.product || ' ' || rec.total;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with GROUP BY works correctly");
     }
@@ -239,20 +229,18 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO data VALUES (2)");
         engine.execute("INSERT INTO data VALUES (3)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR SELECT id FROM data LIMIT 2;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("2", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out INTEGER DEFAULT 0;
+            BEGIN
+                LET cur CURSOR FOR SELECT id FROM data LIMIT 2;
+                FOR rec IN cur DO
+                    out := out + 1;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with LIMIT works correctly");
     }
@@ -263,23 +251,21 @@ public class LetCursorTest extends BaseDatabaseTest {
 
         engine.execute("CREATE TABLE test_table (id INTEGER, name VARCHAR)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR
-                            SELECT table_name
-                            FROM information_schema.tables
-                            WHERE table_schema = 'PUBLIC';
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("TEST_TABLE", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out VARCHAR DEFAULT '';
+            BEGIN
+                LET cur CURSOR FOR
+                    SELECT table_name
+                    FROM information_schema.tables
+                    WHERE table_schema = 'TEST_SCHEMA';
+                FOR rec IN cur DO
+                    out := out || rec.table_name;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with information_schema query works correctly");
     }
@@ -291,23 +277,21 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("CREATE SCHEMA BASE");
         engine.execute("CREATE TABLE base.test_table (id INTEGER PRIMARY KEY)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR
-                            SELECT constraint_name, table_schema, table_name
-                            FROM information_schema.table_constraints
-                            WHERE table_schema = 'BASE';
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("TEST_TABLE", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out VARCHAR DEFAULT '';
+            BEGIN
+                LET cur CURSOR FOR
+                    SELECT constraint_name, table_schema, table_name
+                    FROM information_schema.table_constraints
+                    WHERE table_schema = 'BASE';
+                FOR rec IN cur DO
+                    out := out || rec.table_name;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with table_constraints query works correctly");
     }
@@ -319,23 +303,21 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE items (id INTEGER)");
         engine.execute("INSERT INTO items VALUES (1)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    DECLARE result VARCHAR DEFAULT 'start';
-                    BEGIN
-                        LET count INTEGER := 0;
-                        LET cur CURSOR FOR SELECT id FROM items;
-                        LET total INTEGER := 10;
-                        RETURN result;
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("start 0 11", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out INTEGER DEFAULT 0;
+                    result VARCHAR DEFAULT 'start';
+            BEGIN
+                LET count INTEGER := 0;
+                LET cur CURSOR FOR SELECT id FROM items;
+                LET total INTEGER := 10;
+                FOR rec IN cur DO
+                    out := out + rec.id;
+                END FOR;
+                RETURN result || ' ' || count || ' ' || (out + total);
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR mixed with LET variable declarations works correctly");
     }
@@ -348,23 +330,21 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO numbers VALUES (1)");
         engine.execute("INSERT INTO numbers VALUES (2)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR
-                            SELECT value FROM (
-                                SELECT value * 2 as value FROM numbers
-                            );
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("6", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out INTEGER DEFAULT 0;
+            BEGIN
+                LET cur CURSOR FOR
+                    SELECT value FROM (
+                        SELECT value * 2 as value FROM numbers
+                    );
+                FOR rec IN cur DO
+                    out := out + rec.value;
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with subquery works correctly");
     }
@@ -377,26 +357,24 @@ public class LetCursorTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO orders VALUES (1, 100, 'active')");
         engine.execute("INSERT INTO orders VALUES (2, 200, 'active')");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("""
-                    EXECUTE IMMEDIATE $$
-                    BEGIN
-                        LET cur CURSOR FOR
-                            SELECT id, amount
-                            FROM orders
-                            WHERE status = 'active'
-                                AND amount > 50
-                            ORDER BY amount DESC
-                            LIMIT 10;
-                        RETURN 'success';
-                    END;
-                    $$;
-                    """);
-                
-            }
-        });
+        assertEquals("2,1,", returned("""
+            EXECUTE IMMEDIATE $$
+            DECLARE out VARCHAR DEFAULT '';
+            BEGIN
+                LET cur CURSOR FOR
+                    SELECT id, amount
+                    FROM orders
+                    WHERE status = 'active'
+                        AND amount > 50
+                    ORDER BY amount DESC
+                    LIMIT 10;
+                FOR rec IN cur DO
+                    out := out || rec.id || ',';
+                END FOR;
+                RETURN out;
+            END;
+            $$;
+            """));
 
         logger.info("LET CURSOR with complex query works correctly");
     }

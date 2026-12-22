@@ -204,7 +204,7 @@ public class CreateTableHandler implements CommandHandler {
             // Replacing a table needs OWNERSHIP of it, asked ahead of the privilege to create one; a temporary
             // table takes a permanent one's name without replacing it.
             if (orReplace && !isTemporary) {
-                queryExecutor.requireOwnership("TABLE", parts, null);
+                queryExecutor.requireOwnershipToReplace("TABLE", parts);
             }
             // A temporary table needs no privilege on the schema it is named in, and a plain CREATE of a name a
             // table already holds is refused for the name ahead of the privilege (live-verified, both).
@@ -221,6 +221,7 @@ public class CreateTableHandler implements CommandHandler {
             if (ctx.or_alter() != null) {
                 OrAlterPolicies.refuseTable(ctx, queryExecutor);
                 VirtualColumnDefinitions.refuseOnOrAlter(ctx.columnList());
+                ColumnChecks.refuseOnOrAlter(ctx.columnList());
             }
             // Every table in a transient schema or database is transient (documented), TRANSIENT written or not
             // (a schema in a transient database is itself transient). A temporary table stays temporary and a
@@ -264,8 +265,10 @@ public class CreateTableHandler implements CommandHandler {
             // Nothing has changed yet: a CTAS that read its source beside other sessions' statements takes the
             // engine alone from here on, or its data alone where the table is the session's own (see
             // ScriptedRequest).
-            ScriptedRequest.publish(SessionOnlyCreate.holds(ctx, isTemporary, catalog, databaseName, schema,
-                tableName), queryExecutor.getEngineConfig().isWalEnabled() ? null : databaseName, databaseName);
+            final boolean sessionOnly = SessionOnlyCreate.holds(ctx, isTemporary, catalog, databaseName, schema,
+                tableName);
+            ScriptedRequest.publish(sessionOnly,
+                queryExecutor.getEngineConfig().isWalEnabled() ? null : databaseName, databaseName);
 
             // CLONE and LIKE read their source before anything changes, so a temporary table that takes
             // its source's name copies the permanent table it is about to hide (live-verified).
@@ -276,7 +279,8 @@ public class CreateTableHandler implements CommandHandler {
             if (copySource != null) {
                 // A clone reads the table, so it asks for SELECT; LIKE reads only its shape, and asks for any
                 // privilege on it at all (live-verified).
-                queryExecutor.requirePrivilege(ctx.CLONE() != null ? Privilege.SELECT : null, "TABLE", copySourceName);
+                queryExecutor.requirePrivilege(ctx.CLONE() != null ? Privilege.SELECT : null, "TABLE", copySourceName,
+                    "Object");
             }
             if (ctx.CLONE() != null && copySource != null && copySource.isEventTable()) {
                 throw new RuntimeException(SqlCompilationError.of(
@@ -345,59 +349,10 @@ public class CreateTableHandler implements CommandHandler {
                     + "' already exists as EVENT_TABLE"));
             }
 
-            // Handle OR REPLACE - drop table if it exists
-            if (orReplace) {
-                try {
-                    // The table of exactly this name: T replaces no "t" (live keeps both).
-                    final Table existingTable = schema.tableExact(tableName);
-                    if (existingTable != null) {
-                        // A replaced table loses the foreign keys other tables hold on it, as a dropped one does.
-                        dependents.drop(heldKeys != null ? heldKeys
-                            : dependents.find(databaseName, schema, existingTable), databaseName, schema,
-                            existingTable);
-                        if (copyGrants) {
-                            // OR REPLACE ... COPY GRANTS: every privilege but OWNERSHIP passes to the new table.
-                            grantsSetAside = schema.qualifiedName(existingTable.getName());
-                            GrantNames.setAside(catalog, "TABLE", grantsSetAside);
-                        }
-                        final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
-                        // The replaced table is kept as a dropped version: SHOW TABLES HISTORY lists it, and an
-                        // UNDROP brings it back once the name is free, the most recently replaced first
-                        // (live-verified).
-                        final DroppedObject replaced = replacedVersion(catalog, databaseName, schema, existingTable,
-                            fullyQualifiedName);
-                        catalog.recordDropped("TABLE:" + fullyQualifiedName, replaced);
-                        schema.dropTable(tableName);
-                        if (!existingTable.isTemporary()) {
-                            MaterializedViewValidity.baseTableDropped(catalog, databaseName, schema.getName(),
-                                existingTable.getName());
-                        }
-                        // Another session's open transaction that wrote the replaced table commits into it, never
-                        // into the new one, which stays as the CREATE left it, and the version comes back with
-                        // what it committed (live-verified).
-                        final String setAside =
-                            queryExecutor.getTransactionManager().setAsideIfWritten(fullyQualifiedName);
-                        if (setAside != null) {
-                            replaced.setStorageSetAside(setAside);
-                        } else {
-                            final String kept = queryExecutor.getStorageEngine().keepDropped(fullyQualifiedName);
-                            if (kept != null) {
-                                replaced.keepStorage(fullyQualifiedName, kept);
-                            }
-                        }
-                        // Discard buffered writes for the replaced table so pre-replace rows from this same
-                        // transaction aren't flushed to (or resurrected in) the new table's storage at commit.
-                        queryExecutor.getTransactionManager().discardBufferedWritesFor(fullyQualifiedName);
-                        if (ddl.getStreamManager() != null) {
-                            ddl.getStreamManager().onTableDropped(fullyQualifiedName);
-                        }
-                        logger.trace("Dropped existing table for OR REPLACE: {}", qualifiedName);
-                    }
-                } catch (final RuntimeException e) {
-                    // Table doesn't exist, which is fine for OR REPLACE
-                    logger.trace("No existing table to replace: {}", qualifiedName);
-                }
-            }
+            // OR REPLACE swaps the tables: the new one is made and judged whole, its query's rows written, while the old
+            // one stands, so a refused statement leaves that one as it was. A table whose name differs only in case is
+            // another table (live keeps both).
+            final Table replaced = orReplace ? schema.tableExact(tableName) : null;
 
             final Table table;
 
@@ -481,12 +436,15 @@ public class CreateTableHandler implements CommandHandler {
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
             new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
                 queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                resetTableStage(fullyQualifiedName);
 
                 // Each row keeps its source identity (see TableStorage#insertCloned).
                 queryExecutor.getStorageEngine().getTableStorage(fullyQualifiedName)
@@ -533,12 +491,15 @@ public class CreateTableHandler implements CommandHandler {
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
             new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
                 queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                resetTableStage(fullyQualifiedName);
 
                 logger.trace("Created table: {} LIKE {}", qualifiedName, sourceTableName);
             } else if (ctx.AS() != null && ctx.selectStatement() != null) {
@@ -622,58 +583,40 @@ public class CreateTableHandler implements CommandHandler {
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
             new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+                final String envelopeName = ((parts.length == 3
+                        ? queryExecutor.getEngineConfig().getAccountId() + "." : "")
+                    + databaseName + "." + schema.getName() + "." + tableName).toUpperCase(Locale.ROOT);
+                final TableStorage stored = queryExecutor.getStorageEngine().detachedTable(table);
+                // The rows are written before the table takes its name, so one it refuses changes nothing. A new table
+                // of the session's own is filled once it stands, beside the other sessions' statements.
+                final boolean filledAhead = replaced != null || !sessionOnly;
+                if (filledAhead) {
+                    fillFromQuery(ctx, table, stored, resultSet, envelopeName,
+                        QualifiedName.key(databaseName, schema.getName(), tableName));
+                }
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
-                queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table, stored);
+                resetTableStage(fullyQualifiedName);
 
-                // Insert data from SELECT into the new table, coercing each row to the declared column
-                // types like a plain INSERT: a UNION of literal branches can carry STRINGS in a
-                // TIMESTAMP-typed result column, and storing them raw made the values compare unequal to
-                // real timestamps under EXCEPT / EQUAL_NULL despite rendering identically. LENIENTLY —
-                // the SELECT's reported column types are best-effort, so a value that does not fit its
-                // reported type is stored as produced rather than rejected.
-                // A TYPED column list is different: its declared types are the writer's word, so the rows
-                // are written into them strictly, as an INSERT writes, inside the CTAS envelope.
-                final String envelopeName = ((parts.length == 3
-                        ? queryExecutor.getEngineConfig().getAccountId() + "." : "")
-                    + databaseName + "." + schema.getName() + "." + tableName).toUpperCase(Locale.ROOT);
-                // The query fills the columns that are not virtual, in order (see VirtualColumns).
-                final boolean virtual = VirtualColumns.any(table);
-                final List<Object> sourceNullability = new ArrayList<>();
-                for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
-                    sourceNullability.add(Boolean.valueOf(sourceColumn.canBeNull()));
-                }
-                final List<Object> nullability = virtual ? VirtualColumns.spread(table, sourceNullability)
-                    : sourceNullability;
-                final boolean[] nullableSources = new boolean[nullability.size()];
-                for (int i = 0; i < nullableSources.length; i++) {
-                    nullableSources[i] = Boolean.TRUE.equals(nullability.get(i));
-                }
-                // A constant text the plan folds is written as the folded value (see ApproximateText).
-                final List<Object> sourceFolding = new ArrayList<>();
-                for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
-                    sourceFolding.add(Boolean.valueOf(sourceColumn.isFoldedText()));
-                }
-                final List<Object> folding = virtual ? VirtualColumns.spread(table, sourceFolding) : sourceFolding;
-                final boolean[] foldedSources = new boolean[folding.size()];
-                for (int i = 0; i < foldedSources.length; i++) {
-                    foldedSources[i] = Boolean.TRUE.equals(folding.get(i));
-                }
-                // The table stands, empty: one of the session's own lets the engine's data go here, and its rows
-                // are stored beside the other sessions' statements (see ScriptedRequest).
+                // The table stands: one of the session's own lets the engine's data go here, and its rows are stored
+                // beside the other sessions' statements (see ScriptedRequest).
                 ScriptedRequest.published();
-                for (final Row resultRow : resultSet.getRows()) {
-                    final Row typedRow = new Row(virtual ? VirtualColumns.spread(table, resultRow.getValues())
-                        : new ArrayList<>(resultRow.getValues()));
-                    if (ctx.columnList() != null) {
-                        queryExecutor.writeCtasRow(table, typedRow, envelopeName, nullableSources, foldedSources);
-                    } else {
-                        queryExecutor.coerceRowTypesLenient(table, typedRow);
+                if (!filledAhead) {
+                    try {
+                        fillFromQuery(ctx, table, stored, resultSet, envelopeName,
+                        QualifiedName.key(databaseName, schema.getName(), tableName));
+                    } catch (final RuntimeException refused) {
+                        // A row the table refuses leaves no table behind.
+                        schema.dropTable(tableName);
+                        queryExecutor.getStorageEngine().dropTable(fullyQualifiedName);
+                        throw refused;
                     }
-                    queryExecutor.getStorageEngine().getTableStorage(fullyQualifiedName).insert(typedRow);
                 }
                 // The statement wrote the table, a query that held no row too (live-verified: its change token is
                 // no longer 0).
@@ -700,10 +643,17 @@ public class CreateTableHandler implements CommandHandler {
                 if (ctx.columnList() != null) {
                     // Every key's parent has to be there, a key the account leaves out included; a kept key
                     // has to point at a key of its parent.
-                    for (final String parent : columnParser.leftOutForeignKeyParents(ctx.columnList())) {
+                    final List<String> leftOut = columnParser.leftOutForeignKeyParents(ctx.columnList());
+                    if (replaced != null) {
+                        ForeignKeyTargets.refuseReplaced(catalog, replaced, leftOut);
+                    }
+                    for (final String parent : leftOut) {
                         if (!QualifiedName.parse(parent).last().equalsIgnoreCase(tableName)) {
                             ForeignKeyTargets.requireParent(catalog, parent);
                         }
+                    }
+                    if (replaced != null) {
+                        ForeignKeyTargets.refuseReplaced(catalog, replaced, ForeignKeyTargets.parentsOf(table));
                     }
                     ForeignKeyTargets.settle(catalog, schema, table);
                 }
@@ -742,16 +692,20 @@ public class CreateTableHandler implements CommandHandler {
                 table.setHybrid(isHybrid);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
+                HybridKeys.requireParentsInDatabase(table, databaseName);
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
             new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
                 queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                resetTableStage(fullyQualifiedName);
 
                 logger.trace("Created table: {}", qualifiedName);
             }
@@ -785,6 +739,107 @@ public class CreateTableHandler implements CommandHandler {
         return copyGrants ? grants.withoutFutureGrants() : grants;
     }
 
+    /**
+     * Stores a CTAS's rows into its new table, each coerced to the declared column types like a plain INSERT: a UNION of
+     * literal branches can carry STRINGS in a TIMESTAMP-typed result column, and storing them raw made the values
+     * compare unequal to real timestamps under EXCEPT / EQUAL_NULL despite rendering identically. LENIENTLY - the
+     * SELECT's reported column types are best-effort, so a value that does not fit its reported type is stored as
+     * produced rather than rejected. A TYPED column list is different: its declared types are the writer's word, so
+     * the rows are written into them strictly, as an INSERT writes, inside the CTAS envelope.
+     *
+     * @param ctx          the statement
+     * @param table        the new table
+     * @param stored       its storage
+     * @param resultSet    the query's rows
+     * @param envelopeName the table's name as a refused row's sentence gives it
+     */
+    private void fillFromQuery(final FrostlakeParser.CreateStatementContext ctx, final Table table,
+                               final TableStorage stored, final ResultSet resultSet, final String envelopeName,
+                               final String fullName) {
+        // The query fills the columns that are not virtual, in order (see VirtualColumns).
+        final boolean virtual = VirtualColumns.any(table);
+        final List<Object> sourceNullability = new ArrayList<>();
+        for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
+            sourceNullability.add(Boolean.valueOf(sourceColumn.canBeNull()));
+        }
+        final List<Object> nullability = virtual ? VirtualColumns.spread(table, sourceNullability)
+            : sourceNullability;
+        final boolean[] nullableSources = new boolean[nullability.size()];
+        for (int i = 0; i < nullableSources.length; i++) {
+            nullableSources[i] = Boolean.TRUE.equals(nullability.get(i));
+        }
+        // A constant text the plan folds is written as the folded value (see ApproximateText).
+        final List<Object> sourceFolding = new ArrayList<>();
+        for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
+            sourceFolding.add(Boolean.valueOf(sourceColumn.isFoldedText()));
+        }
+        final List<Object> folding = virtual ? VirtualColumns.spread(table, sourceFolding) : sourceFolding;
+        final boolean[] foldedSources = new boolean[folding.size()];
+        for (int i = 0; i < foldedSources.length; i++) {
+            foldedSources[i] = Boolean.TRUE.equals(folding.get(i));
+        }
+        for (final Row resultRow : resultSet.getRows()) {
+            final Row typedRow = new Row(virtual ? VirtualColumns.spread(table, resultRow.getValues())
+                : new ArrayList<>(resultRow.getValues()));
+            if (ctx.columnList() != null) {
+                queryExecutor.writeCtasRow(table, typedRow, envelopeName, nullableSources, foldedSources);
+                // A CHECK the column list declares holds for the rows the query brings (documented).
+                queryExecutor.enforceCheckConstraints(table, typedRow, fullName);
+            } else {
+                queryExecutor.coerceRowTypesLenient(table, typedRow);
+            }
+            stored.insert(typedRow);
+        }
+    }
+
+    /**
+     * The table a CREATE OR REPLACE replaces gives up its name to the new one, once that is judged whole. It loses the
+     * foreign keys other tables hold on it, as a dropped one does, and is kept as a dropped version: SHOW TABLES
+     * HISTORY lists it, and an UNDROP brings it back once the name is free, the most recently replaced first
+     * (live-verified).
+     *
+     * @return the name whose grants COPY GRANTS set aside for the new table, or null without it
+     */
+    private String dropReplaced(final String databaseName, final Schema schema, final Table replaced,
+                                final List<HeldForeignKey> heldKeys, final boolean copyGrants) {
+        final ForeignKeyDependents dependents = new ForeignKeyDependents(catalog);
+        dependents.drop(heldKeys != null ? heldKeys : dependents.find(databaseName, schema, replaced), databaseName,
+            schema, replaced);
+        final String tableName = replaced.getName();
+        final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
+        final DroppedObject version = replacedVersion(catalog, databaseName, schema, replaced, fullyQualifiedName);
+        catalog.recordDropped("TABLE:" + fullyQualifiedName, version);
+        schema.dropTable(tableName);
+        if (!replaced.isTemporary()) {
+            MaterializedViewValidity.baseTableDropped(catalog, databaseName, schema.getName(), tableName);
+        }
+        // Another session's open transaction that wrote the replaced table commits into it, never into the new one,
+        // which stays as the CREATE left it, and the version comes back with what it committed (live-verified).
+        final String setAside = queryExecutor.getTransactionManager().setAsideIfWritten(fullyQualifiedName);
+        if (setAside != null) {
+            version.setStorageSetAside(setAside);
+        } else {
+            final String kept = queryExecutor.getStorageEngine().keepDropped(fullyQualifiedName);
+            if (kept != null) {
+                version.keepStorage(fullyQualifiedName, kept);
+            }
+        }
+        // Discard buffered writes for the replaced table so pre-replace rows from this same transaction aren't
+        // flushed to (or resurrected in) the new table's storage at commit.
+        queryExecutor.getTransactionManager().discardBufferedWritesFor(fullyQualifiedName);
+        if (ddl.getStreamManager() != null) {
+            ddl.getStreamManager().onTableDropped(fullyQualifiedName);
+        }
+        logger.trace("Dropped existing table for OR REPLACE: {}", fullyQualifiedName);
+        if (!copyGrants) {
+            return null;
+        }
+        // Every privilege but OWNERSHIP passes to the new table.
+        final String grantsSetAside = schema.qualifiedName(tableName);
+        GrantNames.setAside(catalog, "TABLE", grantsSetAside);
+        return grantsSetAside;
+    }
+
     /** The dropped version a replaced table leaves: its rows, and the retention its database and schema give it. */
     private DroppedObject replacedVersion(final Catalog catalog, final String databaseName, final Schema schema,
                                           final Table table, final String fullyQualifiedName) {
@@ -795,13 +850,11 @@ public class CreateTableHandler implements CommandHandler {
     }
 
     /**
-     * A new table starts with an empty table stage and no COPY load history. Both are its own: a table of the
-     * other persistence hidden beneath it or above it under the same name keeps its files and its history.
+     * A new table starts with an empty table stage of its own: a table of the other persistence hidden beneath it or
+     * above it under the same name keeps its files.
      */
-    private void resetTableStage(final Schema schema, final String tableName, final String fullyQualifiedName) {
-        final Table created = schema.tableExact(tableName);
+    private void resetTableStage(final String fullyQualifiedName) {
         queryExecutor.resetInternalTableStageDir(fullyQualifiedName);
-        queryExecutor.resetCopyLoadHistory(fullyQualifiedName, created != null && created.isTemporary());
     }
 
     /**

@@ -97,7 +97,7 @@ public class SemiStructuredArgumentRefusalTest extends BaseDatabaseTest {
     /** No empty view is left behind — the refusal must not create the object it refused. */
     @Test
     public void noEmptyViewIsCreated() {
-        viewRefusal("UPPER(o)");
+        assertTrue(viewRefusal("UPPER(o)").contains("Invalid argument types for function 'UPPER': (OBJECT)"));
         String outcome = "no such view";
         try {
             final ResultSet rs = engine.executeQuery("SHOW COLUMNS IN TABLE test_db.test_schema.ss_v");

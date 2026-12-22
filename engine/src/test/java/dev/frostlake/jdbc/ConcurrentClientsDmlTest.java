@@ -16,6 +16,7 @@
 
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 
 import java.sql.Connection;
@@ -129,7 +130,7 @@ public class ConcurrentClientsDmlTest {
                 @Override
                 public void run() {
                     try {
-                        start.await();
+                        BoundedWait.await(start);
                         body.run(clientId, connection);
                     } catch (final Throwable t) {
                         failures.add(t);

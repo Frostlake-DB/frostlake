@@ -31,11 +31,11 @@ public class UnmodelledKindTailTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theMeasuredRows() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected 'HYBRID'.",
@@ -164,11 +164,11 @@ public class UnmodelledKindTailTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSignatureAndABehaviourAfterADrop() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL Compilation Error: DROP TABLE ... PURGE is only supported for unmanaged Iceberg tables "
@@ -207,11 +207,11 @@ public class UnmodelledKindTailTest extends MeasuredCellsTestSupport {
 
     @Test
     public void thePlainWordsOfAListing() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected 'x'.",
@@ -247,11 +247,11 @@ public class UnmodelledKindTailTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterADescribedName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected 'y'.",
@@ -365,17 +365,19 @@ public class UnmodelledKindTailTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | invalid parameter 'x'",
             "DESCRIBE CONNECTION nosuch_sig_zq_7f3a91 x = 1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'y'. | syntax error line "
+                + "1 at position 32 unexpected '<EOF>'.",
             "DESCRIBE DATASET nosuch_ds x y z");
     }
 
     @Test
     public void theWordsOfAKind() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected 'x'. | syntax error "
@@ -487,11 +489,11 @@ public class UnmodelledKindTailTest extends MeasuredCellsTestSupport {
 
     @Test
     public void dropsAndTheTagActions() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "Drop statement executed successfully (NOSUCH_SIG_ZQ_7F3A91 already dropped).",

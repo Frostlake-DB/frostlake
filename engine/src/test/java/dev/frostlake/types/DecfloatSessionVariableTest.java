@@ -36,7 +36,7 @@ public class DecfloatSessionVariableTest extends MeasuredCellsTestSupport {
         assertAnswer("Statement executed successfully.", "SET z = 12::DECFLOAT");
         assertAnswer("12|DECFLOAT(38)[DECFLOAT18]|13|DECFLOAT(38)[DECFLOAT18]",
             "SELECT $z::VARCHAR, SYSTEM$TYPEOF($z), $z + 1, SYSTEM$TYPEOF($z + 1)");
-        answer("SHOW VARIABLES LIKE 'Z'");
+        engine.execute("SHOW VARIABLES LIKE 'Z'");
         assertAnswer("Z|decfloat", "SELECT \"name\", \"type\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer("Statement executed successfully.", "SET (p, q) = (1.25::DECFLOAT, 2)");
         assertAnswer("DECFLOAT(38)[DECFLOAT18]|NUMBER(1,0)[SB1]|1.25",

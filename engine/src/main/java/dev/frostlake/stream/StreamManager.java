@@ -16,11 +16,14 @@
 
 package dev.frostlake.stream;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StreamSources;
+import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.ChangeType;
 import dev.frostlake.metastore.model.Database;
+import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.StreamRecord;
@@ -60,7 +63,7 @@ public class StreamManager {
      * thread's statement its own, since statements of different sessions apply their changes at once.
      */
     private final ThreadLocal<ImmediateStatementChanges> immediateChanges =
-        new ThreadLocal<ImmediateStatementChanges>() {
+        new EngineThreadLocal<ImmediateStatementChanges>() {
             @Override
             protected ImmediateStatementChanges initialValue() {
                 return new ImmediateStatementChanges();
@@ -253,6 +256,14 @@ public class StreamManager {
                         out.add(stream);
                     }
                 }
+                for (final Alert alert : schema.getAlerts()) {
+                    final NewDataWatch watch = alert.getNewDataWatch();
+                    if (watch != null && (watch.getView() != null
+                            ? StreamSources.capturesThroughView(catalog, watch.getArrivals(), changed)
+                            : StreamSources.captures(catalog, schema, watch.getArrivals(), changed))) {
+                        out.add(watch.getArrivals());
+                    }
+                }
             }
         }
         return out;
@@ -346,18 +357,17 @@ public class StreamManager {
 
     /**
      * Record the changes a source that is not written by DML reports at once — a stage's directory table at a
-     * refresh, a dynamic table at a refresh — into every stream of that kind over it in the database: first the
+     * refresh, a dynamic table at a refresh — into every stream of that kind over it: first the
      * rows that left, then the rows that arrived.
      *
-     * @param databaseName the source's database
-     * @param kind         the kind of source
-     * @param sourceName   the source's qualified name, DB.SCHEMA.NAME
-     * @param removed      the rows that left
-     * @param added        the rows that arrived
+     * @param kind       the kind of source
+     * @param sourceName the source's qualified name, DB.SCHEMA.NAME
+     * @param removed    the rows that left
+     * @param added      the rows that arrived
      */
-    public void trackRefresh(final String databaseName, final StreamSourceType kind, final String sourceName,
+    public void trackRefresh(final StreamSourceType kind, final String sourceName,
                              final List<List<Object>> removed, final List<List<Object>> added) {
-        for (final Stream stream : streamsOver(databaseName, kind, sourceName)) {
+        for (final Stream stream : streamsOver(kind, sourceName)) {
             final String rowIdKey = sourceName.toUpperCase(Locale.ROOT) + "#" + stream.getName();
             for (final List<Object> values : removed) {
                 stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey)));
@@ -372,29 +382,27 @@ public class StreamManager {
      * Record a dynamic table's refresh into every stream over it: the rows that left and arrived since the
      * image of the table each stream last saw, which becomes the new image.
      *
-     * @param databaseName the dynamic table's database
-     * @param tableName    its qualified name, DB.SCHEMA.NAME
-     * @param rows         its rows as the refresh leaves them
+     * @param tableName its qualified name, DB.SCHEMA.NAME
+     * @param rows      its rows as the refresh leaves them
      */
-    public void trackDynamicTableRefresh(final String databaseName, final String tableName,
+    public void trackDynamicTableRefresh(final String tableName,
                                          final List<List<Object>> rows) {
-        trackDynamicTableRefresh(databaseName, tableName, rows, null);
+        trackDynamicTableRefresh(tableName, rows, null);
     }
 
     /**
-     * {@link #trackDynamicTableRefresh(String, String, List)} with each row's identity: where the stream's image
+     * {@link #trackDynamicTableRefresh(String, List)} with each row's identity: where the stream's image
      * knows its rows' too, a row of one identity whose values changed is an update, a DELETE and an INSERT under one
      * row id with METADATA$ISUPDATE TRUE, and a row deleted and inserted again under another identity is both
      * (live-verified).
      *
-     * @param databaseName the dynamic table's database
-     * @param tableName    its qualified name, DB.SCHEMA.NAME
-     * @param rows         its rows as the refresh leaves them
-     * @param ids          their identities, in their order, or null when not known
+     * @param tableName its qualified name, DB.SCHEMA.NAME
+     * @param rows      its rows as the refresh leaves them
+     * @param ids       their identities, in their order, or null when not known
      */
-    public void trackDynamicTableRefresh(final String databaseName, final String tableName,
+    public void trackDynamicTableRefresh(final String tableName,
                                          final List<List<Object>> rows, final List<String> ids) {
-        for (final Stream stream : streamsOver(databaseName, StreamSourceType.DYNAMIC_TABLE, tableName)) {
+        for (final Stream stream : streamsOver(StreamSourceType.DYNAMIC_TABLE, tableName)) {
             addRefreshChanges(stream, tableName, rows, ids);
         }
     }
@@ -487,7 +495,7 @@ public class StreamManager {
 
     /**
      * {@link #catchUpDynamicTableStream(Stream, String, List)} with the last refresh's row identities, an updated
-     * row paired as {@link #trackDynamicTableRefresh(String, String, List, List)} pairs it.
+     * row paired as {@link #trackDynamicTableRefresh(String, List, List)} pairs it.
      *
      * @param stream    the stream, its image the rows of the refresh it starts from
      * @param tableName the dynamic table's qualified name, DB.SCHEMA.NAME
@@ -530,23 +538,20 @@ public class StreamManager {
     }
 
     /**
-     * The streams of one source kind over one source, across the database's schemas.
+     * The streams of one source kind over one source, in whichever schema of whichever database each lives.
      *
-     * @param databaseName the source's database
-     * @param kind         the kind of source
-     * @param sourceName   the source's qualified name, DB.SCHEMA.NAME
+     * @param kind       the kind of source
+     * @param sourceName the source's qualified name, DB.SCHEMA.NAME
      * @return the streams
      */
-    public List<Stream> streamsOver(final String databaseName, final StreamSourceType kind, final String sourceName) {
+    public List<Stream> streamsOver(final StreamSourceType kind, final String sourceName) {
         final List<Stream> out = new ArrayList<>();
-        final Database database = catalog.getDatabase(databaseName);
-        if (database == null) {
-            return out;
-        }
-        for (final Schema schema : database.getAllSchemas()) {
-            for (final Stream stream : schema.getStreams()) {
-                if (stream.getSourceType() == kind && sourceName.equalsIgnoreCase(stream.getSourceTableName())) {
-                    out.add(stream);
+        for (final Database database : catalog.getAllDatabases()) {
+            for (final Schema schema : database.getAllSchemas()) {
+                for (final Stream stream : schema.getStreams()) {
+                    if (stream.getSourceType() == kind && sourceName.equalsIgnoreCase(stream.getSourceTableName())) {
+                        out.add(stream);
+                    }
                 }
             }
         }

@@ -59,7 +59,7 @@
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, dept VARCHAR, salary INTEGER, status VARCHAR)"},
       {"sql": "INSERT INTO employees VALUES (1, 'John Doe', 'Sales', 50000, 'active'), (2, 'Jane Smith', 'IT', 60000, 'active'), (3, 'Bob Wilson', 'Sales', 45000, 'inactive'), (4, 'Alice Brown', 'IT', 75000, 'active')"},
       {"sql": "SELECT name, CASE WHEN salary >= 60000 THEN salary * 1.1 WHEN salary >= 50000 THEN salary * 1.05 ELSE salary END as adjusted_salary FROM employees WHERE id <= 4 ORDER BY id",
-       "expect": {"rows": [["John Doe", "52500"], ["Jane Smith", "66000"], ["Bob Wilson", "45000"], ["Alice Brown", "82500"]], "ordered": true}}
+       "expect": {"rows": [["John Doe", "52500.00"], ["Jane Smith", "66000.00"], ["Bob Wilson", "45000.00"], ["Alice Brown", "82500.00"]], "ordered": true}}
     ]},
     {"name": "case-with-string-concatenation", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, dept VARCHAR, salary INTEGER, status VARCHAR)"},

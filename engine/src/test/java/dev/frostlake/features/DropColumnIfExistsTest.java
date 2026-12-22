@@ -92,12 +92,12 @@ public class DropColumnIfExistsTest extends BaseDatabaseTest {
 
         engine.execute("CREATE TABLE test3 (id INTEGER, name VARCHAR)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ncolumn 'NONEXISTENT' does not exist", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE test3 DROP COLUMN nonexistent");
             }
-        });
+        }).getMessage());
 
         logger.info("DROP COLUMN without IF EXISTS throws error correctly");
     }
@@ -252,12 +252,12 @@ public class DropColumnIfExistsTest extends BaseDatabaseTest {
         assertEquals(2, columnCount("test13"));
 
         // Try to drop non-existing without IF EXISTS - should error
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ncolumn 'COL1' does not exist", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE test13 DROP COLUMN col1");
             }
-        });
+        }).getMessage());
 
         // Drop non-existing with IF EXISTS - should not error
         engine.execute("ALTER TABLE test13 DROP COLUMN IF EXISTS col1");

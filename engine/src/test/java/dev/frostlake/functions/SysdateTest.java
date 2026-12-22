@@ -205,4 +205,17 @@ public class SysdateTest extends BaseJdbcTest {
 
         rs.close();
     }
+
+    /** The function takes no argument: one is one too many, a NULL as any other. */
+    @Test
+    public void anArgumentIsOneTooMany() throws SQLException {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [SYSDATE(1)] expected 0, got 1",
+            StatementAnswers.refusalOf(statement, "SELECT SYSDATE(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [SYSDATE(null)] expected 0, got 1",
+            StatementAnswers.refusalOf(statement, "SELECT SYSDATE(NULL)"));
+    }
 }

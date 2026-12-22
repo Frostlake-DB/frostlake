@@ -24,10 +24,10 @@
     {"name": "without-lateral-the-bare-form-is-rejected", "steps": [
       {"sql": "CREATE TABLE t (id INTEGER, s VARCHAR)"},
       {"sql": "INSERT INTO t VALUES (1, 'a,b,c'), (2, 'd'), (3, 'e,f')"},
-      {"sql": "SELECT COUNT(*) FROM t, SPLIT_TO_TABLE(t.s, ',') f", "expect": {"error": {}}}
+      {"sql": "SELECT COUNT(*) FROM t, SPLIT_TO_TABLE(t.s, ',') f", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "a-standalone-bare-table-function-is-rejected", "steps": [
-      {"sql": "SELECT value FROM SPLIT_TO_TABLE('x,y,z', ',')", "expect": {"error": {}}},
+      {"sql": "SELECT value FROM SPLIT_TO_TABLE('x,y,z', ',')", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "SELECT value FROM TABLE(SPLIT_TO_TABLE('x,y,z', ',')) ORDER BY index", "expect": {"rows": [["x"],["y"],["z"]], "ordered": true}}
     ]}
   ]

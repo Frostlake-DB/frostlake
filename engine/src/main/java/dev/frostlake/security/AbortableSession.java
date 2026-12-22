@@ -21,6 +21,9 @@ package dev.frostlake.security;
  */
 public interface AbortableSession {
 
+    /** The user who signed in to the session, or null for a session nobody signed in to. */
+    String getSignedInUser();
+
     /**
      * Mark the session aborted. Called from inside the aborting statement, on its thread and under whatever lock
      * it holds, so an implementation only records the fact and touches nothing of the engine.

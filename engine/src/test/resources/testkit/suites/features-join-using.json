@@ -17,7 +17,7 @@
       {"sql": "INSERT INTO employees VALUES (1, 'Alice', 10), (2, 'Bob', 20), (3, 'Carol', 10), (4, 'Dave', 99)"},
       {"sql": "INSERT INTO departments VALUES (10, 'Engineering'), (20, 'Marketing')"},
       {"sql": "SELECT name, dept_name FROM employees LEFT JOIN departments USING (dept_id) ORDER BY name",
-       "expect": {"rowCount": 4, "rows": [["Alice", "Engineering"], ["Bob", "Marketing"], ["Carol", "Engineering"], ["Dave", "NULL"]], "ordered": true}}
+       "expect": {"rowCount": 4, "rows": [["Alice", "Engineering"], ["Bob", "Marketing"], ["Carol", "Engineering"], ["Dave", null]], "ordered": true}}
     ]},
     {"name": "join-using-multiple-columns", "steps": [
       {"sql": "CREATE TABLE t1 (a INTEGER, b INTEGER, val VARCHAR)"},

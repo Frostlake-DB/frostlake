@@ -15,6 +15,7 @@
  */
 package dev.frostlake.persistence;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -57,7 +58,7 @@ public class ShutdownBesideStatementTest {
         boolean interrupted = false;
         while (true) {
             try {
-                release.await();
+                BoundedWait.await(release);
                 break;
             } catch (final InterruptedException stopped) {
                 interrupted = true;
@@ -66,6 +67,12 @@ public class ShutdownBesideStatementTest {
         if (interrupted) {
             Thread.currentThread().interrupt();
         }
+        return value;
+    }
+
+    /** What the running-on statement calls on each turn of its loop: it lets the test know it runs, and goes on. */
+    public static int reach(final int value) {
+        reached.countDown();
         return value;
     }
 
@@ -144,8 +151,8 @@ public class ShutdownBesideStatementTest {
         stopping.join(500);
         assertTrue(stopping.isAlive(), "the engine waits for the statement");
         release.countDown();
-        stopping.join();
-        statement.join();
+        BoundedWait.join(stopping);
+        BoundedWait.join(statement);
         assertEquals("done", outcome.get());
         assertEquals("2", countAfterRestart());
     }
@@ -153,10 +160,14 @@ public class ShutdownBesideStatementTest {
     @Test
     public void aStatementThatRunsOnIsCanceled() throws InterruptedException {
         final AtomicReference<Object> outcome = new AtomicReference<Object>();
+        engine.execute("CREATE FUNCTION reach(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'R.f' AS $$ class R { "
+            + "public static int f(int x) { "
+            + "return dev.frostlake.persistence.ShutdownBesideStatementTest.reach(x); } } $$", session);
         final Thread statement = inBackground("BEGIN INSERT INTO t VALUES (2); LET n INT := 0; LOOP n := n + 1; "
-            + "SELECT :n; END LOOP; END", outcome);
-        Thread.sleep(300);
-        shutDown().join();
+            + "SELECT reach(:n); END LOOP; END", outcome);
+        // The block has inserted its row and runs its loop before the engine shuts down.
+        assertTrue(reached.await(60, TimeUnit.SECONDS), String.valueOf(outcome.get()));
+        BoundedWait.join(shutDown());
         statement.join(TimeUnit.SECONDS.toMillis(10));
         assertFalse(statement.isAlive(), "the statement was canceled");
         assertTrue(String.valueOf(outcome.get()).contains("cancel"), String.valueOf(outcome.get()));
@@ -168,7 +179,7 @@ public class ShutdownBesideStatementTest {
         final AtomicReference<Object> outcome = new AtomicReference<Object>();
         inBackground("INSERT INTO t SELECT hold(2)", outcome);
         assertTrue(reached.await(60, TimeUnit.SECONDS), String.valueOf(outcome.get()));
-        shutDown().join();
+        BoundedWait.join(shutDown());
         assertEquals(null, outcome.get(), "the engine stopped beside the statement");
         assertFalse(directory.resolve("CURRENT").toFile().exists(), "no save was written beside it");
     }

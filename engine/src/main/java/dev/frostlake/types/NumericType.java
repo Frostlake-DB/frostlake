@@ -121,6 +121,32 @@ public class NumericType extends DataType {
             || upper.equals("FLOAT4") || upper.equals("FLOAT8") || upper.equals("DOUBLE PRECISION");
     }
 
+    /**
+     * A type as a result column describes it: an integer alias (INT, INTEGER, BIGINT, SMALLINT, TINYINT, BYTEINT) is
+     * the NUMBER it stands for, at its own precision and scale, so that no client is told the alias. Any other type
+     * is itself.
+     *
+     * @param type a column's type, or null
+     * @return the NUMBER an alias stands for, or the type as given
+     */
+    public static DataType withoutIntegerAlias(final DataType type) {
+        if (!(type instanceof NumericType)) {
+            return type;
+        }
+        switch (type.getName().toUpperCase(java.util.Locale.ROOT)) {
+            case "INT":
+            case "INTEGER":
+            case "BIGINT":
+            case "SMALLINT":
+            case "TINYINT":
+            case "BYTEINT":
+                final NumericType alias = (NumericType) type;
+                return new NumericType("NUMBER", alias.getPrecision(), alias.getScale());
+            default:
+                return type;
+        }
+    }
+
     // Snowflake gives EVERY integer alias the same precision and scale — live-verified,
     // INT / INTEGER / BIGINT / SMALLINT / TINYINT / BYTEINT columns all report NUMERIC_PRECISION 38 and
     // NUMERIC_SCALE 0. It keeps no narrower range for SMALLINT (was 5 here) or TINYINT (was 3), which

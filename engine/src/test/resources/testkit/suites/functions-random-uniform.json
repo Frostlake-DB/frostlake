@@ -42,7 +42,7 @@
     {"name": "uniform-requires-a-generator-argument", "steps": [
       {"sql": "CREATE TABLE t (id INTEGER)"},
       {"sql": "INSERT INTO t SELECT SEQ4() FROM TABLE(GENERATOR(ROWCOUNT => 50))"},
-      {"sql": "SELECT UNIFORM(5, 10) AS r FROM t", "expect": {"error": {}}},
+      {"sql": "SELECT UNIFORM(5, 10) AS r FROM t", "expect": {"error": {"messageContains": "not enough arguments for function [UNIFORM(5, 10)], expected 3, got 2"}}},
       {"sql": "SELECT COUNT_IF(r < 5 OR r > 10) FROM (SELECT UNIFORM(5, 10, RANDOM()) AS r FROM t)",
        "expect": {"value": "0"}}
     ]}

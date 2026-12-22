@@ -54,7 +54,7 @@ public class RecursiveCteDepthTest extends MeasuredCellsTestSupport {
     @Test
     public void aDistinctUnionRecursesOnlyInARecursiveView() {
         try {
-            answer(
+            engine.execute(
                 "ALTER SESSION SET STATEMENT_TIMEOUT_IN_SECONDS = 20");
             assertAnswer(
                 "REFUSED SQL compilation error: | UNION not yet supported within a Recursive CTE",
@@ -80,11 +80,11 @@ public class RecursiveCteDepthTest extends MeasuredCellsTestSupport {
                     + "role <ROLE> must have at least one privilege granted on TABLE UV9.",
                 "SELECT * FROM uv9 ORDER BY n");
         } finally {
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS uv7");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS uv9");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET STATEMENT_TIMEOUT_IN_SECONDS");
         }
     }

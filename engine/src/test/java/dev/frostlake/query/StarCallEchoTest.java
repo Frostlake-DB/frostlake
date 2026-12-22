@@ -26,7 +26,7 @@ public class StarCallEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anObjectBuiltOfTheStar() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'TO_JSON(DISTINCT "
@@ -116,7 +116,7 @@ public class StarCallEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherCallsAndOtherRelations() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'UPPER(DISTINCT HASH(FZ.ID, "
@@ -164,7 +164,9 @@ public class StarCallEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'TO_JSON(DISTINCT "
                 + "OBJECT_CONSTRUCT(*)(VALUES.COLUMN1, VALUES.COLUMN2))'",
             "SELECT TO_JSON(DISTINCT {*}) FROM (VALUES (1, 2))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'TO_JSON(DISTINCT "
+                + "OBJECT_CONSTRUCT(*)(W.COLUMN1, W.COLUMN2))'",
             "SELECT TO_JSON(DISTINCT {*}) FROM (VALUES (1, 2)) AS w (m, n)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'TO_JSON(DISTINCT "
@@ -175,7 +177,9 @@ public class StarCallEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'TO_JSON(DISTINCT "
                 + "OBJECT_CONSTRUCT(*)())'",
             "SELECT TO_JSON(DISTINCT {* EXCLUDE (id, b)}) FROM FZ");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'TO_JSON(DISTINCT "
+                + "OBJECT_CONSTRUCT(*)(SYS_VW.ID, SYS_VW.B, SYS_VW.B_0))'",
             "SELECT TO_JSON(DISTINCT {*}) FROM FZ f JOIN FZ g USING (id)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid use of 'distinct' for function 'TO_JSON(DISTINCT "

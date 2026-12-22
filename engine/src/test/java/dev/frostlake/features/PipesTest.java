@@ -49,6 +49,11 @@ public class PipesTest extends BaseDatabaseTest {
 
     private static final Logger logger = LoggerFactory.getLogger(PipesTest.class);
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     private static final String ACCOUNT_HAS_NO_INTEGRATIONS =
         "names a notification/error integration (or SNS topic) that would have to exist on the "
         + "account for a real run to accept the statement";
@@ -275,12 +280,12 @@ public class PipesTest extends BaseDatabaseTest {
 
         assertEquals(0, engine.executeQuery("SHOW PIPES LIKE 'test_pipe'").getRowCount());
         if (!isLiveSnowflake()) {
-            assertThrows(RuntimeException.class, new Executable() {
+            assertEquals("SQL compilation error:\nPipe 'TEST_DB.TEST_SCHEMA.\"test_pipe\"' does not exist or not authorized.", assertThrows(RuntimeException.class, new Executable() {
                 @Override
                 public void execute() {
                     catalogPipe("test_pipe");
                 }
-            });
+            }).getMessage());
         }
     }
 
@@ -288,12 +293,12 @@ public class PipesTest extends BaseDatabaseTest {
     public void testDropNonExistentPipe() {
         logger.info("Testing DROP PIPE on non-existent pipe");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nPipe 'TEST_DB.TEST_SCHEMA.NON_EXISTENT_PIPE' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("DROP PIPE non_existent_pipe");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -356,12 +361,12 @@ public class PipesTest extends BaseDatabaseTest {
     public void testDescribeNonExistentPipe() {
         logger.info("Testing DESCRIBE PIPE on non-existent pipe");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nPipe 'TEST_DB.TEST_SCHEMA.NON_EXISTENT_PIPE' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("DESCRIBE PIPE non_existent_pipe");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -371,12 +376,12 @@ public class PipesTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE target (id INTEGER)");
         engine.execute("CREATE PIPE duplicate_pipe AS COPY INTO target FROM @ps");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nObject 'DUPLICATE_PIPE' already exists.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE PIPE duplicate_pipe AS COPY INTO target FROM @ps");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -448,19 +453,19 @@ public class PipesTest extends BaseDatabaseTest {
     public void testAlterNonExistentPipe() {
         logger.info("Testing ALTER PIPE on non-existent pipe");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nPipe 'TEST_DB.TEST_SCHEMA.NON_EXISTENT_PIPE' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER PIPE non_existent_pipe SET PIPE_EXECUTION_PAUSED = TRUE");
             }
-        });
+        }).getMessage());
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nPipe 'TEST_DB.TEST_SCHEMA.NON_EXISTENT_PIPE' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER PIPE non_existent_pipe SET PIPE_EXECUTION_PAUSED = FALSE");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -563,12 +568,12 @@ public class PipesTest extends BaseDatabaseTest {
     public void testSystemPipeStatusUnknownPipeErrors() {
         logger.info("Testing SYSTEM$PIPE_STATUS on an unknown pipe errors (matches Snowflake)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nPipe 'no_such_pipe' does not exist or not authorized.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT SYSTEM$PIPE_STATUS('no_such_pipe')");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -602,7 +607,8 @@ public class PipesTest extends BaseDatabaseTest {
     public void testDropPipeIfExists() {
         logger.info("Testing DROP PIPE IF EXISTS on a missing pipe does not throw");
 
-        engine.execute("DROP PIPE IF EXISTS missing_pipe");
+        assertEquals("Drop statement executed successfully (MISSING_PIPE already dropped).",
+            answerOf("DROP PIPE IF EXISTS missing_pipe"));
     }
 
     @Test

@@ -80,12 +80,12 @@ public class FailedCommitCleanUpTest {
             engine.execute("INSERT INTO t VALUES (1)");
             transactions.getCurrentTransaction().logStatementForWal("INSERT INTO t VALUES (1)", Instant.now(), null);
             transactions.setWalSink(refusing());
-            assertThrows(RuntimeException.class, new Executable() {
+            assertEquals("The log is full.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE c (k INT)");
             }
-        });
+        }).getMessage());
             transactions.setWalSink(null);
             if (transactions.hasActiveTransaction()) {
                 engine.execute("ROLLBACK");

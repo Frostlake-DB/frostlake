@@ -19,6 +19,7 @@ package dev.frostlake.scripting;
 import com.snowflake.snowpark_java.Row;
 import com.snowflake.snowpark_java.Session;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.executor.udf.SnowparkStatementFailure;
 import dev.frostlake.storage.ResultSet;
@@ -86,7 +87,7 @@ public class StoredProcedureLimitationsTest extends BaseDatabaseTest {
             }
         });
         worker.start();
-        worker.join();
+        BoundedWait.join(worker);
         assertTrue(outcome[0] instanceof Row[], "a worker thread's query must be accepted, got: " + outcome[0]);
     }
 
@@ -104,7 +105,7 @@ public class StoredProcedureLimitationsTest extends BaseDatabaseTest {
             public ResultSet executeQuery(final String sql) {
                 running.countDown();
                 try {
-                    release.await();
+                    BoundedWait.await(release);
                 } catch (final InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -119,7 +120,7 @@ public class StoredProcedureLimitationsTest extends BaseDatabaseTest {
             }
         });
         first.start();
-        running.await();
+        BoundedWait.await(running);
 
         final UnsupportedOperationException ex = assertThrows(UnsupportedOperationException.class,
             new Executable() {
@@ -131,7 +132,7 @@ public class StoredProcedureLimitationsTest extends BaseDatabaseTest {
         assertTrue(ex.getMessage().contains("Concurrency"), ex.getMessage());
 
         release.countDown();
-        first.join();
+        BoundedWait.join(first);
         blocking.shutdown();
     }
 

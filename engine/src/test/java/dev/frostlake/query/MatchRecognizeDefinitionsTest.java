@@ -194,4 +194,17 @@ public class MatchRecognizeDefinitionsTest extends MeasuredCellsTestSupport {
             "SELECT c FROM s AS x MATCH_RECOGNIZE(ORDER BY id MEASURES COUNT(*) AS c PATTERN (a+) DEFINE a AS "
                 + "x.v > 0)");
     }
+
+    /** A definition that is a number holds where the number is not zero, below zero as above it. */
+    @Test
+    public void aNumberBelowZeroHoldsAsOneAboveIt() {
+        engine.execute("CREATE OR REPLACE TABLE mn (id INT, v NUMBER(10,2))");
+        engine.execute("INSERT INTO mn VALUES (1, -2), (2, 0), (3, 4), (4, -1.5)");
+        assertAnswer("1|1|1 ;; 2|3|4",
+            "SELECT * FROM mn MATCH_RECOGNIZE(ORDER BY id MEASURES MATCH_NUMBER() AS mn, FIRST(id) AS f, "
+                + "LAST(id) AS l PATTERN (a+) DEFINE a AS v * 1.5) ORDER BY 1");
+        assertAnswer("1|1|1 ;; 2|3|4",
+            "SELECT * FROM mn MATCH_RECOGNIZE(ORDER BY id MEASURES MATCH_NUMBER() AS mn, FIRST(id) AS f, "
+                + "LAST(id) AS l PATTERN (a+) DEFINE a AS v) ORDER BY 1");
+    }
 }

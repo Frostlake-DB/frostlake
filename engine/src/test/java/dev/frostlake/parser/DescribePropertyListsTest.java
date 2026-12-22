@@ -136,6 +136,9 @@ public class DescribePropertyListsTest extends MeasuredCellsTestSupport {
             {"BEGIN DESCRIBE TABLE t7 x = ,; y := 1; END;",
                 "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ','. | syntax error "
                 + "line 1 at position 29 unexpected ';'. | syntax error line 1 at position 33 unexpected ':='."},
+            {"BEGIN DESCRIBE TABLE t7 x = ,; foo = 1; END;",
+                "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected ','. | syntax error "
+                + "line 1 at position 29 unexpected ';'."},
             {"DESCRIBE TABLE t7 x = ,;",
                 "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected ','. | syntax error "
                 + "line 1 at position 23 unexpected ';'."},

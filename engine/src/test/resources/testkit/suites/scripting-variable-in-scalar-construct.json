@@ -36,7 +36,7 @@
       {"sql": "BEGIN LET v VARCHAR := 'abc'; RETURN TYPEOF(v::VARIANT); END;", "expect": {"value": "VARCHAR"}}
     ]},
     {"name": "an-uncast-variable-stays-rejected-by-the-strict-family", "steps": [
-      {"sql": "BEGIN LET v VARCHAR := 'abc'; RETURN ARRAY_CONTAINS(v, PARSE_JSON('[\"abc\"]')); END;", "expect": {"error": {}}}
+      {"sql": "BEGIN LET v VARCHAR := 'abc'; RETURN ARRAY_CONTAINS(v, PARSE_JSON('[\"abc\"]')); END;", "expect": {"error": {"messageContains": "Invalid argument types for function 'ARRAY_CONTAINS': (VARCHAR(3), VARIANT)"}}}
     ]}
   ]
 }

@@ -35,20 +35,20 @@ public class StreamBesideTemporaryTableTest extends MeasuredCellsTestSupport {
         assertAnswer("Stream ST successfully created.", "CREATE OR REPLACE STREAM st ON TABLE t");
         assertAnswer("1", "INSERT INTO t VALUES (2, 'perm2')");
         assertAnswer("Table T successfully created.", "CREATE TEMPORARY TABLE t (id INT, v STRING)");
-        answer("SELECT id, METADATA$ACTION FROM st ORDER BY 1");
+        assertEngineAnswer("2|INSERT", "SELECT id, METADATA$ACTION FROM st ORDER BY 1");
         assertAnswer("true", "SELECT SYSTEM$STREAM_HAS_DATA('st')");
         engine.execute("SHOW STREAMS LIKE 'ST'");
         assertAnswer("ST|TEST_DB.TEST_SCHEMA.T|false|DEFAULT",
             "SELECT \"name\", \"table_name\", \"stale\", \"mode\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
         assertAnswer("1", "INSERT INTO t VALUES (3, 'temp3')");
-        answer("SELECT id, METADATA$ACTION FROM st ORDER BY 1");
+        assertEngineAnswer("2|INSERT", "SELECT id, METADATA$ACTION FROM st ORDER BY 1");
         assertAnswer("Table U successfully created.", "CREATE OR REPLACE TABLE u (id INT, v STRING)");
-        answer("SELECT COUNT(*) FROM st");
+        assertEngineAnswer("1", "SELECT COUNT(*) FROM st");
         assertAnswer("3|temp3", "SELECT id, v FROM t ORDER BY 1");
         assertAnswer("T successfully dropped.", "DROP TABLE t");
         assertAnswer("1", "INSERT INTO t VALUES (4, 'perm4')");
-        answer("SELECT id, METADATA$ACTION FROM st ORDER BY 1");
-        answer("SELECT id FROM u ORDER BY 1");
+        assertEngineAnswer("2|INSERT ;; 4|INSERT", "SELECT id, METADATA$ACTION FROM st ORDER BY 1");
+        assertEngineAnswer("", "SELECT id FROM u ORDER BY 1");
         assertAnswer("Table T successfully created.", "CREATE TEMPORARY TABLE t (id INT, v STRING)");
         assertAnswer("Stream STT successfully created.", "CREATE OR REPLACE STREAM stt ON TABLE t");
         assertAnswer("1", "INSERT INTO t VALUES (5, 'temp5')");
@@ -63,7 +63,7 @@ public class StreamBesideTemporaryTableTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Base table 'TEST_DB.TEST_SCHEMA.T' dropped, cannot read from stream 'STT' in line {3} "
                 + "position {4}.",
             "SELECT SYSTEM$STREAM_HAS_DATA('stt')");
-        answer("SELECT id, METADATA$ACTION FROM st ORDER BY 1");
+        assertEngineAnswer("2|INSERT ;; 4|INSERT", "SELECT id, METADATA$ACTION FROM st ORDER BY 1");
     }
 
     @Test
@@ -99,12 +99,12 @@ public class StreamBesideTemporaryTableTest extends MeasuredCellsTestSupport {
         assertAnswer("Table TW successfully created.", "CREATE TEMPORARY TABLE tw (id INT)");
         assertAnswer("Statement executed successfully.", "ALTER TABLE tw SET CHANGE_TRACKING = TRUE");
         assertAnswer("1", "INSERT INTO tw VALUES (2)");
-        answer("SELECT id, METADATA$ACTION FROM svw ORDER BY 1");
+        assertEngineAnswer("2|INSERT", "SELECT id, METADATA$ACTION FROM svw ORDER BY 1");
         assertAnswer("true", "SELECT SYSTEM$STREAM_HAS_DATA('svw')");
         assertAnswer("1", "INSERT INTO tw2 SELECT id FROM svw");
         assertAnswer("TW successfully dropped.", "DROP TABLE tw");
         assertAnswer("", "SELECT id, METADATA$ACTION FROM svw ORDER BY 1");
-        answer("SELECT id FROM tw2 ORDER BY 1");
+        assertEngineAnswer("2", "SELECT id FROM tw2 ORDER BY 1");
         assertAnswer("Table TX successfully created.", "CREATE OR REPLACE TABLE tx (id INT)");
         assertAnswer("Stream SX successfully created.", "CREATE OR REPLACE STREAM sx ON TABLE tx");
         assertAnswer("1", "INSERT INTO tx VALUES (1)");

@@ -31,19 +31,19 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aKeyThatTestsASubquery() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | [EXISTS(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS "
@@ -57,7 +57,9 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | [EXISTS(SELECT 1 AS \"1\" FROM G AS G WHERE G.ID = "
                 + "CORRELATION(FZ.ID))] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT 1 FROM g WHERE g.id = fz.id), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [NOT EXISTS(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS "
+                + "G)] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY NOT EXISTS (SELECT MAX(fz.id) FROM g), id");
         assertAnswer(
             "REFUSED SQL compilation error: | [ANY(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS G)] "
@@ -209,19 +211,19 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theKeysAreJudgedInTheOrderWritten() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "REFUSED SQL compilation error: | [EXISTS(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS "
@@ -231,7 +233,9 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | [EXISTS(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS "
                 + "G)] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT MAX(fz.id) FROM g) DESC NULLS LAST");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [EXISTS(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS G)] "
+                + "is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT MAX(fz.id) FROM g) AND TRUE, id");
         assertAnswer(
             "REFUSED SQL compilation error: | [EXISTS(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS "
@@ -357,19 +361,19 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whateverTheSubqueryReads() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR, f FLOAT, d NUMBER(10,2), dt DATE, va "
                 + "VARIANT, n5 NUMBER(5,0), n38 NUMBER(38,10), ts TIMESTAMP_NTZ, n20 NUMBER(20,0), n21 NUMBER(21,0), "
                 + "n109 NUMBER(10,9), n3837 NUMBER(38,37), n242 NUMBER(24,2), n232 NUMBER(23,2))");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 5, TRUE, 'a', 1.5, 2.25, '2020-01-01'::DATE, PARSE_JSON('1'), 5, 1.5, "
                 + "'2020-01-01'::TIMESTAMP_NTZ, 5, 5, 1.5, 1.5, 1.5, 1.5");
-        answer(
+        engine.execute(
             "INSERT INTO fz SELECT 7, FALSE, 'b', 2.5, 3.25, '2020-01-02'::DATE, PARSE_JSON('2'), 7, 2.5, "
                 + "'2020-01-02'::TIMESTAMP_NTZ, 7, 7, 2.5, 2.5, 2.5, 2.5");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         assertAnswer(
             "5 ;; 7",
@@ -406,9 +410,13 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "7 ;; 5",
             "SELECT id FROM fz GROUP BY id ORDER BY COUNT_IF(EXISTS (SELECT 1 FROM g WHERE g.id = fz.id)), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [NOT EXISTS(SELECT 1 AS \"1\" FROM G AS G)] is not a valid order by "
+                + "expression",
             "SELECT id FROM fz GROUP BY id ORDER BY NOT EXISTS (SELECT 1 FROM g), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [ANY(SELECT G.ID AS \"ID\" FROM G AS G)] is not a valid order by "
+                + "expression",
             "SELECT id FROM fz GROUP BY id ORDER BY NOT (id IN (SELECT id FROM g)), id");
         assertAnswer(
             "REFUSED SQL compilation error: | [ALL(SELECT CORRELATION(MAX(FZ.ID)) AS \"MAX(FZ.ID)\" FROM G AS G)] "
@@ -426,9 +434,12 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | [ANY(SELECT G.ID AS \"ID\" FROM G AS G)] is not a valid order by "
                 + "expression",
             "SELECT id FROM fz GROUP BY id ORDER BY id = SOME (SELECT id FROM g), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [ROW(ID, ID)] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY (id, id) IN (SELECT id, v FROM g), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [EXISTS(SELECT 1 AS \"1\" FROM G AS G)] is not a valid order by "
+                + "expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT 1 FROM g) OR EXISTS (SELECT 2 FROM g), id");
         assertAnswer(
             "REFUSED SQL compilation error: | [(SELECT 1 AS \"1\" FROM (VALUES (null)) DUAL)] is not a valid "
@@ -495,9 +506,15 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | [EXISTS(SELECT 1 AS \"1\" FROM G AS G LIMIT 2 OFFSET 1)] is not a "
                 + "valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT 1 FROM g LIMIT 2 OFFSET 1), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [EXISTS(SELECT 1 AS \"1\" FROM (SELECT X.ID AS \"ID\", X.V AS \"V\", "
+                + "X.S AS \"S\" FROM G AS X INNER JOIN G AS Y ON ((X.ID = Y.ID) AND (X.V = Y.V) AND (X.S = Y.S))) "
+                + "SYS_VW)] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT 1 FROM g x NATURAL JOIN g y), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [EXISTS(SELECT 1 AS \"1\" FROM (SELECT X.ID AS \"ID\", X.V AS \"V\", "
+                + "X.S AS \"S\", Y.V AS \"V_0\", Y.S AS \"S_0\" FROM G AS X INNER JOIN G AS Y ON (X.ID = Y.ID)) "
+                + "SYS_VW)] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT 1 FROM g x JOIN g y USING (id)), id");
         assertAnswer(
             "REFUSED SQL compilation error: | [EXISTS(SELECT 1 AS \"1\" FROM G AS X INNER JOIN G AS Y)] is not a "
@@ -520,9 +537,13 @@ public class GroupedOrderByTestedSubqueryTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | [EXISTS(SELECT C.A AS \"A\" FROM (SELECT 1 AS \"A\" FROM (VALUES "
                 + "(null)) DUAL) C)] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (WITH c AS (SELECT 1 a) SELECT a FROM c), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [EXISTS(SELECT 1 AS \"1\" FROM G AS G GROUP BY 1)] is not a valid order "
+                + "by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT 1 FROM g GROUP BY ALL), id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | [EXISTS(SELECT G.V AS \"V\", COUNT(*) AS \"C\" FROM G AS G GROUP BY "
+                + "GROUPING SETS ((), (G.V)))] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id ORDER BY EXISTS (SELECT g.v, COUNT(*) c FROM g GROUP BY ROLLUP (g.v)), "
                 + "id");
         assertAnswer(

@@ -17,12 +17,15 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseJdbcTest;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DropProcedureWithParametersTest extends BaseJdbcTest {
     private static final Logger logger = LoggerFactory.getLogger(DropProcedureWithParametersTest.class);
@@ -34,22 +37,26 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE PROCEDURE increment_proc(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN x + 1; END'");
 
         // Snowflake requires the signature — the bare form is a syntax error.
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP PROCEDURE increment_proc");
                 
             }
         });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 29 unexpected '<EOF>'.", refused.getMessage());
+        assertEquals(1003, refused.getErrorCode());
 
         statement.execute("DROP PROCEDURE increment_proc(INTEGER)");
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused2 = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CALL increment_proc(5)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function INCREMENT_PROC.", refused2.getMessage());
+        assertEquals(2139, refused2.getErrorCode());
     }
 
     @Test
@@ -62,13 +69,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP PROCEDURE sum_proc(INTEGER, INTEGER)");
 
         // Verify procedure is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CALL sum_proc(10, 20)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function SUM_PROC.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -81,13 +90,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP PROCEDURE no_args_proc()");
 
         // Verify procedure is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CALL no_args_proc()");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function NO_ARGS_PROC.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -97,13 +108,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE PROCEDURE calc_proc(x INTEGER, y INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 42; END'");
 
         // Try to drop with wrong parameter types - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP PROCEDURE calc_proc(VARCHAR, INTEGER)");
                 
             }
         });
+        assertTrue(refused.getMessage().startsWith("SQL compilation error:\nProcedure 'TEST_DB.PUBLIC.CALC_PROC' does not exist or not authorized."), refused.getMessage());
+        assertEquals(2003, refused.getErrorCode());
     }
 
     @Test
@@ -113,13 +126,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE PROCEDURE three_arg_proc(a INTEGER, b INTEGER, c INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 100; END'");
 
         // Try to drop with wrong number of parameters - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP PROCEDURE three_arg_proc(INTEGER, INTEGER)");
                 
             }
         });
+        assertTrue(refused.getMessage().startsWith("SQL compilation error:\nProcedure 'TEST_DB.PUBLIC.THREE_ARG_PROC' does not exist or not authorized."), refused.getMessage());
+        assertEquals(2003, refused.getErrorCode());
     }
 
     @Test
@@ -132,13 +147,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP PROCEDURE string_proc(VARCHAR)");
 
         // Verify procedure is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CALL string_proc('hello')");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function STRING_PROC.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -148,10 +165,18 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE PROCEDURE test_proc(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN x * 2; END'");
 
         // Drop with IF EXISTS and parameters
-        statement.execute("DROP PROCEDURE IF EXISTS test_proc(INTEGER)");
+        assertEquals("TEST_PROC successfully dropped.", dropMessage("DROP PROCEDURE IF EXISTS test_proc(INTEGER)"));
 
         // Try to drop again with IF EXISTS - should not fail
-        statement.execute("DROP PROCEDURE IF EXISTS test_proc(INTEGER)");
+        assertEquals("Drop statement executed successfully (TEST_PROC already dropped).",
+            dropMessage("DROP PROCEDURE IF EXISTS test_proc(INTEGER)"));
+    }
+
+    private String dropMessage(final String sql) throws SQLException {
+        try (ResultSet rs = statement.executeQuery(sql)) {
+            assertTrue(rs.next());
+            return rs.getString(1);
+        }
     }
 
     @Test
@@ -164,13 +189,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP PROCEDURE mixed_proc(INTEGER, VARCHAR, INTEGER)");
 
         // Verify procedure is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CALL mixed_proc(1, 'test', 10)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function MIXED_PROC.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -184,13 +211,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP PROCEDURE proc_schema.double_value(INTEGER)");
 
         // Verify procedure is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CALL proc_schema.double_value(7)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown user-defined function PROC_SCHEMA.DOUBLE_VALUE.", refused.getMessage());
+        assertEquals(2141, refused.getErrorCode());
     }
 
     @Test
@@ -198,13 +227,15 @@ public class DropProcedureWithParametersTest extends BaseJdbcTest {
         logger.info("Testing DROP PROCEDURE for non-existent procedure with parameters");
 
         // Try to drop non-existent procedure - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP PROCEDURE missing_proc(INTEGER, VARCHAR)");
                 
             }
         });
+        assertTrue(refused.getMessage().startsWith("SQL compilation error:\nProcedure 'TEST_DB.PUBLIC.MISSING_PROC' does not exist or not authorized."), refused.getMessage());
+        assertEquals(2003, refused.getErrorCode());
 
         // With IF EXISTS - should not fail
         statement.execute("DROP PROCEDURE IF EXISTS missing_proc(INTEGER, VARCHAR)");

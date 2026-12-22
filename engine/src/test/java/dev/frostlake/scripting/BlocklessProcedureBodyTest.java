@@ -32,9 +32,9 @@ public class BlocklessProcedureBodyTest extends MeasuredCellsTestSupport {
     @Test
     public void aStatementRunsAsABlocksOwn() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
-            answer(
+            engine.execute(
                 "SET nb_v = 7");
             assertAnswer(
                 "Function NB_A successfully created.",
@@ -131,37 +131,37 @@ public class BlocklessProcedureBodyTest extends MeasuredCellsTestSupport {
                 "1",
                 "SELECT COUNT(*) FROM nb_t");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_a()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_b()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_c()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_d()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_e()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_f()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_g()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_h()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_i()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_j()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_k()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_l()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_m()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_n()");
-            answer(
+            engine.execute(
                 "UNSET w2");
-            answer(
+            engine.execute(
                 "UNSET nb_v");
         }
     }
@@ -169,13 +169,13 @@ public class BlocklessProcedureBodyTest extends MeasuredCellsTestSupport {
     @Test
     public void namesPlacesAndTerminators() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO nb_t VALUES (1)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE SEQUENCE nb_seq");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE nb_p1(a INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN NVL(a, "
                     + "nosuch_var_x9); END $$");
             assertAnswer(
@@ -242,77 +242,77 @@ public class BlocklessProcedureBodyTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unknown function NC_Q.",
                 "CALL nc_q()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_a()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_b()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_c()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_d()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_e()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_f()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_g()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_h()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_i()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_j()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_k()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_l()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_m()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_n()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_o()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_p()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_q()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_r()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_s()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_t()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_u()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_v(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_w(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_x()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_y()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_z()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_aa()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ab()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ac()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ad()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ae()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_af()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_tab()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_p1(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS nb_f1(INT)");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS nb_seq");
         }
     }
@@ -320,16 +320,16 @@ public class BlocklessProcedureBodyTest extends MeasuredCellsTestSupport {
     @Test
     public void moreStatementsAndFrames() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO nb_t VALUES (1)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE SEQUENCE nb_seq");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE nb_p1(a INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN NVL(a, "
                     + "nosuch_var_x9); END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE nc_j() RETURNS VARCHAR LANGUAGE SQL AS $$  SELECT 1/0;$$");
             assertAnswer(
                 "REFUSED Unsupported feature '^'.",
@@ -435,77 +435,77 @@ public class BlocklessProcedureBodyTest extends MeasuredCellsTestSupport {
                 "0",
                 "SELECT COUNT(*) FROM nb_t");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_a()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_b()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_c()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_d()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_e()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_f()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_g()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_h()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_i()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_j()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_k()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_l()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_m()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_n()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_o()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_p()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_q()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_r()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_s()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_t()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_u()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_v(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_w(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_x()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_y()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_z()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_aa()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ab()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ac()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ad()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_ae()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_af()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nc_tab()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_p1(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS nb_f1(INT)");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS nb_seq");
         }
     }

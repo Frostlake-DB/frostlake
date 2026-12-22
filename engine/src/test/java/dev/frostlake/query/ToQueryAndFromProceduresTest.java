@@ -45,10 +45,8 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE PROCEDURE p_tab() RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r RESULTSET "
                 + "DEFAULT (SELECT a FROM tq ORDER BY a); BEGIN DELETE FROM tq WHERE a = 3; RETURN TABLE(r); END $$");
         try {
-            answer(
-                "SELECT * FROM TABLE(TO_QUERY('SELECT a FROM tq ORDER BY a'))");
-            answer(
-                "SELECT * FROM TABLE(TO_QUERY(SQL => 'SELECT a FROM tq ORDER BY a'))");
+            assertEngineAnswer("1 ;; 2 ;; 3", "SELECT * FROM TABLE(TO_QUERY('SELECT a FROM tq ORDER BY a'))");
+            assertEngineAnswer("1 ;; 2 ;; 3", "SELECT * FROM TABLE(TO_QUERY(SQL => 'SELECT a FROM tq ORDER BY a'))");
             assertAnswer(
                 "1",
                 "SELECT * FROM TABLE(TO_QUERY('WITH c AS (SELECT 1 AS x) SELECT x FROM c'))");
@@ -58,7 +56,8 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "1",
                 "SELECT * FROM TABLE(TO_QUERY('SELECT 1 AS x;'))");
-            answer(
+            assertEngineAnswer(
+                "1 ;; 2",
                 "SELECT * FROM TABLE(TO_QUERY('SELECT 1 AS x UNION ALL SELECT 2 ORDER BY 1'))");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 0 unexpected 'VALUES'.",
@@ -310,7 +309,10 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "3",
                 "INSERT OVERWRITE INTO tq VALUES (1), (2), (3)");
-            answer(
+            assertEngineAnswer(
+                "null|null|null|GlobalStats|null|null|null|1|0|0 ;; 1|0|null|Result|null|null|number of rows "
+                    + "deleted|null|null|null ;; 1|1|[0]|Delete|TEST_DB.TEST_SCHEMA.TQ|null|null|null|null|null ;; "
+                    + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.TQ|null|null|1|0|0",
                 "EXPLAIN DELETE FROM tq");
             assertAnswer(
                 "3",
@@ -318,7 +320,10 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "3",
                 "INSERT OVERWRITE INTO tq VALUES (1), (2), (3)");
-            answer(
+            assertEngineAnswer(
+                "null|null|null|GlobalStats|null|null|null|0|0|0 ;; 1|0|null|Result|null|null|number of rows "
+                    + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.TQ|null|null|null|null|null ;; "
+                    + "1|2|[1]|ValuesClause|null|null|(7)|null|null|null",
                 "EXPLAIN INSERT INTO tq VALUES (7)");
             assertAnswer(
                 "3",
@@ -326,7 +331,11 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "3",
                 "INSERT OVERWRITE INTO tq VALUES (1), (2), (3)");
-            answer(
+            assertEngineAnswer(
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                    + "updated, number of multi-joined rows updated|null|null|null ;; "
+                    + "1|1|[0]|Update|TEST_DB.TEST_SCHEMA.TQ|null|null|null|null|null ;; "
+                    + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.TQ|null|null|1|1|1024",
                 "EXPLAIN UPDATE tq SET a = 5");
             assertAnswer(
                 "3",
@@ -349,12 +358,9 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "1",
                 "SELECT sq.NEXTVAL");
-            answer(
-                "SELECT sq.NEXTVAL");
-            answer(
-                "SELECT sq.NEXTVAL");
-            answer(
-                "SELECT sq.NEXTVAL");
+            assertEngineAnswer("2", "SELECT sq.NEXTVAL");
+            assertEngineAnswer("3", "SELECT sq.NEXTVAL");
+            assertEngineAnswer("4", "SELECT sq.NEXTVAL");
             assertAnswer(
                 "Statement executed successfully.",
                 "UNSET tqv");
@@ -365,23 +371,23 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
                 "P_TAB successfully dropped.",
                 "DROP PROCEDURE IF EXISTS p_tab()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq2");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq3");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq9");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq3");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq4");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vw4");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vw9");
         }
     }
@@ -842,8 +848,7 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "Table TQ2 successfully created.",
                 "CREATE OR REPLACE TABLE tq2 AS SELECT 1 AS a");
-            answer(
-                "CALL p_del()");
+            assertEngineAnswer("1 ;; 2 ;; 3", "CALL p_del()");
             assertAnswer(
                 "3/0",
                 "SELECT (SELECT COUNT(*) FROM tq) || '/' || (SELECT COUNT(*) FROM tq2)");
@@ -853,8 +858,7 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "Table TQ2 successfully created.",
                 "CREATE OR REPLACE TABLE tq2 AS SELECT 1 AS a");
-            answer(
-                "SELECT * FROM TABLE(TO_QUERY('CALL p_del()'))");
+            assertEngineAnswer("1 ;; 2 ;; 3", "SELECT * FROM TABLE(TO_QUERY('CALL p_del()'))");
             assertAnswer(
                 "3/0",
                 "SELECT (SELECT COUNT(*) FROM tq) || '/' || (SELECT COUNT(*) FROM tq2)");
@@ -937,7 +941,8 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "1 ;; 2 ;; 3",
                 "SELECT * FROM TABLE(TO_QUERY('CALL p_sel()')) ORDER BY 1");
-            answer(
+            // Must answer; what it answers is left open, as the account's answer is not known.
+            engine.execute(
                 "SELECT * FROM TABLE(TO_QUERY('EXPLAIN SELECT a FROM tq'))");
             assertAnswer(
                 "REFUSED SQL compilation error: | [1] is not a valid FROM item",
@@ -1048,23 +1053,23 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
                 "P_R successfully dropped.",
                 "DROP PROCEDURE IF EXISTS p_r()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq2");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq3");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq9");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq3");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq4");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vw4");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vw9");
         }
     }
@@ -1097,9 +1102,9 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
             }
             assertAnswer("1", "SELECT * FROM tq");
         } finally {
-            answer("USE SCHEMA test_db.test_schema");
-            answer("DROP DATABASE IF EXISTS made_db");
-            answer("DROP DATABASE IF EXISTS made_db2");
+            engine.execute("USE SCHEMA test_db.test_schema");
+            engine.execute("DROP DATABASE IF EXISTS made_db");
+            engine.execute("DROP DATABASE IF EXISTS made_db2");
         }
     }
 
@@ -1637,23 +1642,23 @@ public class ToQueryAndFromProceduresTest extends MeasuredCellsTestSupport {
                 "P_USE successfully dropped.",
                 "DROP PROCEDURE IF EXISTS p_use()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq2");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq3");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tq9");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq3");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS sq4");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vw4");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vw9");
         }
     }

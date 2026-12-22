@@ -33,7 +33,7 @@
     {"name": "udtf-drop-function", "steps": [
       {"sql": "CREATE FUNCTION to_drop() RETURNS TABLE(v VARCHAR) AS $$ SELECT 'x' $$"},
       {"sql": "DROP FUNCTION to_drop()"},
-      {"sql": "SELECT * FROM TABLE(to_drop())", "expect": {"error": {}}}
+      {"sql": "SELECT * FROM TABLE(to_drop())", "expect": {"error": {"messageContains": "Unknown table function TO_DROP"}}}
     ]}
   ]
 }

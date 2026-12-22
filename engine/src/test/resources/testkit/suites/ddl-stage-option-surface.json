@@ -93,7 +93,9 @@
     ]},
     {"name": "cloud-spellings-and-internal-stages-stay-legal", "steps": [
       {"sql": "CREATE STAGE s4 URL='s3://bucket/path/'"},
-      {"sql": "CREATE STAGE s5"}
+      {"sql": "CREATE STAGE s5"},
+      {"sql": "SHOW STAGES IN SCHEMA test_db.test_schema", "expect": {"rowCount": 2}},
+      {"sql": "SELECT \"name\", \"url\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["S4", "s3://bucket/path/"], ["S5", ""]]}}
     ]}
   ]
 }

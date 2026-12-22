@@ -16,6 +16,7 @@
 package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.functions.StatementAnswers;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 
@@ -61,5 +62,43 @@ public class CurrentTaskGraphsFunctionTest extends BaseDatabaseTest {
             engine.execute("ALTER TASK c_hourly SUSPEND");
         }
         assertEquals(0, coming("C_HOURLY").getRowCount());
+    }
+
+    @Test
+    public void theLimitKeepsTheGraphRunsFurthestAhead() {
+        for (final String[] task : new String[][] {{"t_one", "1 HOUR"}, {"t_two", "2 HOURS"}, {"t_three", "3 HOURS"}}) {
+            engine.execute("CREATE TASK " + task[0] + " SCHEDULE = '" + task[1] + "' AS SELECT 1");
+            engine.execute("ALTER TASK " + task[0] + " RESUME");
+        }
+        try {
+            final ResultSet two = engine.executeQuery("SELECT root_task_name FROM "
+                + "TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 2))");
+            assertEquals(2, two.getRowCount());
+            if (!isLiveSnowflake()) {
+                assertEquals("T_THREE", two.getRows().get(0).getValue(0));
+                assertEquals("T_TWO", two.getRows().get(1).getValue(0));
+            }
+        } finally {
+            for (final String task : new String[] {"t_one", "t_two", "t_three"}) {
+                engine.execute("ALTER TASK " + task + " SUSPEND");
+            }
+        }
+    }
+
+    /** RESULT_LIMIT is a number of at most 10,000, and the function lives in INFORMATION_SCHEMA. */
+    @Test
+    public void aLimitBeyondTheWidestOrOfNoNumberIsRefused() {
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Value for parameter RESULT_LIMIT exceeds maximum allowable value (10,000).",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 10001))"));
+        assertEquals(
+            "SQL compilation error:\n"
+                + "invalid type [VARCHAR(1)] for parameter 'RESULT_LIMIT'",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 'x'))"));
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Invalid identifier CURRENT_TASK_GRAPHS",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(CURRENT_TASK_GRAPHS())"));
     }
 }

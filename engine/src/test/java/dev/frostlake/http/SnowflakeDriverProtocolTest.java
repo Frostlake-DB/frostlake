@@ -621,6 +621,18 @@ public class SnowflakeDriverProtocolTest {
 
     @Test
     public void resultsComeAsArrowUnlessTheSessionAsksForJson() throws SQLException {
+        // The driver reads a DATE and a wall clock out of Arrow and out of JSON in different zones, so the two agree only
+        // where the JVM's zone is the session's, UTC here.
+        final TimeZone jvmZone = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        try {
+            assertArrowReadsAsJson();
+        } finally {
+            TimeZone.setDefault(jvmZone);
+        }
+    }
+
+    private void assertArrowReadsAsJson() throws SQLException {
         try (Connection connection = connect("sfp_db");
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE a (n NUMBER(38,0), d NUMBER(10,3), f FLOAT, b BOOLEAN, dt DATE, "

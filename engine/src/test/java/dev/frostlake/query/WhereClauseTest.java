@@ -18,10 +18,10 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for WHERE clause in SELECT queries
@@ -50,73 +50,69 @@ public class WhereClauseTest extends BaseDatabaseTest {
 
     @Test
     public void testWhereEquals() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE department = 'Engineering'"
-        );
-        assertEquals(3, result.getRowCount());
+        assertEquals("1|3|5", ids("SELECT id FROM employees WHERE department = 'Engineering' ORDER BY id"));
     }
 
     @Test
     public void testWhereGreaterThan() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE salary > 80000"
-        );
-        assertEquals(3, result.getRowCount());
+        // Eve earns exactly 85000, so a strict comparison leaves her out.
+        assertEquals("1|3", ids("SELECT id FROM employees WHERE salary > 85000 ORDER BY id"));
     }
 
     @Test
     public void testWhereLessThanOrEqual() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE age <= 30"
-        );
-        assertEquals(3, result.getRowCount());
+        // Alice is exactly 30, so the inclusive comparison keeps her.
+        assertEquals("1|3|5", ids("SELECT id FROM employees WHERE age <= 30 ORDER BY id"));
     }
 
     @Test
     public void testWhereAnd() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE department = 'Engineering' AND salary > 85000"
-        );
-        assertEquals(2, result.getRowCount());
+        // Either predicate alone keeps a second row: Diana for the department, Frank for the age.
+        assertEquals("2", ids("SELECT id FROM employees WHERE department = 'Sales' AND age > 32 ORDER BY id"));
     }
 
     @Test
     public void testWhereOr() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE department = 'HR' OR age >= 35"
-        );
-        assertEquals(2, result.getRowCount());
+        // Each disjunct contributes its own row: Frank by department, Charlie by age.
+        assertEquals("3|6", ids("SELECT id FROM employees WHERE department = 'HR' OR age < 29 ORDER BY id"));
     }
 
     @Test
     public void testWhereNotEqual() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE department <> 'Engineering'"
-        );
-        assertEquals(3, result.getRowCount());
+        assertEquals("2|4|6", ids("SELECT id FROM employees WHERE department <> 'Engineering' ORDER BY id"));
     }
 
     @Test
     public void testWhereComplexCondition() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE (salary > 70000 AND age < 35) OR department = 'HR'"
-        );
-        assertTrue(result.getRowCount() >= 1);
+        assertEquals("1|3|4|5|6", ids(
+            "SELECT id FROM employees WHERE (salary > 70000 AND age < 35) OR department = 'HR' ORDER BY id"
+        ));
     }
 
     @Test
     public void testWhereWithOrderBy() {
         final ResultSet result = engine.executeQuery(
-            "SELECT * FROM employees WHERE salary > 70000 ORDER BY salary DESC"
+            "SELECT salary FROM employees WHERE salary > 70000 ORDER BY salary DESC"
         );
-        assertEquals(4, result.getRowCount());
+        final StringBuilder salaries = new StringBuilder();
+        for (final Row row : result.getRows()) {
+            if (salaries.length() > 0) {
+                salaries.append('|');
+            }
+            salaries.append(row.getValue(0));
+        }
+        assertEquals("95000|90000|85000|75000", salaries.toString());
     }
 
-    @Test
-    public void testWhereWithGroupBy() {
-        final ResultSet result = engine.executeQuery(
-            "SELECT department, COUNT(*) FROM employees WHERE salary > 70000 GROUP BY department"
-        );
-        assertTrue(result.getRowCount() >= 1);
+    private String ids(final String sql) {
+        final ResultSet result = engine.executeQuery(sql);
+        final StringBuilder joined = new StringBuilder();
+        for (final Row row : result.getRows()) {
+            if (joined.length() > 0) {
+                joined.append('|');
+            }
+            joined.append(row.getValue(0));
+        }
+        return joined.toString();
     }
 }

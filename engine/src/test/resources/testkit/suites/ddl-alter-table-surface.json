@@ -32,9 +32,12 @@
       {"sql": "ALTER TABLE cols_t ALTER COLUMN b TYPE VARCHAR(30)"},
       {"sql": "ALTER TABLE cols_t MODIFY COLUMN b VARCHAR(40)"},
       {"sql": "ALTER TABLE cols_t ALTER (COLUMN a SET NOT NULL, COLUMN b SET NOT NULL)"},
+      {"sql": "SELECT column_name, is_nullable FROM information_schema.columns WHERE table_name = 'COLS_T' ORDER BY ordinal_position", "expect": {"rows": [["A", "NO"], ["B", "NO"]], "ordered": true}},
       {"sql": "ALTER TABLE cols_t ALTER COLUMN a DROP NOT NULL, COLUMN b DROP NOT NULL"},
       {"sql": "ALTER TABLE cols_t ALTER COLUMN b COMMENT 'col comment'"},
-      {"sql": "ALTER TABLE cols_t ALTER COLUMN b UNSET COMMENT"}
+      {"sql": "SELECT column_name, comment FROM information_schema.columns WHERE table_name = 'COLS_T' ORDER BY ordinal_position", "expect": {"rows": [["A", null], ["B", "col comment"]], "ordered": true}},
+      {"sql": "ALTER TABLE cols_t ALTER COLUMN b UNSET COMMENT"},
+      {"sql": "SELECT column_name, data_type, character_maximum_length, is_nullable FROM information_schema.columns WHERE table_name = 'COLS_T' ORDER BY ordinal_position", "expect": {"rows": [["A", "NUMBER", null, "YES"], ["B", "TEXT", "40", "YES"]], "ordered": true}}
     ]},
     {"name": "a-second-primary-key-refuses-naming-the-bare-table", "steps": [
       {"sql": "CREATE TABLE pk_t (a INTEGER, b VARCHAR)"},
@@ -55,7 +58,9 @@
     {"name": "cluster-keys-set-and-drop", "steps": [
       {"sql": "CREATE TABLE clu_t (a INTEGER)"},
       {"sql": "ALTER TABLE clu_t CLUSTER BY (a)"},
-      {"sql": "ALTER TABLE clu_t DROP CLUSTERING KEY"}
+      {"sql": "SELECT clustering_key FROM information_schema.tables WHERE table_name = 'CLU_T'", "expect": {"value": "LINEAR(a)"}},
+      {"sql": "ALTER TABLE clu_t DROP CLUSTERING KEY"},
+      {"sql": "SELECT clustering_key FROM information_schema.tables WHERE table_name = 'CLU_T'", "expect": {"value": null}}
     ]},
     {"name": "a-refused-rename-leaves-the-table-untouched", "steps": [
       {"sql": "CREATE TABLE src_t (a INTEGER)"},

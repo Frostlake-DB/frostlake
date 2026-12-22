@@ -39,6 +39,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
@@ -63,6 +64,9 @@ public class ParseXml extends BuiltInFunction {
     private static final Pattern INTEGER_TEXT = Pattern.compile("-?(0|[1-9][0-9]*)");
     private static final Pattern DECIMAL_TEXT = Pattern.compile("-?(0|[1-9][0-9]*)\\.[0-9]+");
     private static final Pattern EXPONENT_TEXT = Pattern.compile("-?(0|[1-9][0-9]*)(\\.[0-9]+)?[eE][+-]?[0-9]+");
+
+    /** The parser's property for the language of its messages. */
+    private static final String MESSAGE_LOCALE = "http://apache.org/xml/properties/locale";
 
     public ParseXml() { super("PARSE_XML", ObjectType.OBJECT); }
 
@@ -192,6 +196,12 @@ public class ParseXml extends BuiltInFunction {
         factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
         factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
         factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+        try {
+            // A fault is worded in English wherever the engine runs, not in the host's language.
+            factory.setAttribute(MESSAGE_LOCALE, Locale.ROOT);
+        } catch (final IllegalArgumentException unknownToThisParser) {
+            // A parser that has no such property words its faults as it will.
+        }
         final DocumentBuilder builder = factory.newDocumentBuilder();
         builder.setErrorHandler(new ErrorHandler() {
             @Override

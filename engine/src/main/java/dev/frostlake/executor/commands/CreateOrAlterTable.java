@@ -100,6 +100,13 @@ final class CreateOrAlterTable {
                 rejectUnalterableColumn(before, column);
             }
         }
+        final Set<String> dropping = new LinkedHashSet<>();
+        for (final TableColumn column : current) {
+            if (!requestedNames.contains(column.getName())) {
+                dropping.add(column.getName());
+            }
+        }
+        ColumnChecks.refuseDropped(existing, dropping);
         // Nothing is refused, so the whole shape can be applied.
         for (final TableColumn column : current) {
             if (!requestedNames.contains(column.getName())) {

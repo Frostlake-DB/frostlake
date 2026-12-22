@@ -51,12 +51,12 @@
       {"sql": "SELECT [** OBJECT_CONSTRUCT('k', 'v')]", "expect": {"error": {"messageContains": "spread argument with non-constant array input"}}}
     ]},
     {"name": "object-literal-spread-and-bare-row-spread-stay-rejected", "steps": [
-      {"sql": "SELECT {'a': 1, ** {'b': 2}}", "expect": {"error": {}}},
-      {"sql": "SELECT ** 5", "expect": {"error": {}}},
+      {"sql": "SELECT {'a': 1, ** {'b': 2}}", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT ** 5", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE TABLE sp_r (a INTEGER, b INTEGER)"},
       {"sql": "INSERT INTO sp_r VALUES (1, 2)"},
-      {"sql": "SELECT sp_r.** FROM sp_r", "expect": {"error": {}}},
-      {"sql": "SELECT ** sp_r FROM sp_r", "expect": {"error": {}}}
+      {"sql": "SELECT sp_r.** FROM sp_r", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT ** sp_r FROM sp_r", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "plain-array-and-object-literals-still-work", "steps": [
       {"sql": "SELECT [3, 4]", "expect": {"value": "[3,4]"}},

@@ -38,6 +38,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class AnsiPositionFormTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE TABLE ps (s VARCHAR(10), b BINARY(4), n NUMBER)");
@@ -50,13 +66,8 @@ public class AnsiPositionFormTest extends BaseDatabaseTest {
         return ((Number) rs.getValue("c")).intValue();
     }
 
-    private void refuses(final String expression) {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT " + expression + " AS c FROM ps");
-            }
-        }, expression + " should be refused");
+    private void refuses(final String expected, final String expression) {
+        assertEquals(expected, refusal("SELECT " + expression + " AS c FROM ps"), expression + " should be refused");
     }
 
     /** The ANSI form finds the needle, over a literal, a column and an expression alike. */
@@ -84,15 +95,19 @@ public class AnsiPositionFormTest extends BaseDatabaseTest {
     /** There is no ANSI FROM tail — the third argument must be written as a call. */
     @Test
     public void thereIsNoAnsiFromTail() {
-        refuses("POSITION('b' IN s FROM 3)");
+        refuses("SQL compilation error:\nsyntax error line 1 at position 25 unexpected 'FROM'.",
+            "POSITION('b' IN s FROM 3)");
     }
 
     /** And the IN spelling is POSITION's alone: no other function accepts it. */
     @Test
     public void noOtherFunctionTakesTheInSpelling() {
-        refuses("CHARINDEX('b' IN s)");
-        refuses("UPPER('b' IN s)");
-        refuses("SUBSTR('b' IN s)");
+        refuses("SQL compilation error:\nsyntax error line 1 at position 24 unexpected 's'.",
+            "CHARINDEX('b' IN s)");
+        refuses("SQL compilation error:\nsyntax error line 1 at position 20 unexpected 's'.",
+            "UPPER('b' IN s)");
+        refuses("SQL compilation error:\nsyntax error line 1 at position 21 unexpected 's'.",
+            "SUBSTR('b' IN s)");
     }
 
     /**
@@ -117,9 +132,9 @@ public class AnsiPositionFormTest extends BaseDatabaseTest {
     /** An ordinary membership test inside an argument is untouched by the opened alternative. */
     @Test
     public void aRealMembershipTestStillParses() {
-        engine.executeQuery("SELECT UPPER(IFF(s IN ('abcabc'), 'y', 'n')) AS c FROM ps");
-        engine.executeQuery("SELECT COUNT(*) AS c FROM ps WHERE s IN ('abcabc')");
-        engine.executeQuery("SELECT IFF(s IN (SELECT s FROM ps), 'y', 'n') AS c FROM ps");
+        assertEquals("Y", answerOf("SELECT UPPER(IFF(s IN ('abcabc'), 'y', 'n')) AS c FROM ps"));
+        assertEquals("1", answerOf("SELECT COUNT(*) AS c FROM ps WHERE s IN ('abcabc')"));
+        assertEquals("y", answerOf("SELECT IFF(s IN (SELECT s FROM ps), 'y', 'n') AS c FROM ps"));
     }
 
     private void assertAnchoredAt(final String sql, final int position, final String word) {

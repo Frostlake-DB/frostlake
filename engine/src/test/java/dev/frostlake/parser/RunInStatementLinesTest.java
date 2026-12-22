@@ -29,9 +29,9 @@ public class RunInStatementLinesTest extends MeasuredCellsTestSupport {
     @Test
     public void literalsAfterAStatement() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'. | syntax "
@@ -81,7 +81,7 @@ public class RunInStatementLinesTest extends MeasuredCellsTestSupport {
                     + "error line 1 at position 29 unexpected 'y'.",
                 "DROP TABLE t 1 2; SELECT 1 x y");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -89,9 +89,9 @@ public class RunInStatementLinesTest extends MeasuredCellsTestSupport {
     @Test
     public void wordsAfterAStatement() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected ';'. | syntax "
@@ -139,7 +139,7 @@ public class RunInStatementLinesTest extends MeasuredCellsTestSupport {
                     + "error line 1 at position 45 unexpected 'y'.",
                 "SELECT 1 FROM t GROUP BY a, b zz; SELECT 1 x y");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -147,9 +147,9 @@ public class RunInStatementLinesTest extends MeasuredCellsTestSupport {
     @Test
     public void theSameShapesWider() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'. | syntax "
@@ -276,7 +276,7 @@ public class RunInStatementLinesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected 'zz'.",
                 "SELECT 1 FROM t QUALIFY 1 = 1 zz; SELECT 1 x y");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }

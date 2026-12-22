@@ -38,7 +38,7 @@
     ]},
     {"name": "a-duplicate-create-tag-fails", "steps": [
       {"sql": "CREATE TAG cost_center"},
-      {"sql": "CREATE TAG cost_center", "expect": {"error": {}}}
+      {"sql": "CREATE TAG cost_center", "expect": {"error": {"messageContains": "COST_CENTER' already exists"}}}
     ]},
     {"name": "show-tags-lists-every-tag", "steps": [
       {"sql": "CREATE TAG cost_center"},
@@ -88,7 +88,7 @@
       {"sql": "SELECT \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'PROJECT_CODE'",
        "expect": {"value": "Project tracking identifier"}}
     ]},
-    {"name": "comment-if-exists-on-a-missing-tag-is-a-no-op", "steps": [
+    {"name": "comment-if-exists-on-a-missing-tag-is-a-no-op", "tags": ["runs-only"], "steps": [
       {"sql": "COMMENT IF EXISTS ON TAG nonexistent_tag IS 'This should not fail'"}
     ]},
     {"name": "alter-tag-rename-to", "steps": [
@@ -103,14 +103,14 @@
       {"sql": "DROP TAG sensitive_data"},
       {"sql": "SHOW TAGS LIKE 'sensitive_data'", "expect": {"rowCount": 0}}
     ]},
-    {"name": "drop-tag-if-exists-is-a-no-op", "steps": [
+    {"name": "drop-tag-if-exists-is-a-no-op", "tags": ["runs-only"], "steps": [
       {"sql": "DROP TAG IF EXISTS nonexistent_tag"}
     ]},
     {"name": "dropping-a-nonexistent-tag-fails", "steps": [
-      {"sql": "DROP TAG nonexistent_tag", "expect": {"error": {}}}
+      {"sql": "DROP TAG nonexistent_tag", "expect": {"error": {"messageContains": "NONEXISTENT_TAG' does not exist or not authorized"}}}
     ]},
     {"name": "altering-a-nonexistent-tag-fails", "steps": [
-      {"sql": "ALTER TAG nonexistent_tag SET COMMENT = 'test'", "expect": {"error": {}}}
+      {"sql": "ALTER TAG nonexistent_tag SET COMMENT = 'test'", "expect": {"error": {"messageContains": "NONEXISTENT_TAG' does not exist or not authorized"}}}
     ]},
     {"name": "describing-a-tag-is-unsupported", "steps": [
       {"sql": "CREATE TAG department ALLOWED_VALUES 'HR', 'IT'"},

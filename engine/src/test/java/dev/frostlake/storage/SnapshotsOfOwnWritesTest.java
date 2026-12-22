@@ -15,6 +15,7 @@
  */
 package dev.frostlake.storage;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 
 import org.junit.jupiter.api.AfterEach;
@@ -60,7 +61,7 @@ public class SnapshotsOfOwnWritesTest {
             }
         });
         other.start();
-        other.join();
+        BoundedWait.join(other);
         assertEquals(before, table.getSnapshots().size(), "the other statement wrote nothing of this table");
         table.insert(new Row(Long.valueOf(2)));
         storage.snapshotDirtyTables();

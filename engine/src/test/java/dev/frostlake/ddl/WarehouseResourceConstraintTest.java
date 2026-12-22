@@ -99,33 +99,33 @@ public class WarehouseResourceConstraintTest extends BaseDatabaseTest {
             }
         });
         assertEquals("Property WAREHOUSE_SIZE must be specified when using WAIT_FOR_COMPLETION", alone.getMessage());
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ninvalid property 'WAIT_FOR_COMPLETION' for 'WAREHOUSE'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE WAREHOUSE rc_wait2 WAIT_FOR_COMPLETION = TRUE");
             }
-        });
+        }).getMessage());
         assertEquals(0, engine.executeQuery("SHOW WAREHOUSES LIKE 'RC_WAIT2'").getRows().size());
     }
 
     @Test
     public void onlyAnAdaptiveWarehouseIsEnabledOrDisabled() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ninvalid property 'INITIALLY_SUSPENDED' for 'WAREHOUSE'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE WAREHOUSE rc_adaptive WAREHOUSE_TYPE = ADAPTIVE INITIALLY_SUSPENDED = TRUE");
             }
-        });
+        }).getMessage());
         engine.execute("CREATE WAREHOUSE rc_adaptive WAREHOUSE_TYPE = ADAPTIVE");
         assertEquals("ADAPTIVE", show("RC_ADAPTIVE", "type"));
         engine.execute("ALTER WAREHOUSE rc_adaptive DISABLE");
         engine.execute("ALTER WAREHOUSE rc_adaptive ENABLE");
         engine.execute("CREATE WAREHOUSE rc_standard");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nInvalid operation DISABLE on warehouse 'RC_STANDARD': it is not an adaptive warehouse.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER WAREHOUSE rc_standard DISABLE");
             }
-        });
+        }).getMessage());
     }
 }

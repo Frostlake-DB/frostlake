@@ -32,9 +32,9 @@ public class MisplacedKeyClauseTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatFollowsAKeyInTheWrongPlace() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE p1 (id INT PRIMARY KEY)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t2 (y INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 82 unexpected 'MATCH'. | syntax "
@@ -279,9 +279,9 @@ public class MisplacedKeyClauseTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatTheAccountReadsOnTo() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE p1 (id INT PRIMARY KEY)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t2 (y INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 82 unexpected 'ON'. | syntax error "

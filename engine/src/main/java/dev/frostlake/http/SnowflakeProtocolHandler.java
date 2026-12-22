@@ -415,13 +415,16 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             }
         });
 
-    /** Whether what is kept under a query ID may be answered to a session: its user ran it, or nobody is known to. */
+    /**
+     * Whether what is kept under a query ID may be answered to a session: its user ran it. One nobody is known to have
+     * run is answered only where sessions are not signed in to.
+     */
     private boolean mayRead(final SessionContext session, final String queryId, final QueryHistory history) {
         // A kept result names its user for as long as it is kept, a text's every statement among them.
         final String kept = keptResults.ownerOf(queryId);
         final String owner = kept != null ? kept : owners.get(queryId);
         final String ran = owner != null ? owner : history != null ? history.getUser() : null;
-        return ran == null || ran.equalsIgnoreCase(engine.sessionUser(session));
+        return ran == null ? !engine.requiresSignIn() : ran.equalsIgnoreCase(engine.sessionUser(session));
     }
 
     /**

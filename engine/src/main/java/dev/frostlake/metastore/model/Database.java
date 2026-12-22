@@ -16,6 +16,7 @@
 
 package dev.frostlake.metastore.model;
 
+import dev.frostlake.executor.SqlAccessControlError;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.CloneReferences;
@@ -134,14 +135,22 @@ public class Database extends SqlObject {
     }
 
     public void addSchema(final Schema schema) {
-        final String name = schema.getName();
+        requireSchemaNameFree(schema.getName());
+        registerSchema(schema.getName(), schema);
+    }
+
+    /**
+     * Refuses a new schema's name when a schema of this database has it.
+     *
+     * @param name the schema's canonical name
+     */
+    public void requireSchemaNameFree(final String name) {
         if (schemas.containsKey(name)) {
             // Live names no KIND here — every object that finds its name taken gets the same sentence, with
             // the name quoted only where it has to be.
             throw new RuntimeException(SqlCompilationError.of(
                 "Object '" + SqlIdentifiers.spellCanonical(name) + "' already exists."));
         }
-        registerSchema(name, schema);
     }
 
     /**
@@ -166,7 +175,7 @@ public class Database extends SqlObject {
     public void dropSchema(final String name, final boolean cascade) {
         final String key = NameKeys.keyFor(schemas, name);
         if ("INFORMATION_SCHEMA".equals(key)) {
-            throw new RuntimeException("Cannot drop INFORMATION_SCHEMA schema");
+            throw new RuntimeException(SqlAccessControlError.insufficientPrivileges("schema", key));
         }
         if (!schemas.containsKey(key)) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Schema", getName() + "." + name));
@@ -306,6 +315,8 @@ public class Database extends SqlObject {
                 // cloned database without PUBLIC's functions, procedures, sequences, streams, tasks,
                 // stages, file formats and policies, and its tables without their policies.
                 final Schema clonedSchema = schema.clone(content);
+                // A schema of a cloned database keeps its owner, as every child of a cloned container does.
+                clonedSchema.setOwner(schema.getOwner());
                 clonedDb.registerSchema(schemaName, clonedSchema);
                 clonedFrom.add(schema);
                 clonedTo.add(clonedSchema);
@@ -330,26 +341,18 @@ public class Database extends SqlObject {
     }
 
     /**
-     * Clone a schema within this database
+     * A clone of a schema, named for its place in this database and not put there yet: a clone that replaces a schema,
+     * its own source among them, is made while that one stands.
+     *
+     * @param sourceSchema the schema cloned
+     * @param targetName   the clone's name
+     * @param content      what the clause asks for (see CloneContent)
+     * @return the clone, for {@link #addSchema}
      */
-    public Schema cloneSchema(final String sourceName, final String targetName, final CloneContent content) {
-        final Schema sourceSchema = schemaExact(sourceName);
+    public Schema clonedSchema(final Schema sourceSchema, final String targetName, final CloneContent content) {
         final Schema clonedSchema = sourceSchema.clone(content);
         clonedSchema.rename(targetName);
-        addSchema(clonedSchema);
-        repointClonedAttachments(sourceSchema, clonedSchema);
-        return clonedSchema;
-    }
-
-    /**
-     * Clone a schema from this database to another database
-     */
-    public Schema cloneSchemaTo(final String sourceName, final Database targetDb, final String targetName,
-                                final CloneContent content) {
-        final Schema sourceSchema = schemaExact(sourceName);
-        final Schema clonedSchema = sourceSchema.clone(content);
-        clonedSchema.rename(targetName);
-        targetDb.addSchema(clonedSchema);
+        clonedSchema.setDatabaseName(getName());
         repointClonedAttachments(sourceSchema, clonedSchema);
         return clonedSchema;
     }

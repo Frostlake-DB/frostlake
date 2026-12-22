@@ -32,6 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class TryToDecimalTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -43,12 +54,8 @@ public class TryToDecimalTest extends BaseDatabaseTest {
         // TRY_TO_* is TRY_CAST under the hood and needs a VARCHAR source: an UNTYPED NULL errors
         // "Function TRY_CAST cannot be used with arguments of types NULL and NUMBER(38,0)"
         // (live-verified), while NULL::VARCHAR converts to NULL.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                scalar("SELECT TRY_TO_DECIMAL(NULL)");
-            }
-        });
+        assertEquals("SQL compilation error:\nFunction TRY_CAST cannot be used with arguments of types NULL and NUMBER(38,0)",
+            refusal("SELECT TRY_TO_DECIMAL(NULL)"));
         assertNull(scalar("SELECT TRY_TO_DECIMAL(NULL::VARCHAR)"));
     }
 

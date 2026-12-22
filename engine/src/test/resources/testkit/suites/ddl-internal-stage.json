@@ -7,14 +7,20 @@
       "name": "create-internal-stage-without-url-succeeds",
       "steps": [
         {"sql": "CREATE STAGE int_stage"},
-        {"sql": "DROP STAGE int_stage"}
+        {"sql": "SHOW STAGES LIKE 'INT_STAGE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+        {"sql": "SELECT \"name\", \"url\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["INT_STAGE", ""]]}},
+        {"sql": "DROP STAGE int_stage"},
+        {"sql": "SHOW STAGES LIKE 'INT_STAGE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}}
       ]
     },
     {
       "name": "external-stage-with-url-still-works",
       "steps": [
         {"sql": "CREATE STAGE ext_stage URL = 's3://bucket/path/'"},
-        {"sql": "DROP STAGE ext_stage"}
+        {"sql": "SHOW STAGES LIKE 'EXT_STAGE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+        {"sql": "SELECT \"name\", \"url\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["EXT_STAGE", "s3://bucket/path/"]]}},
+        {"sql": "DROP STAGE ext_stage"},
+        {"sql": "SHOW STAGES LIKE 'EXT_STAGE' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}}
       ]
     }
   ]

@@ -109,4 +109,29 @@ public class LikeQuantifiedFunctionFormTest extends MeasuredCellsTestSupport {
                 END""", "1008 22023"},
         });
     }
+
+    @Test
+    public void aNullSubjectAnswersNullAndANullPatternIsSkipped() {
+        assertCells(new String[][] {
+            {"SELECT LIKE_ALL(NULL, '!', 'a%'), ILIKE_ANY(NULL, '!', 'a%')", "null|null"},
+            {"SELECT LIKE_ALL('abc', '!', 'a%', NULL), LIKE_ALL('abc', '!', 'x%', NULL), LIKE_ALL('abc', '!', NULL)",
+                "true|false|null"},
+            {"SELECT ILIKE_ANY('ABC', '!', 'a%', NULL), ILIKE_ANY('ABC', '!', 'x%', NULL), ILIKE_ANY('ABC', '!', NULL, NULL)",
+                "true|false|null"},
+            {"SELECT LIKE_ALL('abc', NULL, 'a%', '%c'), ILIKE_ANY('ABC', NULL, 'x', 'a%')", "true|true"},
+        });
+    }
+
+    @Test
+    public void everyPatternOrAnyPatternDecides() {
+        assertCells(new String[][] {
+            {"SELECT LIKE_ALL('abc', '!', 'a%', '%c'), LIKE_ALL('abc', '!', 'a%', '%d'), LIKE_ALL('ABC', '!', 'a%')",
+                "true|false|false"},
+            {"SELECT ILIKE_ANY('ABC', '!', 'x%', '%c'), ILIKE_ANY('ABC', '!', 'x%', '%d')", "true|false"},
+            {"SELECT ILIKE_ANY()", "REFUSED SQL compilation error: error line 1 at position 7 | not enough "
+                + "arguments for function [], expected 3, got 0"},
+            {"SELECT ILIKE_ANY('abc', 'ab', 'a%')",
+                "REFUSED SQL compilation error: | invalid value ['ab'] for parameter 'escape'"},
+        });
+    }
 }

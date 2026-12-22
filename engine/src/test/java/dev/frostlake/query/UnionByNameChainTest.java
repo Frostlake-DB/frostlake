@@ -91,4 +91,19 @@ public class UnionByNameChainTest extends MeasuredCellsTestSupport {
                 "100.00000"},
         });
     }
+
+    /** An INTERSECT after a positional arm is held to that arm's width, not to the BY NAME arm's before it. */
+    @Test
+    public void anIntersectIsHeldToTheArmItFollows() {
+        assertCells(new String[][] {
+            {"SELECT 1 a UNION ALL BY NAME SELECT 2 b UNION ALL SELECT 3, 4 INTERSECT SELECT 3, 4",
+                "1|null ;; null|2 ;; 3|4"},
+            {"SELECT 1 a UNION ALL BY NAME SELECT 2 b UNION ALL SELECT 3, 4 INTERSECT SELECT 3",
+                "REFUSED SQL compilation error: | invalid number of result columns for set operator input branches, "
+                + "expected 2, got 1 in branch 3"},
+            {"SELECT 1 a UNION ALL BY NAME SELECT 2 b EXCEPT SELECT 3, 4 INTERSECT SELECT 3",
+                "REFUSED SQL compilation error: | invalid number of result columns for set operator input branches, "
+                + "expected 2, got 1 in branch 3"},
+        });
+    }
 }

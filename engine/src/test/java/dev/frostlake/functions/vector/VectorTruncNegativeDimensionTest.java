@@ -27,16 +27,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * VECTOR_TRUNC reads its dimension in 32 bits, and every negative dimension compiles. Each row read under it
- * sizes the result as four bytes an element, in 32 bits: a negative size fails with the account's internal
- * error, a size past 16777216 bytes is too long to return, and any other size reads the empty vector. A
- * dimension below 32 bits wraps, so -2147483649 is 2,147,483,647 and refused as too large at its sign. Every
- * cell is live-verified.
+ * sizes the result as four bytes an element, in 32 bits: a negative size is refused as a dimension below zero
+ * (live answers an internal error here), a size past 16777216 bytes is too long to return, and any other size
+ * reads the empty vector. A dimension below 32 bits wraps, so -2147483649 is 2,147,483,647 and refused as too
+ * large at its sign. Every other cell is live-verified.
  */
 public class VectorTruncNegativeDimensionTest extends BaseDatabaseTest {
 
-    /** How each row fails; the account's incident number follows it. */
-    private static final String ROW_FAILURE =
-        "SQL execution internal error:\nProcessing aborted due to error 300010:2086363262";
+    /** How the account fails such a row: an internal error, which the engine does not imitate. */
+    private static final String LIVE_INCIDENT = "SQL execution internal error:";
 
     @Override
     protected void setupTest() {
@@ -55,14 +54,24 @@ public class VectorTruncNegativeDimensionTest extends BaseDatabaseTest {
         return String.valueOf(refused.getMessage());
     }
 
+    private void assertRowRefused(final String dimension, final String refusal) {
+        if (isLiveSnowflake()) {
+            assertTrue(refusal.startsWith(LIVE_INCIDENT), dimension + " -> " + refusal);
+        } else {
+            assertEquals("Requested truncation dimension " + dimension
+                + " for VECTOR_TRUNC should be greater than or equal to 0.", refusal);
+        }
+    }
+
     @Test
-    public void everyNegativeDimensionFailsEachRow() {
+    public void everyNegativeDimensionIsRefusedForEachRow() {
         for (final String dimension : new String[] {"-2", "-3", "-100", "-4096", "-1073741825", "-1610612736"}) {
             final String failed = refusal("SELECT VECTOR_TRUNC(v, " + dimension + ") FROM vec_rows");
-            assertTrue(failed.startsWith(ROW_FAILURE), dimension + " -> " + failed);
+            assertRowRefused(dimension, failed);
         }
-        final String withoutFrom = refusal("SELECT VECTOR_TRUNC([1,2,3]::VECTOR(FLOAT,3), -2)");
-        assertTrue(withoutFrom.startsWith(ROW_FAILURE), withoutFrom);
+        assertRowRefused("-2", refusal("SELECT VECTOR_TRUNC([1,2,3]::VECTOR(FLOAT,3), -2)"));
+        // The alias is refused under the function's own name.
+        assertRowRefused("-1", refusal("SELECT VECTOR_TRUNCATE(v, -1) FROM vec_rows"));
         assertEquals(0, engine.executeQuery("SELECT VECTOR_TRUNC(v, -2) IS NULL FROM vec_store").getRows().size());
     }
 

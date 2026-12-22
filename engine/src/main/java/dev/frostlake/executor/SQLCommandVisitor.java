@@ -18,6 +18,7 @@ package dev.frostlake.executor;
 
 import com.snowflake.snowpark_java.DataFrame;
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.commands.AccessControlHandler;
 import dev.frostlake.executor.commands.AlertCommandHandler;
@@ -238,7 +239,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     public SQLCommandVisitor(final Catalog catalog, final QueryExecutor queryExecutor) {
         this.catalog = catalog;
         this.queryExecutor = queryExecutor;
-        this.proceduralStates = new ThreadLocal<ProceduralThreadState>() {
+        this.proceduralStates = new EngineThreadLocal<ProceduralThreadState>() {
             @Override
             protected ProceduralThreadState initialValue() {
                 return new ProceduralThreadState(queryExecutor);
@@ -805,7 +806,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     @Override
     public Object visitExternalVolumeStatement(final FrostlakeParser.ExternalVolumeStatementContext ctx) {
         try {
-            return new ExternalVolumeCommandHandler(catalog).handle(ctx);
+            return new ExternalVolumeCommandHandler(catalog).handle(ctx, queryExecutor);
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
             if (e instanceof ProceduralException) throw (ProceduralException) e;
@@ -820,16 +821,16 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 return new ExternalTableCommandHandler(catalog, queryExecutor, this).create(ctx);
             }
             if (ctx.RESOURCE() != null) {
-                return new ResourceMonitorCommandHandler(catalog).handle(ctx);
+                return new ResourceMonitorCommandHandler(catalog).handle(ctx, queryExecutor);
             }
             final AccountIdentity identity = AccountIdentity.of(queryExecutor.getEngineConfig());
             if (ctx.SHARE() != null) {
-                return new ShareCommandHandler(catalog, identity).handle(ctx);
+                return new ShareCommandHandler(catalog, identity).handle(ctx, queryExecutor);
             }
             if (ctx.connectionWord != null) {
-                return new ConnectionCommandHandler(catalog, identity).handle(ctx);
+                return new ConnectionCommandHandler(catalog, identity).handle(ctx, queryExecutor);
             }
-            return new FailoverGroupCommandHandler(catalog, identity).handle(ctx);
+            return new FailoverGroupCommandHandler(catalog, identity).handle(ctx, queryExecutor);
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
             if (e instanceof ProceduralException) throw (ProceduralException) e;
@@ -1272,12 +1273,31 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * session's transaction holds waits for it and runs again over what the holder left.
      */
     private Object computedUntilItStands(final ComputedStatement statement) {
+        final TransactionManager transactions = queryExecutor.getTransactionManager();
+        // Asked once, before the statement first runs: the transaction it begins for itself is still open
+        // when it runs again, and what it computed there is dropped each time.
+        final boolean hadTransaction = transactions.hasActiveTransaction();
+        try {
+            return computedUntilItStands(statement, hadTransaction);
+        } catch (final RuntimeException failed) {
+            if (!hadTransaction && transactions.isLastingTransaction()) {
+                // With AUTOCOMMIT off the statement began the session's transaction. One that failed over its rows
+                // leaves it open, holding nothing; one refused while it compiled began none (live-verified).
+                transactions.restartEmpty(!refusedCompiling(failed));
+            }
+            throw failed;
+        }
+    }
+
+    private static boolean refusedCompiling(final RuntimeException failed) {
+        return failed instanceof SqlSyntaxException || SqlCompilationError.isCompilationError(failed.getMessage());
+    }
+
+    /** {@link #computedUntilItStands(ComputedStatement)}, knowing whether a transaction was open before it. */
+    private Object computedUntilItStands(final ComputedStatement statement, final boolean hadTransaction) {
         // A statement that meets a table another session's transaction holds waits for it and runs again over
         // what the holder left (see TableLockGate).
         long waitingSince = 0L;
-        // Asked once, before the statement first runs: the transaction it begins for itself is still open
-        // when it runs again, and what it computed there is dropped each time.
-        final boolean hadTransaction = queryExecutor.getTransactionManager().hasActiveTransaction();
         while (true) {
             // Inside an explicit transaction a DML statement that fails undoes itself and nothing else: what a
             // block, a procedure or a handler ran before it stays in the transaction, each a statement of its
@@ -3267,8 +3287,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 new ExpressionEvaluator(null, queryExecutor.getFunctionRegistry(), queryExecutor.getCatalog(),
                     queryExecutor));
         // Calling another role's procedure asks for USAGE on it; the CALL's own procedure is the caller's.
-        if (!callsAnonymous) {
-            queryExecutor.requireRoutinePrivilege(Privilege.USAGE, schema, procedure);
+        // One the role holds nothing on is no procedure to it.
+        if (!callsAnonymous && !queryExecutor.usesRoutine(schema, procedure)) {
+            throw unknownProcedure(parts);
         }
         RoutineSecretsCheck.require(queryExecutor.getCatalog(), procedure.getEnvironment());
 

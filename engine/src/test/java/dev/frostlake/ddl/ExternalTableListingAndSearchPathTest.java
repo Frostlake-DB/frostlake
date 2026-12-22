@@ -34,6 +34,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class ExternalTableListingAndSearchPathTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE OR REPLACE TABLE xt_t (a INT)");
@@ -115,7 +120,11 @@ public class ExternalTableListingAndSearchPathTest extends BaseDatabaseTest {
     @Test
     public void anExistingPathIsAccepted() {
         engine.execute("CREATE SCHEMA IF NOT EXISTS s1");
+        engine.execute("CREATE TABLE s1.path_only (n INT)");
+        engine.execute("USE SCHEMA test_schema");
         engine.execute("ALTER SESSION SET SEARCH_PATH = 'S1'");
+        assertEquals("0", answerOf("SELECT COUNT(*) FROM path_only"));
         engine.execute("ALTER SESSION UNSET SEARCH_PATH");
+        assertTrue(refusal("SELECT COUNT(*) FROM path_only").contains("does not exist or not authorized."));
     }
 }

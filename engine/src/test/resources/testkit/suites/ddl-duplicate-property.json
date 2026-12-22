@@ -82,32 +82,45 @@
        "expect": {"error": {"messageContains": "SQL compilation error:\nconstraint with the same signature already exists on table 'D22'"}}}
     ]},
     {"name": "a-repeated-cluster-by-is-legal", "steps": [
-      {"sql": "CREATE TABLE k1 (n INT) CLUSTER BY (n) CLUSTER BY (n)"}
+      {"sql": "CREATE TABLE k1 (n INT) CLUSTER BY (n) CLUSTER BY (n)"},
+      {"sql": "SELECT clustering_key FROM information_schema.tables WHERE table_name = 'K1'", "expect": {"value": "LINEAR(n)"}}
     ]},
     {"name": "a-repeated-comment-is-legal-on-a-stage-and-on-a-routine", "steps": [
       {"sql": "CREATE STAGE k2 COMMENT = 'a' COMMENT = 'b'"},
-      {"sql": "CREATE FUNCTION k3() RETURNS INT COMMENT = 'a' COMMENT = 'b' AS $$ 1 $$"}
+      {"sql": "CREATE FUNCTION k3() RETURNS INT COMMENT = 'a' COMMENT = 'b' AS $$ 1 $$"},
+      {"sql": "SELECT k3()", "expect": {"value": "1"}}
     ]},
     {"name": "repeated-nullability-and-collation-are-legal", "steps": [
       {"sql": "CREATE TABLE k4 (n INT NOT NULL NOT NULL)"},
+      {"sql": "INSERT INTO k4 VALUES (NULL)", "expect": {"error": {"messageContains": "NULL result in a non-nullable column"}}},
       {"sql": "CREATE TABLE k5 (n INT NOT NULL NULL)"},
       {"sql": "CREATE TABLE k6 (s VARCHAR COLLATE 'en' COLLATE 'de')"},
       {"sql": "CREATE TABLE k7 (n INT DEFAULT 1 NOT NULL)"},
-      {"sql": "CREATE TABLE k8 (n INT NOT NULL DEFAULT 1)"}
+      {"sql": "INSERT INTO k7 VALUES (DEFAULT)"},
+      {"sql": "SELECT n FROM k7", "expect": {"value": "1"}},
+      {"sql": "CREATE TABLE k8 (n INT NOT NULL DEFAULT 1)"},
+      {"sql": "INSERT INTO k8 VALUES (DEFAULT)"},
+      {"sql": "SELECT n FROM k8", "expect": {"value": "1"}}
     ]},
     {"name": "two-columns-may-each-be-unique", "steps": [
-      {"sql": "CREATE TABLE k9 (a INT UNIQUE, b INT UNIQUE)"}
+      {"sql": "CREATE TABLE k9 (a INT UNIQUE, b INT UNIQUE)"},
+      {"sql": "SHOW UNIQUE KEYS IN TABLE k9", "expect": {"rowCount": 2}},
+      {"sql": "SELECT \"column_name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["A"], ["B"]]}}
     ]},
     {"name": "option-order-is-free", "steps": [
       {"sql": "CREATE TABLE k10 (n INT) COMMENT = 'a' CLUSTER BY (n)"},
       {"sql": "CREATE TABLE k11 (n INT) CLUSTER BY (n) COMMENT = 'a'"},
+      {"sql": "SELECT table_name, comment, clustering_key FROM information_schema.tables WHERE table_name IN ('K10', 'K11') ORDER BY table_name", "expect": {"rows": [["K10", "a", "LINEAR(n)"], ["K11", "a", "LINEAR(n)"]], "ordered": true}},
       {"sql": "CREATE SEQUENCE k12 INCREMENT = 2 START = 5"},
+      {"sql": "SELECT k12.NEXTVAL", "expect": {"value": "5"}},
       {"sql": "CREATE WAREHOUSE k13 COMMENT = 'a' WAREHOUSE_SIZE = 'XSMALL'"},
       {"sql": "CREATE TASK k14 WAREHOUSE = 'COMPUTE_WH' COMMENT = 'a' SCHEDULE = '1 MINUTE' AS SELECT 1"},
       {"sql": "DROP WAREHOUSE IF EXISTS k13"}
     ]},
     {"name": "a-stage-url-may-follow-another-option", "steps": [
-      {"sql": "CREATE STAGE k15 COMMENT = 'a' URL = 's3://bucket/'"}
+      {"sql": "CREATE STAGE k15 COMMENT = 'a' URL = 's3://bucket/'"},
+      {"sql": "SHOW STAGES LIKE 'K15' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"url\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["K15", "s3://bucket/", "a"]]}}
     ]}
   ]
 }

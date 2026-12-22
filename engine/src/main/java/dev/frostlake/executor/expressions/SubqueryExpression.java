@@ -26,6 +26,7 @@ public class SubqueryExpression implements Expression {
     private boolean existence;
     private boolean negatedExistence;
     private boolean lateral;
+    private boolean nullExtended;
 
     public SubqueryExpression(final String subquery) {
         this.subquery = subquery;
@@ -57,6 +58,15 @@ public class SubqueryExpression implements Expression {
 
     public void setLateral(final boolean lateral) {
         this.lateral = lateral;
+    }
+
+    /** Whether this is a LATERAL item a LEFT JOIN extends with NULLs. */
+    public boolean isNullExtended() {
+        return nullExtended;
+    }
+
+    public void setNullExtended(final boolean nullExtended) {
+        this.nullExtended = nullExtended;
     }
 
     public String getSubquery() {

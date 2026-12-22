@@ -6,7 +6,7 @@
     {"name": "drop-table-via-identifier", "steps": [
       {"sql": "CREATE TABLE dt (id INTEGER)"},
       {"sql": "DROP TABLE IDENTIFIER('dt')"},
-      {"sql": "SELECT COUNT(*) FROM dt", "expect": {"error": {}}}
+      {"sql": "SELECT COUNT(*) FROM dt", "expect": {"error": {"messageContains": "DT' does not exist or not authorized"}}}
     ]},
     {"name": "use-database-via-identifier", "steps": [
       {"sql": "CREATE DATABASE db_ident"},
@@ -55,7 +55,9 @@
     {"name": "plain-drop-and-use-still-work", "steps": [
       {"sql": "CREATE TABLE dt2 (id INTEGER)"},
       {"sql": "DROP TABLE dt2"},
-      {"sql": "USE DATABASE test_db"}
+      {"sql": "SHOW TABLES LIKE 'DT2' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}},
+      {"sql": "USE DATABASE test_db"},
+      {"sql": "SELECT CURRENT_DATABASE()", "expect": {"value": "TEST_DB"}}
     ]}
   ]
 }

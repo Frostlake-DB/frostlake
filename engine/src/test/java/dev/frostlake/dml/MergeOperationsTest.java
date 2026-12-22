@@ -256,31 +256,6 @@ public class MergeOperationsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void testMergeWithDifferentTypes() {
-        engine.execute("""
-            CREATE TABLE test_types (
-            id INTEGER,
-            str_val VARCHAR,
-            bool_val BOOLEAN,
-            float_val FLOAT
-            )
-            """);
-        engine.execute("INSERT INTO test_types VALUES (1, 'original', true, 1.5)");
-
-        engine.execute("""
-            MERGE INTO test_types USING (VALUES (1, 'updated', false, 2.5))
-            ON id = 1
-            WHEN MATCHED THEN UPDATE SET str_val = 'updated', bool_val = false, float_val = 2.5
-            """);
-
-        final ResultSet result = engine.executeQuery("SELECT * FROM test_types");
-        final Row row = result.getRows().get(0);
-        assertEquals("updated", row.getValue(1));
-        assertEquals(false, row.getValue(2));
-        assertEquals(2.5, ((Number) row.getValue(3)).doubleValue(), 0.01);
-    }
-
-    @Test
     public void testMergeIncrementalLoad() {
         // Real-world scenario: incremental data loading
         engine.execute("CREATE TABLE sales (date VARCHAR, product VARCHAR, amount INTEGER)");

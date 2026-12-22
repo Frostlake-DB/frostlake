@@ -105,7 +105,7 @@ public class SqlBodyDottedNameTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aDottedNameIsNoParameter() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE nf_t (a NUMBER)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 1 | invalid identifier 'T.X'",

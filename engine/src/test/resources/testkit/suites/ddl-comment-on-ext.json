@@ -21,7 +21,11 @@
       {"sql": "CREATE MASKING POLICY mp AS (v STRING) RETURNS STRING -> '***'"},
       {"sql": "CREATE ROW ACCESS POLICY rap AS (v STRING) RETURNS BOOLEAN -> TRUE"},
       {"sql": "COMMENT ON MASKING POLICY mp IS 'mask note'"},
-      {"sql": "COMMENT ON ROW ACCESS POLICY rap IS 'rap note'"}
+      {"sql": "COMMENT ON ROW ACCESS POLICY rap IS 'rap note'"},
+      {"sql": "SHOW MASKING POLICIES LIKE 'MP' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["MP", "mask note"]]}},
+      {"sql": "SHOW ROW ACCESS POLICIES LIKE 'RAP' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["RAP", "rap note"]]}}
     ]}
   ]
 }

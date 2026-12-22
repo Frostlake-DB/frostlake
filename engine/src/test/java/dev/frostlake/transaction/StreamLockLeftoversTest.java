@@ -16,6 +16,7 @@
 package dev.frostlake.transaction;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.LiveSnowflake;
 import dev.frostlake.http.SessionContext;
@@ -191,7 +192,7 @@ public class StreamLockLeftoversTest extends BaseDatabaseTest {
         }
         assertEquals("TEST_DB.TEST_SCHEMA.S5|STREAM|HOLDING ;; TEST_DB.TEST_SCHEMA.S5|STREAM|WAITING", locks);
         say("A", "ROLLBACK");
-        waiter.join();
+        BoundedWait.join(waiter);
         assertEquals("1", waited[0]);
     }
 

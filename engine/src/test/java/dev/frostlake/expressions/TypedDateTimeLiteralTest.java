@@ -32,6 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class TypedDateTimeLiteralTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -52,12 +63,8 @@ public class TypedDateTimeLiteralTest extends BaseDatabaseTest {
     @Test
     public void timestampNtzLiteral() {
         // TIMESTAMP_NTZ is not a typed-literal keyword (live-verified) — the cast form is the way.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TIMESTAMP_NTZ '2020-01-15 10:30:00'");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 21 unexpected ''2020-01-15 10:30:00''.",
+            refusal("SELECT TIMESTAMP_NTZ '2020-01-15 10:30:00'"));
         assertEquals("2020-01-15T10:30", scalar("SELECT '2020-01-15 10:30:00'::TIMESTAMP_NTZ").toString());
     }
 

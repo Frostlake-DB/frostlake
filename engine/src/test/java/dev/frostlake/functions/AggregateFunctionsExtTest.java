@@ -22,7 +22,6 @@ import dev.frostlake.functions.aggregate.PercentileDiscAccumulator;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class AggregateFunctionsExtTest extends BaseDatabaseTest {
@@ -45,22 +44,24 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
 
     @Test
     public void testStdDevSamp() {
-        // Sample stddev of [10,20,30,40] ≈ 12.91
+        // Sample stddev of [10,20,30,40]: the square root of 500 / 3
         final double v = ((Number) q("SELECT STDDEV_SAMP(v) FROM nums")).doubleValue();
-        assertEquals(((Number) q("SELECT STDDEV(v) FROM nums")).doubleValue(), v, 0.001);
+        assertEquals(12.909944, v, 0.000001);
+        assertEquals(v, ((Number) q("SELECT STDDEV(v) FROM nums")).doubleValue(), 0.0);
     }
 
     @Test
     public void testStdDevPop() {
         // Population stddev of [10,20,30,40] = 11.18
         final double v = ((Number) q("SELECT STDDEV_POP(v) FROM nums")).doubleValue();
-        assertEquals(11.18, v, 0.01);
+        assertEquals(11.180340, v, 0.000001);
     }
 
     @Test
     public void testVarSamp() {
         final double v = ((Number) q("SELECT VAR_SAMP(v) FROM nums")).doubleValue();
-        assertEquals(((Number) q("SELECT VARIANCE(v) FROM nums")).doubleValue(), v, 0.001);
+        assertEquals(166.666667, v, 0.000001); // 500 / 3
+        assertEquals(v, ((Number) q("SELECT VARIANCE(v) FROM nums")).doubleValue(), 0.0);
     }
 
     @Test
@@ -90,8 +91,10 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
 
     @Test
     public void testBoolxorAgg() {
-        // 3 trues → odd → XOR = true
-        assertNotNull(q("SELECT BOOLXOR_AGG(flag) FROM nums"));
+        // TRUE for exactly one TRUE, not for an odd number of them.
+        assertEquals(false, q("SELECT BOOLXOR_AGG(flag) FROM nums"));
+        assertEquals(true, q("SELECT BOOLXOR_AGG(flag) FROM nums WHERE id IN (1, 2, 5)"));
+        assertEquals(false, q("SELECT BOOLXOR_AGG(flag) FROM nums WHERE id = 2"));
     }
 
     // ── Bitwise aggregates ────────────────────────────────────────────────────
@@ -112,7 +115,8 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
 
     @Test
     public void testBitxorAgg() {
-        assertNotNull(q("SELECT BITXOR_AGG(id) FROM nums"));
+        // 1 ^ 2 ^ 3 ^ 4 ^ 5 = 1
+        assertEquals(1L, q("SELECT BITXOR_AGG(id) FROM nums"));
     }
 
     // ── COUNT_IF ──────────────────────────────────────────────────────────────
@@ -160,8 +164,9 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
 
     @Test
     public void testAnyValue() {
-        final Object v = q("SELECT ANY_VALUE(id) FROM nums");
-        assertNotNull(v);
+        final long v = ((Number) q("SELECT ANY_VALUE(id) FROM nums")).longValue();
+        assertTrue(v >= 1 && v <= 5, "one of the ids: " + v);
+        assertEquals(3L, q("SELECT ANY_VALUE(id) FROM nums WHERE id = 3"));
     }
 
     // ── APPROX_COUNT_DISTINCT ─────────────────────────────────────────────────
@@ -188,8 +193,8 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
     @Test
     public void testKurtosisReturnsValue() {
         // Needs at least 4 values
-        final Object v = q("SELECT KURTOSIS(v) FROM nums");
-        assertNotNull(v);
+        // The sample excess kurtosis of four even steps
+        assertEquals(-1.2, ((Number) q("SELECT KURTOSIS(v) FROM nums")).doubleValue(), 0.000001);
     }
 
     // ── CORR ──────────────────────────────────────────────────────────────────
@@ -209,7 +214,7 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE cov_t (x DOUBLE, y DOUBLE)");
         engine.execute("INSERT INTO cov_t VALUES (1,2),(2,4),(3,6)");
         final double cov = ((Number) engine.executeQuery("SELECT COVAR_POP(x, y) FROM cov_t").getRows().get(0).getValue(0)).doubleValue();
-        assertTrue(cov > 0);
+        assertEquals(1.333333, cov, 0.000001); // (2 + 0 + 2) / 3
     }
 
     @Test
@@ -217,14 +222,13 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE covs_t (x DOUBLE, y DOUBLE)");
         engine.execute("INSERT INTO covs_t VALUES (1,2),(2,4),(3,6)");
         final double cov = ((Number) engine.executeQuery("SELECT COVAR_SAMP(x, y) FROM covs_t").getRows().get(0).getValue(0)).doubleValue();
-        assertTrue(cov > 0);
+        assertEquals(2.0, cov, 0.000001); // (2 + 0 + 2) / 2
     }
 
     // ── PERCENTILE_CONT / PERCENTILE_DISC — basic accumulator test ────────────
 
     @Test
     public void testPercentileCont50() {
-        // Test via direct accumulator (WITHIN GROUP syntax not yet in grammar)
         final PercentileContAccumulator acc =
             new PercentileContAccumulator(0.5);
         acc.accumulate(10.0);
@@ -232,6 +236,8 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
         acc.accumulate(30.0);
         acc.accumulate(40.0);
         assertEquals(25.0, ((Number) acc.getResult()).doubleValue(), 0.001);
+        assertEquals(25.0,
+            ((Number) q("SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY v) FROM nums")).doubleValue(), 0.001);
     }
 
     @Test
@@ -242,6 +248,9 @@ public class AggregateFunctionsExtTest extends BaseDatabaseTest {
         acc.accumulate(20.0);
         acc.accumulate(30.0);
         acc.accumulate(40.0);
-        assertNotNull(acc.getResult());
+        // The first value whose cumulative share reaches one half: 20, an input value, not the midpoint 25.
+        assertEquals(20.0, ((Number) acc.getResult()).doubleValue(), 0.001);
+        assertEquals(20.0,
+            ((Number) q("SELECT PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY v) FROM nums")).doubleValue(), 0.001);
     }
 }

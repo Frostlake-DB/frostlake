@@ -40,10 +40,10 @@ public class SplitPartFoldedPartTest extends MeasuredCellsTestSupport {
     /** Over one row, and over two that are the same, the statistics leave each column one value. */
     @Test
     public void aValueTheStatisticsLeaveOneIsFolded() {
-        answer("CREATE OR REPLACE TABLE t1 (n NUMBER(4,2), f FLOAT, i INT)");
-        answer("INSERT INTO t1 VALUES (1.6, 1.6, 2)");
-        answer("CREATE OR REPLACE TABLE t2 (n NUMBER(4,2), f FLOAT, i INT)");
-        answer("INSERT INTO t2 VALUES (1.6, 1.6, 2), (1.6, 1.6, 2)");
+        engine.execute("CREATE OR REPLACE TABLE t1 (n NUMBER(4,2), f FLOAT, i INT)");
+        engine.execute("INSERT INTO t1 VALUES (1.6, 1.6, 2)");
+        engine.execute("CREATE OR REPLACE TABLE t2 (n NUMBER(4,2), f FLOAT, i INT)");
+        engine.execute("INSERT INTO t2 VALUES (1.6, 1.6, 2), (1.6, 1.6, 2)");
         assertCells(new String[][] {
             {"SELECT SPLIT_PART('a,b,c', ',', i + 0) FROM t1",
                 "b"},
@@ -187,9 +187,9 @@ public class SplitPartFoldedPartTest extends MeasuredCellsTestSupport {
     /** Over rows that differ and over no row, only a constant is known. */
     @Test
     public void overRowsThatDifferEveryRowReadsTheEmptyText() {
-        answer("CREATE OR REPLACE TABLE dr (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
-        answer("INSERT INTO dr VALUES (1.6, 1.6, 2, '1.6'), (2.4, 2.4, 3, '2.4')");
-        answer("CREATE OR REPLACE TABLE er (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
+        engine.execute("CREATE OR REPLACE TABLE dr (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
+        engine.execute("INSERT INTO dr VALUES (1.6, 1.6, 2, '1.6'), (2.4, 2.4, 3, '2.4')");
+        engine.execute("CREATE OR REPLACE TABLE er (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
         assertCells(new String[][] {
             {"SELECT SPLIT_PART('a,b,c', ',', n) FROM dr",
                 " ;; "},
@@ -297,16 +297,16 @@ public class SplitPartFoldedPartTest extends MeasuredCellsTestSupport {
     /** A WHERE the statistics prove false of every row leaves the plan no value to fold; a constant is still judged. */
     @Test
     public void aWhereTheStatisticsCannotProveStopsTheFold() {
-        answer("CREATE OR REPLACE TABLE tw (n NUMBER(4,2), i INT, f FLOAT)");
-        answer("INSERT INTO tw VALUES (1.6, 2, 1.6)");
-        answer("CREATE OR REPLACE TABLE tb (i NUMBER(38,0))");
-        answer("INSERT INTO tb VALUES (3000000000)");
-        answer("CREATE OR REPLACE TABLE tb (i NUMBER(38,0))");
-        answer("INSERT INTO tb VALUES (3000000000)");
-        answer("CREATE OR REPLACE TABLE tx (i NUMBER(10,0))");
-        answer("INSERT INTO tx VALUES (3000000000)");
-        answer("CREATE OR REPLACE TABLE tp (n NUMBER(4,2), i INT)");
-        answer("INSERT INTO tp VALUES (1.6, 2)");
+        engine.execute("CREATE OR REPLACE TABLE tw (n NUMBER(4,2), i INT, f FLOAT)");
+        engine.execute("INSERT INTO tw VALUES (1.6, 2, 1.6)");
+        engine.execute("CREATE OR REPLACE TABLE tb (i NUMBER(38,0))");
+        engine.execute("INSERT INTO tb VALUES (3000000000)");
+        engine.execute("CREATE OR REPLACE TABLE tb (i NUMBER(38,0))");
+        engine.execute("INSERT INTO tb VALUES (3000000000)");
+        engine.execute("CREATE OR REPLACE TABLE tx (i NUMBER(10,0))");
+        engine.execute("INSERT INTO tx VALUES (3000000000)");
+        engine.execute("CREATE OR REPLACE TABLE tp (n NUMBER(4,2), i INT)");
+        engine.execute("INSERT INTO tp VALUES (1.6, 2)");
         assertCells(new String[][] {
             {"SELECT SPLIT_PART('a,b,c', ',', n) FROM tw WHERE i < 0",
                 ""},
@@ -356,8 +356,8 @@ public class SplitPartFoldedPartTest extends MeasuredCellsTestSupport {
     /** Integer divisions and roundings to a scale fold only to whole numbers, decimal divisions to exact ones. */
     @Test
     public void aDivisionOrARoundingFoldsOnlyToAWholeNumber() {
-        answer("CREATE OR REPLACE TABLE tq (i INT)");
-        answer("INSERT INTO tq VALUES (3)");
+        engine.execute("CREATE OR REPLACE TABLE tq (i INT)");
+        engine.execute("INSERT INTO tq VALUES (3)");
         assertCells(new String[][] {
             {"SELECT SPLIT_PART('a,b,c', ',', 1 / 8)",
                 ""},
@@ -429,14 +429,14 @@ public class SplitPartFoldedPartTest extends MeasuredCellsTestSupport {
     /** A NULL beside the one value, and texts that spell it differently, leave the plan no value to fold. */
     @Test
     public void aNullOrAnotherSpellingBesideTheValueStopsTheFold() {
-        answer("CREATE OR REPLACE TABLE tz (n NUMBER(4,2), f FLOAT, s VARCHAR)");
-        answer("INSERT INTO tz VALUES (1.6, 1.6, '1.6'), (NULL, NULL, NULL)");
-        answer("CREATE OR REPLACE TABLE ts (s VARCHAR, f FLOAT)");
-        answer("INSERT INTO ts VALUES ('1.6', 1.6), ('1.60', 1.6)");
-        answer("CREATE OR REPLACE TABLE tf (f FLOAT, s VARCHAR)");
-        answer("INSERT INTO tf VALUES (1.999, '1.999')");
-        answer("CREATE OR REPLACE TABLE tn (i NUMBER(38,0), n NUMBER(4,2))");
-        answer("INSERT INTO tn VALUES (3000000000, 1.6), (NULL, NULL)");
+        engine.execute("CREATE OR REPLACE TABLE tz (n NUMBER(4,2), f FLOAT, s VARCHAR)");
+        engine.execute("INSERT INTO tz VALUES (1.6, 1.6, '1.6'), (NULL, NULL, NULL)");
+        engine.execute("CREATE OR REPLACE TABLE ts (s VARCHAR, f FLOAT)");
+        engine.execute("INSERT INTO ts VALUES ('1.6', 1.6), ('1.60', 1.6)");
+        engine.execute("CREATE OR REPLACE TABLE tf (f FLOAT, s VARCHAR)");
+        engine.execute("INSERT INTO tf VALUES (1.999, '1.999')");
+        engine.execute("CREATE OR REPLACE TABLE tn (i NUMBER(38,0), n NUMBER(4,2))");
+        engine.execute("INSERT INTO tn VALUES (3000000000, 1.6), (NULL, NULL)");
         assertCells(new String[][] {
             {"SELECT SPLIT_PART('a,b,c', ',', n) FROM tz ORDER BY 1 NULLS LAST",
                 " ;; null"},
@@ -472,15 +472,15 @@ public class SplitPartFoldedPartTest extends MeasuredCellsTestSupport {
     /** A part the plan does not know is read in its own type held in 32 bits, the digits past the point counted in. */
     @Test
     public void aPartReadWhereTheRowIsIsHeldInThirtyTwoBits() {
-        answer("CREATE OR REPLACE TABLE tm (i NUMBER(38,0))");
-        answer("INSERT INTO tm VALUES (3000000000), (1)");
-        answer("CREATE OR REPLACE TABLE te (i NUMBER(38,0))");
-        answer("CREATE OR REPLACE TABLE tt (i NUMBER(38,0))");
-        answer("INSERT INTO tt VALUES (2)");
-        answer("CREATE OR REPLACE TABLE tb (i NUMBER(38,0))");
-        answer("INSERT INTO tb VALUES (3000000000)");
-        answer("CREATE OR REPLACE TABLE tx (i NUMBER(10,0))");
-        answer("INSERT INTO tx VALUES (3000000000)");
+        engine.execute("CREATE OR REPLACE TABLE tm (i NUMBER(38,0))");
+        engine.execute("INSERT INTO tm VALUES (3000000000), (1)");
+        engine.execute("CREATE OR REPLACE TABLE te (i NUMBER(38,0))");
+        engine.execute("CREATE OR REPLACE TABLE tt (i NUMBER(38,0))");
+        engine.execute("INSERT INTO tt VALUES (2)");
+        engine.execute("CREATE OR REPLACE TABLE tb (i NUMBER(38,0))");
+        engine.execute("INSERT INTO tb VALUES (3000000000)");
+        engine.execute("CREATE OR REPLACE TABLE tx (i NUMBER(10,0))");
+        engine.execute("INSERT INTO tx VALUES (3000000000)");
         assertCells(new String[][] {
             {"SELECT SPLIT_PART('a,b', ',', i / 1) FROM tm",
                 OUT_OF_RANGE + "38,6){nullable}, value 3000000000.000000"},

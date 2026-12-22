@@ -32,21 +32,21 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aMiscountedCallIsPlacedInItsExpression() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x INT) RETURNS INT AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x VARCHAR) RETURNS VARCHAR AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, v VARIANT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', PARSE_JSON('[1,2]')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pa(a INT, b VARCHAR) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END;'");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : SQL compilation "
@@ -111,7 +111,9 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
                 + "error: error line 1 at position 0 | too many arguments for function [UPPER(1, 2, 3, 4)] expected "
                 + "1, got 4",
             "BEGIN RETURN UPPER(1, 2, 3, 4); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : SQL compilation error: "
+                + "error line 1 at position 1 | too many arguments for function [ABS(1, 2)] expected 1, got 2",
             "BEGIN RETURN (ABS(1, 2)); END;");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 2 at position 1 : SQL compilation "
@@ -145,7 +147,9 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : SQL compilation "
                 + "error: error line 1 at position 0 | too many arguments for function [ABS(1, 2)] expected 1, got 2",
             "BEGIN WHILE (ABS(1, 2) > 0) DO RETURN 1; END WHILE; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 20 : SQL compilation error: "
+                + "error line 1 at position 0 | too many arguments for function [ABS(1, 2)] expected 1, got 2",
             "BEGIN FOR i IN 1 TO ABS(1, 2) DO RETURN 1; END FOR; END;");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 16 : SQL compilation "
@@ -241,9 +245,13 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : SQL compilation "
                 + "error: error line 1 at position 0 | Invalid argument types for function 'UPPER': (ARRAY)",
             "BEGIN RETURN UPPER(ARRAY_CONSTRUCT(1)); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : SQL compilation error: "
+                + "['nosuchpart'] is not a valid date/time component for function DATEADD.",
             "BEGIN RETURN 12 + DATEADD('nosuchpart', 1, CURRENT_DATE()); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : SQL compilation error: "
+                + "error line 1 at position 26 | invalid identifier 'NOSUCHCOL'",
             "BEGIN RETURN 12 + (1 IN (SELECT nosuchcol FROM t1)); END;");
         assertAnswer(
             "Function B15 successfully created.",
@@ -271,23 +279,25 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
             "Function B18 successfully created.",
             "CREATE OR REPLACE PROCEDURE b18() RETURNS INT LANGUAGE SQL AS $$\nBEGIN\n  LET x := 1;\n  RETURN x + "
                 + "f2(1);\nEND;\n$$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 4 at position 9 : SQL compilation error: "
+                + "error line 1 at position 28 | too many arguments for function [F2(1)] expected 0, got 1",
             "CALL b18()");
     }
 
     @Test
     public void variablesAheadOfTheCallMoveItsPlace() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION jsf() RETURNS FLOAT LANGUAGE JAVASCRIPT AS 'return 1;'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, v VARIANT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', PARSE_JSON('[1,2]'), TRUE");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : SQL compilation "
@@ -376,7 +386,9 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 25 : SQL compilation "
                 + "error: error line 1 at position 18 | too many arguments for function [ABS(1, 2)] expected 1, got 2",
             "BEGIN LET x := 1; RETURN :x + ABS(1, 2); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 25 : SQL compilation error: "
+                + "error line 1 at position 36 | too many arguments for function [ABS(1, 2)] expected 1, got 2",
             "BEGIN LET x := 1; RETURN x + (SELECT ABS(1, 2)); END;");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 25 : SQL compilation "
@@ -386,7 +398,10 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 25 : SQL compilation "
                 + "error: error line 1 at position 7 | Invalid argument types for function 'N1': (NUMBER(38,0))",
             "BEGIN LET x := 1; RETURN n1(x); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 25 : SQL compilation error: "
+                + "error line 1 at position 7 | too many arguments for function [N1(TO_NUMBER(:X_9), 1, 2)] expected "
+                + "2, got 3",
             "BEGIN LET x := 1; RETURN n1(x, 1, 2); END;");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 25 : SQL compilation "
@@ -478,7 +493,9 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 36 | positional argument cannot follow named "
                 + "argument in function call 'N1'",
             "BEGIN LET x := 1; RETURN n1(a => x, 2); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 25 | positional argument cannot follow named "
+                + "argument in function call 'N1'",
             "CREATE OR REPLACE PROCEDURE c1() RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN n1(a => 1, 2); END; $$");
         assertAnswer(
             "Function C2 successfully created.",
@@ -491,7 +508,9 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Function C3 successfully created.",
             "CREATE OR REPLACE PROCEDURE c3(x INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN x + f2(1); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 14 : SQL compilation error: "
+                + "error line 1 at position 28 | too many arguments for function [F2(1)] expected 0, got 1",
             "CALL c3(1)");
         assertAnswer(
             "Function C4 successfully created.",
@@ -514,22 +533,25 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theEchoWritesAVariableAsItsBoundValue() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tn(a NUMBER(5,2)) RETURNS TABLE (v NUMBER(5,2)) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x'");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 50 : SQL compilation "
                 + "error: error line 1 at position 0 | too many arguments for function [YEAR(CAST('2020-01-02' AS "
                 + "DATE), 2)] expected 1, got 2",
             "DECLARE d DATE DEFAULT '2020-01-02'; BEGIN RETURN YEAR(d, 2); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 68 : SQL compilation error: "
+                + "error line 1 at position 0 | too many arguments for function [YEAR(CAST('2020-01-02 "
+                + "03:04:05.000000000' AS TIMESTAMP_NTZ(9)), 2)] expected 1, got 2",
             "DECLARE d TIMESTAMP_NTZ DEFAULT '2020-01-02 03:04:05'; BEGIN RETURN YEAR(d, 2); END;");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 48 : SQL compilation "
@@ -556,7 +578,10 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
                 + "error: error line 1 at position 0 | too many arguments for function [ABS('ab', 2)] expected 1, "
                 + "got 2",
             "DECLARE v VARCHAR DEFAULT 'ab'; BEGIN RETURN ABS(v, 2); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 44 : SQL compilation error: "
+                + "error line 1 at position 0 | too many arguments for function [ABS(TO_NUMBER(null), 2)] expected 1, "
+                + "got 2",
             "DECLARE n NUMBER DEFAULT NULL; BEGIN RETURN ABS(n, 2); END;");
     }
 }

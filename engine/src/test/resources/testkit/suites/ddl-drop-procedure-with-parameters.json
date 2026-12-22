@@ -7,9 +7,9 @@
       "name": "drop-procedure-requires-the-signature",
       "steps": [
         {"sql": "CREATE PROCEDURE increment_proc(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN x + 1; END'"},
-        {"sql": "DROP PROCEDURE increment_proc", "expect": {"error": {}}},
+        {"sql": "DROP PROCEDURE increment_proc", "expect": {"error": {"messageContains": "syntax error"}}},
         {"sql": "DROP PROCEDURE increment_proc(INTEGER)"},
-        {"sql": "CALL increment_proc(5)", "expect": {"error": {}}}
+        {"sql": "CALL increment_proc(5)", "expect": {"error": {"messageContains": "Unknown function INCREMENT_PROC"}}}
       ]
     },
     {
@@ -17,7 +17,7 @@
       "steps": [
         {"sql": "CREATE PROCEDURE sum_proc(a INTEGER, b INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN a + b; END'"},
         {"sql": "DROP PROCEDURE sum_proc(INTEGER, INTEGER)"},
-        {"sql": "CALL sum_proc(10, 20)", "expect": {"error": {}}}
+        {"sql": "CALL sum_proc(10, 20)", "expect": {"error": {"messageContains": "Unknown function SUM_PROC"}}}
       ]
     },
     {
@@ -25,21 +25,21 @@
       "steps": [
         {"sql": "CREATE PROCEDURE no_args_proc() RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 100; END'"},
         {"sql": "DROP PROCEDURE no_args_proc()"},
-        {"sql": "CALL no_args_proc()", "expect": {"error": {}}}
+        {"sql": "CALL no_args_proc()", "expect": {"error": {"messageContains": "Unknown function NO_ARGS_PROC"}}}
       ]
     },
     {
       "name": "drop-procedure-parameter-mismatch",
       "steps": [
         {"sql": "CREATE PROCEDURE calc_proc(x INTEGER, y INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 42; END'"},
-        {"sql": "DROP PROCEDURE calc_proc(VARCHAR, INTEGER)", "expect": {"error": {}}}
+        {"sql": "DROP PROCEDURE calc_proc(VARCHAR, INTEGER)", "expect": {"error": {"messageContains": "CALC_PROC' does not exist or not authorized"}}}
       ]
     },
     {
       "name": "drop-procedure-parameter-count-mismatch",
       "steps": [
         {"sql": "CREATE PROCEDURE three_arg_proc(a INTEGER, b INTEGER, c INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN 100; END'"},
-        {"sql": "DROP PROCEDURE three_arg_proc(INTEGER, INTEGER)", "expect": {"error": {}}}
+        {"sql": "DROP PROCEDURE three_arg_proc(INTEGER, INTEGER)", "expect": {"error": {"messageContains": "THREE_ARG_PROC' does not exist or not authorized"}}}
       ]
     },
     {
@@ -47,14 +47,16 @@
       "steps": [
         {"sql": "CREATE PROCEDURE string_proc(text VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS 'BEGIN RETURN text; END'"},
         {"sql": "DROP PROCEDURE string_proc(VARCHAR)"},
-        {"sql": "CALL string_proc('hello')", "expect": {"error": {}}}
+        {"sql": "CALL string_proc('hello')", "expect": {"error": {"messageContains": "Unknown function STRING_PROC"}}}
       ]
     },
     {
       "name": "drop-procedure-if-exists",
       "steps": [
         {"sql": "CREATE PROCEDURE test_proc(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN x * 2; END'"},
+        {"sql": "CALL test_proc(2)", "expect": {"value": "4"}},
         {"sql": "DROP PROCEDURE IF EXISTS test_proc(INTEGER)"},
+        {"sql": "CALL test_proc(2)", "expect": {"error": {"messageContains": "Unknown function TEST_PROC"}}},
         {"sql": "DROP PROCEDURE IF EXISTS test_proc(INTEGER)"}
       ]
     },
@@ -63,7 +65,7 @@
       "steps": [
         {"sql": "CREATE PROCEDURE mixed_proc(id INTEGER, name VARCHAR, count INTEGER) RETURNS VARCHAR LANGUAGE SQL AS 'BEGIN RETURN name; END'"},
         {"sql": "DROP PROCEDURE mixed_proc(INTEGER, VARCHAR, INTEGER)"},
-        {"sql": "CALL mixed_proc(1, 'test', 10)", "expect": {"error": {}}}
+        {"sql": "CALL mixed_proc(1, 'test', 10)", "expect": {"error": {"messageContains": "Unknown function MIXED_PROC"}}}
       ]
     },
     {
@@ -72,13 +74,13 @@
         {"sql": "CREATE SCHEMA proc_schema"},
         {"sql": "CREATE PROCEDURE proc_schema.double_value(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'BEGIN RETURN x * 2; END'"},
         {"sql": "DROP PROCEDURE proc_schema.double_value(INTEGER)"},
-        {"sql": "CALL proc_schema.double_value(7)", "expect": {"error": {}}}
+        {"sql": "CALL proc_schema.double_value(7)", "expect": {"error": {"messageContains": "Unknown user-defined function PROC_SCHEMA.DOUBLE_VALUE"}}}
       ]
     },
     {
       "name": "drop-non-existent-procedure-with-parameters",
       "steps": [
-        {"sql": "DROP PROCEDURE missing_proc(INTEGER, VARCHAR)", "expect": {"error": {}}},
+        {"sql": "DROP PROCEDURE missing_proc(INTEGER, VARCHAR)", "expect": {"error": {"messageContains": "MISSING_PROC' does not exist or not authorized"}}},
         {"sql": "DROP PROCEDURE IF EXISTS missing_proc(INTEGER, VARCHAR)"}
       ]
     }

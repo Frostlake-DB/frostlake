@@ -82,7 +82,7 @@ public class WholeNumberSlotTest extends MeasuredCellsTestSupport {
             "SELECT SUBSTR('abcdef', 2, 1e30::FLOAT)");
         assertAnswer("bcd", "SELECT SUBSTR('abcdef', 2, 2.5::FLOAT)");
         assertAnswer("bcdef", "SELECT SUBSTR('abcdef', 2, 10000000000000000000000000)");
-        answer("SELECT SUBSTR('abcdef', 2, 3000000000)");
+        assertEngineAnswer("bcdef", "SELECT SUBSTR('abcdef', 2, 3000000000)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value inf",
             "SELECT LEFT('abcdef', 'inf'::FLOAT)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value nan",
@@ -91,7 +91,7 @@ public class WholeNumberSlotTest extends MeasuredCellsTestSupport {
             "SELECT LEFT('abcdef', 1e30::FLOAT)");
         assertAnswer("abc", "SELECT LEFT('abcdef', 2.5::FLOAT)");
         assertAnswer("abcdef", "SELECT LEFT('abcdef', 10000000000000000000000000)");
-        answer("SELECT LEFT('abcdef', 3000000000)");
+        assertEngineAnswer("abcdef", "SELECT LEFT('abcdef', 3000000000)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value inf",
             "SELECT RIGHT('abcdef', 'inf'::FLOAT)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value nan",
@@ -100,7 +100,7 @@ public class WholeNumberSlotTest extends MeasuredCellsTestSupport {
             "SELECT RIGHT('abcdef', 1e30::FLOAT)");
         assertAnswer("def", "SELECT RIGHT('abcdef', 2.5::FLOAT)");
         assertAnswer("abcdef", "SELECT RIGHT('abcdef', 10000000000000000000000000)");
-        answer("SELECT RIGHT('abcdef', 3000000000)");
+        assertEngineAnswer("abcdef", "SELECT RIGHT('abcdef', 3000000000)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value inf",
             "SELECT REGEXP_INSTR('abc', 'b', 'inf'::FLOAT)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value nan",
@@ -189,7 +189,7 @@ public class WholeNumberSlotTest extends MeasuredCellsTestSupport {
             "SELECT INSERT('abc', 1e30::FLOAT, 1, 'x')");
         assertAnswer("abx", "SELECT INSERT('abc', 2.5::FLOAT, 1, 'x')");
         assertAnswer("abcx", "SELECT INSERT('abc', 10000000000000000000000000, 1, 'x')");
-        answer("SELECT INSERT('abc', 3000000000, 1, 'x')");
+        assertEngineAnswer("abcx", "SELECT INSERT('abc', 3000000000, 1, 'x')");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value inf",
             "SELECT INSERT('abc', 1, 'inf'::FLOAT, 'x')");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value nan",
@@ -206,8 +206,12 @@ public class WholeNumberSlotTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB4](9,0){nullable}, value 1e+30",
             "SELECT SPLIT_PART('a,b', ',', 1e30::FLOAT)");
         assertAnswer("", "SELECT SPLIT_PART('a,b', ',', 2.5::FLOAT)");
-        answer("SELECT SPLIT_PART('a,b', ',', 10000000000000000000000000)");
-        answer("SELECT SPLIT_PART('a,b', ',', 3000000000)");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 3 to function SPLIT_PART needs to be an "
+                + "integer, found: '10000000000000000000000000'",
+            "SELECT SPLIT_PART('a,b', ',', 10000000000000000000000000)");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 3 to function SPLIT_PART needs to be an "
+                + "integer, found: '3000000000'",
+            "SELECT SPLIT_PART('a,b', ',', 3000000000)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB4](9,0){not null}, value inf",
             "SELECT STRTOK('a b', ' ', 'inf'::FLOAT)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB4](9,0){not null}, value nan",
@@ -309,7 +313,7 @@ public class WholeNumberSlotTest extends MeasuredCellsTestSupport {
             "SELECT RANDSTR('nan'::FLOAT, 1)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value 1e+30",
             "SELECT RANDSTR(1e30::FLOAT, 1)");
-        answer("SELECT RANDSTR(2.5::FLOAT, 1)");
+        assertEngineAnswer("3", "SELECT LENGTH(RANDSTR(2.5::FLOAT, 1))");
         assertAnswer("REFUSED Numeric value '10000000000000000000000000' is not recognized",
             "SELECT RANDSTR(10000000000000000000000000, 1)");
         assertAnswer("REFUSED Invalid parameter value: 3000000000. Reason: length must be at most 134217728",
@@ -425,15 +429,21 @@ public class WholeNumberSlotTest extends MeasuredCellsTestSupport {
             "SELECT REGEXP_SUBSTR('abc', '(b)', 1, 1, 'e', 'inf'::FLOAT)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB4](9,0){not null}, value inf",
             "SELECT RPAD('a', 'inf'::FLOAT, 'b')");
-        answer("SELECT SPLIT_PART('a,b', ',', n) FROM (SELECT 3000000000 n)");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 3 to function SPLIT_PART needs to be an "
+                + "integer, found: '\"values\".N'",
+            "SELECT SPLIT_PART('a,b', ',', n) FROM (SELECT 3000000000 n)");
         assertAnswer("REFUSED Number out of representable range: type FIXED[SB4](9,0){nullable}, value 1e+30",
             "SELECT SPLIT_PART('a,b', ',', n) FROM (SELECT 1e30::FLOAT n)");
-        answer("SELECT STRTOK('a b', ' ', n) FROM (SELECT 'inf'::FLOAT n)");
+        assertEngineAnswer("REFUSED Number out of representable range: type FIXED[SB4](9,0){not null}, value inf",
+            "SELECT STRTOK('a b', ' ', n) FROM (SELECT 'inf'::FLOAT n)");
         assertAnswer("REFUSED Numeric value '3000000000' is out of range",
             "SELECT ARRAY_SLICE([1,2,3], n, 2) FROM (SELECT 3000000000 n)");
-        answer("SELECT SUBSTR('abcdef', n) FROM (SELECT 'inf'::FLOAT n)");
-        answer("SELECT CHARINDEX('b', 'abc', n) FROM (SELECT 'inf'::FLOAT n)");
-        answer("SELECT INSERT('abc', 1, 1, 'x') || CHAR(n) FROM (SELECT 'inf'::FLOAT n)");
+        assertEngineAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value inf",
+            "SELECT SUBSTR('abcdef', n) FROM (SELECT 'inf'::FLOAT n)");
+        assertEngineAnswer("REFUSED Number out of representable range: type FIXED[SB4](9,0){not null}, value inf",
+            "SELECT CHARINDEX('b', 'abc', n) FROM (SELECT 'inf'::FLOAT n)");
+        assertEngineAnswer("REFUSED Number out of representable range: type FIXED[SB8](18,0){not null}, value inf",
+            "SELECT INSERT('abc', 1, 1, 'x') || CHAR(n) FROM (SELECT 'inf'::FLOAT n)");
     }
 
     @Test

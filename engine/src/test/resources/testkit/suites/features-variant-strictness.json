@@ -39,7 +39,7 @@
       {"sql": "CREATE TABLE vst_g (s VARCHAR, v VARIANT)"},
       {"sql": "INSERT INTO vst_g SELECT 'x', PARSE_JSON('{\"a\":41}')"},
       {"sql": "SELECT GET(s, 'a') FROM vst_g", "expect": {"error": {"messageContains": "(VARCHAR("}}},
-      {"sql": "SELECT GET_PATH(s, 'a') FROM vst_g", "expect": {"error": {}}},
+      {"sql": "SELECT GET_PATH(s, 'a') FROM vst_g", "expect": {"error": {"messageContains": "Invalid argument types for function 'GET_PATH': (VARCHAR(16777216), VARCHAR(1))"}}},
       {"sql": "SELECT GET(v, 'a') FROM vst_g", "expect": {"value": "41"}}
     ]},
     {"name": "get-path-refuses-a-non-variant-first-argument-by-argument-types",
@@ -79,7 +79,7 @@
       {"sql": "CREATE TABLE vst_tmp (s VARCHAR)"},
       {"sql": "SELECT DATE_TRUNC('month', UPPER(s)) FROM vst_tmp",
        "expect": {"error": {"messageContains": "does not support VARCHAR("}}},
-      {"sql": "SELECT DATE_TRUNC('month', '2024-04-08')", "expect": {"error": {}}},
+      {"sql": "SELECT DATE_TRUNC('month', '2024-04-08')", "expect": {"error": {"messageContains": "Function DATE_TRUNC does not support VARCHAR(10) argument type"}}},
       {"sql": "SELECT TO_VARCHAR(DATE_TRUNC('month', '2024-04-08'::DATE))", "expect": {"value": "2024-04-01"}}
     ]}
   ]

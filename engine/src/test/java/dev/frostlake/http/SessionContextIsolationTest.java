@@ -16,6 +16,7 @@
 
 package dev.frostlake.http;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.AfterEach;
@@ -93,7 +94,7 @@ public class SessionContextIsolationTest {
             @Override
             public void run() {
                 try {
-                    start.await();
+                    BoundedWait.await(start);
                     for (int i = 0; i < iterations && failure.get() == null; i++) {
                         final ResultSet rs = engine.executeQuery("SELECT v FROM public.marker", a);
                         final Object v = rs.getRows().get(0).getValue(0);
@@ -110,7 +111,7 @@ public class SessionContextIsolationTest {
             @Override
             public void run() {
                 try {
-                    start.await();
+                    BoundedWait.await(start);
                     for (int i = 0; i < iterations && failure.get() == null; i++) {
                         final ResultSet rs = engine.executeQuery("SELECT v FROM public.marker", b);
                         final Object v = rs.getRows().get(0).getValue(0);
@@ -163,12 +164,12 @@ public class SessionContextIsolationTest {
         // per-thread scope, the failed context application silently ran the statement against whatever
         // database the previous session left on the shared engine, and the capture-back then rewired
         // this session to that database for good.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nDatabase 'DB_TWO' does not exist or not authorized. Your primary role SYSADMIN must have USAGE or any other privilege granted on DATABASE DB_TWO.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT v FROM public.marker", c);
             }
-        });
+        }).getMessage());
         assertEquals("DB_TWO", c.getCurrentDatabase());
     }
 

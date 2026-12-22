@@ -151,7 +151,7 @@
       {"sql": "DROP CORTEX SEARCH SERVICE nosuch",
        "expect": {"error": {"messageContains": "Cortex Search Service 'TEST_DB.TEST_SCHEMA.NOSUCH' does not exist or not authorized."}}}
     ]},
-    {"name": "drop-if-exists-forgives-a-missing-service",
+    {"name": "drop-if-exists-forgives-a-missing-service", "tags": ["runs-only"],
      "skip": {"backends": ["snowflake"], "reason": "Cortex Search needs an account tier with Cortex (the Java class probed and skipped on live)"},
      "steps": [
       {"sql": "DROP CORTEX SEARCH SERVICE IF EXISTS nosuch"}
@@ -218,7 +218,7 @@
       {"sql": "ALTER CORTEX SEARCH SERVICE nosuch SET COMMENT = 'x'",
        "expect": {"error": {"messageContains": "Cortex Search Service"}}}
     ]},
-    {"name": "alter-if-exists-forgives-a-missing-service",
+    {"name": "alter-if-exists-forgives-a-missing-service", "tags": ["runs-only"],
      "skip": {"backends": ["snowflake"], "reason": "Cortex Search needs an account tier with Cortex (the Java class probed and skipped on live)"},
      "steps": [
       {"sql": "ALTER CORTEX SEARCH SERVICE IF EXISTS nosuch SET COMMENT = 'x'"}

@@ -21,6 +21,7 @@ import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -78,6 +79,13 @@ public class IncompatibleBranchTest extends BaseDatabaseTest {
         assertTrue("OK".equals(outcome(expr)), expr + " => " + outcome(expr));
     }
 
+    /** An expression that runs, and what it answers when read as text. */
+    private void answers(final String expr, final String expected) {
+        runs(expr);
+        final ResultSet rs = engine.executeQuery("SELECT (" + expr + ")::VARCHAR FROM ic");
+        assertEquals(expected, rowsInAnyOrder(rs), expr);
+    }
+
     /** A temporal beside a number, in either order — the first branch sets what is expected. */
     @Test
     public void aTemporalBesideANumberIsRefusedBothWays() {
@@ -133,32 +141,35 @@ public class IncompatibleBranchTest extends BaseDatabaseTest {
     /** A VARIANT absorbs every scalar — and only a BINARY is refused. */
     @Test
     public void aVariantAbsorbsEverythingButABinary() {
-        runs("COALESCE(va, i)");
-        runs("COALESCE(i, va)");
-        runs("COALESCE(va, v)");
-        runs("COALESCE(v, va)");
-        runs("COALESCE(va, bo)");
-        runs("COALESCE(va, ob)");
-        runs("COALESCE(ar, va)");
-        runs("COALESCE(va, va)");
-        runs("IFF(bo, va, i)");
+        answers("COALESCE(va, i)", "1");
+        answers("COALESCE(i, va)", "1");
+        answers("COALESCE(va, v)", "1");
+        answers("COALESCE(v, va)", "ab");
+        answers("COALESCE(va, bo)", "1");
+        answers("COALESCE(va, ob)", "1");
+        answers("COALESCE(ar, va)", "[1,2]");
+        answers("COALESCE(va, va)", "1");
+        answers("IFF(bo, va, i)", "1");
         cannotConvert("COALESCE(va, bn)", "IC.BN", "BINARY(5)", "VARIANT");
     }
 
     /** And the pairings that DO convert keep running, so the refusal cannot have widened. */
     @Test
     public void theConvertiblePairingsStillRun() {
-        runs("COALESCE(d, d)");
-        runs("COALESCE(tm, tm)");
-        runs("COALESCE(d, ts)");
+        answers("COALESCE(d, d)", "2020-01-01");
+        answers("COALESCE(tm, tm)", "10:00:00");
+        answers("COALESCE(d, ts)", "2020-01-01 00:00:00.000");
         // A CONVERTIBLE string: 'ab' would compile just as happily and then fail on the VALUE, which
         // is a different question (the conversion is accepted here either way).
         runs("COALESCE(vn, i)");
         runs("COALESCE(i, vn)");
+        // Whichever of the two types the answer has, it is the first branch's value.
+        answers("COALESCE(vn, i) = 123", "true");
+        answers("COALESCE(i, vn) = 1", "true");
         runs("COALESCE(bo, i)");
         runs("COALESCE(i, bo)");
-        runs("COALESCE(i, NULL)");
-        runs("COALESCE(NULL, d)");
-        runs("COALESCE(v, v)");
+        answers("COALESCE(i, NULL)", "1");
+        answers("COALESCE(NULL, d)", "2020-01-01");
+        answers("COALESCE(v, v)", "ab");
     }
 }

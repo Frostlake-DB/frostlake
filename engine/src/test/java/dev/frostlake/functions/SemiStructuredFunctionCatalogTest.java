@@ -210,12 +210,12 @@ public class SemiStructuredFunctionCatalogTest extends MeasuredCellsTestSupport 
 
     @Test
     public void objectsBuiltAndRead() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (g INT, x NUMBER(10,2), y NUMBER(10,2), s VARCHAR, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ta VALUES (1, 1.0, 2.0, 'a', 12), (1, 2.0, 4.5, 'b', 10), (2, 3.0, 5.0, NULL, 6), (2, "
                 + "NULL, 7.0, 'c', NULL), (2, 5.0, NULL, 'a', 3)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE te (x NUMBER(10,2), y NUMBER(10,2), b INT)");
         assertAnswer(
             "{\"a\":1,\"b\":\"x\"}|OBJECT[LOB]",
@@ -435,5 +435,21 @@ public class SemiStructuredFunctionCatalogTest extends MeasuredCellsTestSupport 
             "null|VARIANT[LOB]",
             "SELECT GET_IGNORE_CASE(OBJECT_CONSTRUCT('b', 1), NULL), "
                 + "SYSTEM$TYPEOF(GET_IGNORE_CASE(OBJECT_CONSTRUCT('b', 1), NULL))");
+    }
+
+    /** A slice whose start lies before the array begins at its first element; both ends before it give nothing. */
+    @Test
+    public void aSliceStartingBeforeTheArrayBeginsAtItsFirstElement() {
+        assertEngineAnswer("[1,2]|[1,2]|[1,2,3]|[1]|[2,3]|[]",
+            "SELECT ARRAY_SLICE([1,2,3], -5, 2), ARRAY_SLICE([1,2,3], -5, -1), ARRAY_SLICE([1,2,3], -4, 10), "
+                + "ARRAY_SLICE([1,2,3], -3, 1), ARRAY_SLICE([1,2,3], -2, 3), ARRAY_SLICE([1,2,3], -9, -5)");
+    }
+
+    /** A pair whose key is NULL is left out of the object. */
+    @Test
+    public void arraysToObjectLeavesOutAPairWithANullKey() {
+        assertAnswer("{\"a\":1,\"c\":3}", "SELECT ARRAYS_TO_OBJECT(['a', NULL, 'c'], [1, 2, 3])");
+        assertAnswer("{\"a\":1,\"c\":3}",
+            "SELECT ARRAYS_TO_OBJECT(ARRAY_CONSTRUCT('a', PARSE_JSON('null'), 'c'), [1, 2, 3])");
     }
 }

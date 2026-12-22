@@ -30,21 +30,21 @@ public class DynamicTextWrittenPlaceTest extends MeasuredCellsTestSupport {
     @Test
     public void afterABoundPlaceholder() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), s VARCHAR)");
-            answer(
+            engine.execute(
                 "INSERT INTO tq VALUES (1.5, 'ab')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(n NUMBER) RETURNS VARCHAR AS $$ 'num' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(s VARCHAR) RETURNS VARCHAR AS $$ 'var' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fw(n NUMBER) RETURNS NUMBER AS $$ n + 0.5 $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fw(s VARCHAR) RETURNS VARCHAR AS $$ s || '!' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fx(n NUMBER) RETURNS NUMBER AS 'n + 0.5'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fy(n NUMBER(10,2)) RETURNS NUMBER(12,4) AS $$ n * 2 $$");
             assertAnswer(
                 "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 83 : SQL compilation "
@@ -124,17 +124,17 @@ public class DynamicTextWrittenPlaceTest extends MeasuredCellsTestSupport {
                 "DECLARE s INT DEFAULT 5; res RESULTSET; BEGIN res := (EXECUTE IMMEDIATE 'BEGIN RETURN s + 1; "
                     + "END'); RETURN TABLE(res); END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fo(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fo(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fw(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fw(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fx(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fy(NUMBER)");
         }
     }
@@ -142,23 +142,24 @@ public class DynamicTextWrittenPlaceTest extends MeasuredCellsTestSupport {
     @Test
     public void laterLinesSeveralStatementsAndComments() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), m NUMBER(10,4), i INT, s VARCHAR)");
-            answer(
+            engine.execute(
                 "INSERT INTO tq VALUES (1.5, 1.25, 2, 'ab')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fx(n NUMBER) RETURNS NUMBER AS 'n + 0.5'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fz(a NUMBER, b NUMBER) RETURNS NUMBER AS 'a * b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fc(n NUMBER) RETURNS NUMBER AS '(n + 0.5)::NUMBER(10,3)'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fd(n NUMBER) RETURNS NUMBER AS 'n / 2'");
-            answer(
+            assertEngineAnswer(
+                "REFUSED Declared return type 'FLOAT' is incompatible with actual return type 'NUMBER(38,1)'",
                 "CREATE OR REPLACE FUNCTION ff(n NUMBER) RETURNS FLOAT AS 'n + 0.5'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fq(n NUMBER) RETURNS NUMBER AS '(SELECT n + 0.5)'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fi(n NUMBER) RETURNS NUMBER AS 'IFF(n > 1, n, 0)'");
             assertAnswer(
                 "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 83 : SQL compilation "
@@ -241,36 +242,36 @@ public class DynamicTextWrittenPlaceTest extends MeasuredCellsTestSupport {
                 "DECLARE s VARCHAR(10) DEFAULT 'abc'; t INT DEFAULT 5; BEGIN EXECUTE IMMEDIATE 'CREATE OR REPLACE "
                     + "TABLE tz AS SELECT ? AS a, nosuch AS b' USING (s, t); RETURN 1; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fx(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fz(NUMBER, NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fc(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fd(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ff(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fq(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fi(NUMBER)");
         }
     }
 
     @Test
     public void aCommentThatOpensTheText() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tq VALUES (1.5, 'ab')");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 83 : SQL compilation "

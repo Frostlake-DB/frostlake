@@ -28,13 +28,13 @@ import org.junit.jupiter.api.Test;
 public class DmlCorrelatedSubqueryPlanTest extends MeasuredCellsTestSupport {
 
     private void prepare() {
-        answer("CREATE OR REPLACE TABLE t0 (id INT, y INT)");
-        answer("CREATE OR REPLACE TABLE t1 (id INT, y INT)");
-        answer("CREATE OR REPLACE TABLE t2 (id INT, y INT)");
-        answer("CREATE OR REPLACE TABLE u55 (id INT, v INT)");
-        answer("INSERT INTO t1 VALUES (1, 0)");
-        answer("INSERT INTO t2 VALUES (1, 0), (2, 0)");
-        answer("INSERT INTO u55 VALUES (1, 10), (2, 20)");
+        engine.execute("CREATE OR REPLACE TABLE t0 (id INT, y INT)");
+        engine.execute("CREATE OR REPLACE TABLE t1 (id INT, y INT)");
+        engine.execute("CREATE OR REPLACE TABLE t2 (id INT, y INT)");
+        engine.execute("CREATE OR REPLACE TABLE u55 (id INT, v INT)");
+        engine.execute("INSERT INTO t1 VALUES (1, 0)");
+        engine.execute("INSERT INTO t2 VALUES (1, 0), (2, 0)");
+        engine.execute("INSERT INTO u55 VALUES (1, 10), (2, 20)");
     }
 
     @Test

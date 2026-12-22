@@ -10,7 +10,8 @@
       {"sql": "COPY INTO copt_t FROM @copt_st ON_ERROR = 'SKIP_FILE'"},
       {"sql": "COPY INTO copt_t FROM @copt_st ON_ERROR = SKIP_FILE_3"},
       {"sql": "COPY INTO copt_t FROM @copt_st ON_ERROR = 'SKIP_FILE_3%'"},
-      {"sql": "COPY INTO copt_t FROM @copt_st ON_ERROR = ABORT_STATEMENT"}
+      {"sql": "COPY INTO copt_t FROM @copt_st ON_ERROR = ABORT_STATEMENT"},
+      {"sql": "SELECT COUNT(*) FROM copt_t", "expect": {"value": "0"}}
     ]},
     {"name": "boolean-options-and-size-limit-compile", "steps": [
       {"sql": "CREATE OR REPLACE STAGE copt_st"},
@@ -18,13 +19,15 @@
       {"sql": "COPY INTO copt_t FROM @copt_st ENFORCE_LENGTH = FALSE TRUNCATECOLUMNS = TRUE"},
       {"sql": "COPY INTO copt_t FROM @copt_st LOAD_UNCERTAIN_FILES = TRUE"},
       {"sql": "COPY INTO copt_t FROM @copt_st RETURN_FAILED_ONLY = TRUE"},
-      {"sql": "COPY INTO copt_t FROM @copt_st SIZE_LIMIT = 0"}
+      {"sql": "COPY INTO copt_t FROM @copt_st SIZE_LIMIT = 0"},
+      {"sql": "SELECT COUNT(*) FROM copt_t", "expect": {"value": "0"}}
     ]},
     {"name": "validation-mode-modes-compile-over-an-empty-stage", "steps": [
       {"sql": "CREATE OR REPLACE STAGE copt_st"},
       {"sql": "CREATE OR REPLACE TABLE copt_t (a INTEGER, b VARCHAR)"},
       {"sql": "COPY INTO copt_t FROM @copt_st VALIDATION_MODE = RETURN_2_ROWS"},
-      {"sql": "COPY INTO copt_t FROM @copt_st VALIDATION_MODE = RETURN_ALL_ERRORS"}
+      {"sql": "COPY INTO copt_t FROM @copt_st VALIDATION_MODE = RETURN_ALL_ERRORS"},
+      {"sql": "SELECT COUNT(*) FROM copt_t", "expect": {"value": "0"}}
     ]},
     {"name": "bad-values-refuse-with-their-measured-renderings", "steps": [
       {"sql": "CREATE OR REPLACE STAGE copt_st"},

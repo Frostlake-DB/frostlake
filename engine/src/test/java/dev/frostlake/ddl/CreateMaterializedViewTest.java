@@ -33,6 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CreateMaterializedViewTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     private Schema getCurrentSchema() {
         final String dbName = engine.getCatalog().getCurrentDatabase();
@@ -87,7 +91,8 @@ public class CreateMaterializedViewTest extends BaseDatabaseTest {
 
     @Test
     public void testDropMaterializedViewIfExists() {
-        engine.execute("DROP MATERIALIZED VIEW IF EXISTS nonexistent_mv");
+        assertEquals("Drop statement executed successfully (NONEXISTENT_MV already dropped).",
+            answerOf("DROP MATERIALIZED VIEW IF EXISTS nonexistent_mv"));
     }
 
     @Test

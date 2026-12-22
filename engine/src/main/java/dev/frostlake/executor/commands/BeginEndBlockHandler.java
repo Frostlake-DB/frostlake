@@ -783,18 +783,12 @@ public class BeginEndBlockHandler implements CommandHandler {
     }
 
     /**
-     * Undo a FAILED statement's buffered writes before its exception handler runs. With per-statement
-     * autocommit, a non-explicit active transaction holds at most the failed statement's own changes —
-     * rolling it back is Snowflake's statement-level rollback. An EXPLICIT (BEGIN-started) transaction
-     * is left open untouched, matching the top-level engine behavior.
-     */
-    /**
      * Runs one statement of the block, or of one of its exception handlers, and completes it. A child statement (see
      * {@link #isChildStatement}) takes its query ID, holding its result for RESULT_SCAN(LAST_QUERY_ID()), and its
      * QUERY_HISTORY row, a FAILED one when it fails (see {@code QueryExecutor.beginChildStatement}); a block running
      * as SQL the engine composed for itself (see {@code QueryExecutor.executeUnrecorded}) hands out none. A SQL
-     * statement of the block's own then sets the DML trio and ACTIVITY_COUNT, as a handler's statement never has, and
-     * any statement that took a query ID, itself or through what it ran, sets SQLID.
+     * statement then sets the DML trio and ACTIVITY_COUNT, a handler's as the block's own, and any statement that
+     * took a query ID, itself or through what it ran, sets SQLID.
      *
      * @param stmtCtx   the statement
      * @param inHandler whether it is a statement of an exception handler, which runs as written, unplaced
@@ -860,12 +854,10 @@ public class BeginEndBlockHandler implements CommandHandler {
                 // A scripting statement that answered a result set of its own still hands it out by query ID.
                 queryExecutor.getResultCache().cacheResult(text, (ResultSet) stmtResult);
             }
-            if (!inHandler) {
-                proceduralExecutor().recordSqlRowCount((ResultSet) stmtResult);
-            }
+            proceduralExecutor().recordSqlRowCount((ResultSet) stmtResult);
         } else {
             queryExecutor.completeChildStatement(row, text, plainSql ? status : null);
-            if (!inHandler && plainSql) {
+            if (plainSql) {
                 // A plain SQL statement (TRUNCATE, some DDL) that surfaced no result set still resets the DML
                 // trio and counts one status line.
                 proceduralExecutor().recordStatementWithoutResult();
@@ -908,9 +900,18 @@ public class BeginEndBlockHandler implements CommandHandler {
             || procedural.systemCallStatement() != null || procedural.executeImmediateStatement() != null;
     }
 
+    /**
+     * Undo a FAILED statement's buffered writes before its exception handler runs. With per-statement autocommit
+     * the active transaction holds at most the failed statement's own changes, and rolling it back is Snowflake's
+     * statement-level rollback. A transaction that outlives its statements — one a BEGIN opened, or the one a
+     * session with AUTOCOMMIT off holds — stays open: each DML statement that failed in it undid itself already
+     * (see StatementSavepoint), and what ran before stays. So does the transaction of a statement that is running
+     * the block as a part of itself, a function's body.
+     */
     private void rollbackFailedStatement() {
         final TransactionManager transactions = queryExecutor.getTransactionManager();
-        if (transactions.hasActiveTransaction() && !transactions.isExplicitTransaction()) {
+        if (transactions.hasActiveTransaction() && !transactions.isLastingTransaction()
+                && !transactions.inAtomicSection()) {
             transactions.rollback();
         }
     }

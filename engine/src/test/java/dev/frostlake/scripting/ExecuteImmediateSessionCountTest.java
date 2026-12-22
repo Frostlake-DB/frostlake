@@ -49,7 +49,7 @@ public class ExecuteImmediateSessionCountTest extends MeasuredCellsTestSupport {
             });
         } finally {
             // The session's count goes back to its default whatever the cells answered: a live session is shared.
-            answer("ALTER SESSION UNSET MULTI_STATEMENT_COUNT");
+            engine.execute("ALTER SESSION UNSET MULTI_STATEMENT_COUNT");
         }
     }
 }

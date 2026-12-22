@@ -18,8 +18,15 @@ package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -40,31 +47,78 @@ public class TaskHistoryFunctionTest extends BaseDatabaseTest {
         );
     }
 
-    @Test
-    public void testTaskHistoryNoArgs() {
-        final ResultSet rs = engine.executeQuery(
-            "SELECT * FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY())");
-        assertNotNull(rs);
-        assertNotNull(rs.getColumnIndex("name"));
-        assertNotNull(rs.getColumnIndex("state"));
-        assertNotNull(rs.getColumnIndex("scheduled_time"));
+    private List<String> runs(final String columns, final String arguments) {
+        final ResultSet rs = engine.executeQuery("SELECT " + columns + " FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY("
+            + arguments + "))");
+        final List<String> runs = new ArrayList<>();
+        for (final Row row : rs.getRows()) {
+            runs.add(String.valueOf(row.getValues()));
+        }
+        return runs;
     }
 
     @Test
-    public void testTaskHistoryWithTaskName() {
-        final ResultSet rs = engine.executeQuery(
-            "SELECT * FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'my_task'))");
-        assertNotNull(rs);
-        // no executions yet — should return empty
-        assertEquals(0, rs.getRowCount());
+    public void aTaskThatNeverRanHasNoRow() {
+        assertEquals(Collections.<String>emptyList(), runs("name", "TASK_NAME => 'my_task'"));
+        engine.execute("ALTER TASK my_task RESUME");
+        try {
+            assertEquals(Arrays.asList("[MY_TASK, SCHEDULED, SCHEDULE]"),
+                runs("name, state, scheduled_from", "TASK_NAME => 'my_task'"));
+        } finally {
+            engine.execute("ALTER TASK my_task SUSPEND");
+        }
+    }
+
+    /** Four runs, one of them failed: newest first, and each argument narrows them. */
+    @Test
+    public void theArgumentsNarrowTheRuns() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "an account runs a task later than the statement that starts it");
+        engine.execute("CREATE TABLE step (n INT)");
+        engine.execute("CREATE TASK steps WAREHOUSE = test_wh SCHEDULE = '60 MINUTE' AS "
+            + "SELECT SYSTEM$SET_RETURN_VALUE('run ' || (6 / (3 - (SELECT MAX(n) FROM step))))");
+        for (int n = 1; n <= 4; n++) {
+            engine.execute("INSERT INTO step VALUES (" + n + ")");
+            engine.execute("EXECUTE TASK steps");
+        }
+        final String named = "TASK_NAME => 'steps'";
+        final List<String> states = runs("state", named);
+        assertEquals(Arrays.asList("[SUCCEEDED]", "[FAILED]", "[SUCCEEDED]", "[SUCCEEDED]"), states);
+        final List<String> times = new ArrayList<>();
+        final String format = "TO_VARCHAR(scheduled_time, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF3TZH:TZM')";
+        for (final String time : runs(format, named)) {
+            times.add("'" + time.substring(1, time.length() - 1) + "'::TIMESTAMP_LTZ");
+        }
+        assertEquals(Arrays.asList("[SUCCEEDED]", "[FAILED]"), runs("state", named + ", RESULT_LIMIT => 2"));
+        assertEquals(Arrays.asList("[FAILED]"), runs("state", named + ", ERROR_ONLY => TRUE"));
+        assertEquals(states, runs("state", named + ", ERROR_ONLY => FALSE"));
+        assertEquals(Arrays.asList("[SUCCEEDED]", "[FAILED]"),
+            runs("state", named + ", SCHEDULED_TIME_RANGE_START => " + times.get(1)));
+        assertEquals(Arrays.asList("[SUCCEEDED]", "[SUCCEEDED]"),
+            runs("state", named + ", SCHEDULED_TIME_RANGE_END => " + times.get(2)));
+        assertEquals(Arrays.asList("[FAILED]", "[SUCCEEDED]"), runs("state", named + ", SCHEDULED_TIME_RANGE_START => "
+            + times.get(2) + ", SCHEDULED_TIME_RANGE_END => " + times.get(1)));
+        assertEquals(Collections.<String>emptyList(),
+            runs("state", named + ", SCHEDULED_TIME_RANGE_END => DATEADD('hour', -1, CURRENT_TIMESTAMP())"));
+        final List<String> values = runs("return_value", named);
+        assertEquals(4, values.size());
+        assertEquals("[null]", values.get(1), "a failed run returned nothing, not the value of the run before it");
+        assertTrue(values.get(3).startsWith("[run 3"), values.get(3));
+        assertTrue(values.get(0).startsWith("[run -6"), values.get(0));
     }
 
     @Test
-    public void testTaskHistoryWithResultLimit() {
-        final ResultSet rs = engine.executeQuery(
-            "SELECT * FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY(RESULT_LIMIT => 10))");
-        assertNotNull(rs);
-        assertTrue(rs.getRowCount() <= 10);
+    public void theRootTasksIdKeepsItsGraph() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "an account runs a task later than the statement that starts it");
+        engine.execute("CREATE TASK kid WAREHOUSE = test_wh AFTER my_task AS SELECT 2");
+        engine.execute("CREATE TASK other WAREHOUSE = test_wh SCHEDULE = '60 MINUTE' AS SELECT 3");
+        engine.execute("ALTER TASK kid RESUME");
+        engine.execute("EXECUTE TASK my_task");
+        engine.execute("EXECUTE TASK other");
+        final ResultSet shown = engine.executeQuery("SHOW TASKS LIKE 'MY_TASK'");
+        final String id = String.valueOf(shown.getRows().get(0).getValue(shown.getColumnIndex("id")));
+        final List<String> names = runs("name", "ROOT_TASK_ID => '" + id + "'");
+        Collections.sort(names);
+        assertEquals(Arrays.asList("[KID]", "[MY_TASK]"), names);
     }
 
     /**

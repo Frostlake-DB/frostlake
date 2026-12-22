@@ -70,7 +70,9 @@ public class VectorMinTest extends BaseVectorFunctionTest {
 
     @Test
     public void nonVectorArgumentIsRejected() {
-        assertRejected("SELECT VECTOR_MIN(1)");
-        assertRejected("SELECT VECTOR_MIN(id) FROM min_rows");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_MIN': (NUMBER(1,0))",
+            "SELECT VECTOR_MIN(1)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_MIN': (NUMBER(38,0))",
+            "SELECT VECTOR_MIN(id) FROM min_rows");
     }
 }

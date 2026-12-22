@@ -67,17 +67,4 @@ public class CovarAccumulator implements AggregateFunction.Accumulator, PairStat
         }
         return moments.centeredProducts() / denom;
     }
-
-    @Override
-    public void reset() {
-        decfloatPairs.reset();
-        moments.reset();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final CovarAccumulator o = (CovarAccumulator) other;
-        decfloatPairs.merge(o.decfloatPairs);
-        moments.merge(o.moments);
-    }
 }

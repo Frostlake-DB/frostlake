@@ -34,7 +34,7 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
             assertAnswer(
                 "Schema FQ_S successfully created.",
                 "CREATE OR REPLACE SCHEMA fq_s");
-            answer(
+            engine.execute(
                 "USE SCHEMA test_schema");
             assertAnswer(
                 "Function FLATTEN successfully created.",
@@ -140,9 +140,9 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
             assertAnswer(
                 "REFUSED Statement a not found",
                 "SELECT * FROM TABLE(result_scan('a'))");
-            answer(
+            engine.execute(
                 "USE SCHEMA test_schema");
-            answer(
+            engine.execute(
                 "SHOW USER FUNCTIONS IN SCHEMA fq_s");
             assertAnswer(
                 "FLATTEN|Y|FLATTEN(VARIANT) RETURN TABLE (V VARIANT) ;; GENERATOR|Y|GENERATOR(NUMBER) RETURN "
@@ -189,7 +189,7 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
                 "TEST_SCHEMA",
                 "SELECT CURRENT_SCHEMA()");
         } finally {
-            answer(
+            engine.execute(
                 "USE SCHEMA test_schema");
         }
     }
@@ -287,7 +287,9 @@ public class QualifiedBuiltinTableFunctionTest extends MeasuredCellsTestSupport 
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [VARCHAR(1)] for parameter 'ROWCOUNT'",
             "SELECT COUNT(*) FROM TABLE(generator(ROWCOUNT => 'x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected '.'. | syntax error line "
+                + "1 at position 53 unexpected '<EOF>'.",
             "SELECT * FROM TABLE(a.b.c.flatten(PARSE_JSON('[1]')))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 57 | invalid argument for function [FLATTEN] "

@@ -36,7 +36,7 @@ public class GetIndexTest extends MeasuredCellsTestSupport {
         assertAnswer("null", "SELECT GET([1,2,3], 1.5::FLOAT)");
         assertAnswer("null", "SELECT GET([1,2,3], -1::FLOAT)");
         assertAnswer("null", "SELECT GET([1,2,3], 3e9::FLOAT)");
-        answer("SELECT GET(PARSE_JSON('[1,2,3]'), 1::FLOAT)");
+        assertEngineAnswer("null", "SELECT GET(PARSE_JSON('[1,2,3]'), 1::FLOAT)");
         assertAnswer("null", "SELECT [1,2,3][1::FLOAT]");
         assertAnswer("null", "SELECT [1,2,3][1.5::FLOAT]");
         assertAnswer("REFUSED Invalid extraction path '-1': array index -1 is off limits; must be between 0 and 2,147,"

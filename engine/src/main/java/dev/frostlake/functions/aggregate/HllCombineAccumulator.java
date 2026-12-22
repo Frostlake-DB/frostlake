@@ -40,18 +40,4 @@ public final class HllCombineAccumulator implements AggregateFunction.Accumulato
     public Object getResult() {
         return combined == null ? BinaryValue.of(new byte[0]) : combined.toBinary();
     }
-
-    @Override
-    public void reset() {
-        combined = null;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final HllSketch incoming = ((HllCombineAccumulator) other).combined;
-        if (incoming == null) {
-            return;
-        }
-        combined = combined == null ? incoming : combined.merge(incoming);
-    }
 }

@@ -18,6 +18,7 @@ package dev.frostlake.ddl;
 
 import dev.frostlake.BaseDatabaseTest;
 
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -47,6 +48,12 @@ public class UdfReturnTypeCompatibilityTest extends BaseDatabaseTest {
             + actual + "'", e.getMessage());
     }
 
+    /** The signature a listing gives the one routine of that name. */
+    private String listed(final String listing, final String name) {
+        final ResultSet routines = engine.executeQuery(listing + " LIKE '" + name + "'");
+        return cell(routines, soleRowWhere(routines, "name", name), "arguments");
+    }
+
     @Test
     public void varcharFromCurrentTimestampIsRefused() {
         assertRefused("CREATE FUNCTION rt_a1() RETURNS VARCHAR AS 'CURRENT_TIMESTAMP'",
@@ -57,6 +64,8 @@ public class UdfReturnTypeCompatibilityTest extends BaseDatabaseTest {
     public void aCastInTheBodyChangesTheVerdict() {
         engine.execute("CREATE FUNCTION rt_a2() RETURNS VARCHAR AS 'CURRENT_TIMESTAMP::VARCHAR'");
         engine.execute("CREATE FUNCTION rt_a3() RETURNS TIMESTAMP_LTZ AS 'CURRENT_TIMESTAMP'");
+        assertEquals("RT_A2() RETURN VARCHAR", listed("SHOW USER FUNCTIONS", "RT_A2"));
+        assertEquals("RT_A3() RETURN TIMESTAMP_LTZ", listed("SHOW USER FUNCTIONS", "RT_A3"));
     }
 
     @Test
@@ -92,6 +101,9 @@ public class UdfReturnTypeCompatibilityTest extends BaseDatabaseTest {
         engine.execute("CREATE FUNCTION rt_b3() RETURNS INTEGER AS '1.5'");
         engine.execute("CREATE FUNCTION rt_b4() RETURNS NUMBER(3,0) AS '12345'");
         engine.execute("CREATE FUNCTION rt_b5() RETURNS VARCHAR(5) AS '''abcdefgh'''");
+        assertEquals("RT_B3() RETURN NUMBER", listed("SHOW USER FUNCTIONS", "RT_B3"));
+        assertEquals("RT_B4() RETURN NUMBER", listed("SHOW USER FUNCTIONS", "RT_B4"));
+        assertEquals("RT_B5() RETURN VARCHAR", listed("SHOW USER FUNCTIONS", "RT_B5"));
     }
 
     @Test
@@ -119,6 +131,8 @@ public class UdfReturnTypeCompatibilityTest extends BaseDatabaseTest {
     @Test
     public void aNullBodyIsCompatibleWithAnything() {
         engine.execute("CREATE FUNCTION rt_b9() RETURNS NUMBER AS 'NULL'");
+        assertEquals("RT_B9() RETURN NUMBER", listed("SHOW USER FUNCTIONS", "RT_B9"));
+        assertEquals("null", rowsInAnyOrder(engine.executeQuery("SELECT rt_b9()")));
     }
 
     @Test
@@ -164,10 +178,12 @@ public class UdfReturnTypeCompatibilityTest extends BaseDatabaseTest {
     public void proceduresAreNotChecked() {
         engine.execute("CREATE PROCEDURE rt_c1() RETURNS VARCHAR LANGUAGE SQL"
             + " AS 'BEGIN RETURN CURRENT_TIMESTAMP; END'");
+        assertEquals("RT_C1() RETURN VARCHAR", listed("SHOW PROCEDURES", "RT_C1"));
     }
 
     @Test
     public void javascriptHandlersAreNotChecked() {
         engine.execute("CREATE FUNCTION rt_c2() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS 'return 42;'");
+        assertEquals("RT_C2() RETURN VARCHAR", listed("SHOW USER FUNCTIONS", "RT_C2"));
     }
 }

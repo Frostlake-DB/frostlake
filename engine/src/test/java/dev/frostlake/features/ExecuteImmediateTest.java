@@ -142,12 +142,12 @@ public class ExecuteImmediateTest extends BaseDatabaseTest {
         assertEquals("Variable Insert", result.getRows().get(0).getValue(1));
 
         // The bare-identifier source is a syntax error at session level (live-verified)
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 0 unexpected 'my_sql'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("EXECUTE IMMEDIATE my_sql");
             }
-        });
+        }).getMessage());
     }
 
     @Test

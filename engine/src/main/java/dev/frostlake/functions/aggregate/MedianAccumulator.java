@@ -85,21 +85,4 @@ public class MedianAccumulator implements AggregateFunction.Accumulator, Approxi
             ? AggregateNumerics.medianOverCoerced(values, jsonNulls)
             : AggregateNumerics.percentileCont(values, 0.5d, approximateArgument, jsonNulls);
     }
-
-    @Override
-    public void reset() {
-        values.clear();
-        jsonNulls = 0;
-        jsonNull = null;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final MedianAccumulator merged = (MedianAccumulator) other;
-        values.addAll(merged.values);
-        jsonNulls += merged.jsonNulls;
-        if (merged.jsonNull != null) {
-            jsonNull = merged.jsonNull;
-        }
-    }
 }

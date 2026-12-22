@@ -64,6 +64,7 @@ import dev.frostlake.security.SessionContext;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -87,18 +88,12 @@ public class Catalog {
     private final Map<String, ComputePool> computePools = new NameMap<>();
     private final IntegrationRegistry integrations = new IntegrationRegistry();
     /** The files COPY has loaded, for LOAD_HISTORY and COPY_HISTORY. */
-    private final LoadHistory loadHistory = new LoadHistory();
     /** The completed loads VALIDATE may validate again, by query ID (see CopyJobs). */
     private final CopyJobs copyJobs = new CopyJobs();
     /** The refreshes the account's dynamic tables ran, for DYNAMIC_TABLE_REFRESH_HISTORY. */
     private final DynamicTableRefreshHistory dynamicTableRefreshHistory = new DynamicTableRefreshHistory();
     /** The account's query history, whose time-travel points a restored state keeps; the executor shares it. */
     private QueryHistoryTracker queryHistory;
-    /**
-     * The files each permanent table has loaded, by the table's storage key: what a COPY skips unless FORCE = TRUE,
-     * kept with the catalog so a snapshot, a clone and a restored state carry it.
-     */
-    private final Map<String, Set<String>> copyLoadedFiles = new ConcurrentHashMap<>();
     private final ExternalVolumeRegistry externalVolumes = new ExternalVolumeRegistry();
     private final AccountObjectRegistry<ResourceMonitor> resourceMonitors = new AccountObjectRegistry<>();
     private final AccountObjectRegistry<Share> shares = new AccountObjectRegistry<>();
@@ -226,9 +221,28 @@ public class Catalog {
     }
 
     public void createDatabase(final String name) {
+        requireDatabaseNameFree(name);
+        addDatabase(newDatabase(name));
+    }
+
+    /**
+     * Refuses a new database's name when a database has it.
+     *
+     * @param name the database's canonical name
+     */
+    public void requireDatabaseNameFree(final String name) {
         if (databases.containsKey(name)) {
             throw new RuntimeException(alreadyExists(name));
         }
+    }
+
+    /**
+     * A new database, owned by the session's role and not in the catalog yet.
+     *
+     * @param name its canonical name
+     * @return the database, for {@link #addDatabase}
+     */
+    public Database newDatabase(final String name) {
         // The name is stored, and keyed, as the reference resolved it — bare folded to upper, quoted
         // verbatim — so a database created as "mixedDb" is called mixedDb and MIXEDDB is another database
         // beside it (live-verified).
@@ -239,17 +253,31 @@ public class Catalog {
         if (db.hasSchema("PUBLIC")) {
             db.getSchema("PUBLIC").setOwner(db.getOwner());
         }
-        databases.put(name, db);
-        // A dropped database's privileges are not the new one's (GrantNames).
-        GrantNames.created(this, "DATABASE", name);
+        return db;
     }
 
-    public void cloneDatabase(final String sourceName, final String targetName, final CloneContent content) {
-        if (databases.containsKey(targetName)) {
-            throw new RuntimeException(alreadyExists(targetName));
-        }
+    /**
+     * Puts a new database, or a clone, in the catalog under its name.
+     *
+     * @param db the database
+     */
+    public void addDatabase(final Database db) {
+        requireDatabaseNameFree(db.getName());
+        databases.put(db.getName(), db);
+        // A dropped database's privileges are not the new one's (GrantNames).
+        GrantNames.created(this, "DATABASE", db.getName());
+    }
 
-        final Database sourceDb = databaseExact(sourceName);
+    /**
+     * A clone of a database, not in the catalog yet: a clone that replaces a database, its own source among them, is
+     * made while that one stands.
+     *
+     * @param sourceDb   the database cloned
+     * @param targetName the clone's canonical name
+     * @param content    what the clause asks for (see CloneContent)
+     * @return the clone, for {@link #addDatabase}
+     */
+    public Database clonedDatabase(final Database sourceDb, final String targetName, final CloneContent content) {
         final Database targetDb = sourceDb.clone(targetName, content);
         for (final Schema schema : sourceDb.getAllSchemas()) {
             if (targetDb.hasSchema(schema.getName())) {
@@ -264,10 +292,7 @@ public class Catalog {
                 pipe.setOwner(currentRoleForOwner());
             }
         }
-        databases.put(targetName, targetDb);
-        // The clone's members are granted what the source's are; the clone itself nothing (GrantNames).
-        GrantNames.created(this, "DATABASE", targetName);
-        GrantNames.containerCloned(this, new String[] {sourceDb.getName()}, new String[] {targetName});
+        return targetDb;
     }
 
     /**
@@ -1089,12 +1114,29 @@ public class Catalog {
      * @param size its size
      */
     public void createWarehouse(final String name, final WarehouseSize size) {
+        addWarehouse(new Warehouse(name, size));
+    }
+
+    /**
+     * Adds a warehouse under its own name, which none has, owned by the session's role.
+     *
+     * @param warehouse the warehouse
+     */
+    public void addWarehouse(final Warehouse warehouse) {
+        requireWarehouseNameFree(warehouse.getName());
+        warehouse.setOwner(currentRoleForOwner());
+        warehouses.put(warehouse.getName(), warehouse);
+    }
+
+    /**
+     * Refuses a new warehouse's name when a warehouse has it.
+     *
+     * @param name the warehouse's canonical name
+     */
+    public void requireWarehouseNameFree(final String name) {
         if (warehouses.containsKey(name)) {
             throw new RuntimeException(SqlCompilationError.of("Object '" + name + "' already exists."));
         }
-        final Warehouse warehouse = new Warehouse(name, size);
-        warehouse.setOwner(currentRoleForOwner());
-        warehouses.put(name, warehouse);
     }
 
     /** Drops the warehouse answering to that name (see {@link NameKeys#keyFor}). */
@@ -1309,9 +1351,36 @@ public class Catalog {
         return integrations;
     }
 
-    /** The files COPY has loaded into the account's tables. */
-    public LoadHistory getLoadHistory() {
-        return loadHistory;
+    /**
+     * The files COPY has loaded into the tables of a database, oldest first, each under the names its table has now. A
+     * dropped or replaced table's are not among them.
+     *
+     * @param database the database's name as the catalog holds it, or null for every database
+     * @return the loads
+     */
+    public List<ListedLoad> loadsOf(final String database) {
+        final List<ListedLoad> loads = new ArrayList<>();
+        for (final Database each : getAllDatabases()) {
+            if (database != null && !database.equals(each.getName())) {
+                continue;
+            }
+            for (final Schema schema : each.getAllSchemas()) {
+                final List<Table> tables = new ArrayList<>(schema.getTables());
+                tables.addAll(schema.getShadowedTables());
+                for (final Table table : tables) {
+                    for (final LoadRecord load : table.getLoads().records()) {
+                        loads.add(new ListedLoad(schema, table, load));
+                    }
+                }
+            }
+        }
+        Collections.sort(loads, new Comparator<ListedLoad>() {
+            @Override
+            public int compare(final ListedLoad left, final ListedLoad right) {
+                return left.getLoad().getLoadTime().compareTo(right.getLoad().getLoadTime());
+            }
+        });
+        return loads;
     }
 
     /**
@@ -1344,16 +1413,6 @@ public class Catalog {
      */
     public void useQueryHistory(final QueryHistoryTracker history) {
         this.queryHistory = history;
-    }
-
-    /**
-     * The files each permanent table has loaded, by the table's storage key, each file as its load key: what a COPY
-     * of the table skips unless FORCE = TRUE.
-     *
-     * @return the live map
-     */
-    public Map<String, Set<String>> getCopyLoadedFiles() {
-        return copyLoadedFiles;
     }
 
     /** The account's resource monitors. */
@@ -2984,7 +3043,7 @@ public class Catalog {
     private boolean hasCircularRoleGrant(final String grantedRoleName, final String targetRoleName) {
         // Check if granting would create a cycle
         final Set<String> visited = new HashSet<>();
-        return checkCircular(grantedRoleName.toUpperCase(Locale.ROOT), targetRoleName.toUpperCase(Locale.ROOT), visited);
+        return checkCircular(grantedRoleName, targetRoleName, visited);
     }
 
     private boolean checkCircular(final String currentRole, final String targetRole, final Set<String> visited) {
@@ -3154,7 +3213,7 @@ public class Catalog {
                           final String targetSchema, final String newName) {
         final Table table = resolveTable(sourceQualifiedName);
         final Schema source = resolveSchemaForTable(sourceQualifiedName);
-        final Schema target = getDatabase(targetDatabase).getSchema(targetSchema);
+        final Schema target = databaseExact(targetDatabase).schemaExact(targetSchema);
         target.requireCreatable(Privilege.CREATE_TABLE);
         if (target.relationKindOf(newName) != null) {
             // The account's own object-exists sentence, naming the new name as written (live-verified).
@@ -3235,9 +3294,10 @@ public class Catalog {
      * @param newName its new canonical name
      */
     public void renameRole(final String oldName, final String newName) {
-        final Role role = getRole(oldName);
+        final Role role = getRoleExact(oldName);
         if (roles.containsKey(newName)) {
-            throw new RuntimeException("Role already exists: " + newName);
+            throw new RuntimeException(SqlCompilationError.of(
+                "Object '" + SqlIdentifiers.spellCanonical(newName) + "' already exists."));
         }
         final String heldAs = role.getName();
         roles.remove(heldAs);
@@ -3245,6 +3305,22 @@ public class Catalog {
         roles.put(newName, role);
         // The role goes on owning its objects under its new name.
         RoleOwnership.handOver(this, heldAs, role.getName());
+        // Every grant that names the role names it anew: the role granted to roles and users, and what it granted.
+        for (final Role holder : roles.values()) {
+            holder.renameRoleInGrants(heldAs, newName);
+        }
+        for (final Database database : getAllDatabases()) {
+            for (final DatabaseRole holder : database.getDatabaseRoles()) {
+                holder.renameRoleInGrants(heldAs, newName);
+            }
+        }
+        for (final User user : users.values()) {
+            user.renameRoleInGrants(heldAs, newName);
+        }
+        GrantNames.renamed(this, "ROLE", heldAs, newName);
+        if (sessionContext != null) {
+            sessionContext.renameRole(heldAs, newName);
+        }
     }
 
     /**
@@ -3256,7 +3332,8 @@ public class Catalog {
     public void renameWarehouse(final String oldName, final String newName) {
         final Warehouse warehouse = getWarehouseExact(oldName);
         if (warehouses.containsKey(newName)) {
-            throw new RuntimeException("Warehouse already exists: " + newName);
+            throw new RuntimeException(SqlCompilationError.of(
+                "Object '" + SqlIdentifiers.spellCanonical(newName) + "' already exists."));
         }
         final String grantedBefore = warehouse.getName();
         warehouses.remove(oldName);

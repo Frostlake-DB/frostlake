@@ -110,12 +110,12 @@ public class FileFormatTest {
     public void dropFileFormat() {
         engine.execute("CREATE FILE FORMAT f2 TYPE = CSV");
         engine.execute("DROP FILE FORMAT f2");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nFile format 'DB.S.F2' does not exist or not authorized. Your primary role SYSADMIN must have at least one privilege granted on FILE FORMAT DB.S.F2.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("DESCRIBE FILE FORMAT f2");
             }
-        });
+        }).getMessage());
     }
 
     @Test

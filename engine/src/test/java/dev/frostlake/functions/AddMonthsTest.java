@@ -67,4 +67,28 @@ public class AddMonthsTest extends BaseDatabaseTest {
         // live: ADD_MONTHS('2016-01-31'::DATE, 1) is a DATE, not the TIMESTAMP_NTZ a bare string yields.
         assertEquals(LocalDate.of(2016, 2, 29), q("SELECT ADD_MONTHS('2016-01-31'::DATE, 1)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and a text that is no number is no month count. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ADD_MONTHS(CAST('2024-01-31' AS DATE))], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT ADD_MONTHS('2024-01-31'::DATE)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ADD_MONTHS(CAST('2024-01-31' AS DATE), 1, 2)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT ADD_MONTHS('2024-01-31'::DATE, 1, 2)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT ADD_MONTHS('2024-01-31'::DATE, 'a')"));
+    }
+
+    /** A NULL on either side answers NULL. */
+    @Test
+    public void aNullDateOrMonthCountAnswersNull() {
+        assertEquals(
+            "[null, null, null]",
+            StatementAnswers.firstRowOf(engine, "SELECT ADD_MONTHS(NULL::DATE, 1), ADD_MONTHS('2024-01-31'::DATE, NULL::NUMBER), ADD_MONTHS(NULL::TIMESTAMP_NTZ, 1)").toString());
+    }
 }

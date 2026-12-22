@@ -37,7 +37,9 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) > 0 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MAX(FZ.ID)))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) > 0 ORDER BY b");
         assertAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(CORRELATION(FZ.ID) "
                 + "+ G.V)] nested in [MAX(MAX(CORRELATION(FZ.ID) + G.V))]",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT MAX(fz.id + g.v) FROM g)) > 0 ORDER BY id");
@@ -50,7 +52,11 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(G.V)] nested in "
                 + "[MAX(MAX(G.V))]",
             "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(g.v) FROM g WHERE g.id < MAX(fz.id))) > 0");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.b::INT + g.v) FROM g)) > 0 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: "
+                + "[MAX((CAST(CAST(CORRELATION(FZ.B) AS NUMBER(2,0)) AS NUMBER(38,0))) + (CAST(G.V AS "
+                + "NUMBER(38,0))))] nested in [MAX(MAX((CAST(CAST(CORRELATION(FZ.B) AS NUMBER(2,0)) AS NUMBER(38,0))) "
+                + "+ (CAST(G.V AS NUMBER(38,0)))))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.b::INT + g.v) FROM g)) > 0 ORDER BY b");
         assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 41",
             "SELECT id FROM fz GROUP BY id HAVING SUM((SELECT g.v FROM g WHERE g.id = fz.id)) IS NULL ORDER BY id");
@@ -65,7 +71,9 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [COUNT(*)] nested in "
                 + "[MAX(COUNT(*))]",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT COUNT(*) FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
-        answer("SELECT b FROM fz GROUP BY b HAVING MIN((SELECT MAX(fz.id) FROM g)) > 5 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MIN(CORRELATION(MAX(FZ.ID)))]",
+            "SELECT b FROM fz GROUP BY b HAVING MIN((SELECT MAX(fz.id) FROM g)) > 5 ORDER BY b");
         assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 41",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id LIMIT 1)) > 0 ORDER BY id");
@@ -103,8 +111,10 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 AND COUNT(*) > 0 "
                 + "ORDER BY id");
-        answer("SELECT id FROM fz GROUP BY id HAVING NOT (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0) ORDER BY "
-            + "id");
+        // Must answer; what it answers is left open, as the account's answer is not known.
+        engine.execute(
+            "SELECT id FROM fz GROUP BY id HAVING NOT (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0) ORDER BY "
+                + "id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) = 50 ORDER BY id");
         assertAnswer("5",
@@ -125,28 +135,56 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
             "SELECT id FROM fz2 GROUP BY id HAVING SUM((SELECT g.v FROM g WHERE g.id = fz2.id)) > 60 ORDER BY id");
         assertAnswer("",
             "SELECT id FROM fz2 GROUP BY id HAVING COUNT((SELECT g.v FROM g WHERE g.id = fz2.id)) = 2 ORDER BY id");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) = 7 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MIN(fz.id) FROM g)) = 5 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT COUNT(fz.id) FROM g)) = 2 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT COUNT(fz.id) FROM g)) = 1 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MAX(FZ.ID)))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) = 7 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MIN(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MIN(FZ.ID)))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MIN(fz.id) FROM g)) = 5 ORDER BY b");
+        // Must answer; what it answers is left open, as the account's answer is not known.
+        engine.execute("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT COUNT(fz.id) FROM g)) = 2 ORDER BY b");
+        // Must answer; what it answers is left open, as the account's answer is not known.
+        engine.execute("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT COUNT(fz.id) FROM g)) = 1 ORDER BY b");
         assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 14",
             "SELECT b, MAX((SELECT MAX(fz.id) FROM g)) FROM fz GROUP BY b ORDER BY b");
         assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 36",
             "SELECT b FROM fz GROUP BY b HAVING (SELECT MAX(fz.id) FROM g) = 7 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) + 1 FROM g)) = 8 ORDER BY b");
-        answer("SELECT b FROM fz WHERE id < 7 GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) = 5 ORDER BY b");
-        answer("SELECT b FROM fz WHERE id < 7 GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) = 7 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING SUM((SELECT MAX(fz.id) FROM g)) = 7 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING SUM((SELECT MAX(fz.id) FROM g)) = 14 ORDER BY b");
-        answer("SELECT b FROM fz2 GROUP BY b HAVING SUM((SELECT MAX(fz2.id) FROM g)) = 14 ORDER BY b");
-        answer("SELECT b FROM fz2 GROUP BY b HAVING SUM((SELECT MAX(fz2.id) FROM g)) = 7 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g WHERE g.id > 100)) IS NULL ORDER BY "
-            + "b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g WHERE g.id = 5)) = 7 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT SUM(fz.id) FROM g)) = 12 ORDER BY b");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT SUM(fz.id) FROM g)) = 24 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MAX(FZ.ID)) + 1)]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) + 1 FROM g)) = 8 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MAX(FZ.ID)))]",
+            "SELECT b FROM fz WHERE id < 7 GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) = 5 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MAX(FZ.ID)))]",
+            "SELECT b FROM fz WHERE id < 7 GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g)) = 7 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [SUM(CORRELATION(CAST(MAX(FZ.ID) AS NUMBER(38,0))))]",
+            "SELECT b FROM fz GROUP BY b HAVING SUM((SELECT MAX(fz.id) FROM g)) = 7 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [SUM(CORRELATION(CAST(MAX(FZ.ID) AS NUMBER(38,0))))]",
+            "SELECT b FROM fz GROUP BY b HAVING SUM((SELECT MAX(fz.id) FROM g)) = 14 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ2.ID)] "
+                + "nested in [SUM(CORRELATION(CAST(MAX(FZ2.ID) AS NUMBER(38,0))))]",
+            "SELECT b FROM fz2 GROUP BY b HAVING SUM((SELECT MAX(fz2.id) FROM g)) = 14 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ2.ID)] "
+                + "nested in [SUM(CORRELATION(CAST(MAX(FZ2.ID) AS NUMBER(38,0))))]",
+            "SELECT b FROM fz2 GROUP BY b HAVING SUM((SELECT MAX(fz2.id) FROM g)) = 7 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MAX(FZ.ID)))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g WHERE g.id > 100)) IS NULL ORDER BY "
+                + "b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
+                + "nested in [MAX(CORRELATION(MAX(FZ.ID)))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g WHERE g.id = 5)) = 7 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [SUM(CAST(FZ.ID "
+                + "AS NUMBER(38,0)))] nested in [MAX(CORRELATION(SUM(CAST(FZ.ID AS NUMBER(38,0)))))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT SUM(fz.id) FROM g)) = 12 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [SUM(CAST(FZ.ID "
+                + "AS NUMBER(38,0)))] nested in [MAX(CORRELATION(SUM(CAST(FZ.ID AS NUMBER(38,0)))))]",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT SUM(fz.id) FROM g)) = 24 ORDER BY b");
         assertAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [SUM(CAST(G.V AS "
                 + "NUMBER(38,0)))] nested in [MAX(SCALED_ROUND_INT_DIVIDE(CAST(SUM(CAST(G.V AS NUMBER(38,0))) AS "
                 + "NUMBER(38,0)), CAST(COUNT(G.V) AS NUMBER(18,0))))]",
@@ -171,7 +209,8 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
                 + "[MAX(MAX(G.V))]",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT MAX(g.v) FROM g WHERE g.id = fz.id GROUP BY g.id)) > 0 "
                 + "ORDER BY id");
-        answer("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g WHERE g.v > fz.id)) > 0 ORDER BY b");
+        assertEngineAnswer("REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.id) FROM g WHERE g.v > fz.id)) > 0 ORDER BY b");
         assertAnswer("5 ;; 7",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT MAX(g.v) FROM g WHERE g.id = 5)) > 0 ORDER BY id");
         assertAnswer("5 ;; 7",
@@ -283,9 +322,12 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO g VALUES (5, 50), (6, 60)");
         engine.execute("CREATE OR REPLACE TABLE gs (id INT, s VARCHAR)");
         engine.execute("INSERT INTO gs VALUES (5, 'a'), (6, 'b')");
-        answer("SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id) + 1) > 0 ORDER BY id");
-        answer("SELECT id FROM fz GROUP BY id HAVING MAX(COALESCE((SELECT g.v FROM g WHERE g.id = fz.id), 0)) >= 0 "
-            + "ORDER BY id");
+        assertEngineAnswer("5",
+            "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id) + 1) > 0 ORDER BY id");
+        // Must answer; what it answers is left open, as the account's answer is not known.
+        engine.execute(
+            "SELECT id FROM fz GROUP BY id HAVING MAX(COALESCE((SELECT g.v FROM g WHERE g.id = fz.id), 0)) >= 0 "
+                + "ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING ANY_VALUE((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
         assertAnswer("5",
@@ -405,8 +447,9 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("5 ;; 7",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT MAX(v) FROM g WHERE g.id < fz.id)) > 0 OR 1 = 1 ORDER "
                 + "BY id");
-        answer("SELECT id FROM fz GROUP BY id HAVING MAX((SELECT MAX(v) FROM g WHERE g.id < fz.id)) > 0 OR id > 0 "
-            + "ORDER BY id");
+        assertEngineAnswer("5 ;; 7",
+            "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT MAX(v) FROM g WHERE g.id < fz.id)) > 0 OR id > 0 "
+                + "ORDER BY id");
         assertAnswer("false ;; true",
             "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(g.v) FROM g WHERE g.id < fz.id)) > 0 OR TRUE ORDER "
                 + "BY b");

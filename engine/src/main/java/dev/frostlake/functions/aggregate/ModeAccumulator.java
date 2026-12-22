@@ -61,20 +61,6 @@ public class ModeAccumulator implements AggregateFunction.Accumulator {
         return best == null ? null : originals.get(best);
     }
 
-    @Override
-    public void reset() {
-        counts.clear();
-        originals.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final ModeAccumulator theirs = (ModeAccumulator) other;
-        for (final Map.Entry<Object, Long> entry : theirs.counts.entrySet()) {
-            count(entry.getKey(), theirs.originals.get(entry.getKey()), entry.getValue().longValue());
-        }
-    }
-
     private void count(final Object key, final Object value, final long by) {
         final Long seen = counts.get(key);
         counts.put(key, Long.valueOf(seen == null ? by : seen.longValue() + by));

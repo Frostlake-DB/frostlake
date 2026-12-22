@@ -511,9 +511,11 @@ public class CatalogObjectPersistenceTest {
             "CREATE TASK tk2 SCHEDULE = '60 MINUTE' AS INSERT INTO no_such_table VALUES (3)",
             "EXECUTE TASK tk2");
         final List<String> listings = Arrays.asList(
-            "SELECT name, state, scheduled_time, completed_time, scheduled_from"
+            "SELECT name, state, scheduled_time, completed_time, scheduled_from, condition_query_id, "
+                + "action_query_id, was_auto_suspended"
                 + " FROM TABLE(d1.INFORMATION_SCHEMA.ALERT_HISTORY()) ORDER BY scheduled_time",
-            "SELECT name, state, error_message, scheduled_time, query_start_time, completed_time, scheduled_from"
+            "SELECT name, state, error_message, scheduled_time, query_start_time, completed_time, scheduled_from, "
+                + "return_value"
                 + " FROM TABLE(d1.INFORMATION_SCHEMA.TASK_HISTORY()) ORDER BY name, query_start_time");
 
         final Path snapshotDir = dir.resolve("snapshot-history");

@@ -141,4 +141,20 @@ public class InsertFunctionTest extends BaseDatabaseTest {
         assertEquals("VARCHAR(134217728)[LOB]", insert("SELECT SYSTEM$TYPEOF(INSERT('abc', 1, 1, NULL))"));
         assertEquals("VARCHAR(134217728)[LOB]", insert("SELECT SYSTEM$TYPEOF(INSERT(NULL, 1, 1, 'x'))"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and a text that is no number is no position. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [INSERT('abc', 1, 1)], expected 4, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT INSERT('abc', 1, 1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [INSERT('abc', 1, 1, 'x', 2)] expected 4, got 5",
+            StatementAnswers.refusalOf(engine, "SELECT INSERT('abc', 1, 1, 'x', 2)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT INSERT('abc', 'a', 1, 'x')"));
+    }
 }

@@ -29,7 +29,7 @@ public class QueryTextLeadingCommentTest extends MeasuredCellsTestSupport {
         + "TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(RESULT_LIMIT => 10)) WHERE QUERY_ID = LAST_QUERY_ID()";
 
     private void assertListed(final String expected, final String statement) {
-        answer(statement);
+        engine.execute(statement);
         assertAnswer("[" + expected + "]", LISTED);
     }
 

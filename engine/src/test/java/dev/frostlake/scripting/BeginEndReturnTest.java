@@ -114,15 +114,11 @@ public class BeginEndReturnTest extends BaseDatabaseTest {
 
     @Test
     public void testBeginEndNoReturn() {
-        logger.info("Testing BEGIN...END block without RETURN");
-
-        // This should not return a result set
         // The declaration belongs in the DECLARE section that precedes BEGIN — Snowflake has no
         // DECLARE-as-a-statement inside a block body.
-        engine.execute("DECLARE x INTEGER DEFAULT 1; BEGIN x := 2; END;");
-
-        // Should complete without error
-        logger.info("Block executed successfully without return value");
+        final ResultSet rs = engine.executeQuery("DECLARE x INTEGER DEFAULT 1; BEGIN x := 2; END;");
+        assertEquals(1, rs.getRowCount());
+        assertEquals(null, rs.getRows().get(0).getValue(0));
     }
 
     @Test

@@ -35,14 +35,19 @@ import org.junit.jupiter.api.function.Executable;
  */
 public class StatementTimeoutInRowLoopsTest {
 
-    /** A value that costs enough for the table's rows to take many seconds together. */
+    /**
+     * A value that costs enough for the table's rows to take many seconds together - well past the bound
+     * {@link #assertTimesOut} holds an ended statement to, which a statement that ran to its end before its timeout
+     * was noticed would pass otherwise. An ended statement takes its timeout and little more, however busy the
+     * machine, since the timeout is measured on the clock.
+     */
     private static final String COSTLY = costly("PAYLOAD");
 
     private DatabaseEngine engine;
 
     private static String costly(final String operand) {
         String nested = operand;
-        for (int i = 0; i < 40; i++) {
+        for (int i = 0; i < 120; i++) {
             nested = "SHA2(" + nested + ", 512)";
         }
         return nested;

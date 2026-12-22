@@ -3825,18 +3825,19 @@ privilegeLead
 // token for — AGENT, ZEROCOPY — arrives as IDENTIFIER and is covered by the first alternative.
 privilegeWord
     : IDENTIFIER | ACCESS | ACCOUNT | ADD | AGGREGATION | ALERT | ALTER | ANY | APPLICATION | APPLY
-    | APPLYBUDGET | ARTIFACT | AUTHENTICATION | AUTO | CLASS | COMMENT | CONTACT | CORTEX | CREATE | DATA | DATABASE
+    | APPLYBUDGET | ARTIFACT | AUTHENTICATION | AUTO | CLASS | COMMENT | COMPUTE | CONTACT | CORTEX | CREATE | DATA
+    | DATABASE
     | DBT
     | DELETE | DROP
     | DYNAMIC | ERROR | EVENT | EVOLVE | EXCHANGE | EXECUTE | EXECUTION | EXTERNAL | FILE | FORMAT | FUNCTION | GIT
     | GRANTS
     | GROUP | HYBRID | ICEBERG | IMAGE | IMPORT | IMPORTED | INSERT | INTEGRATION | JOIN | MANAGE | MANAGED
     | MASKING | MATERIALIZED | METRIC | MODIFY | MONITOR | NETWORK | NOTEBOOK | OPERATE | OPTIMIZATION
-    | OWNERSHIP | PACKAGES | PASSWORD | PIPE | POLICY | PRIVACY | PRIVILEGES | PROCEDURE | PROFILE | PROJECTION | READ
-    | REBUILD | REFERENCES | REPOSITORY | RESOURCE | ROLE | ROW | RULE | SCHEMA | SCORING | SEARCH | SECRET | SELECT
+    | OWNERSHIP | PACKAGES | PASSWORD | PIPE | POLICY | POOL | PRIVACY | PRIVILEGES | PROCEDURE | PROFILE | PROJECTION
+    | READ | REBUILD | REFERENCES | REPOSITORY | RESOURCE | ROLE | ROW | RULE | SCHEMA | SCORING | SEARCH | SECRET | SELECT
     | SEMANTIC | SEQUENCE
     | SERVICE | SESSION | SET | SHARE | STAGE | STORAGE | STREAM | STREAMLIT | TABLE | TAG | TASK
-    | TEMPORARY | TRUNCATE | TYPE | UPDATE | USAGE | USE | USER | VIEW | WAREHOUSE | WRITE
+    | TEMPORARY | TRUNCATE | TYPE | UPDATE | USAGE | USE | USER | VIEW | VOLUME | WAREHOUSE | WRITE
     ;
 
 objectType
@@ -3890,6 +3891,8 @@ securableKind
     | CONTACT
     // A Cortex Search service takes USAGE, which lets a role query it, and OPERATE (documented).
     | CORTEX SEARCH SERVICE
+    // A compute pool takes MODIFY, MONITOR, OPERATE and USAGE (documented).
+    | COMPUTE POOL
     ;
 
 // What SHOW GRANTS ON names: a kind and its object, or a bare name, which live reads as a table or a view. A kind word
@@ -5561,17 +5564,10 @@ keyValidation
     | {ClauseWords.isWord(_input.LT(1), "VALIDATE")}? identifier
     ;
 
-// A CHECK constraint, named or not. The enforcement suffix is optional HERE — a CREATE TABLE takes
-// the constraint bare, with ENABLE NOVALIDATE or with NOT ENFORCED (all live-verified) — while the
-// ALTER form insists on ENABLE NOVALIDATE, which the handler enforces rather than the grammar so the
-// refusal is live's sentence and not a syntax error.
+// A CHECK constraint, named or not, with the properties a key takes (live-verified). What they add up to is
+// the handler's to judge (CheckConstraintProperties), the NOVALIDATE an ALTER TABLE ... ADD CHECK insists on too.
 checkConstraint
-    : constraintName? CHECK LPAREN booleanExpr RPAREN checkEnforcement?
-    ;
-
-checkEnforcement
-    : ENABLE NOVALIDATE
-    | NOT ENFORCED
+    : constraintName? CHECK LPAREN booleanExpr RPAREN keyConstraintProperty*
     ;
 
 constraintName
@@ -5721,7 +5717,7 @@ columnConstraint
     // is for TAG, and the conditional USING form available here as well.
     | WITH? MASKING POLICY objectName (USING LPAREN identifierList RPAREN)?
     | WITH? PROJECTION POLICY qualifiedName
-    | constraintName? CHECK LPAREN booleanExpr RPAREN checkEnforcement?
+    | constraintName? CHECK LPAREN booleanExpr RPAREN keyConstraintProperty*
     | AUTOINCREMENT identityProperties?
     | IDENTITY identityProperties?
     | DEFAULT defaultExpression
@@ -6468,12 +6464,15 @@ joinClause
     // effect on the row-level result, so it parses like a plain join of that type.
     // ASOF is its own modifier group: Snowflake accepts only the bare `ASOF JOIN` (live-verified — LEFT /
     // RIGHT / INNER ASOF and NATURAL ASOF are syntax errors), and MATCH_CONDITION must come BEFORE the
-    // ON / USING clause (`ON … MATCH_CONDITION (…)` is a syntax error there).
+    // ON / USING clause (`ON … MATCH_CONDITION (…)` is a syntax error there). The clause is mandatory, which is
+    // why ASOF has an alternative of its own: `ASOF JOIN r ON …` is a syntax error where the clause is missing.
     // CROSS has its own alternative BECAUSE it takes no ON and no USING: the account refuses
     // `CROSS JOIN r ON …` as a syntax error at the ON (live-verified), and leaving CROSS inside
     // joinType would let the general alternative swallow the tail.
     : NATURAL? CROSS DIRECTED? JOIN LATERAL? tableReference
-    | (NATURAL? joinType? DIRECTED? | ASOF) JOIN LATERAL? tableReference asofMatchCondition?
+    | ASOF JOIN LATERAL? tableReference asofMatchCondition
+      (ON booleanExpr | USING LPAREN usingColumnList RPAREN)?
+    | NATURAL? joinType? DIRECTED? JOIN LATERAL? tableReference asofMatchCondition?
       (ON booleanExpr | USING LPAREN usingColumnList RPAREN)?
     ;
 

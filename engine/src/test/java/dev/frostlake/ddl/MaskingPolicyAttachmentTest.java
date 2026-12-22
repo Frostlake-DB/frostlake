@@ -158,6 +158,9 @@ public class MaskingPolicyAttachmentTest extends BaseDatabaseTest {
         engine.execute("CREATE MASKING POLICY mp_n AS (v NUMBER) RETURNS NUMBER -> NULL");
         engine.execute("ALTER TABLE typ_t3 ALTER COLUMN s20 SET MASKING POLICY mp1");
         engine.execute("ALTER TABLE typ_t3 ALTER COLUMN m SET MASKING POLICY mp_n");
+        final ResultSet described = engine.executeQuery("DESCRIBE TABLE typ_t3");
+        assertEquals("TEST_DB.TEST_SCHEMA.MP1", cell(described, soleRowWhere(described, "name", "S20"), "policy name"));
+        assertEquals("TEST_DB.TEST_SCHEMA.MP_N", cell(described, soleRowWhere(described, "name", "M"), "policy name"));
     }
 
     /** The CREATE TABLE clause makes the same check. */

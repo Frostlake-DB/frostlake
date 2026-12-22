@@ -43,6 +43,11 @@ public class TagTest extends BaseDatabaseTest {
 
     private static final Logger logger = LoggerFactory.getLogger(TagTest.class);
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     /** One SHOW TAGS cell for the given tag, or null when the cell carries no value. */
     private String tagCell(final String tag, final String column) {
         final ResultSet rs = engine.executeQuery("SHOW TAGS LIKE '" + tag + "'");
@@ -122,12 +127,12 @@ public class TagTest extends BaseDatabaseTest {
     public void testCreateDuplicateTagFails() {
         logger.info("Testing duplicate CREATE TAG fails");
         engine.execute("CREATE TAG cost_center");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nObject 'COST_CENTER' already exists.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TAG cost_center");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -201,7 +206,8 @@ public class TagTest extends BaseDatabaseTest {
     @Test
     public void testCommentOnTagIfExists() {
         logger.info("Testing COMMENT IF EXISTS ON TAG");
-        engine.execute("COMMENT IF EXISTS ON TAG nonexistent_tag IS 'This should not fail'");
+        assertEquals("Statement executed successfully.",
+            answerOf("COMMENT IF EXISTS ON TAG nonexistent_tag IS 'This should not fail'"));
     }
 
     @Test
@@ -227,29 +233,30 @@ public class TagTest extends BaseDatabaseTest {
     @Test
     public void testDropTagIfExists() {
         logger.info("Testing DROP TAG IF EXISTS");
-        engine.execute("DROP TAG IF EXISTS nonexistent_tag");
+        assertEquals("Drop statement executed successfully (NONEXISTENT_TAG already dropped).",
+            answerOf("DROP TAG IF EXISTS nonexistent_tag"));
     }
 
     @Test
     public void testDropNonexistentTagFails() {
         logger.info("Testing DROP nonexistent TAG fails");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nTag 'TEST_DB.TEST_SCHEMA.NONEXISTENT_TAG' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("DROP TAG nonexistent_tag");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void testAlterNonexistentTagFails() {
         logger.info("Testing ALTER nonexistent TAG fails");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nTag 'TEST_DB.TEST_SCHEMA.NONEXISTENT_TAG' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TAG nonexistent_tag SET COMMENT = 'test'");
             }
-        });
+        }).getMessage());
     }
 
     @Test

@@ -182,6 +182,10 @@ final class ValuesFoldRule {
                     || ValuesSubqueryShapes.pinnedExtremes(executor, subquery) || rule.foldsToValue(subquery)) {
                 return null;
             }
+            final RuntimeException policed = typer.compileSubqueries(item, null);
+            if (policed instanceof AggregationPolicyViolation) {
+                return policed;
+            }
             final String echo = rule.bareSubquery(subquery);
             return new RuntimeException(SqlCompilationError.of(
                 "Invalid expression [" + (echo != null ? echo : written.trim()) + "] in VALUES clause"));

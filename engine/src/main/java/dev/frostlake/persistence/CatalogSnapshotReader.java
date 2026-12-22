@@ -19,7 +19,6 @@ package dev.frostlake.persistence;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.GrantNames;
-import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.PolicyReferences;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StreamSources;
@@ -111,7 +110,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -162,22 +160,7 @@ final class CatalogSnapshotReader {
         if (snapshot.nextRowId > 0) {
             storageEngine.advanceRowIdsPast(snapshot.nextRowId - 1);
         }
-        // The files each table had loaded, which a COPY of it skips again.
-        catalog.getCopyLoadedFiles().clear();
-        if (snapshot.copyLoadedFiles != null) {
-            for (final Map.Entry<String, List<String>> loaded : snapshot.copyLoadedFiles.entrySet()) {
-                catalog.getCopyLoadedFiles().put(loaded.getKey(), new HashSet<>(loaded.getValue()));
-            }
-        }
-        // And what each load did, for LOAD_HISTORY and COPY_HISTORY.
-        final List<LoadRecord> loads = new ArrayList<>();
-        if (snapshot.loadHistory != null) {
-            for (final LoadRecordSnapshot load : snapshot.loadHistory) {
-                loads.add(load.toRecord());
-            }
-        }
-        catalog.getLoadHistory().restore(loads);
-        // And the dynamic tables' refreshes, for DYNAMIC_TABLE_REFRESH_HISTORY.
+        // The dynamic tables' refreshes, for DYNAMIC_TABLE_REFRESH_HISTORY.
         final List<DynamicTableRefreshRecord> refreshes = new ArrayList<>();
         if (snapshot.dynamicTableRefreshes != null) {
             for (final DynamicTableRefreshRecordSnapshot refresh : snapshot.dynamicTableRefreshes) {
@@ -207,6 +190,7 @@ final class CatalogSnapshotReader {
 
             loadDatabaseContent(tableData, catalog, db, dbSnapshot, s3Resolver, storageEngine);
         }
+        FormerTableLoads.restore(snapshot, catalog);
 
         SecurityObjectSnapshots.restore(snapshot.securityObjects, catalog.getSecurityObjects());
         SecurityObjectSnapshots.restoreAttachments(snapshot.securityAttachments, catalog.getSecurityObjects());
@@ -951,7 +935,9 @@ final class CatalogSnapshotReader {
                                 run.endedAt != null ? run.endedAt : hostInstant(run.endTime),
                                 TaskExecutionState.valueOf(run.state), run.errorMessage, run.rowsAffected,
                                 taskTrigger(run.scheduledFrom), run.attempt == null ? 1 : run.attempt.intValue())
-                                .ranAs(run.queryId, run.errorCode, run.scheduledByUser));
+                                .ranAs(run.queryId, run.errorCode, run.scheduledByUser)
+                                .returning(run.returnValue).suspending(run.autoSuspended)
+                                .configured(run.config));
                         }
                     }
                     schema.addTask(task);

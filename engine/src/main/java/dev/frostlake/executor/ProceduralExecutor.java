@@ -830,8 +830,8 @@ public class ProceduralExecutor {
 
         for (final WhenClause when : stmt.getWhenClauses()) {
             final Object whenValue = evaluateExpression(when.getCondition());
-            final boolean matches = switchValue != null
-                ? Objects.equals(switchValue, whenValue)
+            final boolean matches = stmt.getSwitchExpression() != null
+                ? equalsAsIf(stmt.getSwitchExpression(), switchValue, when.getCondition(), whenValue)
                 : isTrue(truthValue(when.getCondition(), whenValue));
 
             if (matches) {
@@ -843,6 +843,31 @@ public class ProceduralExecutor {
         if (stmt.getElseBlock() != null) {
             executeBlock(stmt.getElseBlock());
         }
+    }
+
+    /**
+     * Whether a simple CASE's operand equals a WHEN's value as {@code IF (operand = value)} compares the two: a
+     * NUMBER, a FLOAT and a text holding one number are equal whatever their scales, and NULL equals nothing, NULL
+     * included. The operand is evaluated once, whatever number of WHENs it is compared with.
+     */
+    private boolean equalsAsIf(final BaseExpression operand, final Object operandValue, final BaseExpression when,
+                               final Object whenValue) {
+        try {
+            return isTrue(evaluatedOperation(new BinaryExpression(operand, BinaryOperator.EQUAL, when), operandValue,
+                whenValue));
+        } catch (final RuntimeException failed) {
+            // Values that do not compare fail at the WHEN's value.
+            recordExpressionFailure(when.getSourceLine(), when.getSourcePosition());
+            throw failed;
+        }
+    }
+
+    /** A block's binary operation over its sides' values, each side's declared type read from its expression. */
+    private Object evaluatedOperation(final BinaryExpression operation, final Object left, final Object right) {
+        if (isDecfloatOperand(operation.getLeft()) || isDecfloatOperand(operation.getRight())) {
+            return evaluateDecfloatOperation(operation, left, right);
+        }
+        return evaluateBinaryOperation(operation.getOperator(), left, right);
     }
 
     /**
@@ -2774,10 +2799,7 @@ public class ProceduralExecutor {
             }
             final Object left = evaluateExpression(binExpr.getLeft());
             final Object right = evaluateExpression(binExpr.getRight());
-            if (isDecfloatOperand(binExpr.getLeft()) || isDecfloatOperand(binExpr.getRight())) {
-                return evaluateDecfloatOperation(binExpr, left, right);
-            }
-            return evaluateBinaryOperation(binExpr.getOperator(), left, right);
+            return evaluatedOperation(binExpr, left, right);
         } else if (expr instanceof ExecuteImmediateExpression) {
             final ExecuteImmediateExpression execExpr = (ExecuteImmediateExpression) expr;
             final Object sqlValue = evaluateExpression(execExpr.getSqlExpression());
@@ -4585,9 +4607,14 @@ public class ProceduralExecutor {
             return value;
         }
         if (type instanceof StringType) {
-            // A FLOAT reads as its own text, not java.lang's ("1", not "1.0").
+            // A FLOAT reads as its own text, not java.lang's ("1", not "1.0"), a decimal keeps its digits in place
+            // however small it is (0.0000001, never 1E-7), and a date, a time or a timestamp is spelled as the cast
+            // to text spells it in the session's output format, as a RETURN under a text type does.
             final String text = value instanceof String ? (String) value
-                : value instanceof Double ? SharedFunctionHelpers.floatText((Double) value) : value.toString();
+                : value instanceof Double ? SharedFunctionHelpers.floatText((Double) value)
+                : value instanceof BigDecimal ? ((BigDecimal) value).toPlainString()
+                : SharedFunctionHelpers.isNativeTemporal(value)
+                    ? String.valueOf(ValueCaster.castValue(value, "VARCHAR")) : value.toString();
             final int maxLength = ((StringType) type).getMaxLength();
             if (maxLength > 0 && CodePointText.length(text) > maxLength) {
                 throw new ColumnLengthException(maxLength, text);

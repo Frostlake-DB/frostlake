@@ -68,6 +68,12 @@ public final class ExternalVolumeRegistry {
         volumes.remove(name);
     }
 
+    /** The volume an UNDROP of that name restores, or null when none was dropped. */
+    public ExternalVolume lastDropped(final String name) {
+        final List<ExternalVolume> history = dropped.get(name);
+        return history == null || history.isEmpty() ? null : history.get(history.size() - 1);
+    }
+
     /**
      * Restores the most recently dropped volume of that name.
      *

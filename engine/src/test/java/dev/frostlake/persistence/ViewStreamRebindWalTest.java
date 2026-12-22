@@ -120,7 +120,7 @@ public class ViewStreamRebindWalTest {
             "CREATE VIEW v AS SELECT a FROM t", "CREATE STREAM vs ON VIEW v", "CREATE STREAM fresh ON VIEW v",
             "INSERT INTO t VALUES (1)", "CREATE TABLE sink (a INT)", "INSERT INTO sink SELECT a FROM fresh",
             "DROP TABLE t", "CREATE TABLE t (a INT)");
-        answer(first, "SELECT SYSTEM$STREAM_HAS_DATA('d.public.vs')");
+        assertEquals("false", answer(first, "SELECT SYSTEM$STREAM_HAS_DATA('d.public.vs')"));
         assertEquals("false", answer(first, "SELECT SYSTEM$STREAM_HAS_DATA('d.public.fresh')"));
         run(first, "INSERT INTO d.public.t VALUES (4)");
         final String listed = listing(first);

@@ -15,6 +15,7 @@
  */
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 
 import org.junit.jupiter.api.AfterEach;
@@ -32,6 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /** What waits for the engine's lock: a closed connection's statement, and a copy of the engine's state. */
 @Timeout(value = 120, unit = TimeUnit.SECONDS, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
@@ -60,7 +62,7 @@ public class CloseWhileWaitingTest {
                     public void run() {
                         holding.countDown();
                         try {
-                            release.await();
+                            BoundedWait.await(release);
                         } catch (final InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                         }
@@ -68,7 +70,7 @@ public class CloseWhileWaitingTest {
                 });
             }
         });
-        holding.await();
+        BoundedWait.await(holding);
     }
 
     @AfterEach
@@ -84,10 +86,29 @@ public class CloseWhileWaitingTest {
         return thread;
     }
 
+    /** Waits, for up to 20 seconds, until the thread waits to take a lock, or fails saying so. */
     private static void awaitWaiting(final Thread thread) throws InterruptedException {
-        while (thread.getState() != Thread.State.WAITING) {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!waitsForLock(thread)) {
+            if (!thread.isAlive() || System.nanoTime() > deadline) {
+                fail(thread.getName() + " never waited for the engine");
+            }
             Thread.sleep(5);
         }
+    }
+
+    /** Whether the thread is parked taking a lock, rather than in any other wait. */
+    private static boolean waitsForLock(final Thread thread) {
+        if (thread.getState() != Thread.State.WAITING) {
+            return false;
+        }
+        for (final StackTraceElement frame : thread.getStackTrace()) {
+            if (frame.getClassName().startsWith("java.util.concurrent.locks.")
+                    && frame.getMethodName().startsWith("acquire")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Test
@@ -118,8 +139,8 @@ public class CloseWhileWaitingTest {
         });
         awaitWaiting(closing);
         release.countDown();
-        statement.join();
-        closing.join();
+        BoundedWait.join(statement);
+        BoundedWait.join(closing);
         assertTrue(outcome.get().contains("cancel"), outcome.get());
         assertEquals(0, engine.getTransactionManager().getActiveTransactions().size(), "transactions left open");
     }
@@ -138,10 +159,11 @@ public class CloseWhileWaitingTest {
                 }
             }
         });
-        copying.join(400);
-        assertTrue(copying.isAlive(), "the engine is held");
+        // The copy waits for the engine the other request holds.
+        awaitWaiting(copying);
+        assertEquals(null, copied.get(), "the engine is held");
         release.countDown();
-        copying.join();
+        BoundedWait.join(copying);
         assertTrue(copied.get() instanceof DatabaseEngine, String.valueOf(copied.get()));
         ((DatabaseEngine) copied.get()).shutdown();
     }

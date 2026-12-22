@@ -54,6 +54,12 @@ public class CheckConstraintTest extends BaseDatabaseTest {
             .getRows().get(0).getValue(0).toString();
     }
 
+    /** The refusal of a row that makes {@code rule}, the check named {@code constraint}, FALSE. */
+    private static String violated(final String table, final String constraint, final String rule) {
+        return "Operation on table TEST_DB.TEST_SCHEMA." + table + " failed because CHECK constraint " + constraint
+            + ", which requires that " + rule + ", was violated";
+    }
+
     private long rowCount(final String table) {
         return Long.parseLong(engine.executeQuery("SELECT COUNT(*) FROM " + table)
             .getRows().get(0).getValue(0).toString());
@@ -119,24 +125,26 @@ public class CheckConstraintTest extends BaseDatabaseTest {
     @Test
     public void updateIsCheckedToo() {
         engine.execute("INSERT INTO ck_t VALUES (5, 1)");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("UPDATE ck_t SET n = -1 WHERE n = 5");
-            }
-        });
+        assertEquals(violated("CK_T", "CK_POS", "n > 0"),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("UPDATE ck_t SET n = -1 WHERE n = 5");
+                }
+            }).getMessage());
         assertEquals(1L, rowCount("ck_t"));
         assertEquals("5", engine.executeQuery("SELECT n FROM ck_t").getRows().get(0).getValue(0).toString());
     }
 
     @Test
     public void oneBadRowRefusesTheWholeInsert() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("INSERT INTO ck_t VALUES (1, 1), (-2, 2)");
-            }
-        });
+        assertEquals(violated("CK_T", "CK_POS", "n > 0"),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("INSERT INTO ck_t VALUES (1, 1), (-2, 2)");
+                }
+            }).getMessage());
         assertEquals(0L, rowCount("ck_t"));
     }
 
@@ -144,13 +152,14 @@ public class CheckConstraintTest extends BaseDatabaseTest {
     public void mergeIsCheckedToo() {
         engine.execute("CREATE TABLE ck_src (n NUMBER, m NUMBER)");
         engine.execute("INSERT INTO ck_src VALUES (-4, 1)");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("MERGE INTO ck_t t USING ck_src s ON t.n = s.n"
-                    + " WHEN NOT MATCHED THEN INSERT (n, m) VALUES (s.n, s.m)");
-            }
-        });
+        assertEquals(violated("CK_T", "CK_POS", "n > 0"),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("MERGE INTO ck_t t USING ck_src s ON t.n = s.n"
+                        + " WHEN NOT MATCHED THEN INSERT (n, m) VALUES (s.n, s.m)");
+                }
+            }).getMessage());
         assertEquals(0L, rowCount("ck_t"));
     }
 
@@ -172,12 +181,13 @@ public class CheckConstraintTest extends BaseDatabaseTest {
     public void addingOneLaterNeedsEnableNovalidate() {
         engine.execute("ALTER TABLE ck_t ADD CONSTRAINT ck_m CHECK (m > 0) ENABLE NOVALIDATE");
         assertEquals("m > 0", checkCell("ck_t", "M"));
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("INSERT INTO ck_t VALUES (1, -1)");
-            }
-        });
+        assertEquals(violated("CK_T", "CK_M", "m > 0"),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("INSERT INTO ck_t VALUES (1, -1)");
+                }
+            }).getMessage());
     }
 
     @Test
@@ -214,12 +224,13 @@ public class CheckConstraintTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO ck_old VALUES (-1)");
         engine.execute("ALTER TABLE ck_old ADD CONSTRAINT c_pos CHECK (n > 0) ENABLE NOVALIDATE");
         assertEquals(1L, rowCount("ck_old"));
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("INSERT INTO ck_old VALUES (-2)");
-            }
-        });
+        assertEquals(violated("CK_OLD", "C_POS", "n > 0"),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("INSERT INTO ck_old VALUES (-2)");
+                }
+            }).getMessage());
     }
 
     @Test
@@ -244,12 +255,14 @@ public class CheckConstraintTest extends BaseDatabaseTest {
     /** CHECK is reserved: it cannot name a table or a column. */
     @Test
     public void checkIsNotAvailableAsAName() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TABLE kw_t (check NUMBER)");
-            }
-        });
+        assertEquals("SQL compilation error:\n"
+            + "syntax error line 1 at position 25 unexpected 'NUMBER'.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("CREATE TABLE kw_t (check NUMBER)");
+                }
+            }).getMessage());
     }
 
     /** NOVALIDATE, unlike CHECK, is an ordinary word. */

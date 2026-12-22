@@ -51,7 +51,7 @@ public class RegexpCount extends TextArgumentFunction {
         }
         final Matcher matcher = RegexpHelper.compile(pattern, parameters).matcher(subject);
         long count = 0;
-        if (matcher.find(start)) {
+        if (RegexpHelper.findFrom(matcher, start)) {
             count = 1;
             while (matcher.find()) {
                 count++;

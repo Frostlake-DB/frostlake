@@ -33,8 +33,9 @@ public class DateFromPartsRangeTest extends MeasuredCellsTestSupport {
         assertAnswer("+100000-01-01", "SELECT DATE_FROM_PARTS(100000, 1, 1)");
         assertAnswer("+262143-01-01", "SELECT DATE_FROM_PARTS(262143, 1, 1)");
         assertAnswer("+262144-01-01", "SELECT DATE_FROM_PARTS(262144, 1, 1)");
-        answer("SELECT TIMESTAMP_FROM_PARTS(2024, 1, 1, 0, 0, 2147483647)");
-        answer("SELECT TIMESTAMP_FROM_PARTS(2024, 1, 1, 0, 0, 0, 2147483647)");
+        assertEngineAnswer("2092-01-19T03:14:07", "SELECT TIMESTAMP_FROM_PARTS(2024, 1, 1, 0, 0, 2147483647)");
+        assertEngineAnswer("2024-01-01T00:00:02.147483647",
+            "SELECT TIMESTAMP_FROM_PARTS(2024, 1, 1, 0, 0, 0, 2147483647)");
         assertAnswer("07:00", "SELECT TIME_FROM_PARTS(2147483647, 0, 0)");
         assertAnswer("03:14:07", "SELECT TIME_FROM_PARTS(0, 0, 2147483647)");
     }

@@ -23,10 +23,10 @@
       {"sql": "DROP MATERIALIZED VIEW mv_items"},
       {"sql": "SHOW MATERIALIZED VIEWS LIKE 'mv_items'", "expect": {"rowCount": 0}}
     ]},
-    {"name": "drop-materialized-view-if-exists", "steps": [
+    {"name": "drop-materialized-view-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "DROP MATERIALIZED VIEW IF EXISTS nonexistent_mv"}
     ]},
-    {"name": "alter-materialized-view-suspend-is-accepted", "steps": [
+    {"name": "alter-materialized-view-suspend-is-accepted", "tags": ["runs-only"], "steps": [
       {"sql": "CREATE TABLE data (id INTEGER, value VARCHAR)"},
       {"sql": "CREATE MATERIALIZED VIEW mv_data AS SELECT * FROM data"},
       {"sql": "ALTER MATERIALIZED VIEW mv_data SUSPEND"}
@@ -35,7 +35,8 @@
       {"sql": "CREATE TABLE data (id INTEGER, value VARCHAR)"},
       {"sql": "CREATE MATERIALIZED VIEW mv_data AS SELECT * FROM data"},
       {"sql": "ALTER MATERIALIZED VIEW mv_data SUSPEND"},
-      {"sql": "ALTER MATERIALIZED VIEW mv_data RESUME"}
+      {"sql": "ALTER MATERIALIZED VIEW mv_data RESUME"},
+      {"sql": "SELECT id, value FROM mv_data", "expect": {"rowCount": 0}}
     ]},
     {"name": "alter-materialized-view-refresh-is-a-syntax-error", "steps": [
       {"sql": "CREATE TABLE data (id INTEGER, value VARCHAR)"},

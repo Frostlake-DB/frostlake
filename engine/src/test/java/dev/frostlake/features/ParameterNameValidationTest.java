@@ -18,10 +18,12 @@ package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
 
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -44,6 +46,12 @@ public class ParameterNameValidationTest extends BaseDatabaseTest {
         assertEquals(message, e.getMessage());
     }
 
+    /** One cell of the session's listing of a parameter. */
+    private String parameterCell(final String parameter, final String column) {
+        final ResultSet listed = engine.executeQuery("SHOW PARAMETERS LIKE '" + parameter + "'");
+        return cell(listed, soleRowWhere(listed, "key", parameter), column);
+    }
+
     @Test
     public void unknownSessionParameterRefusesOnSetAndUnset() {
         assertRefused("ALTER SESSION SET NOT_A_REAL_PARAMETER = 1",
@@ -61,9 +69,17 @@ public class ParameterNameValidationTest extends BaseDatabaseTest {
     @Test
     public void knownSessionParametersStayAccepted() {
         engine.execute("ALTER SESSION SET QUERY_TAG = 'validation-test'");
+        assertEquals("validation-test", parameterCell("QUERY_TAG", "value"));
+        assertEquals("SESSION", parameterCell("QUERY_TAG", "level"));
         engine.execute("ALTER SESSION UNSET QUERY_TAG");
+        assertEquals("", parameterCell("QUERY_TAG", "value"));
+        assertEquals("", parameterCell("QUERY_TAG", "level"));
         engine.execute("ALTER SESSION SET TIMEZONE = 'UTC'");
+        assertEquals("UTC", parameterCell("TIMEZONE", "value"));
+        assertEquals("SESSION", parameterCell("TIMEZONE", "level"));
         engine.execute("ALTER SESSION UNSET TIMEZONE");
+        // The value an unset TIMEZONE falls back to is the account's; that the session no longer sets it is what holds.
+        assertNotEquals("SESSION", parameterCell("TIMEZONE", "level"));
     }
 
     @Test

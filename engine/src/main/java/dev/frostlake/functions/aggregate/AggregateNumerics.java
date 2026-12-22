@@ -706,17 +706,33 @@ public final class AggregateNumerics {
             if (Math.ceil(place) > numbers - 1) {
                 return null;
             }
-            return interpolated(values, 0d, approximateArgument, place);
+            return interpolated(values, 0d, approximateArgument, place, false);
         }
-        return interpolated(values, fraction, approximateArgument, -1d);
+        return interpolated(values, fraction, approximateArgument, -1d, false);
+    }
+
+    /**
+     * {@link #percentileCont(Iterable, double, boolean)} WITHIN GROUP (ORDER BY x DESC): the same steps over the values
+     * from the greatest down, so PERCENTILE_CONT(0.9) over eleven values reads the tenth of them as it stands, where
+     * the fraction's complement counted upwards missed its place by a rounding.
+     *
+     * @param values              the aggregated numbers, in group order
+     * @param fraction            the percentile, between 0 and 1, counted downwards
+     * @param approximateArgument whether the argument is declared FLOAT / DOUBLE / REAL
+     * @return the interpolated value, or null for an empty set
+     */
+    public static Object percentileContDescending(final Iterable<Object> values, final double fraction,
+                                                  final boolean approximateArgument) {
+        return interpolated(values, fraction, approximateArgument, -1d, true);
     }
 
     /**
      * The interpolation PERCENTILE_CONT reads: at {@code place} among the sorted numbers when it is given (not
-     * negative), else at the fraction's place.
+     * negative), else at the fraction's place, the numbers counted from the greatest when {@code descending}.
      */
     private static Object interpolated(final Iterable<Object> values, final double fraction,
-                                       final boolean approximateArgument, final double place) {
+                                       final boolean approximateArgument, final double place,
+                                       final boolean descending) {
         final List<BigDecimal> exact = new ArrayList<>();
         final List<Double> approximate = new ArrayList<>();
         boolean anyDouble = approximateArgument;
@@ -740,6 +756,9 @@ public final class AggregateNumerics {
         }
         if (anyDouble) {
             Collections.sort(approximate);
+            if (descending) {
+                Collections.reverse(approximate);
+            }
             final double index = place >= 0 ? place : fraction * (approximate.size() - 1);
             final int low = (int) index;
             final int high = Math.min(low + 1, approximate.size() - 1);
@@ -748,6 +767,9 @@ public final class AggregateNumerics {
                 + approximate.get(high).doubleValue() * weight;
         }
         Collections.sort(exact);
+        if (descending) {
+            Collections.reverse(exact);
+        }
         final double index = place >= 0 ? place : fraction * (exact.size() - 1);
         final int low = (int) index;
         final int high = Math.min(low + 1, exact.size() - 1);
@@ -867,7 +889,25 @@ public final class AggregateNumerics {
      */
     public static Object percentileContOverCoerced(final Iterable<Object> values, final double fraction,
                                                    final int trailingNulls) {
-        final List<Object> ordered = orderedByOwnType(values);
+        return interpolatedOverCoerced(orderedByOwnType(values), fraction, trailingNulls);
+    }
+
+    /**
+     * {@link #percentileContOverCoerced(Iterable, double)} WITHIN GROUP (ORDER BY x DESC): the same steps over the
+     * values from the last in their order down.
+     *
+     * @param values   the aggregated key values, in group order
+     * @param fraction the percentile, between 0 and 1, counted downwards
+     * @return the interpolated value at scale three, or null
+     */
+    public static Object percentileContOverCoercedDescending(final Iterable<Object> values, final double fraction) {
+        final List<Object> ordered = new ArrayList<>(orderedByOwnType(values));
+        Collections.reverse(ordered);
+        return interpolatedOverCoerced(ordered, fraction, 0);
+    }
+
+    private static Object interpolatedOverCoerced(final List<Object> ordered, final double fraction,
+                                                  final int trailingNulls) {
         if (ordered.isEmpty()) {
             return null;
         }

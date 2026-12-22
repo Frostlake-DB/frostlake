@@ -51,6 +51,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.ColumnRenames;
 import dev.frostlake.metastore.DataMetricFunctions;
 import dev.frostlake.metastore.FutureGrants;
+import dev.frostlake.metastore.HybridKeys;
 import dev.frostlake.metastore.InstanceFamilies;
 import dev.frostlake.metastore.MaterializedViewValidity;
 import dev.frostlake.metastore.NameTakenException;
@@ -63,6 +64,7 @@ import dev.frostlake.metastore.TableShadows;
 import dev.frostlake.metastore.Taggable;
 import dev.frostlake.metastore.model.Account;
 import dev.frostlake.metastore.model.AggregationPolicy;
+import dev.frostlake.metastore.model.CheckConstraint;
 import dev.frostlake.metastore.model.ComputePool;
 import dev.frostlake.metastore.model.ComputePoolState;
 import dev.frostlake.metastore.model.Contact;
@@ -751,7 +753,9 @@ public class AlterCommandHandler implements CommandHandler {
                     }
                     throw new RuntimeException(SqlCompilationError.objectOfOtherType("VIEW", "DYNAMIC_TABLE"));
                 }
-                if (operatesDynamicTable(dynamicAction)) {
+                if (dynamicAction.REFRESH() != null) {
+                    queryExecutor.requireRefresh(alteredParts);
+                } else if (operatesDynamicTable(dynamicAction)) {
                     queryExecutor.requirePrivilege(Privilege.OPERATE, "DYNAMIC_TABLE", alteredParts, null);
                 } else if (dynamicAction.SWAP() != null) {
                     queryExecutor.requireOwnership("DYNAMIC_TABLE", alteredParts, null);
@@ -792,6 +796,12 @@ public class AlterCommandHandler implements CommandHandler {
                 } else {
                     final ComputePool pool = catalog.getComputePool(poolName);
                     final FrostlakeParser.ComputePoolActionContext action = ctx.computePoolAction();
+                    if (action.tagSet() == null && action.tagUnset() == null) {
+                        // OPERATE suspends, resumes and stops a pool, MODIFY changes its properties (documented).
+                        AccountPrivileges.requireOnObject(queryExecutor, action.SET() != null
+                            || action.UNSET() != null ? Privilege.MODIFY : Privilege.OPERATE,
+                            "COMPUTE_POOL", pool.getName(), pool.getOwner());
+                    }
                     if (action.SUSPEND() != null) {
                         // Idempotent: suspending a suspended pool succeeds.
                         pool.setState(ComputePoolState.SUSPENDED);
@@ -933,7 +943,10 @@ public class AlterCommandHandler implements CommandHandler {
                         // Every change but a rename or a swap, which ask for OWNERSHIP, asks for MODIFY, and is
                         // refused naming no privilege (live-verified). A masking or a row access policy is set and
                         // unset by APPLY instead (see requireApplyMaskingPolicy).
-                        queryExecutor.requireTableModify(tableParts);
+                        if (!setsComment(ctx.tableAction())
+                                || !queryExecutor.requireOwnershipToComment("TABLE", tableParts)) {
+                            queryExecutor.requireTableModify(tableParts);
+                        }
                     }
                     refuseEventTableShapeChange(table, ctx.tableAction());
                     altered = table;
@@ -980,6 +993,8 @@ public class AlterCommandHandler implements CommandHandler {
                         final List<TableColumn> added = new ArrayList<>();
                         final List<FrostlakeParser.ColumnDefContext> addedDefs = new ArrayList<>();
                         final Set<String> addedNames = new HashSet<>();
+                        final List<Map<CheckConstraint, Boolean>> addedChecks = new ArrayList<>();
+                        final Set<String> addedConstraintNames = new HashSet<>();
                         for (int i = 0; i < defs.size(); i++) {
                             final FrostlakeParser.ColumnDefContext colDef = defs.get(i);
                             final String colName = ParseTreeText.namePartText(colDef.columnDefName());
@@ -1010,6 +1025,16 @@ public class AlterCommandHandler implements CommandHandler {
                                 readable.addAll(added);
                                 VirtualColumnDefinitions.judgeAdded(readable, newColumn, colDef, queryExecutor);
                             }
+                            ColumnDefinitionParser.rejectTakenConstraintNames(table, colDef, addedConstraintNames);
+                            final Map<CheckConstraint, Boolean> checks =
+                                ddlHandler.getColumnParser().addedColumnChecks(colDef, colName, table);
+                            for (final Map.Entry<CheckConstraint, Boolean> check : checks.entrySet()) {
+                                if (holdsRows && check.getValue().booleanValue()) {
+                                    queryExecutor.requireAddedColumnPasses(check.getKey(), newColumn, storageName,
+                                        table.getName());
+                                }
+                            }
+                            addedChecks.add(checks);
                             added.add(newColumn);
                             addedDefs.add(colDef);
                             addedNames.add(colName);
@@ -1027,6 +1052,9 @@ public class AlterCommandHandler implements CommandHandler {
                                 }
                             }
                             queryExecutor.backfillColumn(storageName, table, newColumn);
+                            for (final CheckConstraint check : addedChecks.get(i).keySet()) {
+                                table.addCheckConstraint(check);
+                            }
                             logger.trace("Added column {} to table {}", newColumn.getName(), tableName);
                         }
                     } else if (ctx.tableAction().DROP() != null && ctx.tableAction().ALTER() == null
@@ -1306,7 +1334,9 @@ public class AlterCommandHandler implements CommandHandler {
                                 throw new RuntimeException("SQL compilation error: Cannot set CHECK constraint on "
                                     + "virtual column " + virtual.getName() + ".");
                             }
-                            if (check.checkEnforcement() == null || check.checkEnforcement().ENABLE() == null) {
+                            final CheckConstraintProperties properties =
+                                CheckConstraintProperties.read(check.keyConstraintProperty());
+                            if (!properties.unvalidated()) {
                                 throw new RuntimeException("ALTER TABLE ADD CHECK is not supported with"
                                     + " ENABLE VALIDATE (you may specify ENABLE NOVALIDATE instead).");
                             }
@@ -1314,8 +1344,12 @@ public class AlterCommandHandler implements CommandHandler {
                             for (final TableColumn column : table.getColumns()) {
                                 checkColumns.add(column.getName());
                             }
-                            table.addCheckConstraint(visitor.getColumnParser().buildCheckConstraint(
-                                check.constraintName(), check.booleanExpr(), checkColumns));
+                            ColumnChecks.requireFreeName(table, check.constraintName());
+                            final CheckConstraint added = visitor.getColumnParser().buildCheckConstraint(
+                                check.constraintName(), check.booleanExpr(), checkColumns);
+                            if (properties.kept()) {
+                                table.addCheckConstraint(added);
+                            }
                             logger.trace("Added check constraint to table {}", tableName);
                         } else if (keyLeftOut(table, constraintCtx, constraintName)) {
                             // A key the account cannot keep as written is left out and the statement succeeds,
@@ -1400,6 +1434,8 @@ public class AlterCommandHandler implements CommandHandler {
                                 new ForeignKeyConstraint(constraintName, columns, referencedTable, referencedColumns,
                                     onDelete, onUpdate,
                                     KeyConstraintProperties.read(constraintCtx.keyConstraintProperty()).rely()));
+                            HybridKeys.requireParentInDatabase(table,
+                                catalog.resolveOwningSchema(tableName).getDatabaseName(), fk.getReferencedTable());
                             table.addForeignKey(fk);
                             table.markConstraintCreated(fk.getConstraintName());
                             logger.trace("Added FOREIGN KEY constraint to table {}: {} -> {}", tableName, columns,
@@ -1669,7 +1705,8 @@ public class AlterCommandHandler implements CommandHandler {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("View", catalog.requireOwningSchema(
                         QualifiedName.of(viewParts)).qualifiedName(viewParts[viewParts.length - 1])));
                 }
-                if (ctx.viewAction().RENAME() == null) {
+                if (ctx.viewAction().RENAME() == null && (!setsComment(ctx.viewAction())
+                        || !queryExecutor.requireOwnershipToComment("VIEW", viewParts))) {
                     queryExecutor.requirePrivilege(Privilege.MODIFY, "VIEW", queryExecutor.alterTargetNameParts(ctx),
                         null);
                 }
@@ -1691,7 +1728,7 @@ public class AlterCommandHandler implements CommandHandler {
                     // The new name resolves as a created name does: an unqualified one in the session's schema, a
                     // two-part one in a schema of the session's database. A view read elsewhere MOVES. The schema
                     // it lands in is asked for CREATE VIEW, as a created view's is (live-verified).
-                    refuseTakenRelation(target.length == 3 ? target[0] : catalog.getCurrentDatabase(),
+                    refuseTakenRelation("VIEW", target.length == 3 ? target[0] : catalog.getCurrentDatabase(),
                         target.length >= 2 ? target[target.length - 2] : catalog.getCurrentSchema(),
                         target[target.length - 1], target);
                     if (!view.isTemporary()) {
@@ -1831,8 +1868,8 @@ public class AlterCommandHandler implements CommandHandler {
 
                 // Canonical scheduler key (DB.SCHEMA.TASK), built identically for RESUME and SUSPEND so the
                 // scheduler arms and later cancels the same entry.
-                final String taskDbName = taskParts.length == 3 ? taskParts[0] : catalog.getCurrentDatabase();
-                final String taskKey = TaskScheduler.schedulerKey(taskDbName, schema.getName(), taskName);
+                final String taskKey = TaskScheduler.schedulerKey(schema.getDatabaseName(), schema.getName(),
+                    task.getName());
 
                 if (ctx.taskAction().tagSet() != null) {
                     applyTagSet(task, ctx.taskAction().tagSet());
@@ -2063,6 +2100,7 @@ public class AlterCommandHandler implements CommandHandler {
                     } else if (ctx.warehouseAction().SET() != null) {
                         requireSizeForWaitForCompletion(ctx.warehouseAction().warehouseProperty());
                         ddlHandler.requireResourceConstraintFits(warehouse, ctx.warehouseAction().warehouseProperty());
+                        ddlHandler.requireWarehouseLimits(warehouse, ctx.warehouseAction().warehouseProperty());
                         for (final FrostlakeParser.WarehousePropertyContext prop : ctx.warehouseAction().warehouseProperty()) {
                             if (prop.WAREHOUSE_TYPE() != null && warehouse.getEnableQueryAccelerationSetting() == null) {
                                 // A warehouse whose type is altered keeps the acceleration setting it has: the
@@ -2106,6 +2144,12 @@ public class AlterCommandHandler implements CommandHandler {
             } else if (ctx.ROLE() != null) {
                 final String roleName = visitor.getText(ctx.identifier());
                 final Role role = catalog.getRoleExact(roleName);
+                if (ctx.roleAction().tagSet() == null && ctx.roleAction().tagUnset() == null) {
+                    // Only a role's owner renames it or changes its comment (documented); its tags ask APPLY of the
+                    // tag alone.
+                    AccountPrivileges.requirePrincipalOwnership(queryExecutor, "ROLE", role.getName(),
+                        role.getOwner());
+                }
 
                 if (ctx.roleAction().tagSet() != null) {
                     applyTagSet(role, ctx.roleAction().tagSet());
@@ -2266,6 +2310,10 @@ public class AlterCommandHandler implements CommandHandler {
             return answered == null ? null : statusLine(answered);
 
         } catch (final Exception e) {
+            if (ifExists && e instanceof PrivilegeRefusal && ((PrivilegeRefusal) e).isHidden()) {
+                logger.debug("ALTER IF EXISTS: object not known to the session: {}", e.getMessage());
+                return null;
+            }
             if (ifExists && !branchHandlesIfExists) {
                 logger.debug("ALTER IF EXISTS: object not found, suppressing error: {}", e.getMessage());
                 return null;
@@ -2352,14 +2400,14 @@ public class AlterCommandHandler implements CommandHandler {
         }
         // A name a relation of that schema holds — the table's own included — is refused for the name, as the
         // statement wrote it, before the privilege is asked (live-verified).
-        refuseTakenRelation(targetDb, targetSchema, newName, targetParts);
+        refuseTakenRelation("TABLE", targetDb, targetSchema, newName, targetParts);
         // A renamed table is created under its new name, in place or elsewhere: its schema is
         // asked for CREATE TABLE, a temporary table's for nothing (live-verified).
         if (!table.isTemporary()) {
             queryExecutor.requireCreatePrivilege(Privilege.CREATE_TABLE, "SCHEMA",
                 new String[] {targetDb, targetSchema});
         }
-        if (targetDb.equalsIgnoreCase(srcDb) && targetSchema.equalsIgnoreCase(srcSchema)) {
+        if (srcDb.equals(targetDb) && srcSchema.equals(targetSchema)) {
             // Catalog first: its taken-name check throws before anything mutates.
             try {
                 catalog.renameTable(tableName, newName);
@@ -2393,13 +2441,15 @@ public class AlterCommandHandler implements CommandHandler {
      * before the privilege to create there is asked. A schema or database that is missing is left to the refusal
      * that names it (live-verified).
      */
-    private void refuseTakenRelation(final String database, final String schemaName, final String name,
-                                     final String[] written) {
-        final Database target = database == null ? null : catalog.findDatabase(database);
-        if (target == null || schemaName == null || !target.hasSchema(schemaName)) {
+    private void refuseTakenRelation(final String kind, final String database, final String schemaName,
+                                     final String name, final String[] written) {
+        if (database == null || schemaName == null || !catalog.hasDatabaseExact(database)
+                || !catalog.databaseExact(database).hasSchemaExact(schemaName)) {
             return;
         }
-        DDLCommandHandler.refuseTakenName(true, target.getSchema(schemaName).relationKindOf(name) != null, written);
+        final Schema target = catalog.databaseExact(database).schemaExact(schemaName);
+        queryExecutor.refuseHiddenName(kind, target, written, false, null);
+        DDLCommandHandler.refuseTakenName(true, target.relationKindOf(name) != null, written);
     }
 
     /**
@@ -2468,6 +2518,7 @@ public class AlterCommandHandler implements CommandHandler {
                                            final Privilege privilege) {
         final String[] parts = qualifiedNameParts(written);
         final Schema target = catalog.resolveOwningSchema(visitor.getText(written));
+        queryExecutor.refuseHiddenName(privilege.name().substring("CREATE_".length()), target, parts, false, null);
         DDLCommandHandler.refuseTakenName(true, target.policyKindHolding(parts[parts.length - 1]) != null, parts);
         queryExecutor.requireCreatePrivilege(privilege, target);
     }
@@ -2870,7 +2921,7 @@ public class AlterCommandHandler implements CommandHandler {
         }
         final String database = target.length == 3 ? target[0] : catalog.getCurrentDatabase();
         final String schema = target.length >= 2 ? target[target.length - 2] : catalog.getCurrentSchema();
-        refuseTakenRelation(database, schema, target[target.length - 1], target);
+        refuseTakenRelation("VIEW", database, schema, target[target.length - 1], target);
         catalog.moveView(QualifiedName.join(viewParts), database, schema, target);
     }
 
@@ -3054,17 +3105,10 @@ public class AlterCommandHandler implements CommandHandler {
         if (storage == null) {
             return;
         }
-        int slot = -1;
-        final List<TableColumn> columns = table.getColumns();
-        for (int i = 0; i < columns.size(); i++) {
-            if (columns.get(i).getName().equalsIgnoreCase(colName)) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot < 0) {
+        if (!table.hasColumnExactly(colName)) {
             return;
         }
+        final int slot = table.getColumnIndex(colName);
         final int scale = ((NumericType) newType).getScale();
         for (final Row row : storage.scan()) {
             final Object value = row.getValue(slot);
@@ -3711,9 +3755,42 @@ public class AlterCommandHandler implements CommandHandler {
                                      final FrostlakeParser.PolicyActionContext action) {
         if (action.RENAME() != null) {
             queryExecutor.requireOwnership(kind, parts, null);
-        } else {
+        } else if (!setsComment(action) || !queryExecutor.requireOwnershipToComment(kind, parts)) {
             queryExecutor.requirePrivilege(Privilege.MODIFY, kind, parts, null);
         }
+    }
+
+    /** Whether an ALTER TABLE sets the table's comment. */
+    private static boolean setsComment(final FrostlakeParser.TableActionContext action) {
+        if (action.COMMENT() != null) {
+            return true;
+        }
+        for (final FrostlakeParser.TableSetPropertyContext property : action.tableSetProperty()) {
+            if ("COMMENT".equalsIgnoreCase(property.propertyName().getText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether an ALTER VIEW sets the view's comment. */
+    private static boolean setsComment(final FrostlakeParser.ViewActionContext action) {
+        for (final FrostlakeParser.ViewSetItemContext item : action.viewSetItem()) {
+            if ("COMMENT".equalsIgnoreCase(item.propertyName().getText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether an ALTER of a policy sets its comment. */
+    private static boolean setsComment(final FrostlakeParser.PolicyActionContext action) {
+        for (final FrostlakeParser.PolicyPropertyContext property : action.policyProperty()) {
+            if ("COMMENT".equalsIgnoreCase(property.identifier().getText())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -4069,6 +4146,10 @@ public class AlterCommandHandler implements CommandHandler {
             final String heldName = user.getName();
             catalog.renameUser(userName, newName);
             SecurityObjectCommandHandler.renameUser(catalog, heldName, user.getName());
+            // The sessions that run as the user go on running as it.
+            if (queryExecutor.getSecurityManager() != null) {
+                queryExecutor.getSecurityManager().getSessionContext().renameUser(heldName, user.getName());
+            }
             logger.trace("Renamed user {} to {}", userName, newName);
         } else if (!action.userProperty().isEmpty() || parameters != null) {
             // A network policy the list names has to exist before any of the list is applied.
@@ -4213,7 +4294,7 @@ public class AlterCommandHandler implements CommandHandler {
         properties.requireSuspendedRoots(graphs);
         for (final String predecessor : resolved) {
             if (!TaskProperties.hasPredecessor(task, predecessor)) {
-                task.addPredecessor(predecessor);
+                task.addPredecessor(QualifiedName.join(predecessor));
             }
         }
     }
@@ -4267,7 +4348,7 @@ public class AlterCommandHandler implements CommandHandler {
         for (final String name : removed) {
             final Iterator<String> it = task.getPredecessors().iterator();
             while (it.hasNext()) {
-                if (QualifiedName.parse(it.next()).last().equalsIgnoreCase(name)) {
+                if (QualifiedName.parse(it.next()).last().equals(name)) {
                     it.remove();
                 }
             }
@@ -5080,6 +5161,7 @@ public class AlterCommandHandler implements CommandHandler {
             }
         }
         VirtualColumnDefinitions.refuseDroppedReads(table, dropping);
+        ColumnChecks.refuseDropped(table, dropping);
         final String fullyQualifiedName = queryExecutor.getFullyQualifiedTableName(tableName);
         final Schema columnOwner = catalog.resolveOwningSchema(tableName);
         for (final String colName : dropping) {

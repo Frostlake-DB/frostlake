@@ -30,22 +30,22 @@ public class BinaryAnswerWidthTest extends MeasuredCellsTestSupport {
     @Test
     public void columnsCastsAndProcedures() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE wb (b BINARY, c BINARY(4), d VARBINARY, v VARCHAR)");
-            answer(
+            engine.execute(
                 "INSERT INTO wb SELECT TO_BINARY('ABCD'), TO_BINARY('ABCD'), TO_BINARY('ABCD'), 'x'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE wp(a BINARY) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "SYSTEM$TYPEOF(a); END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION wf(a BINARY) RETURNS VARCHAR AS 'SYSTEM$TYPEOF(a)'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE w9() RETURNS BINARY LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "TO_BINARY('ABCD'); END; $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE w8() RETURNS BINARY(2) LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "TO_BINARY('ABCD'); END; $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION wg() RETURNS BINARY AS 'TO_BINARY(''ABCD'')'");
             assertAnswer(
                 "BINARY(8388608)[LOB]|BINARY(4)[LOB]|BINARY(8388608)[LOB]",
@@ -159,17 +159,17 @@ public class BinaryAnswerWidthTest extends MeasuredCellsTestSupport {
                 "",
                 "SHOW PARAMETERS LIKE 'NOSUCH_PARAM_ZQ7'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS wp(BINARY)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS wf(BINARY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS w9()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS w8()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS wg()");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS wv");
         }
     }
@@ -177,20 +177,20 @@ public class BinaryAnswerWidthTest extends MeasuredCellsTestSupport {
     @Test
     public void answersAndResultColumns() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE wb (b BINARY, c BINARY(4))");
-            answer(
+            engine.execute(
                 "INSERT INTO wb SELECT TO_BINARY('ABCD'), TO_BINARY('ABCD')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE wp4(a BINARY(4)) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "SYSTEM$TYPEOF(a); END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE wpv(a VARBINARY) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "SYSTEM$TYPEOF(a); END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE wr() RETURNS VARBINARY LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "TO_BINARY('ABCD'); END; $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE wn() RETURNS BINARY LANGUAGE SQL AS $$ BEGIN RETURN NULL; END; $$");
             assertAnswer(
                 "BINARY(4)[LOB]",
@@ -273,13 +273,13 @@ public class BinaryAnswerWidthTest extends MeasuredCellsTestSupport {
                 "X|BINARY(8388608)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
                 "DESCRIBE TABLE wc");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS wp4(BINARY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS wpv(VARBINARY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS wr()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS wn()");
         }
     }

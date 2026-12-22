@@ -35,7 +35,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * whichever engine executed the DDL, embedded or live.
  */
 public class AlterTableIfExistsTest extends BaseDatabaseTest {
+
     private static final Logger logger = LoggerFactory.getLogger(AlterTableIfExistsTest.class);
+
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     private int tableCount(final String table) {
         return engine.executeQuery("SHOW TABLES LIKE '" + table + "'").getRowCount();
@@ -53,12 +59,12 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
     public void testAlterTableRenameWithoutIfExists() {
         logger.info("Testing ALTER TABLE RENAME TO without IF EXISTS on non-existent table");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nTable 'TEST_DB.TEST_SCHEMA.NON_EXISTENT_TABLE' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE non_existent_table RENAME TO new_table");
             }
-        });
+        }).getMessage());
 
         logger.info("ALTER TABLE without IF EXISTS correctly throws exception");
     }
@@ -67,21 +73,23 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
     public void testAlterTableRenameWithIfExists() {
         logger.info("Testing ALTER TABLE RENAME TO with IF EXISTS on non-existent table");
 
-        engine.execute("ALTER TABLE IF EXISTS non_existent_table RENAME TO new_table");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS non_existent_table RENAME TO new_table"));
 
         logger.info("ALTER TABLE IF EXISTS on non-existent table succeeds without error");
+        assertEquals(0, tableCount("new_table"));
     }
 
     @Test
     public void testAlterTableAddColumnWithoutIfExists() {
         logger.info("Testing ALTER TABLE ADD COLUMN without IF EXISTS on non-existent table");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nTable 'TEST_DB.TEST_SCHEMA.NON_EXISTENT_TABLE' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE non_existent_table ADD COLUMN new_col VARCHAR");
             }
-        });
+        }).getMessage());
 
         logger.info("ALTER TABLE ADD COLUMN without IF EXISTS correctly throws exception");
     }
@@ -90,7 +98,8 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
     public void testAlterTableAddColumnWithIfExists() {
         logger.info("Testing ALTER TABLE ADD COLUMN with IF EXISTS on non-existent table");
 
-        engine.execute("ALTER TABLE IF EXISTS non_existent_table ADD COLUMN new_col VARCHAR");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS non_existent_table ADD COLUMN new_col VARCHAR"));
 
         logger.info("ALTER TABLE IF EXISTS ADD COLUMN on non-existent table succeeds without error");
     }
@@ -99,7 +108,8 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
     public void testAlterTableDropColumnWithIfExists() {
         logger.info("Testing ALTER TABLE DROP COLUMN with IF EXISTS on non-existent table");
 
-        engine.execute("ALTER TABLE IF EXISTS non_existent_table DROP COLUMN old_col");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS non_existent_table DROP COLUMN old_col"));
 
         logger.info("ALTER TABLE IF EXISTS DROP COLUMN on non-existent table succeeds without error");
     }
@@ -108,7 +118,8 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
     public void testAlterTableRenameColumnWithIfExists() {
         logger.info("Testing ALTER TABLE RENAME COLUMN with IF EXISTS on non-existent table");
 
-        engine.execute("ALTER TABLE IF EXISTS non_existent_table RENAME COLUMN old_col TO new_col");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS non_existent_table RENAME COLUMN old_col TO new_col"));
 
         logger.info("ALTER TABLE IF EXISTS RENAME COLUMN on non-existent table succeeds without error");
     }
@@ -117,7 +128,8 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
     public void testAlterTableCommentWithIfExists() {
         logger.info("Testing ALTER TABLE COMMENT with IF EXISTS on non-existent table");
 
-        engine.execute("ALTER TABLE IF EXISTS non_existent_table SET COMMENT = 'Some comment'");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS non_existent_table SET COMMENT = 'Some comment'"));
 
         logger.info("ALTER TABLE IF EXISTS COMMENT on non-existent table succeeds without error");
     }
@@ -191,7 +203,8 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
         logger.info("Testing ALTER TABLE IF EXISTS with schema-qualified name");
 
         engine.execute("CREATE SCHEMA alter_ie_schema");
-        engine.execute("ALTER TABLE IF EXISTS alter_ie_schema.non_existent RENAME TO new_table");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS alter_ie_schema.non_existent RENAME TO new_table"));
 
         logger.info("ALTER TABLE IF EXISTS with qualified name on non-existent table succeeds");
     }
@@ -200,11 +213,16 @@ public class AlterTableIfExistsTest extends BaseDatabaseTest {
     public void testAlterTableIfExistsMultipleOperations() {
         logger.info("Testing multiple ALTER TABLE IF EXISTS operations");
 
-        engine.execute("ALTER TABLE IF EXISTS table1 ADD COLUMN col1 VARCHAR");
-        engine.execute("ALTER TABLE IF EXISTS table2 DROP COLUMN col2");
-        engine.execute("ALTER TABLE IF EXISTS table3 RENAME TO table4");
-        engine.execute("ALTER TABLE IF EXISTS table5 RENAME COLUMN old TO new");
-        engine.execute("ALTER TABLE IF EXISTS table6 SET COMMENT = 'Comment'");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS table1 ADD COLUMN col1 VARCHAR"));
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS table2 DROP COLUMN col2"));
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS table3 RENAME TO table4"));
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS table5 RENAME COLUMN old TO new"));
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS table6 SET COMMENT = 'Comment'"));
 
         logger.info("Multiple ALTER TABLE IF EXISTS operations on non-existent tables succeed");
     }

@@ -37,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DatabaseMetaDataTest extends BaseJdbcTest {
@@ -54,6 +55,8 @@ public class DatabaseMetaDataTest extends BaseJdbcTest {
     public void testGetMetaData() throws SQLException {
         final DatabaseMetaData metaData = connection.getMetaData();
         assertNotNull(metaData);
+        assertSame(connection, metaData.getConnection(), "the metadata belongs to the connection that gave it");
+        assertTrue(metaData.getURL().startsWith("jdbc:"), metaData.getURL());
     }
 
     @Test
@@ -176,6 +179,15 @@ public class DatabaseMetaDataTest extends BaseJdbcTest {
         rs.close();
     }
 
+    /** Each primary-key row as TABLE_NAME.COLUMN_NAME.KEY_SEQ, in the order the driver lists them. */
+    private List<String> primaryKeyColumns(final ResultSet rs) throws SQLException {
+        final List<String> columns = new ArrayList<>();
+        while (rs.next()) {
+            columns.add(rs.getString("TABLE_NAME") + "." + rs.getString("COLUMN_NAME") + "." + rs.getInt("KEY_SEQ"));
+        }
+        return columns;
+    }
+
     @Test
     public void testGetPrimaryKeys() throws SQLException {
         statement.execute("CREATE TABLE pk_test (id INTEGER PRIMARY KEY, name VARCHAR)");
@@ -183,17 +195,7 @@ public class DatabaseMetaDataTest extends BaseJdbcTest {
         final DatabaseMetaData metaData = connection.getMetaData();
         final ResultSet rs = metaData.getPrimaryKeys(null, null, "PK_TEST");
 
-        // Note: Primary key metadata not yet fully supported in INFORMATION_SCHEMA
-        // This test verifies the method returns a ResultSet (even if empty)
-        assertNotNull(rs);
-
-        // Count results (may be 0 if PK tracking not implemented)
-        int count = 0;
-        while (rs.next()) {
-            count++;
-        }
-        // For now, just verify method doesn't throw exception
-        assertTrue(count >= 0);
+        assertEquals(List.of("PK_TEST.ID.1"), primaryKeyColumns(rs));
         rs.close();
     }
 
@@ -206,15 +208,8 @@ public class DatabaseMetaDataTest extends BaseJdbcTest {
         final DatabaseMetaData metaData = connection.getMetaData();
         final ResultSet rs = metaData.getPrimaryKeys(null, null, "PK_COMPOSITE");
 
-        // Note: Primary key metadata not yet fully supported in INFORMATION_SCHEMA
-        assertNotNull(rs);
-
-        int count = 0;
-        while (rs.next()) {
-            count++;
-        }
-        // For now, just verify method doesn't throw exception
-        assertTrue(count >= 0);
+        // Each key column in key order.
+        assertEquals(List.of("PK_COMPOSITE.ID1.1", "PK_COMPOSITE.ID2.2"), primaryKeyColumns(rs));
         rs.close();
     }
 

@@ -28,6 +28,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.StatementBoundaries;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StatementNesting;
+import dev.frostlake.executor.commands.NewDataReads;
 import dev.frostlake.executor.udf.RunningEngine;
 import dev.frostlake.executor.udf.UdfLanguageRuntime;
 import dev.frostlake.executor.udf.UdfRuntimes;
@@ -42,6 +43,7 @@ import dev.frostlake.metastore.StatementAnswers;
 import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.metastore.TemporaryObjects;
 import dev.frostlake.metastore.model.Database;
+import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.Table;
@@ -253,6 +255,11 @@ public class DatabaseEngine {
             }
 
             @Override
+            public NewDataWatch watchNewData(final String alertName, final String condition, final boolean replaced) {
+                return NewDataReads.watch(queryExecutor, alertName, condition, replaced);
+            }
+
+            @Override
             public QueryHistory lastRecordedQuery() {
                 return queryExecutor.getQueryHistoryTracker().getLastQuery();
             }
@@ -426,6 +433,8 @@ public class DatabaseEngine {
         // exists-check sees the restored world.
         applyConfiguredDefaults();
 
+        // A resume the replay ran again started the scheduler, and an alert on new data watches from here on.
+        taskScheduler.reconcile();
         // Last, so the arming scan sees every task both restore paths brought back.
         if (config.isTaskSchedulerAutoStart()) {
             taskScheduler.start();
@@ -916,7 +925,7 @@ public class DatabaseEngine {
     private final String lifetime = UUID.randomUUID().toString();
 
     /** What the calling thread's outermost statement started under (see {@link #beginWalStatement}). */
-    private final ThreadLocal<WalStatementContext> walStatementStart = new ThreadLocal<WalStatementContext>();
+    private final ThreadLocal<WalStatementContext> walStatementStart = new EngineThreadLocal<WalStatementContext>();
 
     /** How many statements the calling thread is running through {@link #execute}, one inside the other. */
     private final ThreadLocal<Integer> statementDepth = new ThreadLocal<Integer>() {
@@ -1884,10 +1893,10 @@ public class DatabaseEngine {
         bindJsonIndent();
 
         // Snowflake: a failed statement inside an explicit transaction rolls back ITSELF but leaves the
-        // transaction open. In deferred-apply mode, snapshot the write set so we can restore exactly this
-        // statement's changes on failure (statement-level rollback); otherwise fall back to full rollback.
+        // transaction open. The savepoint marks where the statement starts in the write set, and in the
+        // transaction's log where DML applies at once, so exactly this statement's changes are undone on failure.
         final WriteSetSavepoint stmtSavepoint =
-            (config.isDeferredApply() && transactionManager.isLastingTransaction())
+            transactionManager.isLastingTransaction()
                 ? transactionManager.getCurrentTransaction().beginStatementSavepoint() : null;
 
         // A request of several statements commits, logs and rolls back statement by statement, as the
@@ -1913,7 +1922,7 @@ public class DatabaseEngine {
                 statementOpen[0] = true;
                 queryExecutor.takeRanInOwnSession();
                 beginWalStatement();
-                statementSavepoint[0] = config.isDeferredApply() && transactionManager.isLastingTransaction()
+                statementSavepoint[0] = transactionManager.isLastingTransaction()
                     ? transactionManager.getCurrentTransaction().beginStatementSavepoint() : null;
             }
 
@@ -1944,7 +1953,7 @@ public class DatabaseEngine {
 
             @Override
             public WriteSetSavepoint beginStage() {
-                return config.isDeferredApply() && transactionManager.isLastingTransaction()
+                return transactionManager.isLastingTransaction()
                     ? transactionManager.getCurrentTransaction().beginStatementSavepoint() : null;
             }
 
@@ -2159,6 +2168,10 @@ public class DatabaseEngine {
     private void rollbackFailedStatement(final WriteSetSavepoint stmtSavepoint, final Exception cause) {
         if (stmtSavepoint != null && transactionManager.isLastingTransaction()) {
             transactionManager.getCurrentTransaction().rollbackToSavepoint(stmtSavepoint);
+        } else if (transactionManager.isLastingTransaction()
+                && transactionManager.getCurrentTransaction().isLeftByFailure()) {
+            // The statement began the session's transaction and undid itself in it (see restartEmpty).
+            transactionManager.getCurrentTransaction().endFailure();
         } else if (transactionManager.hasActiveTransaction()) {
             try {
                 // A statement refused while it compiled never ran, so it ran in no transaction: LAST_TRANSACTION

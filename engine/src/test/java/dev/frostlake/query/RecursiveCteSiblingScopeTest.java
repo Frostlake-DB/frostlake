@@ -57,8 +57,9 @@ public class RecursiveCteSiblingScopeTest extends MeasuredCellsTestSupport {
         assertAnswer("1 ;; 51 ;; 101",
             "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + (SELECT MIN(v) FROM x) FROM r WHERE n < 100) "
                 + "SELECT * FROM r ORDER BY n");
-        answer("WITH RECURSIVE x AS (SELECT 1 v), r(n) AS (SELECT 1 UNION ALL SELECT n + (SELECT COUNT(*) FROM r) "
-            + "FROM r WHERE n < 3) SELECT * FROM r ORDER BY n");
+        assertEngineAnswer("REFUSED SQL compilation error: | 'R' is an invalid Recursive CTE",
+            "WITH RECURSIVE x AS (SELECT 1 v), r(n) AS (SELECT 1 UNION ALL SELECT n + (SELECT COUNT(*) FROM r) "
+                + "FROM r WHERE n < 3) SELECT * FROM r ORDER BY n");
         assertAnswer("X successfully dropped.", "DROP TABLE x");
     }
 }

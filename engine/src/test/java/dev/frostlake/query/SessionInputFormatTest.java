@@ -98,13 +98,15 @@ public class SessionInputFormatTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "2024-03-05T10:00|2024-03-13T10:00",
                 "SELECT '05/03/2024 10:00'::TIMESTAMP_NTZ, TRY_TO_TIMESTAMP('13/03/2024 10:00')");
-            answer(
+            assertEngineAnswer(
+                "2024-03-05 10:00:00.000 Z|2024-03-05T10:00",
                 "SELECT '05/03/2024 10:00'::TIMESTAMP_LTZ::VARCHAR, '05/03/2024 "
                     + "10:00'::TIMESTAMP_TZ::TIMESTAMP_NTZ");
             assertAnswer(
                 "2024-03-05T10:00",
                 "SELECT TO_TIMESTAMP_NTZ('05/03/2024 10:00')");
-            answer(
+            assertEngineAnswer(
+                "REFUSED Timestamp '2024-03-05 10:00:00' is not recognized",
                 "SELECT '2024-03-05 10:00:00'::TIMESTAMP_NTZ");
             assertAnswer(
                 "2024-05-03",
@@ -161,15 +163,15 @@ public class SessionInputFormatTest extends MeasuredCellsTestSupport {
                 "REFUSED Date '05/03/2024' is not recognized",
                 "SELECT '05/03/2024'::DATE");
         } finally {
-            answer(
+            engine.execute(
                 "alter session unset date_input_format");
-            answer(
+            engine.execute(
                 "alter session unset timestamp_input_format");
-            answer(
+            engine.execute(
                 "alter session unset time_input_format");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS din");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tin");
         }
     }
@@ -277,13 +279,13 @@ public class SessionInputFormatTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ALTER SESSION UNSET TIME_INPUT_FORMAT");
         } finally {
-            answer(
+            engine.execute(
                 "alter session unset date_input_format");
-            answer(
+            engine.execute(
                 "alter session unset timestamp_input_format");
-            answer(
+            engine.execute(
                 "alter session unset time_input_format");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS dd");
         }
     }

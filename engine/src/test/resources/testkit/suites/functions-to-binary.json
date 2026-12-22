@@ -17,10 +17,10 @@
       {"sql": "SELECT TO_BINARY(NULL)", "expect": {"rows": [[null]]}}
     ]},
     {"name": "an-invalid-hex-length-throws", "steps": [
-      {"sql": "SELECT TO_BINARY('abc')", "expect": {"error": {}}}
+      {"sql": "SELECT TO_BINARY('abc')", "expect": {"error": {"messageContains": "The following string is not a legal hex-encoded value: 'abc'"}}}
     ]},
     {"name": "an-unsupported-format-throws", "steps": [
-      {"sql": "SELECT TO_BINARY('abc', 'OCTAL')", "expect": {"error": {}}}
+      {"sql": "SELECT TO_BINARY('abc', 'OCTAL')", "expect": {"error": {"messageContains": "Invalid binary format string 'OCTAL'"}}}
     ]}
   ]
 }

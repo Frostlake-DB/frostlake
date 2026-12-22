@@ -29,32 +29,32 @@ public class AssignedCallPlaceTest extends MeasuredCellsTestSupport {
     @Test
     public void theCallInsideTheParentheses() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pn(n NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN RETURN n + 1; "
                     + "END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pd(d DATE) RETURNS DATE LANGUAGE SQL AS $$ BEGIN RETURN d; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pa(a ARRAY) RETURNS ARRAY LANGUAGE SQL AS $$ BEGIN RETURN a; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pi(n NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN RETURN n + 1; "
                     + "END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE po3(s VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN IF (TRUE) "
                     + "THEN CALL pa(:s); END IF; RETURN 1; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE po4(s VARCHAR(16777216)) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN IF "
                     + "(TRUE) THEN CALL pa(:s); END IF; RETURN 1; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE po5(s VARCHAR(10)) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN IF "
                     + "(TRUE) THEN CALL pa(:s); END IF; RETURN 1; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE add_dml(so OBJECT, qid VARCHAR) RETURNS OBJECT LANGUAGE SQL AS $$ "
                     + "BEGIN RETURN so; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE abs(n NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN RETURN 7; END "
                     + "$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE upper(s VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "'proc'; END $$");
             assertAnswer(
@@ -109,25 +109,25 @@ public class AssignedCallPlaceTest extends MeasuredCellsTestSupport {
                     + "error: error line 0 at position -1 | Invalid argument types for function 'PN': (DATE)",
                 "DECLARE d DATE; r RESULTSET; BEGIN r := (CALL pn(:d)); RETURN 1; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pn(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pd(DATE)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pa(ARRAY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pi(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS po3(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS po4(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS po5(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS add_dml(OBJECT, VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS abs(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS upper(VARCHAR)");
         }
     }
@@ -135,60 +135,60 @@ public class AssignedCallPlaceTest extends MeasuredCellsTestSupport {
     @Test
     public void acrossLinesAndInsideConstructs() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pn(n NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN RETURN n + 1; "
                     + "END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pd(d DATE) RETURNS DATE LANGUAGE SQL AS $$ BEGIN RETURN d; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pa(a ARRAY) RETURNS ARRAY LANGUAGE SQL AS $$ BEGIN RETURN a; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pt(t TIME) RETURNS TIME LANGUAGE SQL AS $$ BEGIN RETURN t; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pts(t TIMESTAMP_NTZ) RETURNS TIMESTAMP_NTZ LANGUAGE SQL AS $$ BEGIN "
                     + "RETURN t; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE ptl(t TIMESTAMP_LTZ) RETURNS TIMESTAMP_LTZ LANGUAGE SQL AS $$ BEGIN "
                     + "RETURN t; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pb(b BOOLEAN) RETURNS BOOLEAN LANGUAGE SQL AS $$ BEGIN RETURN b; END "
                     + "$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pf(f FLOAT) RETURNS FLOAT LANGUAGE SQL AS $$ BEGIN RETURN f; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pv(s VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN s; END "
                     + "$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE add_dml(so OBJECT, qid VARCHAR) RETURNS OBJECT LANGUAGE SQL AS $$ "
                     + "BEGIN RETURN so; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE abs(n NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN RETURN 7; END "
                     + "$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE sum(n NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN RETURN 7; END "
                     + "$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE lower(s VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                     + "'proc'; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE greatest(a NUMBER, b NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN "
                     + "RETURN 7; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE nvl(a NUMBER, b NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN "
                     + "RETURN 7; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE zq_plain(n NUMBER) RETURNS NUMBER LANGUAGE SQL AS $$ BEGIN RETURN 7; "
                     + "END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE po3(s VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN IF (TRUE) "
                     + "THEN CALL pa(:s); END IF; RETURN 1; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE po6(s STRING) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN IF (TRUE) "
                     + "THEN CALL pa(:s); END IF; RETURN 1; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE po7(s TEXT) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN IF (TRUE) THEN "
                     + "CALL pa(:s); END IF; RETURN 1; END $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE pob(b BINARY) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN IF (TRUE) "
                     + "THEN CALL pa(:b); END IF; RETURN 1; END $$");
             assertAnswer(
@@ -226,45 +226,45 @@ public class AssignedCallPlaceTest extends MeasuredCellsTestSupport {
                 "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 45 : Division by zero",
                 "DECLARE x NUMBER; BEGIN IF (TRUE) THEN x := (CALL pn(1/0)); END IF; RETURN x; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pn(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pd(DATE)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pa(ARRAY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pt(TIME)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pts(TIMESTAMP_NTZ)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ptl(TIMESTAMP_LTZ)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pb(BOOLEAN)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pf(FLOAT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pv(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS add_dml(OBJECT, VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS abs(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS sum(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS lower(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS greatest(NUMBER, NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nvl(NUMBER, NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS zq_plain(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS po3(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS po6(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS po7(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pob(BINARY)");
         }
     }

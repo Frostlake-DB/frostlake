@@ -100,11 +100,11 @@ public class DescribeObjectTest extends BaseDatabaseTest {
 
     @Test
     public void describeNonexistentFunctionFails() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nFunction 'TEST_DB.TEST_SCHEMA.NO_SUCH_FN' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("DESCRIBE FUNCTION no_such_fn()");
             }
-        });
+        }).getMessage());
     }
 }

@@ -20,6 +20,7 @@ import dev.frostlake.BaseDatabaseTest;
 
 import java.util.Locale;
 
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -38,6 +39,12 @@ public class TableOwnContainersTest extends BaseDatabaseTest {
     private String ddl(final String table) {
         return String.valueOf(engine.execute("SELECT GET_DDL('TABLE', '" + table + "')").getResultSets().get(0)
             .getRows().get(0).getValues().get(0));
+    }
+
+    /** What SHOW TABLES lists for a table's search optimization. */
+    private String searchOptimization(final String table) {
+        final ResultSet tables = engine.executeQuery("SHOW TABLES LIKE '" + table + "'");
+        return cell(tables, soleRowWhere(tables, "name", table.toUpperCase(Locale.ROOT)), "search_optimization");
     }
 
     private int listed(final String sql) {
@@ -59,18 +66,18 @@ public class TableOwnContainersTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE plain3 LIKE plain");
         assertEquals(0, listed("SHOW PRIMARY KEYS IN TABLE plain2"));
         assertEquals(0, listed("SHOW UNIQUE KEYS IN TABLE plain3"));
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nconstraint 'NOSUCH' does not exist", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE plain DROP CONSTRAINT nosuch");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nconstraint 'primary key' does not exist", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE plain DROP PRIMARY KEY");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -124,10 +131,15 @@ public class TableOwnContainersTest extends BaseDatabaseTest {
         engine.execute("ALTER TABLE bare SET STAGE_FILE_FORMAT = (TYPE = CSV SKIP_HEADER = 2)");
         engine.execute("ALTER TABLE bare ADD SEARCH OPTIMIZATION ON EQUALITY(a)");
         engine.execute("ALTER TABLE bare DROP SEARCH OPTIMIZATION ON EQUALITY(a)");
+        assertEquals("OFF", searchOptimization("bare"));
         engine.execute("ALTER TABLE bare ADD SEARCH OPTIMIZATION");
+        assertEquals("ON", searchOptimization("bare"));
         engine.execute("CREATE TABLE bare2 CLONE bare");
+        assertEquals("ON", searchOptimization("bare2"));
         engine.execute("ALTER TABLE bare DROP SEARCH OPTIMIZATION");
+        assertEquals("OFF", searchOptimization("bare"));
         engine.execute("ALTER TABLE staged ADD SEARCH OPTIMIZATION ON EQUALITY(b)");
         engine.execute("CREATE TABLE staged2 CLONE staged");
+        assertEquals("ON", searchOptimization("staged2"));
     }
 }

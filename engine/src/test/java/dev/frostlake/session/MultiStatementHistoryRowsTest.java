@@ -20,6 +20,7 @@ import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -92,12 +93,12 @@ public class MultiStatementHistoryRowsTest extends MeasuredCellsTestSupport {
     @Test
     public void aStatementThatFailsEndsTheRequest() {
         engine.execute("CREATE OR REPLACE TABLE msh_failed (a INT)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("JavaScript execution error: Uncaught Execution of multiple statements failed on statement \"SELECT 336202 / 0\" (at line 1, position 40).\nDivision by zero in SYSTEM$MULTISTMT at '    throw `Execution of multiple statements failed on statement {0} (at line {1}, position {2}).`.replace('{1}', LINES[i])' position 4\nstackstrace: \nSYSTEM$MULTISTMT line: 10", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO msh_failed VALUES (336201); SELECT 336202 / 0; SELECT 336203");
             }
-        });
+        }).getMessage());
         assertCells(new String[][] {
             {listing("33620"),
                 "MULTI_STATEMENT|FAILED_WITH_ERROR|0|INSERT INTO msh_failed VALUES (336201); SELECT 336202 / 0; "

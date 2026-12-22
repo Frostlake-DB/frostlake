@@ -22,6 +22,7 @@ import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Every DROP takes a trailing CASCADE or RESTRICT — a table, a view, a sequence, a function, a user and the rest,
@@ -50,14 +51,16 @@ public class DropBehaviorTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE c3 (a INT)");
         engine.execute("CREATE VIEW cv2 AS SELECT 1 AS x");
         engine.execute("CREATE SEQUENCE sq1");
-        engine.execute("DROP VIEW cv CASCADE");
-        engine.execute("DROP TABLE c1 CASCADE");
-        engine.execute("DROP TABLE c2 RESTRICT");
-        engine.execute("DROP TABLE IF EXISTS nothing_here CASCADE");
-        engine.execute("DROP VIEW cv2 RESTRICT");
-        engine.execute("DROP TABLE IF EXISTS c3 RESTRICT");
-        engine.execute("DROP SEQUENCE sq1 CASCADE");
-        engine.execute("DROP TABLE IF EXISTS x2 cascade");
+        assertEquals("CV successfully dropped.", answer("DROP VIEW cv CASCADE"));
+        assertEquals("C1 successfully dropped.", answer("DROP TABLE c1 CASCADE"));
+        assertEquals("C2 successfully dropped.", answer("DROP TABLE c2 RESTRICT"));
+        assertEquals("Drop statement executed successfully (NOTHING_HERE already dropped).",
+            answer("DROP TABLE IF EXISTS nothing_here CASCADE"));
+        assertEquals("CV2 successfully dropped.", answer("DROP VIEW cv2 RESTRICT"));
+        assertEquals("C3 successfully dropped.", answer("DROP TABLE IF EXISTS c3 RESTRICT"));
+        assertEquals("SQ1 successfully dropped.", answer("DROP SEQUENCE sq1 CASCADE"));
+        assertEquals("Drop statement executed successfully (X2 already dropped).",
+            answer("DROP TABLE IF EXISTS x2 cascade"));
         final String[] ifExists = {
             "DROP MATERIALIZED VIEW IF EXISTS mv1 CASCADE", "DROP STREAM IF EXISTS st1 CASCADE",
             "DROP FUNCTION IF EXISTS f1() CASCADE", "DROP TASK IF EXISTS tk1 CASCADE", "DROP STAGE IF EXISTS stg1 CASCADE",
@@ -70,9 +73,12 @@ public class DropBehaviorTest extends BaseDatabaseTest {
             "DROP DATABASE IF EXISTS drop_behavior_nodb RESTRICT",
         };
         for (final String drop : ifExists) {
-            engine.execute(drop);
+            final String told = answer(drop);
+            assertTrue(told.startsWith("Drop statement executed successfully (") && told.endsWith(" already dropped)."),
+                drop + " => " + told);
         }
         assertEquals("0", answer("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'TEST_SCHEMA'"));
+        assertEquals("0", answer("SELECT COUNT(*) FROM information_schema.sequences"));
     }
 
     @Test

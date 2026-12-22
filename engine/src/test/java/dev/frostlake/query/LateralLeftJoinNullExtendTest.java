@@ -98,6 +98,7 @@ public class LateralLeftJoinNullExtendTest extends BaseDatabaseTest {
             INNER JOIN LATERAL (SELECT r.y FROM lat_right r WHERE r.k = t.x) l ON TRUE
             """);
         assertEquals(1, rs.getRows().size());
+        assertEquals("1|10", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -108,6 +109,7 @@ public class LateralLeftJoinNullExtendTest extends BaseDatabaseTest {
             LATERAL (SELECT r.y FROM lat_right r WHERE r.k = t.x) l
             """);
         assertEquals(1, rs.getRows().size());
+        assertEquals("1|10", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -118,5 +120,6 @@ public class LateralLeftJoinNullExtendTest extends BaseDatabaseTest {
             CROSS JOIN LATERAL (SELECT r.y FROM lat_right r WHERE r.k = t.x) l
             """);
         assertEquals(1, rs.getRows().size());
+        assertEquals("1|10", rowsInAnyOrder(rs));
     }
 }

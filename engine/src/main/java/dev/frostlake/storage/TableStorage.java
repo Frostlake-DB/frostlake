@@ -18,11 +18,11 @@ package dev.frostlake.storage;
 
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.ValueComparisons;
+import dev.frostlake.metastore.EnforcedKey;
 import dev.frostlake.metastore.HybridKeys;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.metastore.model.TableStructure;
-import dev.frostlake.metastore.model.UniqueConstraint;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.VariantType;
@@ -57,7 +57,10 @@ public class TableStorage implements RowsLocked {
     /** The lists the last snapshot took, which the next shares what has not changed since with. */
     private ChunkedList<Row> lastTakenRows;
     private ChunkedIds lastTakenIds;
+    /** Where the row of each primary-key value stands, by the value as values compare; see {@link #primaryKeyOf}. */
     private final Map<Object, Integer> primaryKeyIndex;
+    /** The primary key's columns {@link #primaryKeyIndex} was built for: the key may be added, dropped or renamed. */
+    private volatile List<String> indexedKey = Collections.emptyList();
 
     // Stable, monotonic per-row identity, index-aligned with `rows`, drawn from the engine's one sequence
     // (StorageEngine#nextRowId). Lets a transaction reference a specific row across other mutations WITHOUT
@@ -382,7 +385,17 @@ public class TableStorage implements RowsLocked {
     }
 
     public void insert(final Row written) {
-        insertAs(written, -1);
+        insertAs(written, -1, true);
+    }
+
+    /**
+     * Adds a row whose keys are judged already (see {@link #requireApplicable}): a COMMIT's, which looks for a key
+     * another row holds before it writes any.
+     *
+     * @param written the row
+     */
+    void append(final Row written) {
+        insertAs(written, -1, false);
     }
 
     /**
@@ -417,7 +430,7 @@ public class TableStorage implements RowsLocked {
      */
     public void insertRestored(final Row written, final long id) {
         engine.advanceRowIdsPast(id);
-        insertAs(written, id);
+        insertAs(written, id, true);
     }
 
     /**
@@ -432,58 +445,19 @@ public class TableStorage implements RowsLocked {
         return id;
     }
 
-    private void insertAs(final Row written, final long id) {
+    private void insertAs(final Row written, final long id, final boolean judged) {
         writing();
-        // Validate row (columnCount avoids the defensive column-list copy getColumns() makes)
-        if (written.getValues().size() != metadata.columnCount()) {
-            throw new RuntimeException("Row column count mismatch");
-        }
+        requireWidth(written);
         final Row row = inDeclaredCarriers(written);
-
-        // Handle primary key index (always maintain index; enforce constraint only when enabled)
-        if (metadata.hasPrimaryKeyColumns()) {
-            final Object pk = extractPrimaryKey(row);
-            if (pk != null) {
-                if ((engine.enforcePrimaryKey || metadata.isHybrid()) && primaryKeyIndex.containsKey(pk)) {
-                    throw new RuntimeException(metadata.isHybrid() ? HybridKeys.primaryKeyExists()
-                        : "Duplicate primary key: " + pk);
-                }
-                primaryKeyIndex.put(pk, rows.size());
-            }
+        indexCurrentKey();
+        if (judged) {
+            requireNewKeys(row);
         }
 
-        // Enforce UNIQUE columns when opted in (constraints.enforce.uniqueKey). No unique index is
-        // maintained (indexes are intentionally not implemented), so scan for a duplicate value. A hybrid table
-        // holds each UNIQUE key whole, one over several columns as one (documented).
-        if (metadata.isHybrid()) {
-            for (final UniqueConstraint key : HybridKeys.uniqueKeys(metadata)) {
-                final List<Object> value = HybridKeys.keyOf(metadata, key.getColumnNames(), row);
-                if (value == null) {
-                    continue;
-                }
-                for (final Row existing : rows) {
-                    if (value.equals(HybridKeys.keyOf(metadata, key.getColumnNames(), existing))) {
-                        throw new RuntimeException(HybridKeys.uniqueViolated(metadata, key));
-                    }
-                }
-            }
-        } else if (engine.enforceUniqueKey) {
-            final List<TableColumn> cols = metadata.getColumns();
-            for (int i = 0; i < cols.size(); i++) {
-                if (!cols.get(i).isUnique() || cols.get(i).isPrimaryKey() || i >= row.getValues().size()) {
-                    continue;
-                }
-                final Object value = row.getValue(i);
-                if (value == null) {
-                    continue;
-                }
-                for (final Row existing : rows) {
-                    if (i < existing.getValues().size() && value.equals(existing.getValue(i))) {
-                        throw new RuntimeException(
-                            "Duplicate unique key on column '" + cols.get(i).getName() + "': " + value);
-                    }
-                }
-            }
+        // The primary key's index is kept whether or not the engine enforces the key.
+        final Object pk = primaryKeyOf(row);
+        if (pk != null) {
+            primaryKeyIndex.put(pk, rows.size());
         }
 
         rows.add(row);
@@ -493,33 +467,172 @@ public class TableStorage implements RowsLocked {
         written();
     }
 
+    /** Refuses a row that is not as wide as the table (columnCount avoids the defensive copy getColumns() makes). */
+    private void requireWidth(final Row row) {
+        if (row.getValues().size() != metadata.columnCount()) {
+            throw new RuntimeException("Row column count mismatch");
+        }
+    }
+
+    /** The keys the table holds its rows to (see {@link EnforcedKey}). */
+    private List<EnforcedKey> enforcedKeys() {
+        return EnforcedKey.of(metadata, engine.enforcePrimaryKey, engine.enforceUniqueKey);
+    }
+
+    /** Refuses a new row that repeats a key a stored row holds. A UNIQUE key has no index and is looked for. */
+    private void requireNewKeys(final Row row) {
+        for (final EnforcedKey key : enforcedKeys()) {
+            final List<Object> value = key.valueOf(row);
+            if (value == null) {
+                continue;
+            }
+            if (key.isPrimary()) {
+                if (primaryKeyIndex.containsKey(primaryKeyOf(row))) {
+                    throw key.repeatedBy(row);
+                }
+                continue;
+            }
+            for (final Row existing : rows) {
+                if (value.equals(key.valueOf(existing))) {
+                    throw key.repeatedBy(row);
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses the changes a COMMIT is about to write where the table cannot take them, before any is written: a row
+     * of another width than the table's, and a key value a changed or an added row takes that another row of the
+     * table holds once all of them are written. Another session may have committed that row since the transaction
+     * looked. A key two rows shared before, and no written row takes, is none of the commit's.
+     *
+     * @param updates the new images of stored rows, by row identity, or null for none; a row no longer stored is
+     *                passed over
+     * @param deletes the identities of the rows deleted, or null for none
+     * @param inserts the rows added, or null for none
+     */
+    public void requireApplicable(final Map<Long, Row> updates, final Set<Long> deletes, final List<Row> inserts) {
+        if (inserts != null) {
+            for (final Row row : inserts) {
+                requireWidth(row);
+            }
+        }
+        final List<EnforcedKey> keys = enforcedKeys();
+        if (keys.isEmpty() || (updates == null || updates.isEmpty()) && (inserts == null || inserts.isEmpty())) {
+            return;
+        }
+        final List<Row> before = new ArrayList<>();
+        final List<Row> after = new ArrayList<>();
+        if (updates != null && !updates.isEmpty()) {
+            for (int i = 0; i < getRowCount(); i++) {
+                final Row image = updates.get(Long.valueOf(getRowId(i)));
+                if (image != null) {
+                    before.add(getRow(i));
+                    after.add(image);
+                }
+            }
+        }
+        if (inserts != null) {
+            for (final Row row : inserts) {
+                before.add(null);
+                after.add(row);
+            }
+        }
+        for (final EnforcedKey key : keys) {
+            final Set<List<Object>> taken = key.requireDistinct(before, after);
+            if (key.isPrimary()) {
+                for (final List<Object> value : taken) {
+                    final long holder = rowIdOfPrimaryKey(value);
+                    if (holder >= 0 && !isWritten(holder, updates, deletes)) {
+                        throw key.repeatedBy(getRow(positionOf(holder, Integer.MAX_VALUE)));
+                    }
+                }
+            } else if (!taken.isEmpty()) {
+                for (int i = 0; i < getRowCount(); i++) {
+                    if (!isWritten(getRowId(i), updates, deletes)) {
+                        key.requireNotTaken(taken, getRow(i));
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isWritten(final long id, final Map<Long, Row> updates, final Set<Long> deletes) {
+        final Long identity = Long.valueOf(id);
+        return updates != null && updates.containsKey(identity) || deletes != null && deletes.contains(identity);
+    }
+
+    /**
+     * Writes a row's new image. The statement or the COMMIT that writes it has judged its keys with every other row it
+     * writes, which row by row could not be told: two rows may swap theirs.
+     *
+     * @param rowIndex the row's position
+     * @param written  its new image
+     */
     public void update(final int rowIndex, final Row written) {
         writing();
         if (rowIndex < 0 || rowIndex >= rows.size()) {
             throw new RuntimeException("Invalid row index: " + rowIndex);
         }
         final Row newRow = inDeclaredCarriers(written);
+        indexCurrentKey();
+        final Object oldPk = primaryKeyOf(rows.get(rowIndex));
+        final Object newPk = primaryKeyOf(newRow);
+        rows.set(rowIndex, newRow);
+        if (newPk == null || !newPk.equals(oldPk)) {
+            if (oldPk != null) {
+                // A row written before this one may have taken the value over, which it then keeps.
+                primaryKeyIndex.remove(oldPk, Integer.valueOf(rowIndex));
+            }
+            if (newPk != null) {
+                primaryKeyIndex.put(newPk, Integer.valueOf(rowIndex));
+            }
+        }
+        written();
+    }
 
-        // Update primary key index if needed
-        if (!metadata.getPrimaryKeys().isEmpty()) {
-            final Row oldRow = rows.get(rowIndex);
-            final Object oldPk = extractPrimaryKey(oldRow);
-            final Object newPk = extractPrimaryKey(newRow);
-
-            final boolean pkChanged = oldPk == null ? newPk != null : !oldPk.equals(newPk);
-            if (pkChanged) {
-                if (oldPk != null) primaryKeyIndex.remove(oldPk);
-                if (newPk != null) {
-                    if (engine.enforcePrimaryKey && primaryKeyIndex.containsKey(newPk)) {
-                        throw new RuntimeException("Duplicate primary key: " + newPk);
+    /**
+     * Takes back what a COMMIT wrote into the rows (see {@link AppliedRows}): the rows it added go, the ones it
+     * deleted stand again where they stood under the identities they had, and the ones it replaced are as they were.
+     *
+     * @param applied what it wrote
+     */
+    void takeBack(final AppliedRows applied) {
+        writing();
+        synchronized (rows) {
+            synchronized (rowIds) {
+                final List<Integer> deletedAt = applied.deletedAt();
+                final int kept = applied.rowsBefore() - deletedAt.size();
+                final int first = deletedAt.isEmpty() ? kept : deletedAt.get(0).intValue();
+                final List<Row> tailRows = new ArrayList<>(trackedRows.subList(first, kept));
+                final List<Long> tailIds = new ArrayList<>(trackedIds.subList(first, kept));
+                trackedRows.truncate(first);
+                trackedIds.truncate(first);
+                int back = 0;
+                int tail = 0;
+                for (int at = first; at < applied.rowsBefore(); at++) {
+                    if (back < deletedAt.size() && deletedAt.get(back).intValue() == at) {
+                        trackedRows.add(applied.deleted().get(back));
+                        trackedIds.add(applied.deletedIds().get(back));
+                        back++;
+                    } else {
+                        trackedRows.add(tailRows.get(tail));
+                        trackedIds.add(tailIds.get(tail));
+                        tail++;
                     }
-                    primaryKeyIndex.put(newPk, rowIndex);
+                }
+                for (int i = applied.replaced().size() - 1; i >= 0; i--) {
+                    trackedRows.set(applied.replacedAt().get(i).intValue(), applied.replaced().get(i));
                 }
             }
         }
-
-        rows.set(rowIndex, newRow);
+        rebuildPrimaryKeyIndex();
         written();
+    }
+
+    /** What the rows are of. */
+    public Table metadata() {
+        return metadata;
     }
 
     public void delete(final int rowIndex) {
@@ -528,19 +641,11 @@ public class TableStorage implements RowsLocked {
             return; // Silently ignore out of bounds (may have been deleted already)
         }
 
-        if (!metadata.getPrimaryKeys().isEmpty()) {
-            final Row row = rows.get(rowIndex);
-            final Object pk = extractPrimaryKey(row);
-            if (pk != null) primaryKeyIndex.remove(pk);
-        }
-
         rows.remove(rowIndex);
         rowIds.remove(rowIndex);
 
         // Rebuild primary key index after deletion
-        if (metadata.hasPrimaryKeyColumns()) {
-            rebuildPrimaryKeyIndex();
-        }
+        rebuildPrimaryKeyIndex();
         written();
     }
 
@@ -582,9 +687,7 @@ public class TableStorage implements RowsLocked {
                 trackedIds.addAll(keptIds);
             }
         }
-        if (metadata.hasPrimaryKeyColumns()) {
-            rebuildPrimaryKeyIndex();
-        }
+        rebuildPrimaryKeyIndex();
         written();
     }
 
@@ -786,9 +889,7 @@ public class TableStorage implements RowsLocked {
     /** Install a REPLACEMENT row at {@code index} — UPDATE never mutates a stored row in place,
      *  which is what lets {@link #takeSnapshot} keep pointer copies instead of deep copies. */
     public void replaceRow(final int index, final Row newRow) {
-        writing();
-        rows.set(index, inDeclaredCarriers(newRow));
-        written();
+        update(index, newRow);
     }
 
     /**
@@ -870,10 +971,7 @@ public class TableStorage implements RowsLocked {
             snapshots.set(s, new TableSnapshot(snapshot.epochMillis, snapshot.sequence, kept, snapshot.rowIds,
                 snapshot.layout, snapshot.asTakenRows));
         }
-        primaryKeyIndex.clear();
-        if (metadata.hasPrimaryKeyColumns()) {
-            rebuildPrimaryKeyIndex();
-        }
+        rebuildPrimaryKeyIndex();
     }
 
     /**
@@ -968,15 +1066,42 @@ public class TableStorage implements RowsLocked {
         return rows.get(index);
     }
 
-    public Row getRowByPrimaryKey(final Object key) {
+    /**
+     * The identity of the row that holds a value of the primary key.
+     *
+     * @param value the value, as {@link EnforcedKey#valueOf} answers it
+     * @return the row's identity, or -1 when no stored row holds the value
+     */
+    public long rowIdOfPrimaryKey(final List<Object> value) {
         StatementReadSet.note(this);
-        final Integer index = primaryKeyIndex.get(key);
-        return index != null ? rows.get(index) : null;
+        if (!indexedKey.equals(metadata.getPrimaryKeys())) {
+            // The key changed and no row was written since: a read leaves the index to the next write.
+            for (int i = 0; i < rows.size(); i++) {
+                if (indexKey(value).equals(primaryKeyOf(rows.get(i)))) {
+                    return getRowId(i);
+                }
+            }
+            return -1L;
+        }
+        final Integer index = primaryKeyIndex.get(indexKey(value));
+        synchronized (rowIds) {
+            // Read beside another session's write, the index may name a place that is gone: the count of writes tells.
+            return index != null && index.intValue() < trackedIds.size() ? trackedIds.getLong(index.intValue()) : -1L;
+        }
     }
 
-    /** The primary-key value (single value, or list for a composite key) of {@code row}; null if no PK. */
-    public Object primaryKeyOf(final Row row) {
-        return metadata.hasPrimaryKeyColumns() ? extractPrimaryKey(row) : null;
+    /** The value of the primary key a row holds, as the index keys it; null without a key and where one is NULL. */
+    private Object primaryKeyOf(final Row row) {
+        if (!metadata.hasPrimaryKeyColumns()) {
+            return null;
+        }
+        final List<Object> value = HybridKeys.keyOf(metadata, metadata.getPrimaryKeys(), row);
+        return value == null ? null : indexKey(value);
+    }
+
+    /** A key of one column by its value alone, one of several by the list. */
+    private static Object indexKey(final List<Object> value) {
+        return value.size() == 1 ? value.get(0) : value;
     }
 
     public int getRowCount() {
@@ -1072,29 +1197,24 @@ public class TableStorage implements RowsLocked {
         return metadata.drawIdentityValue();
     }
 
-    private Object extractPrimaryKey(final Row row) {
-        // One snapshot of the PK names per call — getPrimaryKeys() copies per call, and this
-        // runs per WRITTEN row.
-        final List<String> pkColumns = metadata.getPrimaryKeys();
-        if (pkColumns.size() == 1) {
-            final int index = metadata.getColumnIndex(pkColumns.get(0));
-            return row.getValues().get(index);
-        } else {
-            // Composite key
-            final List<Object> keyValues = new ArrayList<>();
-            for (final String pkColumn : pkColumns) {
-                final int index = metadata.getColumnIndex(pkColumn);
-                keyValues.add(row.getValues().get(index));
-            }
-            return keyValues;
+    /** Rebuilds the index where the primary key is not the one it was built for: one added, dropped or renamed. */
+    private void indexCurrentKey() {
+        if (metadata.hasPrimaryKeyColumns() ? !indexedKey.equals(metadata.getPrimaryKeys()) : !indexedKey.isEmpty()) {
+            rebuildPrimaryKeyIndex();
         }
     }
 
     private void rebuildPrimaryKeyIndex() {
         primaryKeyIndex.clear();
+        indexedKey = metadata.getPrimaryKeys();
+        if (indexedKey.isEmpty()) {
+            return;
+        }
         for (int i = 0; i < rows.size(); i++) {
-            final Object pk = extractPrimaryKey(rows.get(i));
-            primaryKeyIndex.put(pk, i);
+            final Object pk = primaryKeyOf(rows.get(i));
+            if (pk != null) {
+                primaryKeyIndex.put(pk, i);
+            }
         }
     }
 }

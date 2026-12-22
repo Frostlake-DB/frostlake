@@ -91,9 +91,16 @@ public class ParenthesizedFromJoinTest extends BaseDatabaseTest {
     public void parenthesizedJoinAsRightSideOfOuterJoin() {
         // The inner chain executes first and its aliases join the outer scope, so the outer ON can
         // reference them (Snowflake-verified shape).
+        // Orders 1 and 2 have a shipment; order 3 has none and drops out.
         final ResultSet rs = engine.executeQuery("""
-            SELECT COUNT(*) FROM orders o
-            JOIN ( ship s JOIN orders o2 ON s.order_id = o2.order_id ) ON o.order_id = s.order_id""");
-        assertEquals(1, rs.getRowCount());
+            SELECT o.order_id, s.dest, o2.status FROM orders o
+            JOIN ( ship s JOIN orders o2 ON s.order_id = o2.order_id ) ON o.order_id = s.order_id
+            ORDER BY o.order_id""");
+        assertEquals(2, rs.getRowCount());
+        assertEquals(1, ((Number) rs.getRows().get(0).getValue(0)).intValue());
+        assertEquals(5, ((Number) rs.getRows().get(0).getValue(1)).intValue());
+        assertEquals("OPEN", rs.getRows().get(0).getValue(2));
+        assertEquals(2, ((Number) rs.getRows().get(1).getValue(0)).intValue());
+        assertEquals(8, ((Number) rs.getRows().get(1).getValue(1)).intValue());
     }
 }

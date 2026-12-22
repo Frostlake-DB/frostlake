@@ -29,6 +29,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.security.PasswordSignIn;
 import dev.frostlake.security.SessionDirectory;
+import dev.frostlake.security.SignIn;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.transaction.OptimisticRead;
 import dev.frostlake.transaction.OptimisticReadGate;
@@ -619,9 +620,28 @@ public class ConcurrentDatabaseEngine {
         return signInRequired;
     }
 
-    /** A session as a request may resume it: none that nobody signed in to, where the server asks for a sign-in. */
+    /**
+     * A session as a request may resume it. Where the server asks for a sign-in that is none nobody signed in to, and
+     * none whose user has been disabled or dropped since: such a user runs no further statement (documented).
+     */
     private SessionContext resumable(final SessionContext session) {
-        return session != null && signInRequired && session.getSettings().getUser() == null ? null : session;
+        if (session == null || !signInRequired) {
+            return session;
+        }
+        final SignIn signIn = session.getSettings().getSignIn();
+        return signIn != null && signIn.userStands(engine.getCatalog()) ? session : null;
+    }
+
+    /**
+     * Whether the name and the password a session was signed in to with would still open one: a request that gives
+     * them again is let in to the session they opened only then.
+     *
+     * @param session the session
+     * @return whether they hold, always so where the server asks for no sign-in
+     */
+    public boolean credentialsHold(final SessionContext session) {
+        final SignIn signIn = session.getSettings().getSignIn();
+        return !signInRequired || signIn != null && signIn.credentialsHold(engine.getCatalog());
     }
 
     /**
@@ -643,7 +663,7 @@ public class ConcurrentDatabaseEngine {
                 return false;
             }
             final dev.frostlake.security.SessionContext context = engine.getSecurityManager().getSessionContext();
-            session.getSettings().setUser(user.getName());
+            session.getSettings().signIn(user);
             context.bindSettings(session.getSettings());
             final String warehouse;
             final String[] place;

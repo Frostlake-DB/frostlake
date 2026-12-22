@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.executor.expressions.DefaultMarkerExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.SubqueryExpression;
@@ -78,7 +79,7 @@ final class MergeExecutor {
     // entries: the condition shape and the value shapes. Thread-local because this executor is a
     // per-engine singleton; cleared at every MERGE entry so no rows/tables outlive their statement.
     private final ThreadLocal<Map<String, MergeRowShape>> shapeCache =
-        new ThreadLocal<Map<String, MergeRowShape>>() {
+        new EngineThreadLocal<Map<String, MergeRowShape>>() {
             @Override
             protected Map<String, MergeRowShape> initialValue() {
                 return new HashMap<String, MergeRowShape>();
@@ -141,9 +142,9 @@ final class MergeExecutor {
     Object executeMergeFromContext(final FrostlakeParser.MergeStatementContext ctx) {
         shapeCache.get().clear();
         try {
-            // Deferred-apply: ensure a transaction exists to buffer MERGE's writes into (autocommit then
-            // applies it at statement end). The immediate path is unaffected.
-            if (executor.isDeferredApply() && !executor.getTransactionManager().hasActiveTransaction()
+            // Ensure a transaction exists to buffer MERGE's writes into (autocommit then applies it at statement
+            // end), or, where DML applies at once, to log them in: a MERGE that fails takes back what it wrote.
+            if (!executor.getTransactionManager().hasActiveTransaction()
                     && !ExplainPlan.planning()) {
                 executor.getTransactionManager().beginTransaction();
             }
@@ -167,7 +168,7 @@ final class MergeExecutor {
             CalledRoutineSources.require(ctx, executor);
             // A MERGE reads its target, then needs what its clauses do: INSERT, UPDATE and DELETE are asked in
             // that order, whatever order the clauses stand in (live-verified).
-            executor.requirePrivilege(Privilege.SELECT, "TABLE", targetTableName);
+            executor.requirePrivilege(Privilege.SELECT, "TABLE", targetTableName, "Object");
             for (final Privilege written : new Privilege[] {Privilege.INSERT, Privilege.UPDATE, Privilege.DELETE}) {
                 for (final FrostlakeParser.MergeClauseContext clause : ctx.mergeClause()) {
                     final boolean does = written == Privilege.INSERT ? clause.INSERT() != null
@@ -207,8 +208,8 @@ final class MergeExecutor {
                 sourceRows = values.rows;
                 sourceTable = values.table;
             } else if (mergeSource instanceof FrostlakeParser.MergeSourceTableContext) {
-                // USING table_name — or a VIEW, whose body is expanded as a FROM clause expands it, or a STREAM,
-                // which is consumed on commit like INSERT ... SELECT FROM stream.
+                // USING table_name — or a VIEW, a MATERIALIZED VIEW or a DYNAMIC TABLE, read as a FROM clause reads
+                // it, or a STREAM, which is consumed on commit like INSERT ... SELECT FROM stream.
                 final FrostlakeParser.MergeSourceTableContext tableCtx = (FrostlakeParser.MergeSourceTableContext) mergeSource;
                 final String sourceTableName =
                     executor.searchPathQualified(executor.resolveObjectName(tableCtx.objectName()));
@@ -216,20 +217,18 @@ final class MergeExecutor {
                 final TableData travelSource = tableCtx.timeTravelClause() == null ? null
                     : executor.identifierSourceAtTravelPoint(sourceTableName, sourceAlias, tableCtx.timeTravelClause(),
                         tableCtx.objectName().getStart());
-                // A view's body is expanded first, so a relation it may not read is told ahead of the view's own
-                // SELECT.
-                final TableData viewSource = travelSource != null ? travelSource
-                    : executor.resolveViewTableData(sourceTableName, sourceAlias);
-                executor.requireSelect(sourceTableName);
-                final TableData streamSource = viewSource != null ? viewSource
-                    : executor.resolveStreamTableData(sourceTableName, sourceAlias);
-                if (streamSource != null) {
-                    sourceRows = streamSource.rows;
-                    sourceTable = streamSource.table;
-                    sourceDescription = streamSource.describe();
+                // Without an alias it answers to its own name, however far the statement qualifies it.
+                final TableData namedSource = travelSource != null ? travelSource
+                    : executor.planNamedSource(sourceTableName, sourceAlias != null ? sourceAlias
+                        : FromSourceNames.lastPart(executor.resolveObjectNameParts(tableCtx.objectName())));
+                if (namedSource != null) {
+                    sourceRows = namedSource.rows;
+                    sourceTable = namedSource.table;
+                    sourceDescription = namedSource.describe();
                 } else {
                     // Looked up the way a FROM clause looks a table up, before any row is read, so a missing
                     // source is a missing Object rather than missing storage (live-verified).
+                    executor.requireSelect(sourceTableName);
                     sourceTable = executor.getCatalog().resolveTableAsWritten(sourceTableName, "Object");
                     final String fullyQualifiedSourceName = executor.getFullyQualifiedTableName(sourceTableName);
                     sourceTable.setQualifiedName(fullyQualifiedSourceName);
@@ -265,6 +264,7 @@ final class MergeExecutor {
                     sourceColumns.add(col);
                 }
                 sourceTable = new Table("SOURCE", sourceColumns, false);
+                sourceTable.setCarriedFloors(subquery.shape.getCarriedFloors());
             }
             // Apply source column aliases if specified: USING (...) AS s (col1, col2, col3)
             if (ctx.identifierList() != null && sourceTable != null) {
@@ -317,6 +317,11 @@ final class MergeExecutor {
             if (subqueryRefusal != null) {
                 throw subqueryRefusal;
             }
+            // A MERGE reads the rows of both its relations, and shows them by what it writes.
+            if (!executor.aggregationFloors(targetTable).isEmpty()
+                    || mergeSourceTable != null && !executor.aggregationFloors(mergeSourceTable).isEmpty()) {
+                throw AggregationPolicyViolation.required();
+            }
             // An EXPLAIN compiles the statement and reads no row (see ExplainPlan).
             if (ExplainPlan.planning()) {
                 return null;
@@ -336,13 +341,6 @@ final class MergeExecutor {
             List<Row> targetRows = targetStorage.scan();
             final TransactionWriteSet mergeWriteSet = executor.isDeferredApply()
                 ? executor.getTransactionManager().getCurrentTransaction().getWriteSet() : null;
-            // A row a NOT MATCHED clause inserts is judged against the keys the table holds as the statement writes
-            // it, the rows this transaction wrote included, as an INSERT's row is (see DeferredInsertGuard).
-            final DeferredInsertGuard insertGuard = executor.isDeferredApply()
-                ? new DeferredInsertGuard(targetTable, targetStorage, mergeWriteSet, fullyQualifiedTargetName,
-                    executor.getStorageEngine().isEnforcePrimaryKey(),
-                    executor.getStorageEngine().isEnforceUniqueKey())
-                : null;
             // Deferred mode: the MERGE must see its TARGET through the transaction overlay — pending
             // updates applied, pending deletes removed, and this transaction's own pending INSERTS
             // matchable — otherwise a row inserted earlier in the same explicit transaction silently
@@ -572,7 +570,7 @@ final class MergeExecutor {
                     if (!changed.isEmpty() || !deleted.isEmpty()) {
                         requireUnlockedOnce(lockChecked, fullyQualifiedTargetName, targetTable);
                     }
-                    if (targetTable.isHybrid()) {
+                    if (guards.holdsKeys(targetTable)) {
                         // Each key is judged over the table as the statement leaves it: the images written and the
                         // deleted rows gone.
                         guards.requireUpdate(targetTable, fullyQualifiedTargetName, without(scannedTargets, deleted),
@@ -657,6 +655,13 @@ final class MergeExecutor {
             plan.add(new StageOperator("WHEN NOT MATCHED[" + notMatchedClauses.size() + " clauses]") {
                 @Override
                 protected List<Row> apply(final List<Row> targets) {
+                    // An inserted row is judged against the keys the table holds as the statement writes it, what its
+                    // WHEN MATCHED clauses and the transaction changed included, as an INSERT's row is.
+                    final DeferredInsertGuard insertGuard = executor.isDeferredApply() && !notMatchedClauses.isEmpty()
+                        ? new DeferredInsertGuard(targetTable, targetStorage, mergeWriteSet, fullyQualifiedTargetName,
+                            executor.getStorageEngine().isEnforcePrimaryKey(),
+                            executor.getStorageEngine().isEnforceUniqueKey())
+                        : null;
                     for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
                         if (matchedSourceIndices.contains(sourceIdx)) {
                             continue;

@@ -98,12 +98,12 @@ public class UpdateTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE products (id INTEGER, name VARCHAR, price INTEGER)");
         engine.execute("INSERT INTO products VALUES (1, 'Widget', 100), (2, 'Gadget', 200)");
 
-        // Update price with calculation
-        engine.execute("UPDATE products SET price = 150 WHERE id = 1");
+        // The new price is computed from the row's own old one.
+        engine.execute("UPDATE products SET price = price + 50 WHERE id = 1");
 
-        final ResultSet result = engine.executeQuery("SELECT * FROM products WHERE id = 1");
-        final Row row = result.getRows().get(0);
-        assertEquals(150L, row.getValue(2));
+        final ResultSet result = engine.executeQuery("SELECT * FROM products ORDER BY id");
+        assertEquals(150L, result.getRows().get(0).getValue(2));
+        assertEquals(200L, result.getRows().get(1).getValue(2));
     }
 
     @Test

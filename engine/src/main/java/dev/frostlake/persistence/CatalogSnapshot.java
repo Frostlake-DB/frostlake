@@ -64,9 +64,9 @@ public class CatalogSnapshot implements Serializable {
     public long snapshotSequence;
     /** The identity the next row stored would have taken; zero on a snapshot written before identities were kept. */
     public long nextRowId;
-    /** The files each permanent table has loaded, by the table's storage key; null on an older snapshot. */
+    /** Read alone: the files each permanent table had loaded, by its storage key, before its table kept them. */
     public Map<String, List<String>> copyLoadedFiles;
-    /** The files each COPY loaded, as LOAD_HISTORY and COPY_HISTORY list them, oldest first; null on an older one. */
+    /** Read alone: what each COPY did, by its table's storage key, before the table kept it. */
     public List<LoadRecordSnapshot> loadHistory;
     /** The statements a time-travel point may name by query ID, oldest first; null on an older snapshot. */
     public List<QueryPointSnapshot> queryPoints;

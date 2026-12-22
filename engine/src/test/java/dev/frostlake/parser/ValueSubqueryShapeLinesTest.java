@@ -28,13 +28,17 @@ public class ValueSubqueryShapeLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theFaultInside() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 20 unexpected '1'. | syntax error line 1 at position 24 unexpected ')'.",
             "SELECT (SELECT 1 AS 1, 2)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 20 unexpected 'AS'. | syntax error line 1 at position 23 unexpected '2'.",
             "SELECT (SELECT 1, 2 AS 2)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax "
@@ -56,7 +60,9 @@ public class ValueSubqueryShapeLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'SELECT'. | syntax "
                 + "error line 1 at position 24 unexpected 'y'. | syntax error line 1 at position 33 unexpected ')'.",
             "SELECT CAST((SELECT 1 x y) AS INT); SELECT 1 x y");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 16 unexpected '('. | syntax error line 1 at position 24 unexpected '('.",
             "SELECT (SELECT ((EXTRACT('wks' FROM d))) FROM t) FROM t");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'SELECT'.",
@@ -68,7 +74,9 @@ public class ValueSubqueryShapeLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected 'ON'.",
             "SELECT 1 FROM t JOIN n ON t.a = (SELECT 1 x y)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'y'. | syntax error line "
+                + "1 at position 53 unexpected 'SELECT'.",
             "SELECT 1 FROM t WHERE EXISTS (SELECT 1 x y) AND a = (SELECT 2 z w)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'WITH'. | syntax error "
@@ -135,9 +143,9 @@ public class ValueSubqueryShapeLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCastAnInListACaseAndAJoin() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'SELECT'. | syntax "
@@ -210,9 +218,9 @@ public class ValueSubqueryShapeLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void twoQueriesAndAWith() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'y'. | syntax error "
@@ -226,7 +234,9 @@ public class ValueSubqueryShapeLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax "
                 + "error line 1 at position 19 unexpected 'y'.",
             "SELECT (SELECT 1 x y), (SELECT 2 z w)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ','. | syntax error line "
+                + "1 at position 13 unexpected 'SELECT'. | syntax error line 1 at position 24 unexpected 'y'.",
             "SELECT 1 +, (SELECT 1 x y)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected 'SELECT'. | syntax "
@@ -247,11 +257,17 @@ public class ValueSubqueryShapeLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'WITH'. | syntax "
                 + "error line 1 at position 31 unexpected 'SELECT'.",
             "SELECT 1 WHERE 1 = (WITH c AS (SELECT 1 x y) SELECT 1 FROM c)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 16 unexpected '('. | syntax error line 1 at position 24 unexpected '('.",
             "SELECT (SELECT ((EXTRACT('wks' FROM d))) FROM t)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 22 unexpected '('.",
             "SELECT (SELECT EXTRACT('wks' FROM d) FROM t) FROM t");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 16 unexpected 'EXTRACT'. | syntax error line 1 at position 23 unexpected '('.",
             "SELECT (SELECT (EXTRACT('wks' FROM d)) FROM t) FROM t");
     }
 }

@@ -18,6 +18,7 @@ package dev.frostlake.security;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.metastore.model.View;
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -129,5 +130,45 @@ public class ViewRowAccessPolicyTest extends BaseDatabaseTest {
 
         useRole("SYSADMIN");
         assertEquals(3, engine.executeQuery("SELECT * FROM orders_view").getRowCount());
+    }
+
+    /** The policy decides which rows there are, whatever a query reads of them. */
+    @Test
+    public void aQueryThatDoesNotReadThePolicysColumnIsFilteredToo() {
+        createOrdersAndView();
+        engine.execute("CREATE ROW ACCESS POLICY eu_only AS (r VARCHAR) RETURNS BOOLEAN -> r = 'EU'");
+        engine.execute("ALTER VIEW orders_view ADD ROW ACCESS POLICY eu_only ON (region)");
+
+        final ResultSet ids = engine.executeQuery("SELECT id FROM orders_view ORDER BY id");
+        assertEquals(2, ids.getRowCount());
+        assertEquals("1", String.valueOf(ids.getRows().get(0).getValue(0)));
+        assertEquals("3", String.valueOf(ids.getRows().get(1).getValue(0)));
+        for (final String count : new String[] {"SELECT COUNT(*) FROM orders_view",
+            "SELECT COUNT(id) FROM (SELECT id FROM orders_view)", "SELECT COUNT(*) FROM orders_view v JOIN orders o"
+                + " ON v.id = o.id", "SELECT COUNT(*) FROM (SELECT 1 FROM orders_view)"}) {
+            assertEquals("2", String.valueOf(engine.executeQuery(count).getRows().get(0).getValue(0)), count);
+        }
+    }
+
+    /** A policy over a column the view computes reads it of every row, whether the query reads that column or not. */
+    @Test
+    public void aPolicyOverAComputedColumnFiltersAQueryThatDoesNotReadIt() {
+        engine.execute("CREATE TABLE orders (id INTEGER, region VARCHAR)");
+        engine.execute("INSERT INTO orders VALUES (1, 'eu'), (2, 'us'), (3, 'eu')");
+        engine.execute("CREATE VIEW computed_view AS SELECT id, UPPER(region) AS zone, id * 10 AS tenfold FROM orders");
+        engine.execute("CREATE ROW ACCESS POLICY eu_zone AS (z VARCHAR) RETURNS BOOLEAN -> z = 'EU'");
+        engine.execute("ALTER VIEW computed_view ADD ROW ACCESS POLICY eu_zone ON (zone)");
+
+        final ResultSet ids = engine.executeQuery("SELECT id FROM computed_view ORDER BY id");
+        assertEquals(2, ids.getRowCount());
+        assertEquals("1", String.valueOf(ids.getRows().get(0).getValue(0)));
+        assertEquals("3", String.valueOf(ids.getRows().get(1).getValue(0)));
+        for (final String[] counted : new String[][] {{"SELECT COUNT(*) FROM computed_view", "2"},
+            {"SELECT SUM(tenfold) FROM computed_view", "40"},
+            {"SELECT COUNT(*) FROM computed_view v JOIN orders o ON v.id = o.id", "2"},
+            {"SELECT COUNT(zone) FROM computed_view", "2"}}) {
+            assertEquals(counted[1], String.valueOf(engine.executeQuery(counted[0]).getRows().get(0).getValue(0)),
+                counted[0]);
+        }
     }
 }

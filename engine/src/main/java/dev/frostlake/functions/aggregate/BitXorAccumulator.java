@@ -35,19 +35,4 @@ public class BitXorAccumulator implements AggregateFunction.Accumulator {
 
     @Override
     public Object getResult() { return hasValue ? BitwiseOperand.result(result) : null; }
-
-    @Override
-    public void reset() {
-        result = BigInteger.ZERO;
-        hasValue = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final BitXorAccumulator o = (BitXorAccumulator) other;
-        if (o.hasValue) {
-            hasValue = true;
-            result = result.xor(o.result);
-        }
-    }
 }

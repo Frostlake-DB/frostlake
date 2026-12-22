@@ -16,10 +16,10 @@
        "expect": {"error": {"messageContains": "CURSOR C is not open"}}}
     ]},
     {"name": "opening-an-already-open-cursor-throws", "steps": [
-      {"sql": "DECLARE c CURSOR FOR SELECT 1 AS n; BEGIN OPEN c; OPEN c; END;", "expect": {"error": {}}}
+      {"sql": "DECLARE c CURSOR FOR SELECT 1 AS n; BEGIN OPEN c; OPEN c; END;", "expect": {"error": {"messageContains": "CURSOR 'C' is already open"}}}
     ]},
     {"name": "fetching-from-an-undefined-cursor-throws", "steps": [
-      {"sql": "DECLARE v INTEGER; BEGIN FETCH no_such_cursor INTO v; END;", "expect": {"error": {}}}
+      {"sql": "DECLARE v INTEGER; BEGIN FETCH no_such_cursor INTO v; END;", "expect": {"error": {"messageContains": "invalid identifier 'NO_SUCH_CURSOR'"}}}
     ]}
   ]
 }

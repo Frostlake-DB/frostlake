@@ -126,6 +126,45 @@ public class RestartHistoryPointsTest {
     }
 
     @Test
+    public void aRenamedSwappedAndDroppedTableStillSkipWhatTheyLoadedAfterARestart() throws IOException {
+        Files.writeString(files.resolve("a.json"), "{\"v\": 1}\n{\"v\": 2}\n");
+        final String copy = "COPY INTO %s FROM @st FILE_FORMAT = (TYPE = JSON)";
+        final DatabaseEngine engine = new DatabaseEngine(walConfig());
+        try {
+            engine.execute("CREATE DATABASE d");
+            engine.execute("USE SCHEMA d.PUBLIC");
+            engine.execute("CREATE STAGE st URL = 'file://" + files + "'");
+            for (final String table : new String[] {"renamed", "swapped", "dropped", "other"}) {
+                engine.execute("CREATE TABLE " + table + " (doc VARIANT)");
+            }
+            engine.execute(String.format(copy, "renamed"));
+            engine.execute(String.format(copy, "swapped"));
+            engine.execute(String.format(copy, "dropped"));
+            engine.execute("ALTER TABLE renamed RENAME TO renamed2");
+            engine.execute("DROP TABLE dropped");
+            engine.checkpoint();
+            engine.execute("ALTER TABLE swapped SWAP WITH other");
+        } finally {
+            engine.shutdown();
+        }
+        final DatabaseEngine recovered = new DatabaseEngine(walConfig());
+        try {
+            recovered.execute("USE SCHEMA d.PUBLIC");
+            assertEquals("OTHER, 2 | RENAMED2, 2", answer(recovered,
+                "SELECT TABLE_NAME, ROW_COUNT FROM INFORMATION_SCHEMA.LOAD_HISTORY ORDER BY 1"));
+            recovered.execute("UNDROP TABLE dropped");
+            for (final String table : new String[] {"renamed2", "other", "dropped"}) {
+                assertEquals("Copy executed with 0 files processed.", answer(recovered, String.format(copy, table)));
+                assertEquals("2", answer(recovered, "SELECT COUNT(*) FROM " + table));
+            }
+            recovered.execute(String.format(copy, "swapped"));
+            assertEquals("2", answer(recovered, "SELECT COUNT(*) FROM swapped"));
+        } finally {
+            recovered.shutdown();
+        }
+    }
+
+    @Test
     public void aQueryTheLogHoldsNoRecordOfIsNamedAfterARestart() {
         final DatabaseEngine engine = new DatabaseEngine(walConfig());
         final String query;

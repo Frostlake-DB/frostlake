@@ -46,4 +46,25 @@ public class ArrayMaxTest extends BaseDatabaseTest {
     public void nullInputIsNull() {
         assertNull(scalar("SELECT ARRAY_MAX(NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ARRAY_MAX()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_MAX()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ARRAY_MAX(ARRAY_CONSTRUCT(1), ARRAY_CONSTRUCT(2))] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_MAX([1], [2])"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_MAX': (NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_MAX(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_MAX': (VARCHAR(1))",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_MAX('a')"));
+    }
 }

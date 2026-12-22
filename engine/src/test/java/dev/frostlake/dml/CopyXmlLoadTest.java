@@ -28,6 +28,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -142,12 +143,34 @@ public class CopyXmlLoadTest {
         writeStageFile("bad.xml", "<note><to>Tove</note>");   // mismatched close tag
         engine.execute("CREATE TABLE docs (doc VARIANT)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Invalid XML in file bad.xml: The element type \"to\" must be terminated by the matching end-tag \"</to>\"., pos 36", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("COPY INTO docs FROM @data_stage FILE_FORMAT = (TYPE = 'XML')");
             }
-        });
+        }).getMessage());
+    }
+
+    /** A malformed file is refused in the same words whatever language the host speaks. */
+    @Test
+    public void aMalformedFilesRefusalDoesNotFollowTheHostsLanguage() throws IOException {
+        writeStageFile("bad.xml", "<note><to>Tove</note>");
+        engine.execute("CREATE TABLE docs (doc VARIANT)");
+        final Locale host = Locale.getDefault();
+        try {
+            for (final Locale other : new Locale[] {Locale.GERMANY, Locale.JAPAN, Locale.forLanguageTag("tr-TR")}) {
+                Locale.setDefault(other);
+                assertEquals("Invalid XML in file bad.xml: The element type \"to\" must be terminated by the"
+                    + " matching end-tag \"</to>\"., pos 36", assertThrows(RuntimeException.class, new Executable() {
+                        @Override
+                        public void execute() {
+                            engine.execute("COPY INTO docs FROM @data_stage FILE_FORMAT = (TYPE = 'XML')");
+                        }
+                    }).getMessage(), other.toString());
+            }
+        } finally {
+            Locale.setDefault(host);
+        }
     }
 
     @Test

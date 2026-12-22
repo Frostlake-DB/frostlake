@@ -86,7 +86,9 @@ public class VectorSumTest extends BaseVectorFunctionTest {
     @Test
     public void nonVectorArgumentIsRejected() {
         // Live: "Invalid argument types for function 'VECTOR_SUM': (NUMBER(1,0))" and "… (ARRAY)".
-        assertRejected("SELECT VECTOR_SUM(1)");
-        assertRejected("SELECT VECTOR_SUM(id) FROM sum_rows");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_SUM': (NUMBER(1,0))",
+            "SELECT VECTOR_SUM(1)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_SUM': (NUMBER(38,0))",
+            "SELECT VECTOR_SUM(id) FROM sum_rows");
     }
 }

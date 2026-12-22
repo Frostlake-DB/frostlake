@@ -77,9 +77,9 @@
       {"sql": "CREATE OR REPLACE TABLE q (a INT, b INT)"},
       {"sql": "INSERT INTO q VALUES (1, 2), (3, 4)"},
       {"sql": "CREATE OR REPLACE TABLE qe (a INT, b INT)"},
-      {"sql": "SELECT a AS x, ROW_NUMBER() OVER (ORDER BY x) FROM q", "expect": {"value": 1}},
-      {"sql": "SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) FROM q", "expect": {"value": 1}},
-      {"sql": "SELECT ROW_NUMBER() OVER (PARTITION BY test_schema.q.a ORDER BY b) FROM q", "expect": {"value": 1}},
+      {"sql": "SELECT a AS x, ROW_NUMBER() OVER (ORDER BY x) FROM q", "expect": {"rows": [["1", "1"], ["3", "2"]]}},
+      {"sql": "SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) FROM q", "expect": {"rows": [["1"], ["1"]]}},
+      {"sql": "SELECT ROW_NUMBER() OVER (PARTITION BY test_schema.q.a ORDER BY b) FROM q", "expect": {"rows": [["1"], ["1"]]}},
       {"sql": "SELECT a FROM q QUALIFY ROW_NUMBER() OVER (ORDER BY b) = 1", "expect": {"value": 1}}
     ]}
   ]

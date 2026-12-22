@@ -50,7 +50,7 @@
     {
      "sql": "DESCRIBE bd",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     },
     {
@@ -89,7 +89,7 @@
     {
      "sql": "INSERT OVERWRITE TABLE io SELECT 8",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     }
    ]
@@ -219,13 +219,13 @@
     {
      "sql": "SELECT DATE_PART('month' FROM CAST('2024-04-08' AS DATE))",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     },
     {
      "sql": "SELECT DATE_PART('year' FROM CAST('2024-04-08' AS DATE))",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     },
     {
@@ -242,7 +242,7 @@
     {
      "sql": "SELECT MINHASH(5, *)",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "Unknown function MINHASH"}
      }
     }
    ]
@@ -434,13 +434,13 @@
     {
      "sql": "SELECT {* RENAME (col1 AS c1)} FROM cbs",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     },
     {
      "sql": "SELECT {* REPLACE (col1 + 100 AS col1)} FROM cbs",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     },
     {

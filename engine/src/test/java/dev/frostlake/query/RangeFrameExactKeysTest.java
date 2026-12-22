@@ -71,11 +71,11 @@ public class RangeFrameExactKeysTest extends MeasuredCellsTestSupport {
                 "SELECT v, AVG(v) OVER (ORDER BY v RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS a FROM w ORDER "
                     + "BY v");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS rr");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS bigk");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS w");
         }
     }

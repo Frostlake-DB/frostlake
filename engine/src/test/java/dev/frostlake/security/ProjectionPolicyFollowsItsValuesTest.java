@@ -73,6 +73,11 @@ public class ProjectionPolicyFollowsItsValuesTest {
         assertTrue(refusal.contains(RESTRICTED), sql + " -> " + refusal);
     }
 
+    private static String refusalOf(final String column) {
+        return "SQL compilation error: The following columns are restricted by a Projection Policy."
+            + " Please remove them from the list of projected columns:\n\n " + column;
+    }
+
     private String rows(final String sql) {
         final StringBuilder out = new StringBuilder();
         for (final Row row : engine.executeQuery(sql).getRows()) {
@@ -105,6 +110,47 @@ public class ProjectionPolicyFollowsItsValuesTest {
         assertRestricted("SELECT * FROM (SELECT p FROM pt UNION ALL SELECT 'x')");
         assertRestricted("SELECT * FROM (SELECT 'x' UNION SELECT p FROM pt)");
         assertEquals("[1]; [1]", rows("SELECT * FROM (SELECT id FROM pt UNION ALL SELECT id FROM other) ORDER BY 1"));
+    }
+
+    @Test
+    public void aUnionByNameRestrictsTheColumnOfThePoliciedName() {
+        engine.execute("CREATE TABLE q (p VARCHAR, id INT)");
+        engine.execute("INSERT INTO q VALUES ('open', 7)");
+        for (final String union : new String[] {
+            "SELECT p, id FROM q UNION ALL BY NAME SELECT id, p FROM pt",
+            "SELECT id, p FROM pt UNION ALL BY NAME SELECT p, id FROM q",
+            "SELECT p, id FROM q UNION BY NAME SELECT id, p FROM pt"}) {
+            assertEquals(refusalOf("P"), refusal("SELECT p FROM (" + union + ")"), union);
+            assertEquals(refusalOf("P"), refusal("SELECT x FROM (SELECT p AS x FROM (" + union + "))")
+                .replace("\n X", "\n P"), union);
+            assertEquals("[1]; [7]", rows("SELECT id FROM (" + union + ") ORDER BY id"), union);
+        }
+        assertRestricted("SELECT p, id FROM q UNION ALL BY NAME SELECT id, p FROM pt");
+        assertRestricted("WITH c AS (SELECT p, id FROM q UNION ALL BY NAME SELECT id, p FROM pt) SELECT p FROM c");
+    }
+
+    @Test
+    public void aUnionByNameRestrictsAPoliciedColumnOnlyOneArmHolds() {
+        final String right = "(SELECT id FROM other UNION ALL BY NAME SELECT p, id FROM pt)";
+        assertEquals(refusalOf("P"), refusal("SELECT p FROM " + right));
+        assertEquals("[1]; [1]", rows("SELECT id FROM " + right));
+        final String left = "(SELECT p, id FROM pt UNION ALL BY NAME SELECT id, 5 AS n FROM other)";
+        assertEquals(refusalOf("P"), refusal("SELECT p FROM " + left));
+        assertEquals("[1, null]; [1, 5]", rows("SELECT id, n FROM " + left + " ORDER BY n NULLS FIRST"));
+    }
+
+    @Test
+    public void aChainMixingUnionByNameWithOtherOperatorsRestrictsTheColumnTheValuesReach() {
+        engine.execute("CREATE TABLE q (p VARCHAR, id INT)");
+        engine.execute("INSERT INTO q VALUES ('open', 7)");
+        final String positionalAfter =
+            "(SELECT 'a' AS a, 0 AS b UNION ALL BY NAME SELECT 1 AS b, 'c' AS a UNION ALL SELECT p, id FROM pt)";
+        assertEquals(refusalOf("A"), refusal("SELECT a FROM " + positionalAfter));
+        assertEquals("[0]; [1]; [1]", rows("SELECT b FROM " + positionalAfter + " ORDER BY b"));
+        final String intersected =
+            "(SELECT p, id FROM q UNION ALL BY NAME SELECT id, 'hidden' AS p FROM other INTERSECT SELECT id, p FROM pt)";
+        assertEquals(refusalOf("P"), refusal("SELECT p FROM " + intersected));
+        assertEquals("[1]; [7]", rows("SELECT id FROM " + intersected + " ORDER BY id"));
     }
 
     @Test

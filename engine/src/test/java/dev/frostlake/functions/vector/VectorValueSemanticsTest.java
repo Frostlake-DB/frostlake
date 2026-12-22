@@ -46,20 +46,26 @@ public class VectorValueSemanticsTest extends BaseVectorFunctionTest {
         // Live: [2147483647,0,0] is kept, while [2147483648,0,0] and [9007199254740993,0,0] (2^53+1) are
         // "Array-like value being cast to an integer vector has elements that overflow".
         assertVector("[2147483647,0,0]", "SELECT [2147483647,0,0]::VECTOR(INT,3)");
-        assertRejected("SELECT [2147483648,0,0]::VECTOR(INT,3)");
-        assertRejected("SELECT [9007199254740993,0,0]::VECTOR(INT,3)");
+        assertRejected("Array-like value being cast to an integer vector has elements that overflow",
+            "SELECT [2147483648,0,0]::VECTOR(INT,3)");
+        assertRejected("Array-like value being cast to an integer vector has elements that overflow",
+            "SELECT [9007199254740993,0,0]::VECTOR(INT,3)");
     }
 
     @Test
     public void castConversionErrors() {
         // Live: "Vector value being cast to a vector is not an array or vector, or has incorrect
         // dimension or element type" for a wrong-length array …
-        assertRejected("SELECT [1,2]::VECTOR(FLOAT,3)");
+        assertRejected("Vector value being cast to a vector is not an array or vector, or has incorrect dimension or element type",
+            "SELECT [1,2]::VECTOR(FLOAT,3)");
         // … "Array-like value being cast to a float vector has elements that are not real numbers" …
-        assertRejected("SELECT ['a','b','c']::VECTOR(FLOAT,3)");
-        assertRejected("SELECT [true,false,true]::VECTOR(FLOAT,3)");
+        assertRejected("Array-like value being cast to a float vector has elements that are not real numbers",
+            "SELECT ['a','b','c']::VECTOR(FLOAT,3)");
+        assertRejected("Array-like value being cast to a float vector has elements that are not real numbers",
+            "SELECT [true,false,true]::VECTOR(FLOAT,3)");
         // … and "…to an integer vector has elements that are not integers" for fractional elements.
-        assertRejected("SELECT [1.7,2.2,3.9]::VECTOR(INT,3)");
+        assertRejected("Array-like value being cast to an integer vector has elements that are not integers",
+            "SELECT [1.7,2.2,3.9]::VECTOR(INT,3)");
         // Live: whole-valued decimals DO convert to an INT vector.
         assertVector("[1,2,3]", "SELECT [1.0,2.0,3.0]::VECTOR(INT,3)");
     }
@@ -69,8 +75,10 @@ public class VectorValueSemanticsTest extends BaseVectorFunctionTest {
         // Live: the identity cast is the unchanged vector, while a different element type or dimension
         // is "Invalid argument types for function 'CAST': (VECTOR(FLOAT, 3))".
         assertVector("[1.000000,2.000000,3.000000]", "SELECT " + V123 + "::VECTOR(FLOAT,3)");
-        assertRejected("SELECT " + V123 + "::VECTOR(INT,3)");
-        assertRejected("SELECT " + V123 + "::VECTOR(FLOAT,2)");
+        assertRejected("SQL compilation error: error line 1 at position 31\nInvalid argument types for function 'CAST': (VECTOR(FLOAT, 3))",
+            "SELECT " + V123 + "::VECTOR(INT,3)");
+        assertRejected("SQL compilation error: error line 1 at position 31\nInvalid argument types for function 'CAST': (VECTOR(FLOAT, 3))",
+            "SELECT " + V123 + "::VECTOR(FLOAT,2)");
     }
 
     @Test
@@ -129,7 +137,8 @@ public class VectorValueSemanticsTest extends BaseVectorFunctionTest {
         engine.execute("CREATE TABLE vec_values (v VECTOR(FLOAT,3))");
         // Live: "Invalid data type [VECTOR(FLOAT, 3)] in VALUES clause" — INSERT ... SELECT is the
         // supported route, exactly as for the semi-structured types.
-        assertRejected("INSERT INTO vec_values VALUES (" + V123 + ")");
+        assertRejected("SQL compilation error:\nInvalid data type [VECTOR(FLOAT, 3)] in VALUES clause",
+            "INSERT INTO vec_values VALUES (" + V123 + ")");
     }
 
     @Test

@@ -27,13 +27,13 @@ public class GroupByAllWithoutKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theOrderByIsDropped() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer(
             "7",
@@ -69,13 +69,13 @@ public class GroupByAllWithoutKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aConstantItemIsAKey() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer(
             "REFUSED Division by zero",
@@ -102,13 +102,13 @@ public class GroupByAllWithoutKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void oneRowOverAnEmptyInput() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer(
             "null",
@@ -165,13 +165,13 @@ public class GroupByAllWithoutKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void windowCallsAndOtherForms() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",

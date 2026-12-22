@@ -17,10 +17,12 @@
 package dev.frostlake.expressions;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,6 +50,11 @@ public class BinaryConcatArgumentTypeTest extends BaseDatabaseTest {
             }
         }, expression);
         return ex.getMessage();
+    }
+
+    /** One row whose binaries are 0x0102 and 0xFF, beside the string 'ab' and the number 3.5. */
+    private void insertRow() {
+        engine.execute("INSERT INTO bc_s SELECT 'ab', TO_BINARY('0102', 'HEX'), TO_BINARY('FF', 'HEX'), 3.5");
     }
 
     /** A binary beside a string is refused, both declared types named in written order. */
@@ -78,13 +85,19 @@ public class BinaryConcatArgumentTypeTest extends BaseDatabaseTest {
     /** Two binaries concatenate legally. */
     @Test
     public void twoBinariesConcatenate() {
-        engine.executeQuery("SELECT bn || bn2 AS c FROM bc_s");
+        insertRow();
+        final Row row = engine.executeQuery("SELECT TO_VARCHAR(bn || bn2), SYSTEM$TYPEOF(bn || bn2) FROM bc_s")
+            .getRows().get(0);
+        assertEquals("0102FF", row.getValue(0), "the bytes of both, in written order");
+        assertEquals("BINARY(13)[LOB]", row.getValue(1), "a binary as wide as both declared widths");
     }
 
     /** And a string beside a non-binary still converts rather than refusing. */
     @Test
     public void aNonBinaryOperandStillConverts() {
-        engine.executeQuery("SELECT n || s AS c FROM bc_s");
-        engine.executeQuery("SELECT s || n AS c FROM bc_s");
+        insertRow();
+        final Row row = engine.executeQuery("SELECT n || s, s || n FROM bc_s").getRows().get(0);
+        assertEquals("3.5ab", row.getValue(0));
+        assertEquals("ab3.5", row.getValue(1));
     }
 }

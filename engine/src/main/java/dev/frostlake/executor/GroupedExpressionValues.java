@@ -50,6 +50,23 @@ public interface GroupedExpressionValues {
     Object valueOf(Row projectedRow, String expressionText);
 
     /**
+     * A row of the group a grouped output row was computed from: every one of them holds the group's keys.
+     *
+     * @param projectedRow the output row, one per group
+     * @return a source row, or null for a row with no group or a group of no rows
+     */
+    Row sourceRowOf(Row projectedRow);
+
+    /**
+     * The keys written as expressions that the grouping set of a grouped output row rolls up, each bound to NULL: a
+     * rolled-up key that is a column reads NULL in {@link #sourceRowOf} already.
+     *
+     * @param projectedRow the output row, one per group
+     * @return those keys by their canonical form, or null for none
+     */
+    Map<String, Object> rolledUpOf(Row projectedRow);
+
+    /**
      * The grouping set a grouped output row was computed for, which GROUPING and GROUPING_ID read.
      *
      * @param projectedRow the output row, one per group

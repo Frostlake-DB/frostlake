@@ -92,7 +92,7 @@ public class OrderByRowFaultTest extends MeasuredCellsTestSupport {
                 "REFUSED Numeric value 'abc' is not recognized",
                 "SELECT v, ROW_NUMBER() OVER (ORDER BY v::NUMBER) FROM s4");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS s4");
         }
     }

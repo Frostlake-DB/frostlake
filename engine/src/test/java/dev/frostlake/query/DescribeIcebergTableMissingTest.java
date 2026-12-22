@@ -25,9 +25,9 @@ public class DescribeIcebergTableMissingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aMissingIcebergTable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | Iceberg table 'TEST_DB.TEST_SCHEMA.NOSUCH_ICE' does not exist or "
@@ -73,9 +73,9 @@ public class DescribeIcebergTableMissingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherKindsAndStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | Iceberg table 'TEST_DB.TEST_SCHEMA.NOSUCH_ICE' does not exist or "

@@ -23,34 +23,34 @@
       {"sql": "CREATE VIEW dv_v AS SELECT k, v, c FROM dv_base"},
       {"sql": "DESCRIBE VIEW dv_v"},
       {"sql": "SELECT \"default\", \"primary key\", \"unique key\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'V'",
-       "expect": {"rows": [["NULL", "N", "N"]]}}
+       "expect": {"rows": [[null, "N", "N"]]}}
     ]},
     {"name": "the-comment-is-the-views-own-and-not-the-base-columns", "steps": [
       {"sql": "CREATE TABLE dv_base (k NUMBER(5,1), v VARCHAR(9) DEFAULT 'z', c VARCHAR(4) COMMENT 'base comment')"},
       {"sql": "CREATE VIEW dv_cmt (a COMMENT 'col cmt', b) AS SELECT k, c FROM dv_base"},
       {"sql": "DESCRIBE VIEW dv_cmt"},
       {"sql": "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY \"name\"",
-       "expect": {"rows": [["A", "col cmt"], ["B", "NULL"]], "ordered": true}}
+       "expect": {"rows": [["A", "col cmt"], ["B", null]], "ordered": true}}
     ]},
     {"name": "a-materialized-view-carries-its-column-comments", "steps": [
       {"sql": "CREATE TABLE dv_base (k NUMBER(5,1), v VARCHAR(9) DEFAULT 'z', c VARCHAR(4) COMMENT 'base comment')"},
       {"sql": "CREATE MATERIALIZED VIEW dv_mv (a COMMENT 'col cmt', b) AS SELECT k, c FROM dv_base"},
       {"sql": "DESCRIBE MATERIALIZED VIEW dv_mv"},
       {"sql": "SELECT \"name\", \"comment\", \"type\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY \"name\"",
-       "expect": {"rows": [["A", "col cmt", "NUMBER(5,1)"], ["B", "NULL", "VARCHAR(4)"]], "ordered": true}}
+       "expect": {"rows": [["A", "col cmt", "NUMBER(5,1)"], ["B", null, "VARCHAR(4)"]], "ordered": true}}
     ]},
     {"name": "describe-table-describes-a-view", "steps": [
       {"sql": "CREATE TABLE dv_base (k NUMBER(5,1), v VARCHAR(9) DEFAULT 'z', c VARCHAR(4) COMMENT 'base comment')"},
       {"sql": "CREATE VIEW dv_v AS SELECT k, v, c FROM dv_base"},
       {"sql": "DESCRIBE TABLE dv_v", "expect": {"rowCount": 3}},
       {"sql": "SELECT \"default\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'V'",
-       "expect": {"value": "NULL"}}
+       "expect": {"value": null}}
     ]},
     {"name": "describe-view-describes-a-table", "steps": [
       {"sql": "CREATE TABLE dv_base (k NUMBER(5,1), v VARCHAR(9) DEFAULT 'z', c VARCHAR(4) COMMENT 'base comment')"},
       {"sql": "DESCRIBE VIEW dv_base", "expect": {"rowCount": 3}},
       {"sql": "SELECT \"name\", \"default\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" IN ('V', 'C') ORDER BY \"name\"",
-       "expect": {"rows": [["C", "NULL", "base comment"], ["V", "'z'", "NULL"]], "ordered": true}}
+       "expect": {"rows": [["C", null, "base comment"], ["V", "'z'", null]], "ordered": true}}
     ]},
     {"name": "a-missing-object-is-refused-as-the-kind-the-statement-named", "steps": [
       {"sql": "DESCRIBE VIEW nosuch_x",

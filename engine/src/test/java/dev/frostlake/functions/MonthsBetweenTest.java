@@ -77,4 +77,16 @@ public class MonthsBetweenTest extends BaseDatabaseTest {
         assertTrue(rejected.getMessage().contains("Function EXTRACT does not support VARCHAR(10) argument type"),
             "unexpected: " + rejected.getMessage());
     }
+
+    /** A NULL date on either side answers NULL; a NULL of no type is no date to read a part of. */
+    @Test
+    public void aNullDateAnswersNull() {
+        assertEquals(
+            "[null, null, null]",
+            StatementAnswers.firstRowOf(engine, "SELECT MONTHS_BETWEEN('2024-01-01'::DATE, NULL::DATE), MONTHS_BETWEEN(NULL::DATE, '2024-01-01'::DATE), MONTHS_BETWEEN(NULL::TIMESTAMP, NULL::DATE)").toString());
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Function EXTRACT does not support NULL argument type",
+            StatementAnswers.refusalOf(engine, "SELECT MONTHS_BETWEEN(NULL, '2024-01-01'::DATE)"));
+    }
 }

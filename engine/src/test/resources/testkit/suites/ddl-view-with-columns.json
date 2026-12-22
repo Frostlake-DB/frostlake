@@ -65,7 +65,7 @@
       {"sql": "CREATE VIEW data_view (col1, col2) AS SELECT x, y FROM data"},
       {"sql": "SELECT col1, col2 FROM data_view", "expect": {"rows": [["1", "2"]]}},
       {"sql": "CREATE OR REPLACE VIEW data_view (alpha, beta) AS SELECT x, y FROM data"},
-      {"sql": "SELECT alpha, beta FROM data_view", "expect": {"rows": [["1", "2"]], "columns": ["alpha", "beta"]}}
+      {"sql": "SELECT alpha, beta FROM data_view", "expect": {"rows": [["1", "2"]], "columns": ["ALPHA", "BETA"]}}
     ]},
     {"name": "view-with-where-clause", "steps": [
       {"sql": "CREATE TABLE users (id INTEGER, name VARCHAR, age INTEGER)"},

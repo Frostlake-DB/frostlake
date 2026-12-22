@@ -143,12 +143,12 @@ public class DriverSurfaceAgreementTest extends BaseJdbcTest {
         });
         assertEquals("Rounding necessary", rounded.getMessage());
         assertEquals("22003", rounded.getSQLState());
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Rounding necessary", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 bound(Double.valueOf(7.5), Types.DECIMAL, Integer.valueOf(0));
             }
-        });
+        }).getMessage());
     }
 
     @Test

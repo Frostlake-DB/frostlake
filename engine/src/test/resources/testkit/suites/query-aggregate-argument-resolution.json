@@ -8,7 +8,7 @@
       {"sql": "INSERT INTO sales VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300)"},
       {"sql": "SELECT SUM(s.quantity) FROM sales s", "expect": {"value": "60"}},
       {"sql": "SELECT COUNT(s.quantity) FROM sales s", "expect": {"value": "3"}},
-      {"sql": "SELECT AVG(s.price) FROM sales s", "expect": {"value": "200"}},
+      {"sql": "SELECT AVG(s.price) FROM sales s", "expect": {"value": "200.000000"}},
       {"sql": "SELECT MIN(s.price) FROM sales s", "expect": {"value": "100"}},
       {"sql": "SELECT MAX(s.price) FROM sales s", "expect": {"value": "300"}}
     ]},
@@ -17,7 +17,7 @@
       {"sql": "INSERT INTO sales VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300)"},
       {"sql": "SELECT SUM(quantity * 2) FROM sales", "expect": {"value": "120"}},
       {"sql": "SELECT SUM(quantity + price) FROM sales", "expect": {"value": "660"}},
-      {"sql": "SELECT AVG(quantity + price) FROM sales", "expect": {"value": "220"}},
+      {"sql": "SELECT AVG(quantity + price) FROM sales", "expect": {"value": "220.000000"}},
       {"sql": "SELECT MAX(quantity + price) FROM sales", "expect": {"value": "330"}}
     ]},
     {"name": "bare-column-aggregates-still-work", "steps": [
@@ -25,7 +25,7 @@
       {"sql": "INSERT INTO sales VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300)"},
       {"sql": "SELECT SUM(quantity) FROM sales", "expect": {"value": "60"}},
       {"sql": "SELECT COUNT(*) FROM sales", "expect": {"value": "3"}},
-      {"sql": "SELECT AVG(price) FROM sales", "expect": {"value": "200"}}
+      {"sql": "SELECT AVG(price) FROM sales", "expect": {"value": "200.000000"}}
     ]},
     {"name": "count-if-applies-its-predicate", "steps": [
       {"sql": "CREATE TABLE vals (v NUMBER)"},

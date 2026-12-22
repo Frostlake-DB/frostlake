@@ -22,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -31,6 +32,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class SecurityEnforcementTest {
 
     private DatabaseEngine engine;
+
+    /** The refusal of a table the role holds no privilege on, which it does not know to be there. */
+    private static String hidden(final String noun, final String role) {
+        return "SQL compilation error:\n" + noun + " 'EMPLOYEES' does not exist or not authorized. Your primary role "
+            + role + " or one of your secondary roles must have at least one privilege granted on TABLE EMPLOYEES.";
+    }
 
     @BeforeEach
     public void setup() {
@@ -113,8 +120,7 @@ public class SecurityEnforcementTest {
             }
         }, "User without SELECT permission should be denied");
 
-        assertTrue(exception.getMessage().contains("Insufficient privileges to operate on table 'EMPLOYEES'"));
-        assertTrue(exception.getMessage().contains("SELECT"));
+        assertEquals(hidden("Object", "NO_ACCESS_ROLE"), exception.getMessage());
     }
 
     @Test
@@ -154,8 +160,7 @@ public class SecurityEnforcementTest {
             }
         }, "User without INSERT permission should be denied");
 
-        assertTrue(exception.getMessage().contains("Insufficient privileges to operate on table 'EMPLOYEES'"));
-        assertTrue(exception.getMessage().contains("INSERT"));
+        assertEquals(hidden("Table", "NO_ACCESS_ROLE"), exception.getMessage());
     }
 
     @Test
@@ -196,9 +201,7 @@ public class SecurityEnforcementTest {
             }
         }, "User without UPDATE permission should be denied");
 
-        assertTrue(exception.getMessage().contains("Insufficient privileges to operate on table 'EMPLOYEES'"));
-        // The statement reads the rows it changes, so SELECT is asked for first.
-        assertTrue(exception.getMessage().contains("must have SELECT granted on TABLE"));
+        assertEquals(hidden("Object", "NO_ACCESS_ROLE"), exception.getMessage());
     }
 
     @Test
@@ -239,9 +242,7 @@ public class SecurityEnforcementTest {
             }
         }, "User without DELETE permission should be denied");
 
-        assertTrue(exception.getMessage().contains("Insufficient privileges to operate on table 'EMPLOYEES'"));
-        // The statement reads the rows it changes, so SELECT is asked for first.
-        assertTrue(exception.getMessage().contains("must have SELECT granted on TABLE"));
+        assertEquals(hidden("Object", "NO_ACCESS_ROLE"), exception.getMessage());
     }
 
     @Test
@@ -286,8 +287,7 @@ public class SecurityEnforcementTest {
             }
         }, "User should lose access after REVOKE");
 
-        assertTrue(exception.getMessage().contains("Insufficient privileges to operate on table 'EMPLOYEES'"));
-        assertTrue(exception.getMessage().contains("SELECT"));
+        assertEquals(hidden("Object", "READONLY_ROLE"), exception.getMessage());
     }
 
     @Test
@@ -430,9 +430,7 @@ public class SecurityEnforcementTest {
             }
         }, "Users should be restricted again after re-enabling security");
 
-        assertTrue(exception.getMessage().contains("Insufficient privileges to operate on table 'EMPLOYEES'"));
-        // The statement reads the rows it changes, so SELECT is asked for first.
-        assertTrue(exception.getMessage().contains("must have SELECT granted on TABLE"));
+        assertEquals(hidden("Object", "NO_ACCESS_ROLE"), exception.getMessage());
     }
 
     @Test

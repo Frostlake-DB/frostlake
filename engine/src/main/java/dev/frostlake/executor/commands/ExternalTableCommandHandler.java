@@ -165,6 +165,7 @@ public final class ExternalTableCommandHandler {
         final String[] parts = catalog.withoutAccount(queryExecutor.resolveObjectNameParts(ctx.objectName()), 3);
         final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
         final String name = parts[parts.length - 1];
+        queryExecutor.refuseHiddenName("EXTERNAL_TABLE", schema, parts, false, null);
         schema.rejectNameHeldByOtherKind(name, RelationKind.TABLE, false);
         final boolean exists = schema.hasTable(name);
         if (exists && ctx.if_not_exists() != null) {

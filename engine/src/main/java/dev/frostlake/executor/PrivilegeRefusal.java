@@ -26,10 +26,33 @@ public final class PrivilegeRefusal extends SecurityException {
 
     private static final long serialVersionUID = 1L;
 
+    private final boolean hidden;
+
     /**
      * @param message the refusal as a client reads it
      */
     public PrivilegeRefusal(final String message) {
+        this(message, false);
+    }
+
+    private PrivilegeRefusal(final String message, final boolean hidden) {
         super(message);
+        this.hidden = hidden;
+    }
+
+    /**
+     * The refusal of an object the session holds no privilege on, which reads as the refusal of one that is not
+     * there.
+     *
+     * @param message the statement's refusal of a missing object
+     * @return the refusal
+     */
+    public static PrivilegeRefusal hidden(final String message) {
+        return new PrivilegeRefusal(message, true);
+    }
+
+    /** Whether the object is refused as one that is not there, which IF EXISTS forgives as it forgives a missing one. */
+    public boolean isHidden() {
+        return hidden;
     }
 }

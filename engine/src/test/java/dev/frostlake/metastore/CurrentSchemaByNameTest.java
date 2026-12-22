@@ -30,6 +30,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 /**
  * A session holds its current schema by name (live-verified). While its database holds no schema of that name — another
@@ -65,19 +66,20 @@ public class CurrentSchemaByNameTest extends BaseDatabaseTest {
             concurrent = new ConcurrentDatabaseEngine();
             sessionA = concurrent.createSession();
             sessionB = concurrent.createSession();
-            say("A", "CREATE DATABASE IF NOT EXISTS test_db");
-            say("A", "CREATE SCHEMA IF NOT EXISTS test_db.test_schema");
+            perform("A", "CREATE DATABASE IF NOT EXISTS test_db");
+            perform("A", "CREATE SCHEMA IF NOT EXISTS test_db.test_schema");
         }
-        say("A", "USE SCHEMA test_db.test_schema");
-        say("B", "USE SCHEMA test_db.test_schema");
+        perform("A", "USE SCHEMA test_db.test_schema");
+        perform("B", "USE SCHEMA test_db.test_schema");
     }
 
     @AfterEach
     public void closeTwoSessions() throws SQLException {
+        // Refused unless a failed test left the schema dropped.
         say("A", "UNDROP SCHEMA test_db.public");
-        say("A", "USE SCHEMA test_db.test_schema");
+        perform("A", "USE SCHEMA test_db.test_schema");
         for (final String schema : new String[] {"s215", "s215b", "s215o", "s215p"}) {
-            say("B", "DROP SCHEMA IF EXISTS test_db." + schema);
+            perform("B", "DROP SCHEMA IF EXISTS test_db." + schema);
         }
         if (isLiveSnowflake()) {
             connA.close();
@@ -89,13 +91,13 @@ public class CurrentSchemaByNameTest extends BaseDatabaseTest {
 
     @Test
     public void anotherSessionsRenameAndDropLeaveTheNameHeld() {
-        say("B", "CREATE OR REPLACE SCHEMA test_db.s215");
-        say("B", "CREATE OR REPLACE TABLE test_db.s215.t215 (v INT)");
-        say("B", "INSERT INTO test_db.s215.t215 VALUES (1)");
-        say("A", "USE SCHEMA test_db.s215");
+        perform("B", "CREATE OR REPLACE SCHEMA test_db.s215");
+        perform("B", "CREATE OR REPLACE TABLE test_db.s215.t215 (v INT)");
+        perform("B", "INSERT INTO test_db.s215.t215 VALUES (1)");
+        perform("A", "USE SCHEMA test_db.s215");
         assertEquals("TEST_DB|S215", say("A", WHERE));
         assertEquals("1", say("A", "SELECT v FROM t215"));
-        say("B", "ALTER SCHEMA test_db.s215 RENAME TO test_db.s215b");
+        perform("B", "ALTER SCHEMA test_db.s215 RENAME TO test_db.s215b");
         assertEquals("TEST_DB|null", say("A", WHERE));
         assertEquals(NO_T215, firstSentence(say("A", "SELECT v FROM t215")));
         assertEquals("REFUSED Cannot perform CREATE TABLE." + NO_SCHEMA, say("A", "CREATE TABLE t215c (v INT)"));
@@ -103,49 +105,49 @@ public class CurrentSchemaByNameTest extends BaseDatabaseTest {
         assertEquals("T215|S215B", say("A",
             "SHOW TABLES ->> SELECT \"name\" || '|' || \"schema_name\" FROM $1 WHERE \"name\" LIKE 'T215%'"));
         assertEquals("[\"TEST_DB.PUBLIC\"]", say("A", "SELECT CURRENT_SCHEMAS()"));
-        say("B", "ALTER SCHEMA test_db.s215b RENAME TO test_db.s215");
+        perform("B", "ALTER SCHEMA test_db.s215b RENAME TO test_db.s215");
         assertEquals("TEST_DB|S215", say("A", WHERE));
         assertEquals("1", say("A", "SELECT v FROM t215"));
-        say("B", "DROP SCHEMA test_db.s215");
+        perform("B", "DROP SCHEMA test_db.s215");
         assertEquals("TEST_DB|null", say("A", WHERE));
         assertEquals(NO_T215, firstSentence(say("A", "SELECT v FROM t215")));
         assertEquals("REFUSED Cannot perform CREATE TABLE." + NO_SCHEMA, say("A", "CREATE TABLE t215d (v INT)"));
-        say("B", "UNDROP SCHEMA test_db.s215");
+        perform("B", "UNDROP SCHEMA test_db.s215");
         assertEquals("TEST_DB|S215", say("A", WHERE));
         assertEquals("1", say("A", "SELECT v FROM t215"));
-        say("B", "CREATE OR REPLACE SCHEMA test_db.s215");
+        perform("B", "CREATE OR REPLACE SCHEMA test_db.s215");
         assertEquals("TEST_DB|S215", say("A", WHERE));
         assertEquals(NO_T215, firstSentence(say("A", "SELECT v FROM t215")));
     }
 
     @Test
     public void theSessionsOwnRenameHoldsTheNameAndItsDropMovesIt() {
-        say("A", "CREATE OR REPLACE SCHEMA test_db.s215o");
-        say("A", "CREATE OR REPLACE TABLE t215o (v INT)");
+        perform("A", "CREATE OR REPLACE SCHEMA test_db.s215o");
+        perform("A", "CREATE OR REPLACE TABLE t215o (v INT)");
         assertEquals("TEST_DB|S215O", say("A", WHERE));
-        say("A", "ALTER SCHEMA test_db.s215o RENAME TO test_db.s215p");
+        perform("A", "ALTER SCHEMA test_db.s215o RENAME TO test_db.s215p");
         assertEquals("TEST_DB|null", say("A", WHERE));
-        say("A", "ALTER SCHEMA test_db.s215p RENAME TO test_db.s215o");
+        perform("A", "ALTER SCHEMA test_db.s215p RENAME TO test_db.s215o");
         assertEquals("TEST_DB|S215O", say("A", WHERE));
         assertEquals("0", say("A", "SELECT COUNT(*) FROM t215o"));
-        say("A", "DROP SCHEMA test_db.s215o");
+        perform("A", "DROP SCHEMA test_db.s215o");
         assertEquals("TEST_DB|PUBLIC", say("A", WHERE));
-        say("A", "UNDROP SCHEMA test_db.s215o");
+        perform("A", "UNDROP SCHEMA test_db.s215o");
         assertEquals("TEST_DB|PUBLIC", say("A", WHERE));
-        say("A", "DROP SCHEMA test_db.public");
+        perform("A", "DROP SCHEMA test_db.public");
         assertEquals("TEST_DB|null", say("A", WHERE));
         assertEquals("[]", say("A", "SELECT CURRENT_SCHEMAS()"));
-        say("A", "UNDROP SCHEMA test_db.public");
+        perform("A", "UNDROP SCHEMA test_db.public");
         assertEquals("TEST_DB|null", say("A", WHERE));
-        say("A", "USE SCHEMA test_db.s215o");
-        say("A", "DROP SCHEMA test_db.public");
-        say("A", "DROP SCHEMA test_db.s215o");
+        perform("A", "USE SCHEMA test_db.s215o");
+        perform("A", "DROP SCHEMA test_db.public");
+        perform("A", "DROP SCHEMA test_db.s215o");
         assertEquals("TEST_DB|null", say("A", WHERE));
-        say("A", "UNDROP SCHEMA test_db.s215o");
+        perform("A", "UNDROP SCHEMA test_db.s215o");
         assertEquals("TEST_DB|null", say("A", WHERE));
-        say("A", "UNDROP SCHEMA test_db.public");
-        say("A", "USE SCHEMA test_db.s215o");
-        say("A", "DROP SCHEMA IF EXISTS test_db.nosuch215");
+        perform("A", "UNDROP SCHEMA test_db.public");
+        perform("A", "USE SCHEMA test_db.s215o");
+        perform("A", "DROP SCHEMA IF EXISTS test_db.nosuch215");
         assertEquals("TEST_DB|S215O", say("A", WHERE));
     }
 
@@ -182,5 +184,11 @@ public class CurrentSchemaByNameTest extends BaseDatabaseTest {
         } catch (final SQLException | RuntimeException refused) {
             return "REFUSED " + refused.getMessage();
         }
+    }
+
+    /** Runs a statement a later one stands on, which must not be refused. */
+    private void perform(final String side, final String sql) {
+        final String answered = say(side, sql);
+        assertFalse(answered.startsWith("REFUSED"), sql + " => " + answered);
     }
 }

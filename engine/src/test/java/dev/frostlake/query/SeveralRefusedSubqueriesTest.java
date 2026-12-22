@@ -27,15 +27,15 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anAggregateShapeBesideALimit() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
@@ -100,15 +100,15 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anAggregateShapeBesideADepth() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
@@ -183,15 +183,15 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aLimitBesideADepth() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
@@ -251,15 +251,15 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void threeShapesAndEachAlone() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
@@ -312,17 +312,17 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void twoOfOneShape() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2(x INT) RETURNS INT AS 'x + 2'");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
@@ -408,17 +408,17 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anAggregateOfTheOuterRowAlone() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2(x INT) RETURNS INT AS 'x + 2'");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",

@@ -16,10 +16,14 @@
 
 package dev.frostlake.storage;
 
+import dev.frostlake.values.AggregationFloor;
+import dev.frostlake.values.PolicedTrait;
 import dev.frostlake.values.RelationStatistics;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 public class ResultSet {
 
@@ -36,6 +40,8 @@ public class ResultSet {
     // The statistics this result still carries of the catalog table beneath it, when it is a projection
     // of one filtered at most by a WHERE; null otherwise. See RelationStatistics.
     private RelationStatistics relationStatistics;
+    private List<AggregationFloor> carriedFloors = Collections.emptyList();
+    private Set<PolicedTrait> policedTraits = Collections.emptySet();
     /** Whether these are one step's rows of a recursive CTE, which its term reads with no interval known. */
     private boolean recursiveStep;
     /** Whether this is the answer a Snowflake Scripting RETURN handed its CALL or block. */
@@ -204,6 +210,31 @@ public class ResultSet {
 
     public void setRelationStatistics(final RelationStatistics relationStatistics) {
         this.relationStatistics = relationStatistics;
+    }
+
+    /**
+     * The aggregation policies a query reading this result's rows is under, though none is attached to it: those of the
+     * relations its rows were read from without being aggregated.
+     *
+     * @return the floors; empty where there is none
+     */
+    public List<AggregationFloor> getCarriedFloors() {
+        return carriedFloors;
+    }
+
+    /** Sets what {@link #getCarriedFloors} answers. */
+    public void setCarriedFloors(final List<AggregationFloor> floors) {
+        this.carriedFloors = floors;
+    }
+
+    /** How the select that answered this result read a relation under an aggregation policy; empty where it read none. */
+    public Set<PolicedTrait> getPolicedTraits() {
+        return policedTraits;
+    }
+
+    /** Sets what {@link #getPolicedTraits} answers. */
+    public void setPolicedTraits(final Set<PolicedTrait> traits) {
+        this.policedTraits = traits;
     }
 
     /** Whether these are one step's rows of a recursive CTE (see {@link #markRecursiveStep}). */

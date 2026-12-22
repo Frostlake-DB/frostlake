@@ -6,12 +6,12 @@
     {"name": "varchar-length-is-enforced", "steps": [
       {"sql": "CREATE TABLE t (v VARCHAR(3))"},
       {"sql": "INSERT INTO t VALUES ('abc')"},
-      {"sql": "INSERT INTO t VALUES ('abcd')", "expect": {"error": {}}},
+      {"sql": "INSERT INTO t VALUES ('abcd')", "expect": {"error": {"messageContains": "String 'abcd' is too long and would be truncated"}}},
       {"sql": "SELECT * FROM t", "expect": {"rowCount": 1}}
     ]},
     {"name": "non-numeric-string-into-numeric-column-is-rejected", "steps": [
       {"sql": "CREATE TABLE t (n NUMBER(10,0))"},
-      {"sql": "INSERT INTO t VALUES ('not a number')", "expect": {"error": {}}},
+      {"sql": "INSERT INTO t VALUES ('not a number')", "expect": {"error": {"messageContains": "Numeric value 'not a number' is not recognized"}}},
       {"sql": "SELECT * FROM t", "expect": {"rowCount": 0}}
     ]},
     {"name": "numeric-string-into-numeric-column-is-parsed", "steps": [

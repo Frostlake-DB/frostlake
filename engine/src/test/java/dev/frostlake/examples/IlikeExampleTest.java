@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 public class IlikeExampleTest {
     private static final Logger logger = LoggerFactory.getLogger(IlikeExampleTest.class);
 
@@ -43,9 +45,11 @@ public class IlikeExampleTest {
             engine.execute("INSERT INTO products VALUES (3, 'google Pixel')");
 
             final ResultSet rs1 = engine.executeQuery("SELECT name FROM products WHERE name LIKE 'apple%'");
+            assertEquals("", ExampleRows.of(rs1));
             logger.info("LIKE 'apple%' (case-sensitive): {} results", rs1.getRowCount());
 
             final ResultSet rs2 = engine.executeQuery("SELECT name FROM products WHERE name ILIKE 'apple%'");
+            assertEquals("Apple iPhone", ExampleRows.of(rs2));
             logger.info("ILIKE 'apple%' (case-insensitive): {} results", rs2.getRowCount());
             if (rs2.getRowCount() > 0) {
                 logger.info("  Found: {}", rs2.getRows().get(0).getValue(0));
@@ -61,6 +65,7 @@ public class IlikeExampleTest {
             final ResultSet rs3 = engine.executeQuery(
                 "SELECT address FROM emails WHERE address ILIKE '%example.com%' ORDER BY id"
             );
+            assertEquals("user@EXAMPLE.COM ;; info@Example.com", ExampleRows.of(rs3));
             logger.info("Emails matching '%example.com%':");
             for (int i = 0; i < rs3.getRowCount(); i++) {
                 logger.info("  {}", rs3.getRows().get(i).getValue(0));
@@ -77,6 +82,7 @@ public class IlikeExampleTest {
             final ResultSet rs4 = engine.executeQuery(
                 "SELECT code FROM codes WHERE code ILIKE 'a___' ORDER BY id"
             );
+            assertEquals("A123 ;; a456 ;; A999", ExampleRows.of(rs4));
             logger.info("Codes matching 'a___' (a followed by 3 chars):");
             for (int i = 0; i < rs4.getRowCount(); i++) {
                 logger.info("  {}", rs4.getRows().get(i).getValue(0));
@@ -93,6 +99,7 @@ public class IlikeExampleTest {
             final ResultSet rs5 = engine.executeQuery(
                 "SELECT status FROM status_records WHERE status NOT ILIKE 'active' ORDER BY id"
             );
+            assertEquals("inactive ;; Pending", ExampleRows.of(rs5));
             logger.info("Statuses NOT matching 'active':");
             for (int i = 0; i < rs5.getRowCount(); i++) {
                 logger.info("  {}", rs5.getRows().get(i).getValue(0));
@@ -110,6 +117,7 @@ public class IlikeExampleTest {
                 "WHERE email ILIKE '%tech.com%' OR name ILIKE '%smith%' " +
                 "ORDER BY id"
             );
+            assertEquals("John Smith|john@TECH.com ;; Bob WILSON|bob@TECH.com", ExampleRows.of(rs6));
             logger.info("Customers with tech.com email or Smith in name:");
             for (int i = 0; i < rs6.getRowCount(); i++) {
                 logger.info("  {}: {}",
@@ -123,6 +131,7 @@ public class IlikeExampleTest {
             final ResultSet rs7 = engine.executeQuery(
                 "SELECT COUNT(*) as tech_customers FROM customers WHERE email ILIKE '%tech.com%'"
             );
+            assertEquals("2", ExampleRows.of(rs7));
             logger.info("Number of tech.com customers: {}", rs7.getRows().get(0).getValue(0));
 
         } finally {

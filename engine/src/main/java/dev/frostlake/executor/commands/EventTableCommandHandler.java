@@ -161,14 +161,6 @@ final class EventTableCommandHandler {
                     queryExecutor.clonePoint(ctx.timeTravelClause(), source));
             }
         }
-        if (exists) {
-            schema.dropTable(tableName);
-            queryExecutor.getStorageEngine().dropTable(key);
-            queryExecutor.getTransactionManager().discardBufferedWritesFor(key);
-            if (ddl.getStreamManager() != null) {
-                ddl.getStreamManager().onTableDropped(key);
-            }
-        }
         final Table table = new Table(tableName, columns(), false, false);
         // A clustering key reads the event table's own columns, a name of none refused where it stands (live-verified).
         ClusterKeyValidation.requireResolvable(CreateTableHandler.clusterExpressions(ctx), table);
@@ -181,11 +173,19 @@ final class EventTableCommandHandler {
             table.setComment(source.getComment());
         }
         tables.applyTailProperties(ctx, table);
+        if (exists) {
+            // The new table is judged whole before the old one goes.
+            schema.dropTable(tableName);
+            queryExecutor.getStorageEngine().dropTable(key);
+            queryExecutor.getTransactionManager().discardBufferedWritesFor(key);
+            if (ddl.getStreamManager() != null) {
+                ddl.getStreamManager().onTableDropped(key);
+            }
+        }
         schema.addTable(table);
         grantsOfNew.apply();
         queryExecutor.getStorageEngine().createTable(key, table);
         queryExecutor.resetInternalTableStageDir(key);
-        queryExecutor.resetCopyLoadHistory(key);
         return null;
     }
 

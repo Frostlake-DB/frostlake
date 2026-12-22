@@ -18,16 +18,21 @@ package dev.frostlake.persistence;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.storage.Row;
+import dev.frostlake.storage.TableStorage;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.lang.management.LockInfo;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
 import java.lang.management.ThreadMXBean;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -35,6 +40,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -111,5 +117,53 @@ public class AutosaveThreadTest {
             Thread.yield();
         }
         assertTrue(Files.exists(dir.resolve("CURRENT")), "the save goes on once the engine is free");
+    }
+
+    private List<String> generations() throws IOException {
+        final List<String> names = new ArrayList<>();
+        try (DirectoryStream<Path> listed = Files.newDirectoryStream(dir, "gen-*")) {
+            for (final Path entry : listed) {
+                names.add(entry.getFileName().toString());
+            }
+        }
+        return names;
+    }
+
+    private String current() throws IOException {
+        final Path pointer = dir.resolve("CURRENT");
+        return Files.exists(pointer) ? new String(Files.readAllBytes(pointer), StandardCharsets.UTF_8) : "";
+    }
+
+    @Test
+    public void aSaveThatFailedIsTriedAgainWithNoStatementBetween() throws IOException {
+        final TableStorage rows;
+        final List<String> known;
+        synchronized (engine) {
+            engine.execute("CREATE TABLE ats.PUBLIC.t (i INT)");
+            engine.execute("INSERT INTO ats.PUBLIC.t VALUES (1)");
+            // A value no table file holds: every save fails while the row is there.
+            rows = engine.getStorageEngine().getTableStorage("ATS.PUBLIC.T");
+            rows.insert(new Row(new Object()));
+            known = generations();
+        }
+        // A generation the directory did not hold is a save begun over the row, which fails.
+        boolean begun = false;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (!begun && System.nanoTime() < deadline) {
+            begun = !known.containsAll(generations());
+            Thread.yield();
+        }
+        assertTrue(begun, "a save is begun over the row");
+        final String kept;
+        synchronized (engine) {
+            // The failed save is over once the engine is free. The row goes with no statement run.
+            kept = current();
+            rows.clear();
+        }
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (current().equals(kept) && System.nanoTime() < deadline) {
+            Thread.yield();
+        }
+        assertNotEquals(kept, current(), "the interval after a failed save saves again");
     }
 }

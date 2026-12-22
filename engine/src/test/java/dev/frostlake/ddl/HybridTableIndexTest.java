@@ -97,11 +97,11 @@ public class HybridTableIndexTest extends BaseDatabaseTest {
     /** Only a hybrid table has indexes: the clause in an ordinary table's column list is still refused. */
     @Test
     public void anOrdinaryTableRefusesAnIndex() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nUnsupported data type 'idx_id(id)'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE t_plain (id INT, INDEX idx_id (id))");
             }
-        });
+        }).getMessage());
     }
 }

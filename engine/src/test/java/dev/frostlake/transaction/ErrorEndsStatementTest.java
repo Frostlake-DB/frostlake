@@ -78,12 +78,12 @@ public class ErrorEndsStatementTest {
     }
 
     private void fails(final String sql) {
-        assertThrows(Throwable.class, new Executable() {
+        assertEquals("gone/Away", assertThrows(NoClassDefFoundError.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(sql, session);
             }
-        });
+        }).getMessage());
         // Nor is anything kept on the thread for a statement that ran inside the one that ended.
         assertNull(StatementHandlerStates.state("routine", "UTC", new HandlerStateFactory() {
             @Override

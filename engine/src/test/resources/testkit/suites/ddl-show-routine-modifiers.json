@@ -152,17 +152,17 @@
       {"sql": "SELECT COUNT(CASE WHEN UPPER(\"name\") = 'SCOPED_PROC' THEN 1 END) FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "0"}}
     ]},
     {"name": "builtin-and-user-cannot-be-combined", "steps": [
-      {"sql": "SHOW BUILTIN USER FUNCTIONS", "expect": {"error": {}}},
-      {"sql": "SHOW USER BUILTIN FUNCTIONS", "expect": {"error": {}}},
-      {"sql": "SHOW BUILTIN USER PROCEDURES", "expect": {"error": {}}},
-      {"sql": "SHOW USER BUILTIN PROCEDURES", "expect": {"error": {}}},
-      {"sql": "SHOW TERSE USER BUILTIN PROCEDURES", "expect": {"error": {}}}
+      {"sql": "SHOW BUILTIN USER FUNCTIONS", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW USER BUILTIN FUNCTIONS", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW BUILTIN USER PROCEDURES", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW USER BUILTIN PROCEDURES", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW TERSE USER BUILTIN PROCEDURES", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "terse-must-precede-user-and-builtin", "steps": [
-      {"sql": "SHOW USER TERSE FUNCTIONS", "expect": {"error": {}}},
-      {"sql": "SHOW BUILTIN TERSE FUNCTIONS", "expect": {"error": {}}},
-      {"sql": "SHOW USER TERSE PROCEDURES", "expect": {"error": {}}},
-      {"sql": "SHOW BUILTIN TERSE PROCEDURES", "expect": {"error": {}}}
+      {"sql": "SHOW USER TERSE FUNCTIONS", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW BUILTIN TERSE FUNCTIONS", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW USER TERSE PROCEDURES", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SHOW BUILTIN TERSE PROCEDURES", "expect": {"error": {"messageContains": "syntax error"}}}
     ]}
   ]
 }

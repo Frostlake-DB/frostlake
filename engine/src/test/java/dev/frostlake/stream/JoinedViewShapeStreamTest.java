@@ -36,7 +36,7 @@ public class JoinedViewShapeStreamTest extends MeasuredCellsTestSupport {
             + "ON x.id = ta606.id");
         assertAnswer("Stream SN606 successfully created.", "CREATE OR REPLACE STREAM sn606 ON VIEW vn606");
         assertAnswer("Stream SD606 successfully created.", "CREATE OR REPLACE STREAM sd606 ON VIEW vd606");
-        answer("SHOW VIEWS LIKE 'V_606'");
+        engine.execute("SHOW VIEWS LIKE 'V_606'");
         assertAnswer("VD606|ON ;; VN606|ON",
             "SELECT \"name\", \"change_tracking\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
     }

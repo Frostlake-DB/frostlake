@@ -27,9 +27,9 @@ public class FunctionExpressionBodyPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
     public void throughAHandlersMessage() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "904 42000 SQL compilation error: error line 1 at position 36 | invalid identifier 'NOSUCH'",
@@ -75,9 +75,9 @@ public class FunctionExpressionBodyPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aloneAndInABlock() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 1 | invalid identifier 'NOSUCH'",
@@ -158,9 +158,9 @@ public class FunctionExpressionBodyPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterACommentAndOnLaterLines() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 1 | invalid identifier 'NOSUCH'",

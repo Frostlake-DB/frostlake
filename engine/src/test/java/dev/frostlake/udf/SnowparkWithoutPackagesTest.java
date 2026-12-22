@@ -149,19 +149,19 @@ public class SnowparkWithoutPackagesTest extends MeasuredCellsTestSupport {
                 "x",
                 "CALL pnp()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fsv(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fsv(VARIANT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnp()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnoclass(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnoclass()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fprot(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnpe(NUMBER)");
         }
     }
@@ -444,7 +444,7 @@ public class SnowparkWithoutPackagesTest extends MeasuredCellsTestSupport {
                     + "com.snowflake.snowpark_java.types.Variant;\nclass H { public static String f(String x) { "
                     + "return x; } }$$");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ftv(VARCHAR)");
         }
     }

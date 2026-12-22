@@ -27,9 +27,9 @@ public class WindowArgumentGroupingEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anExpressionIsNamedWhole() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID + 1] is not a valid group by expression",
@@ -74,9 +74,9 @@ public class WindowArgumentGroupingEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aColumnIsNamedItself() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",
@@ -114,9 +114,9 @@ public class WindowArgumentGroupingEchoTest extends MeasuredCellsTestSupport {
      */
     @Test
     public void aBooleanTurnsIntoANumberThroughNumberTwo() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE, 'x'), (7, FALSE, 'y')");
         assertAnswer(
             "REFUSED SQL compilation error: | [CAST(CAST(FZ.B AS NUMBER(2,0)) AS NUMBER(38,0))] is not a"
@@ -359,9 +359,9 @@ public class WindowArgumentGroupingEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void underAGroupBy() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID + 1] is not a valid group by expression",

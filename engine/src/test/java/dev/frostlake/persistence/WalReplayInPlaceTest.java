@@ -173,6 +173,38 @@ public class WalReplayInPlaceTest {
     }
 
     @Test
+    public void aTransactionsOwnStatementsReplayInTheOrderTheyRan() {
+        final String[] checks = {
+            "SELECT id, v FROM d.PUBLIC.steps ORDER BY id",
+            "SELECT n FROM d.PUBLIC.elsewhere",
+        };
+        final ConcurrentDatabaseEngine engine = new ConcurrentDatabaseEngine(walConfig());
+        final String before;
+        try {
+            run(engine, new HashMap<String, SessionContext>(), new String[][] {
+                {"A", "CREATE DATABASE d"},
+                {"A", "USE SCHEMA d.PUBLIC"},
+                {"B", "USE SCHEMA d.PUBLIC"},
+                {"A", "CREATE TABLE steps (id INT, v INT)"},
+                {"A", "CREATE TABLE elsewhere (n INT)"},
+                {"A", "BEGIN"},
+                {"A", "INSERT INTO steps VALUES (1, 1), (2, 5)"},
+                {"A", "UPDATE steps SET v = v + 10"},
+                {"A", "DELETE FROM steps WHERE v = 1 OR v = 15"},
+                {"B", "INSERT INTO elsewhere VALUES (7)"},
+                {"A", "INSERT INTO steps SELECT 3, v * 2 FROM steps"},
+                {"A", "COMMIT"},
+            });
+            before = answers(engine, checks);
+        } finally {
+            engine.shutdown();
+        }
+        assertTrue(before.contains("steps ORDER BY id => 1, 11 | 3, 22\n"), before);
+        assertTrue(before.contains("elsewhere => 7\n"), before);
+        assertRecovered(before, checks);
+    }
+
+    @Test
     public void twoTransactionsOpenAcrossOneCommitReplayBesideEachOther() {
         final String[] checks = {
             "SELECT who, s FROM d.PUBLIC.seen ORDER BY who, s",

@@ -68,7 +68,7 @@ public class RegexpSubstrAll extends TextArgumentFunction {
         }
         final boolean extract = groupNum != null || RegexpHelper.hasExtract(parameters);
         final Matcher matcher = RegexpHelper.compile(pattern, parameters).matcher(subject);
-        if (matcher.find(start)) {
+        if (RegexpHelper.findFrom(matcher, start)) {
             int index = 1;
             do {
                 if (index >= occurrence) {

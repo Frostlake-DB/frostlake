@@ -175,12 +175,12 @@ public class VariantStrictnessTest extends BaseDatabaseTest {
                 "unexpected: " + rejected.getMessage());
         }
         // A bare string CONSTANT is rejected too (live-verified); the cast is the portable form.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nFunction DATE_TRUNC does not support VARCHAR(10) argument type", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 scalar("SELECT DATE_TRUNC('month', '2024-04-08')");
             }
-        });
+        }).getMessage());
         assertEquals("2024-04-01", String.valueOf(scalar("SELECT DATE_TRUNC('month', '2024-04-08'::DATE)")));
     }
 }

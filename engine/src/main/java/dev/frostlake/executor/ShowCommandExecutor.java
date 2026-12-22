@@ -871,8 +871,8 @@ public class ShowCommandExecutor {
         return sessionExecutor.showLocks(inAccount);
     }
 
-    public ResultSet showTransactions(final String likePattern) {
-        return sessionExecutor.showTransactions(likePattern);
+    public ResultSet showTransactions(final String likePattern, final boolean inAccount) {
+        return sessionExecutor.showTransactions(likePattern, inAccount);
     }
 
     public ResultSet showVariables(final String likePattern) {

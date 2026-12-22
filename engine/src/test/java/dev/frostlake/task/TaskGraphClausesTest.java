@@ -19,6 +19,7 @@ package dev.frostlake.task;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -213,6 +214,27 @@ public class TaskGraphClausesTest extends BaseDatabaseTest {
         engine.execute("DROP TASK r1");
         assertEquals("{\"Predecessors\":[]}", taskCell("F1", "task_relations"), "a dropped root frees its finalizer");
         assertEquals("NO_OVERLAP", taskCell("F1", "overlap_policy"));
+    }
+
+    @Test
+    public void onlyAResumedFinalizerRuns() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "an account's graph runs later than the statement that starts it");
+        engine.execute("CREATE TABLE ran (what VARCHAR)");
+        engine.execute("CREATE TASK r1 SCHEDULE = '60 MINUTE' AS INSERT INTO ran VALUES ('root')");
+        engine.execute("CREATE TASK f1 FINALIZE = r1 AS INSERT INTO ran VALUES ('finalizer')");
+        engine.execute("EXECUTE TASK r1");
+        assertEquals("[[root]]", ran());
+        engine.execute("ALTER TASK f1 RESUME");
+        engine.execute("EXECUTE TASK r1");
+        assertEquals("[[finalizer], [root], [root]]", ran());
+    }
+
+    private String ran() {
+        final List<String> rows = new ArrayList<>();
+        for (final Row row : engine.executeQuery("SELECT what FROM ran ORDER BY what").getRows()) {
+            rows.add(String.valueOf(row.getValues()));
+        }
+        return rows.toString();
     }
 
     @Test

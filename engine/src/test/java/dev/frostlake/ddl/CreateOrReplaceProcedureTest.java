@@ -22,13 +22,26 @@ import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.ResultSet;
 import java.sql.SQLException;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
     private static final Logger logger = LoggerFactory.getLogger(CreateOrReplaceProcedureTest.class);
+
+    /** The one cell a statement answers, as text. */
+    private String cell(final String sql) throws SQLException {
+        try (ResultSet rs = statement.executeQuery(sql)) {
+            assertTrue(rs.next(), sql);
+            final String value = rs.getString(1);
+            assertFalse(rs.next(), sql);
+            return value;
+        }
+    }
 
     @Test
     public void testCreateOrReplaceProcedureFirstTime() throws SQLException {
@@ -37,7 +50,7 @@ public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
         // Should create successfully without error
         statement.execute("CREATE OR REPLACE PROCEDURE greet_user(name VARCHAR) RETURNS VARCHAR AS 'BEGIN RETURN ''Hello, '' || name; END;'");
 
-        logger.info("Procedure created successfully");
+        assertEquals("Hello, Ann", cell("CALL greet_user('Ann')"));
     }
 
     @Test
@@ -50,7 +63,7 @@ public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
         // Replace with new implementation - should not throw error
         statement.execute("CREATE OR REPLACE PROCEDURE format_name(name VARCHAR) RETURNS VARCHAR AS 'BEGIN RETURN ''Dr. '' || name; END;'");
 
-        logger.info("Procedure replaced successfully");
+        assertEquals("Dr. Ann", cell("CALL format_name('Ann')"));
     }
 
     @Test
@@ -60,13 +73,15 @@ public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
         statement.execute("CREATE PROCEDURE uppercase_text(text VARCHAR) RETURNS VARCHAR AS 'BEGIN RETURN UPPER(text); END;'");
 
         // Trying to create again without OR REPLACE should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CREATE PROCEDURE uppercase_text(text VARCHAR) RETURNS VARCHAR AS 'BEGIN RETURN LOWER(text); END;'");
-                
             }
         });
+        assertEquals("SQL compilation error:\nObject 'UPPERCASE_TEXT' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
+        assertEquals("ABC", cell("CALL uppercase_text('Abc')"));
     }
 
     @Test
@@ -78,7 +93,7 @@ public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
         // This should not throw error
         statement.execute("CREATE PROCEDURE IF NOT EXISTS lowercase_text(text VARCHAR) RETURNS VARCHAR AS 'BEGIN RETURN UPPER(text); END;'");
 
-        logger.info("IF NOT EXISTS succeeded without error");
+        assertEquals("abc", cell("CALL lowercase_text('Abc')"));
     }
 
     @Test
@@ -97,6 +112,7 @@ public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
         });
         assertTrue(exception.getMessage().contains("options IF NOT EXISTS and OR REPLACE are incompatible"),
             "unexpected message: " + exception.getMessage());
+        assertEquals("15", cell("CALL triple_number(5)"));
     }
 
     @Test
@@ -110,7 +126,7 @@ public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
         // Replace it
         statement.execute("CREATE OR REPLACE PROCEDURE proc_schema.calculate(a INTEGER, b INTEGER) RETURNS INTEGER AS 'BEGIN RETURN a * b; END;'");
 
-        logger.info("Procedure in different schema replaced successfully");
+        assertEquals("6", cell("CALL proc_schema.calculate(2, 3)"));
     }
 
     @Test
@@ -121,6 +137,6 @@ public class CreateOrReplaceProcedureTest extends BaseJdbcTest {
         statement.execute("CREATE OR REPLACE PROCEDURE test_proc(x INTEGER) RETURNS INTEGER AS 'BEGIN RETURN x * 2; END;'");
         statement.execute("CREATE OR REPLACE PROCEDURE test_proc(x INTEGER) RETURNS INTEGER AS 'BEGIN RETURN x * 3; END;'");
 
-        logger.info("Multiple replacements succeeded");
+        assertEquals("15", cell("CALL test_proc(5)"));
     }
 }

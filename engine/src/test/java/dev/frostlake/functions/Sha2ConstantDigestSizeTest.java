@@ -28,9 +28,9 @@ public class Sha2ConstantDigestSizeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theBareWordAndWhatIsNoConstant() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED Invalid parameter value: 0. Reason: invalid SHA2 digest size",
@@ -74,13 +74,13 @@ public class Sha2ConstantDigestSizeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theOtherSpellingsAndAnEmptyTable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (arr ARRAY, v VARIANT, b BOOLEAN, d DATE)");
-        answer(
+        engine.execute(
             "INSERT INTO ta SELECT ARRAY_CONSTRUCT(1, 2), PARSE_JSON('[1]'), TRUE, '2024-01-02'::DATE");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 2 to function SHA2_HEX needs to be constant, found 'TN.N'",
@@ -112,9 +112,9 @@ public class Sha2ConstantDigestSizeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void expressionsOverAColumnAndANull() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 2 to function SHA2 needs to be constant, found 'TN.N + 1'",

@@ -272,33 +272,33 @@ public class JavaHandlerArgumentClassTest extends MeasuredCellsTestSupport {
                 "REFUSED Boolean value 'POINT(1 2)' is not recognized",
                 "CALL ja('POINT(1 2)')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(ARRAY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(BINARY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(BOOLEAN)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(DATE)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(FLOAT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(GEOGRAPHY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(NUMBER(38, 0))");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(OBJECT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(TIME)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(TIMESTAMP_NTZ)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(TIMESTAMP_TZ)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS ja(VARIANT)");
         }
     }
@@ -419,25 +419,25 @@ public class JavaHandlerArgumentClassTest extends MeasuredCellsTestSupport {
                 "v=V:{\"k\":1}",
                 "CALL jo(OBJECT_CONSTRUCT('k', 1))");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jb(VARIANT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jc(OBJECT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jd(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS je(ARRAY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jf(ARRAY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jg(OBJECT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jh(ARRAY)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jo(TIMESTAMP_TZ)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jo(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jo(VARIANT)");
         }
     }

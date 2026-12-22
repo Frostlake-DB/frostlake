@@ -117,16 +117,16 @@ public class SessionRoleRightsTest {
         engine.execute("USE SECONDARY ROLES NONE");
         assertEquals("R1", answer("SELECT CURRENT_ROLE()"));
         assertEquals("""
-            SQL access control error:
-            Insufficient privileges to operate on table 'T2'. Your primary role R1 must have SELECT granted on \
-            TABLE Q.PUBLIC.T2.""", refusal(READ));
-        assertTrue(refusal("INSERT INTO t2 VALUES (1)").contains("must have INSERT granted on TABLE Q.PUBLIC.T2"));
+            SQL compilation error:
+            Object 'T2' does not exist or not authorized. Your primary role R1 must have at least one privilege \
+            granted on TABLE T2.""", refusal(READ));
+        assertTrue(refusal("INSERT INTO t2 VALUES (1)").contains("Table 'T2' does not exist or not authorized."));
         assertFalse(listsT2());
         engine.execute("USE SECONDARY ROLES r2");
         assertEquals("42", answer(READ));
         assertTrue(listsT2());
         engine.execute("USE SECONDARY ROLES NONE");
-        assertTrue(refusal(READ).contains("Your primary role R1 must have SELECT"), refusal(READ));
+        assertTrue(refusal(READ).contains("Your primary role R1 must have at least one privilege"), refusal(READ));
     }
 
     @Test
@@ -137,7 +137,7 @@ public class SessionRoleRightsTest {
         asSystem();
         engine.execute("REVOKE ROLE r2 FROM USER u");
         asUser();
-        assertTrue(refusal(READ).contains("or one of your secondary roles must have SELECT"), refusal(READ));
+        assertTrue(refusal(READ).contains("or one of your secondary roles must have at least one"), refusal(READ));
         asSystem();
         engine.execute("GRANT ROLE r3 TO USER u");
         asUser();
@@ -152,7 +152,7 @@ public class SessionRoleRightsTest {
         engine.execute("USE ROLE r2");
         assertEquals("42", answer(READ));
         engine.execute("USE ROLE r1");
-        assertTrue(refusal(READ).contains("Your primary role R1 must have SELECT"), refusal(READ));
+        assertTrue(refusal(READ).contains("Your primary role R1 must have at least one privilege"), refusal(READ));
     }
 
     @Test

@@ -37,17 +37,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class SpreadOperatorTest extends BaseDatabaseTest {
 
-    private Object scalar(final String sql) {
-        return engine.executeQuery(sql).getRows().get(0).getValue(0);
-    }
-
-    private void assertRejected(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(sql);
             }
-        });
+        }, sql);
+        return refused.getMessage();
+    }
+
+    private Object scalar(final String sql) {
+        return engine.executeQuery(sql).getRows().get(0).getValue(0);
+    }
+
+    private void assertRejected(final String expected, final String sql) {
+        assertEquals(expected, refusal(sql), sql);
     }
 
     /** A rejection whose message must carry Snowflake's non-constant-operand wording. */
@@ -137,12 +143,16 @@ public class SpreadOperatorTest extends BaseDatabaseTest {
     @Test
     public void objectLiteralSpreadAndBareRowSpreadStayRejected() {
         // Snowflake has no object-literal spread and no bare/qualified row spread — all syntax errors.
-        assertRejected("SELECT {'a': 1, ** {'b': 2}}");
-        assertRejected("SELECT ** 5");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 16 unexpected '**'.",
+            "SELECT {'a': 1, ** {'b': 2}}");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 7 unexpected '**'.",
+            "SELECT ** 5");
         engine.execute("CREATE TABLE sp_r (a INTEGER, b INTEGER)");
         engine.execute("INSERT INTO sp_r VALUES (1, 2)");
-        assertRejected("SELECT sp_r.** FROM sp_r");
-        assertRejected("SELECT ** sp_r FROM sp_r");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 12 unexpected '**'.",
+            "SELECT sp_r.** FROM sp_r");
+        assertRejected("SQL compilation error:\nsyntax error line 1 at position 7 unexpected '**'.",
+            "SELECT ** sp_r FROM sp_r");
     }
 
     @Test

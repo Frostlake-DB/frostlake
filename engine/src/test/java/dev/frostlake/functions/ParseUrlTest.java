@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** PARSE_URL(url [, permissive]) — parses a URL into a VARIANT OBJECT with Snowflake's key set. */
 public class ParseUrlTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String scalar(final String sql) {
         final Object v = engine.executeQuery(sql).getRows().get(0).getValue(0);
         return v == null ? null : v.toString();
@@ -58,12 +69,8 @@ public class ParseUrlTest extends BaseDatabaseTest {
 
     @Test
     public void nonPermissiveMissingSchemeThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT PARSE_URL('example.int/hello.php?user=12')");
-            }
-        });
+        assertEquals("Error parsing URL: scheme not specified",
+            refusal("SELECT PARSE_URL('example.int/hello.php?user=12')"));
     }
 
     @Test

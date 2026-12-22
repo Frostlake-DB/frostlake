@@ -56,6 +56,7 @@ public class QualifyInlineWindowTest extends BaseDatabaseTest {
         final ResultSet rs = run(
             "SELECT id FROM w QUALIFY ROW_NUMBER() OVER (PARTITION BY grp ORDER BY val DESC) <= 2");
         assertEquals(4, rs.getRowCount());
+        assertEquals("2 ;; 3 ;; 4 ;; 5", rowsInAnyOrder(rs));
     }
 
     // The existing alias-based QUALIFY form keeps working (regression guard).
@@ -65,6 +66,7 @@ public class QualifyInlineWindowTest extends BaseDatabaseTest {
         final ResultSet rs = run(
             "SELECT id, ROW_NUMBER() OVER (PARTITION BY grp ORDER BY val DESC) AS rn FROM w QUALIFY rn = 1");
         assertEquals(2, rs.getRowCount());
+        assertEquals("3|1 ;; 5|1", rowsInAnyOrder(rs));
     }
 
     // Inline window function combined with an ordinary predicate via AND.

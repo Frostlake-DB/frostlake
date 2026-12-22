@@ -29,9 +29,9 @@ public class LagLeadOffsetTest extends MeasuredCellsTestSupport {
 
     @Test
     public void nullAndWhatIsNoConstant() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 1 to function LAG needs to be constant, found "
@@ -79,13 +79,13 @@ public class LagLeadOffsetTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatFoldsAndIsNoWholeNumber() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (arr ARRAY, v VARIANT, b BOOLEAN, d DATE)");
-        answer(
+        engine.execute(
             "INSERT INTO ta SELECT ARRAY_CONSTRUCT(1, 2), PARSE_JSON('[1]'), TRUE, '2024-01-02'::DATE");
         assertAnswer(
             "null",
@@ -140,9 +140,9 @@ public class LagLeadOffsetTest extends MeasuredCellsTestSupport {
 
     @Test
     public void callsCastsAndSigns() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 1 to function LAG needs to be constant, found "
@@ -174,5 +174,20 @@ public class LagLeadOffsetTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | argument 1 to function LAG needs to be constant, found 'CAST(1 AS "
                 + "NUMBER(38,0))'",
             "SELECT LAG(1, 1::INT) OVER (ORDER BY 1)");
+    }
+
+    /** Under IGNORE NULLS a negative LEAD offset looks back over the values that are there, as LAG's looks on. */
+    @Test
+    public void aNegativeOffsetTurnsRoundUnderIgnoreNulls() {
+        engine.execute("CREATE OR REPLACE TABLE tg (i INT, v INT)");
+        engine.execute("INSERT INTO tg VALUES (1, 10), (2, NULL), (3, 30), (4, NULL), (5, 50)");
+        assertAnswer("1|null ;; 2|10 ;; 3|10 ;; 4|30 ;; 5|30",
+            "SELECT i, LEAD(v, -1) IGNORE NULLS OVER (ORDER BY i) FROM tg ORDER BY i");
+        assertAnswer("1|-9 ;; 2|-9 ;; 3|-9 ;; 4|10 ;; 5|10",
+            "SELECT i, LEAD(v, -2, -9) IGNORE NULLS OVER (ORDER BY i) FROM tg ORDER BY i");
+        assertAnswer("1|30 ;; 2|30 ;; 3|50 ;; 4|50 ;; 5|null",
+            "SELECT i, LEAD(v, 1) IGNORE NULLS OVER (ORDER BY i) FROM tg ORDER BY i");
+        assertAnswer("1|30 ;; 2|30 ;; 3|50 ;; 4|50 ;; 5|null",
+            "SELECT i, LAG(v, -1) IGNORE NULLS OVER (ORDER BY i) FROM tg ORDER BY i");
     }
 }

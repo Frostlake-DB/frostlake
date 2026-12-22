@@ -19,6 +19,7 @@ import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.AccountDirectory;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.ExternalVolumeRegistry;
+import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.model.Account;
 import dev.frostlake.metastore.model.Alert;
@@ -344,6 +345,10 @@ final class RestCatalogSnapshots {
                 run.state = execution.getState();
                 run.errorMessage = execution.getErrorMessage();
                 run.scheduledFrom = execution.getScheduledFrom();
+                run.conditionQueryId = execution.getConditionQueryId();
+                run.actionQueryId = execution.getActionQueryId();
+                run.autoSuspended = execution.isAutoSuspended();
+                run.config = execution.getConfig();
                 saved.history.add(run);
             }
             snapshot.alerts.add(saved);
@@ -423,7 +428,8 @@ final class RestCatalogSnapshots {
                 if (saved.history != null) {
                     for (final AlertExecutionSnapshot run : saved.history) {
                         alert.recordExecution(new AlertExecution(run.scheduledTime, run.completedTime, run.state,
-                            run.errorMessage, run.scheduledFrom));
+                            run.errorMessage, run.scheduledFrom, run.conditionQueryId, run.actionQueryId,
+                            run.autoSuspended).configured(run.config));
                     }
                 }
                 restoreOwnership(alert, saved.owner, saved.comment, saved.tags);
@@ -469,6 +475,12 @@ final class RestCatalogSnapshots {
         snapshot.dataMetrics = DataMetricSnapshots.of(table.dataMetricAttachments());
         snapshot.dataMetricSchedule = table.getDataMetricSchedule();
         snapshot.stageFileFormat = new HashMap<>(table.getStageFileFormat());
+        // The files the table has loaded, so a COPY after a restore, or in a clone of the engine, skips them.
+        snapshot.loadedFiles = table.getLoads().files();
+        snapshot.loads = new ArrayList<>();
+        for (final LoadRecord load : table.getLoads().records()) {
+            snapshot.loads.add(LoadRecordSnapshot.of(load));
+        }
         snapshot.stageCopyOptions = new HashMap<>(table.getStageCopyOptions());
     }
 
@@ -509,6 +521,16 @@ final class RestCatalogSnapshots {
             table.setIcebergMetadata(iceberg);
         }
         DataMetricSnapshots.restore(snapshot.dataMetrics, snapshot.dataMetricSchedule, table.dataMetricAttachments());
+        if (snapshot.loadedFiles != null) {
+            table.getLoads().addFiles(snapshot.loadedFiles);
+        }
+        if (snapshot.loads != null) {
+            final List<LoadRecord> loads = new ArrayList<>();
+            for (final LoadRecordSnapshot load : snapshot.loads) {
+                loads.add(load.toRecord());
+            }
+            table.getLoads().addRecords(loads);
+        }
         if (snapshot.stageFileFormat != null) {
             table.stageFileFormatToWrite().putAll(snapshot.stageFileFormat);
         }

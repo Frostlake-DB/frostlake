@@ -101,11 +101,11 @@ public class CallNamedArgumentsTest extends BaseDatabaseTest {
     @Test
     public void unknownArgumentNameIsRejected() {
         defineAB();
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 0 at position -1\nnamed arguments [A, NOPE] do not match any signature for function P_AB", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CALL p_ab(a => 1, nope => 2)");
             }
-        });
+        }).getMessage());
     }
 }

@@ -16,6 +16,7 @@
 
 package dev.frostlake.session;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.http.SessionContext;
@@ -115,7 +116,7 @@ public class StatementPinsAcrossSessionsTest {
             assertEquals(zonedAlone, text(ZONED, other));
         } finally {
             release.countDown();
-            holding.join();
+            BoundedWait.join(holding);
         }
         assertTrue(refusedAlone.contains("Your primary role"), refusedAlone);
         assertEquals("2023-12-31 16:00:00.000 -0800", zonedAlone);

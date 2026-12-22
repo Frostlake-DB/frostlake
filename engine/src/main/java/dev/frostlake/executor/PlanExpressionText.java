@@ -112,6 +112,8 @@ final class PlanExpressionText extends AstPrinterVisitor {
     /** The references spelled as a sequence read, which stand in parentheses as an operand. */
     private final Set<Expression> sequenceReads = Collections.newSetFromMap(new IdentityHashMap<Expression, Boolean>());
     private boolean unresolved;
+    /** Whether an aggregate over arguments is written as a call the expression makes (see {@link #callAggregates}). */
+    private boolean callsAggregates;
 
     /**
      * @param scope           the names the expression is read in, or null to resolve none
@@ -124,6 +126,17 @@ final class PlanExpressionText extends AstPrinterVisitor {
         this.functions = functions;
         this.identifierCalls = identifierCalls;
         this.constants = constants;
+    }
+
+    /**
+     * Writes an aggregate over arguments as a call of the expression rather than as a value computed below it, as a
+     * refusal quoting a condition does: {@code (MAX(G.SAL)) > 1}, and still {@code COUNT(*) > 1}.
+     *
+     * @return this printer
+     */
+    PlanExpressionText callAggregates() {
+        callsAggregates = true;
+        return this;
     }
 
     /**
@@ -787,7 +800,7 @@ final class PlanExpressionText extends AstPrinterVisitor {
         final boolean caseless = operator == BinaryOperator.ILIKE || operator == BinaryOperator.NOT_ILIKE;
         final Expression pattern = expr.getRight();
         String text = null;
-        if (!caseless && expr.getEscape() == null && pattern instanceof LiteralExpression
+        if (!callsAggregates && !caseless && expr.getEscape() == null && pattern instanceof LiteralExpression
                 && ((LiteralExpression) pattern).getType() == LiteralType.STRING) {
             text = likeFunction(expr.getLeft(), String.valueOf(((LiteralExpression) pattern).getValue()));
         }
@@ -893,7 +906,8 @@ final class PlanExpressionText extends AstPrinterVisitor {
         }
         if (operand instanceof FunctionCallExpression && isAggregate((FunctionCallExpression) operand)
                 && !isCompound(operand)) {
-            return comparison && isCount((FunctionCallExpression) operand) ? operand(operand, false)
+            return (comparison || callsAggregates) && isCount((FunctionCallExpression) operand)
+                ? operand(operand, false)
                 : "(" + spell(operand) + ")";
         }
         if (arithmetic && (isCountingWindow(operand) || isCountingWindow(other) && !isFloat(operand))) {
@@ -1125,7 +1139,8 @@ final class PlanExpressionText extends AstPrinterVisitor {
         }
         if (expression instanceof FunctionCallExpression) {
             final FunctionCallExpression call = (FunctionCallExpression) expression;
-            return !isAggregate(call) || "AVG".equalsIgnoreCase(call.getFunctionName());
+            return !isAggregate(call) || "AVG".equalsIgnoreCase(call.getFunctionName())
+                || callsAggregates && !call.isStar();
         }
         if (expression instanceof CastExpression) {
             final CastExpression cast = (CastExpression) expression;

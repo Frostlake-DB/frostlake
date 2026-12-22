@@ -61,17 +61,4 @@ public class CorrAccumulator implements AggregateFunction.Accumulator, PairStati
         }
         return moments.correlation();
     }
-
-    @Override
-    public void reset() {
-        decfloatPairs.reset();
-        moments.reset();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final CorrAccumulator o = (CorrAccumulator) other;
-        decfloatPairs.merge(o.decfloatPairs);
-        moments.merge(o.moments);
-    }
 }

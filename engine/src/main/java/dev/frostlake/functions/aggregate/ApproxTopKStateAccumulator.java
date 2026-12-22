@@ -93,28 +93,6 @@ public class ApproxTopKStateAccumulator implements AggregateFunction.Accumulator
             exact ? ((NumericType) declared).getScale() : 0, counted.ranked());
     }
 
-    @Override
-    public void reset() {
-        summary = null;
-        firstValue = null;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final ApproxTopKStateAccumulator theirs = (ApproxTopKStateAccumulator) other;
-        if (theirs.summary == null) {
-            return;
-        }
-        if (firstValue == null) {
-            firstValue = theirs.firstValue;
-        }
-        final List<TopKCounter> ranked = theirs.summary.ranked();
-        for (int i = ranked.size() - 1; i >= 0; i--) {
-            summary().merge(ranked.get(i).value(), ranked.get(i).count());
-        }
-        summary().fit(counters);
-    }
-
     private TopKSummary summary() {
         if (summary == null) {
             summary = new TopKSummary(counters);

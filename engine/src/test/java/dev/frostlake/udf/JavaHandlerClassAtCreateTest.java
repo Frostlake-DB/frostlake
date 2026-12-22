@@ -105,19 +105,19 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
                     + "function_handler_0//H.f(InlineCode.java:1) |  in function FNPE with handler H.f",
                 "SELECT fnpe(1)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fsv(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fsv(VARIANT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnp()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnoclass(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnoclass()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fprot(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnpe(NUMBER)");
         }
     }
@@ -209,13 +209,13 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
                 "2",
                 "SELECT fctor(1)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnoclass(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnoclass()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS tnoclass(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fctor(NUMBER)");
         }
     }

@@ -24,13 +24,13 @@
        "expect": {"columns": ["DAYS"], "rows": [["2024-01-01 00:00:10"]]}}
     ]},
     {"name": "unquoted-amount-is-a-syntax-error-like-snowflake", "steps": [
-      {"sql": "SELECT CURRENT_DATE + INTERVAL 10 DAY", "expect": {"error": {}}}
+      {"sql": "SELECT CURRENT_DATE + INTERVAL 10 DAY", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "standalone-interval-is-rejected", "steps": [
       {"sql": "SELECT INTERVAL '1 day'", "expect": {"error": {"messageContains": "interval literal is not supported in this form"}}},
-      {"sql": "SELECT INTERVAL '1 day' AS d", "expect": {"error": {}}},
-      {"sql": "SELECT INTERVAL '2 hours'", "expect": {"error": {}}},
-      {"sql": "SELECT INTERVAL '1 day, 2 hours'", "expect": {"error": {}}}
+      {"sql": "SELECT INTERVAL '1 day' AS d", "expect": {"error": {"messageContains": "interval literal is not supported in this form"}}},
+      {"sql": "SELECT INTERVAL '2 hours'", "expect": {"error": {"messageContains": "interval literal is not supported in this form"}}},
+      {"sql": "SELECT INTERVAL '1 day, 2 hours'", "expect": {"error": {"messageContains": "interval literal is not supported in this form"}}}
     ]},
     {"name": "unit-suffixed-interval-projects-as-a-value",
      "steps": [

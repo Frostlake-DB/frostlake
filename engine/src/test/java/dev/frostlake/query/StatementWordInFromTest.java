@@ -28,7 +28,7 @@ public class StatementWordInFromTest extends MeasuredCellsTestSupport {
     @Test
     public void theStatementsFirstWord() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE rt_ctas (a INT, b VARCHAR)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'DESCRIBE'.",
@@ -84,11 +84,11 @@ public class StatementWordInFromTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 2 at position 0 unexpected 'DESCRIBE'.",
                 "SELECT * FROM (\nDESCRIBE TABLE rt_ctas)");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET zq7");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS rt_x");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS rt_y");
         }
     }
@@ -96,7 +96,7 @@ public class StatementWordInFromTest extends MeasuredCellsTestSupport {
     @Test
     public void otherClausesAndOtherStatements() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE rt_ctas (a INT, b VARCHAR)");
             assertAnswer(
                 "REFUSED SQL compilation error: | Object 'SHOW' does not exist or not authorized. Your primary "
@@ -130,18 +130,18 @@ public class StatementWordInFromTest extends MeasuredCellsTestSupport {
                 "0",
                 "SELECT COUNT(*) FROM rt_ctas");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET zq7");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS rt_x");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS rt_y");
         }
     }
 
     @Test
     public void moreStatementsAndPlaces() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt_ctas (a INT, b VARCHAR)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'DESCRIBE'.",
@@ -223,8 +223,8 @@ public class StatementWordInFromTest extends MeasuredCellsTestSupport {
     @Test
     public void aStageCommandsWord() {
         try {
-            answer("CREATE OR REPLACE STAGE sw_st");
-            answer("CREATE OR REPLACE TABLE sw_t (a INT)");
+            engine.execute("CREATE OR REPLACE STAGE sw_st");
+            engine.execute("CREATE OR REPLACE TABLE sw_t (a INT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected 'LIST'.",
                 "SELECT COUNT(*) FROM (LIST @sw_st)");
@@ -287,7 +287,7 @@ public class StatementWordInFromTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected 'LIST'.",
                 "SELECT * FROM sw_t, (LIST @sw_st) x");
         } finally {
-            answer("DROP STAGE IF EXISTS sw_st");
+            engine.execute("DROP STAGE IF EXISTS sw_st");
         }
     }
 }

@@ -130,4 +130,65 @@ public class HllStateFamilyTest extends BaseDatabaseTest {
         assertEquals("SQL compilation error: error line 1 at position 7|Invalid argument types for"
             + " function 'HLL_IMPORT': (VARCHAR(8))", cell("SELECT HLL_IMPORT('nonsense')"));
     }
+
+    /** The exported object names the precision, the registers that are set and the version, and nothing else. */
+    @Test
+    public void theExportedObjectListsTheRegistersThatAreSet() {
+        assertEquals("OBJECT", cell("SELECT TYPEOF(HLL_EXPORT(HLL_ACCUMULATE(a))) FROM hz"));
+        assertEquals("[\"precision\",\"sparse\",\"version\"]",
+            cell("SELECT TO_JSON(OBJECT_KEYS(HLL_EXPORT(HLL_ACCUMULATE(a)))) FROM hz"));
+        assertEquals("[\"indices\",\"maxLzCounts\"]",
+            cell("SELECT TO_JSON(OBJECT_KEYS(HLL_EXPORT(HLL_ACCUMULATE(a)):sparse)) FROM hz"));
+        assertEquals("4", cell("SELECT HLL_EXPORT(HLL_ACCUMULATE(a)):version FROM hz"));
+        assertEquals("3", cell("SELECT ARRAY_SIZE(HLL_EXPORT(HLL_ACCUMULATE(a)):sparse:indices) FROM hz"),
+            "a register per distinct value, while they are few");
+        assertEquals("3", cell("SELECT ARRAY_SIZE(HLL_EXPORT(HLL_ACCUMULATE(a)):sparse:maxLzCounts) FROM hz"));
+        assertEquals("0", cell("SELECT ARRAY_SIZE(HLL_EXPORT(HLL_ACCUMULATE(a)):sparse:indices) FROM hz WHERE a > 100"),
+            "an empty state sets no register");
+    }
+
+    /** A NULL state exports as NULL and a NULL object imports as NULL, as a NULL state estimates NULL. */
+    @Test
+    public void aNullStateStaysNullThroughExportAndImport() {
+        assertEquals("null", cell("SELECT HLL_EXPORT(NULL::BINARY)"));
+        assertEquals("null", cell("SELECT HLL_IMPORT(NULL::OBJECT)"));
+        assertEquals("null", cell("SELECT HLL_ESTIMATE(HLL_IMPORT(HLL_EXPORT(NULL::BINARY)))"));
+        assertEquals("null", cell("SELECT HLL_ESTIMATE(NULL::BINARY)"));
+    }
+
+    /** A NULL among the states combined is left out, and each group combines its own states. */
+    @Test
+    public void statesCombinePerGroupAndANullStateIsLeftOut() {
+        assertEquals("3", cell("SELECT HLL_ESTIMATE(HLL_COMBINE(s)) FROM ("
+            + "SELECT HLL_ACCUMULATE(a) AS s FROM hz UNION ALL SELECT NULL)"));
+        engine.execute("CREATE OR REPLACE TABLE hg (g VARCHAR, a INT)");
+        engine.execute("INSERT INTO hg VALUES ('x', 1), ('x', 2), ('y', 3), ('y', 3), ('z', NULL)");
+        final ResultSet rs = engine.executeQuery("SELECT g, HLL_ESTIMATE(HLL_COMBINE(s)) FROM ("
+            + "SELECT g, a, HLL_ACCUMULATE(a) AS s FROM hg GROUP BY g, a) GROUP BY g ORDER BY g");
+        final StringBuilder told = new StringBuilder();
+        while (rs.next()) {
+            told.append(rs.getValue(0)).append('=').append(rs.getValue(1)).append(' ');
+        }
+        assertEquals("x=2 y=1 z=0 ", told.toString());
+    }
+
+    /** Each of the four takes one argument, counted with its echo. */
+    @Test
+    public void eachTakesOneArgument() {
+        final String at = "SQL compilation error: error line 1 at position 7|";
+        assertEquals(at + "not enough arguments for function [HLL_EXPORT()], expected 1, got 0",
+            cell("SELECT HLL_EXPORT()"));
+        assertEquals(at + "not enough arguments for function [HLL_IMPORT()], expected 1, got 0",
+            cell("SELECT HLL_IMPORT()"));
+        assertEquals(at + "not enough arguments for function [HLL_COMBINE()], expected 1, got 0",
+            cell("SELECT HLL_COMBINE()"));
+        assertEquals(at + "not enough arguments for function [HLL_ESTIMATE()], expected 1, got 0",
+            cell("SELECT HLL_ESTIMATE()"));
+        assertEquals(at + "too many arguments for function [HLL_EXPORT(HLL_ACCUMULATE(HZ.A), 1)] expected 1, got 2",
+            cell("SELECT HLL_EXPORT(HLL_ACCUMULATE(a), 1) FROM hz"));
+        assertEquals(at + "too many arguments for function [HLL_ESTIMATE(HLL_ACCUMULATE(HZ.A), 1)] expected 1, got 2",
+            cell("SELECT HLL_ESTIMATE(HLL_ACCUMULATE(a), 1) FROM hz"));
+        assertEquals(at + "too many arguments for function [HLL_COMBINE(\"values\".S, \"values\".S)] expected 1, got 2",
+            cell("SELECT HLL_COMBINE(s, s) FROM (SELECT HLL_ACCUMULATE(a) s FROM hz)"));
+    }
 }

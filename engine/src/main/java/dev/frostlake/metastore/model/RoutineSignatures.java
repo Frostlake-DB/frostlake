@@ -417,7 +417,7 @@ public final class RoutineSignatures {
     }
 
     /** A routine as the refusals of a taken signature spell it: its name, its named parameters and what it returns. */
-    private static String spelled(final Routine routine) {
+    public static String spelled(final Routine routine) {
         final StringBuilder signature = new StringBuilder(SqlIdentifiers.spellCanonical(routine.getName()))
             .append('(').append(namedTypes(routine.getParameters())).append("):");
         if (routine.returnsTable()) {

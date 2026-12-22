@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.executor.AggregationPolicyViolation;
 import dev.frostlake.executor.CorrelatedSubqueryRule;
 import dev.frostlake.executor.DeferredFault;
 import dev.frostlake.executor.DerivedColumnLineage;
@@ -53,6 +54,7 @@ import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.VariantType;
+import dev.frostlake.values.PolicedTrait;
 import dev.frostlake.values.ValueRange;
 import dev.frostlake.values.VariantValue;
 import org.antlr.v4.runtime.ParserRuleContext;
@@ -2263,9 +2265,11 @@ final class SubqueryEvaluator {
      *
      * @param expr           the subquery
      * @param enclosingNames the names of the query around this scope's query when that one is compiling, or null
+     * @param membership     whether the subquery gives an IN or a quantified comparison its members
      * @return the subquery's refusal that waits for the statement around it, or null
      */
-    RuntimeException compile(final SubqueryExpression expr, final Map<String, Object> enclosingNames) {
+    RuntimeException compile(final SubqueryExpression expr, final Map<String, Object> enclosingNames,
+                             final boolean membership) {
         final Map<String, Object> outerNames = compileScope(expr, enclosingNames);
         final boolean ranksTypes = SubqueryTypeRanking.isActive();
         final SourcePosition displaced = ExpressionSource.beginNested(expr.getQueryPosition());
@@ -2278,14 +2282,17 @@ final class SubqueryEvaluator {
         final Map<String, Object> enclosing = SubqueryCompilation.begin(outerNames);
         final ExpressionEvaluatorVisitor enclosingScope = SubqueryCompilation.beginScope(visitor);
         final boolean enclosingRanking = SubqueryTypeRanking.begin(false);
+        final List<ResultSet> shapes;
         try {
             // The compiled shape says whether the subquery's select list hands out values a projection policy
             // restricts, which the select list holding it then hands out too (ProjectionLineage).
             final SubqueryExpression compiled = expr.isExistence() ? countedBody(expr, outerNames)
                 : derivedBody(expr, outerNames);
-            ProjectionLineage.recordSubquery(expr.getSubquery(), visitor.getQueryExecutor()
-                .executeWithLateralContext(compiled.getSubquery(), outerNames));
-            return null;
+            shapes = visitor.getQueryExecutor()
+                .executeWithLateralContext(compiled.getSubquery(), outerNames);
+            ProjectionLineage.recordSubquery(expr.getSubquery(), shapes);
+        } catch (final AggregationPolicyViolation refused) {
+            return refused;
         } catch (final UnsupportedSubqueryException judgedPerRow) {
             return null;
         } catch (final PrivilegeRefusal refused) {
@@ -2322,6 +2329,44 @@ final class SubqueryEvaluator {
             RelationShapeOnly.end(shapeOnly);
             ExpressionSource.end(displaced);
         }
+        return policedRefusal(expr, membership, shapes);
+    }
+
+    /**
+     * The refusal of a subquery for how it reads a relation under an aggregation policy, or null: one that hands out
+     * the relation's rows, a DISTINCT over them that a membership or an EXISTS tests, and an aggregate over them that
+     * reads the row around it, as a value or under an EXISTS.
+     *
+     * @param expr       the subquery
+     * @param membership whether it gives an IN or a quantified comparison its members
+     * @param shapes     what its compile produced, the last being its result's shape
+     */
+    private RuntimeException policedRefusal(final SubqueryExpression expr, final boolean membership,
+                                            final List<ResultSet> shapes) {
+        final ResultSet shape = shapes == null || shapes.isEmpty() ? null : shapes.get(shapes.size() - 1);
+        if (shape == null) {
+            return null;
+        }
+        final Set<PolicedTrait> traits = shape.getPolicedTraits();
+        if (expr.isLateral()) {
+            // A LATERAL item is a relation of the query, whose reader is judged by the rows it is handed; one a LEFT
+            // JOIN extends hands its rows out as any relation does.
+            return !expr.isNullExtended() && traits.contains(PolicedTrait.CORRELATED_ROWS)
+                    || traits.contains(PolicedTrait.CORRELATED_AGGREGATE)
+                    || traits.contains(PolicedTrait.CORRELATED_GROUPING)
+                ? new UnsupportedSubqueryException(SqlCompilationError.of(
+                    "Unsupported subquery type cannot be evaluated")) : null;
+        }
+        if (!shape.getCarriedFloors().isEmpty()) {
+            return AggregationPolicyViolation.requiredInSubquery();
+        }
+        if ((membership || expr.isExistence()) && traits.contains(PolicedTrait.DISTINCT)) {
+            return AggregationPolicyViolation.distinctSubquery();
+        }
+        final boolean unsupported = expr.isExistence() ? traits.contains(PolicedTrait.CORRELATED_AGGREGATE)
+            : !membership && (traits.contains(PolicedTrait.CORRELATED_AGGREGATE)
+                || traits.contains(PolicedTrait.CORRELATED_GROUPING));
+        return unsupported ? unsupported(!expr.isExistence(), expr.getPosition()) : null;
     }
 
     /**

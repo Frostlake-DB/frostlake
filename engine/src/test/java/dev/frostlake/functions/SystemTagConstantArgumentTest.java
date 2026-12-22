@@ -29,35 +29,35 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
     @Test
     public void theListRefusesWhatReadsARow() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "REFUSED SQL compilation error: | Invalid value [TSRC.N] for function "
@@ -199,9 +199,9 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
                     + "window function.",
                 "SELECT SYSTEM$GET_TAG_ALLOWED_VALUES(n) OVER () FROM tsrc");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -209,35 +209,35 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
     @Test
     public void theLookupReadsItsArgumentsUnresolved() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "a",
@@ -364,12 +364,14 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Tag '\"\"' does not exist or not authorized. Your primary role "
                     + "<ROLE> must have at least one privilege granted on TAG \"\".",
                 "SELECT SYSTEM$GET_TAG('', 'tt', 'TABLE')");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | Invalid value [N] for function 'SYSTEM$GET_TAG', parameter 0: "
+                    + "constant arguments expected",
                 "SELECT SYSTEM$GET_TAG(n, 'tt', 'TABLE') OVER () FROM tsrc");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -377,35 +379,35 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
     @Test
     public void theListTakesOnlyWhatFoldsEarly() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "REFUSED SQL compilation error: | Invalid value [CAST(TSRC.N AS VARCHAR(10))] for function "
@@ -591,7 +593,9 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Invalid value [UPPER('e1')] for function "
                     + "'SYSTEM$GET_TAG_ALLOWED_VALUES', parameter 0: constant arguments expected",
                 "SELECT SYSTEM$GET_TAG_ALLOWED_VALUES(UPPER('e1'::VARCHAR))");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | Invalid value ['e1'] for function 'SYSTEM$GET_TAG_ALLOWED_VALUES', "
+                    + "parameter 0: constant arguments expected",
                 "SELECT SYSTEM$GET_TAG_ALLOWED_VALUES('e1'::VARCHAR || '')");
             assertAnswer(
                 "REFUSED SQL compilation error: | Invalid value [UPPER('e1')] for function "
@@ -622,7 +626,9 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
                     + "FROM (SELECT 'e1' AS \"'E1'\" FROM (VALUES (null)) DUAL) OB$1) WB$1 LIMIT 1 OFFSET 0)] for "
                     + "function 'SYSTEM$GET_TAG_ALLOWED_VALUES', parameter 0: constant arguments expected",
                 "SELECT SYSTEM$GET_TAG_ALLOWED_VALUES((SELECT 'e1' UNION ALL SELECT 'e1' LIMIT 1))");
-            answer(
+            assertEngineListing(
+                "REFUSED SQL compilation error: | Invalid value [CAST('<TIME>' AS VARCHAR(134217728))] for function "
+                    + "'SYSTEM$GET_TAG_ALLOWED_VALUES', parameter 0: constant arguments expected",
                 "SELECT SYSTEM$GET_TAG_ALLOWED_VALUES(CURRENT_TIMESTAMP()::VARCHAR)");
             assertAnswer(
                 "REFUSED SQL compilation error: | Invalid value ['e1'] for function "
@@ -641,9 +647,9 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
                     + "'SYSTEM$GET_TAG_ALLOWED_VALUES', parameter 0: constant arguments expected",
                 "SELECT SYSTEM$GET_TAG_ALLOWED_VALUES($tagname::VARCHAR(2))");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -651,35 +657,35 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
     @Test
     public void aViewOverTheListIsCreatedAndItsReaderRefused() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "View VG successfully created.",
@@ -741,9 +747,9 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
                 "",
                 "SELECT SYSTEM$GET_TAG_ALLOWED_VALUES('e1') FROM tsrc WHERE 1 = 0");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -751,35 +757,35 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
     @Test
     public void theLookupNamesAColumnAsWritten() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "REFUSED SQL compilation error: error line 1 at position 28 | invalid identifier 'TSRC.N'",
@@ -818,7 +824,9 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "REFUSED SQL compilation error: error line 1 at position 26 | invalid identifier 'I'",
                 "SELECT SYSTEM$GET_TAG(1 + i, 'tt', 'TABLE') FROM tsrc");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: error line 1 at position 7 | not enough arguments for function "
+                    + "[SYSTEM$GET_TAG(N, 'tt')], expected 3, got 2",
                 "SELECT SYSTEM$GET_TAG(n, 'tt') FROM tsrc");
             assertAnswer(
                 "REFUSED SQL compilation error: error line 1 at position 23 | invalid identifier 'I'",
@@ -827,9 +835,9 @@ public class SystemTagConstantArgumentTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 32 | invalid identifier 'I'",
                 "SELECT SYSTEM$GET_TAG(CASE WHEN i = 1 THEN n END, 'tt', 'TABLE') FROM tsrc");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }

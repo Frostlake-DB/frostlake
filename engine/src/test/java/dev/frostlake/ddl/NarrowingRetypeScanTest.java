@@ -76,6 +76,8 @@ public class NarrowingRetypeScanTest extends BaseDatabaseTest {
         engine.execute("CREATE OR REPLACE TABLE nsc4 (s NUMBER(38,0))");
         engine.execute("INSERT INTO nsc4 VALUES (NULL)");
         engine.execute("ALTER TABLE nsc4 ALTER COLUMN s SET DATA TYPE NUMBER(2,0)");
+        assertEquals("NUMBER(2,0)", describeCell("nsc3", "S", "type"));
+        assertEquals("NUMBER(2,0)", describeCell("nsc4", "S", "type"));
     }
 
     @Test
@@ -83,6 +85,7 @@ public class NarrowingRetypeScanTest extends BaseDatabaseTest {
         engine.execute("CREATE OR REPLACE TABLE nsc5 (p NUMBER(10,2))");
         engine.execute("INSERT INTO nsc5 VALUES (1.25)");
         engine.execute("ALTER TABLE nsc5 ALTER COLUMN p SET DATA TYPE NUMBER(4,2)");
+        assertEquals("NUMBER(4,2)", describeCell("nsc5", "P", "type"));
     }
 
     @Test

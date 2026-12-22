@@ -25,6 +25,7 @@ import dev.frostlake.types.StringType;
 import org.junit.jupiter.api.AfterEach;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Shared helpers for the tests that hold one measured answer per statement: an answered statement reads as
@@ -171,6 +172,51 @@ public abstract class MeasuredCellsTestSupport extends BaseDatabaseTest {
      */
     protected void assertDatedAnswer(final String expected, final String sql) {
         assertEquals(expected, answer(sql).replaceAll("'\\d{4}-\\d{2}-\\d{2}'", "'<DATE>'"), sql);
+    }
+
+    /**
+     * Asserts one statement reads as the engine reads it today, where the account's own answer is not known to be the
+     * same: the statement runs on the account too, its answer unread.
+     */
+    protected void assertEngineAnswer(final String expected, final String sql) {
+        final String answered = answer(sql);
+        if (!isLiveSnowflake()) {
+            assertEquals(expected, answered, sql);
+        }
+    }
+
+    /**
+     * Asserts one statement reads as {@link #assertEngineAnswer} has it once what every run generates anew is masked:
+     * an instant as {@code <TIME>}, a quoted date as {@code '<DATE>'}, a reference token's random part as
+     * {@code <TOKEN>} and a count of milliseconds as {@code <MS>}.
+     */
+    protected void assertEngineListing(final String expected, final String sql) {
+        final String answered = answer(sql)
+            .replaceAll("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?Z", "<TIME>")
+            .replaceAll("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} [+-]\\d{4}", "<TIME>")
+            .replaceAll("'\\d{4}-\\d{2}-\\d{2}'", "'<DATE>'")
+            .replaceAll("(ENT_REF_[A-Z]+)_[0-9A-Fx]{16}_[0-9A-Fx]{40}", "$1_<TOKEN>")
+            .replaceAll("(TimeMs\":)\\d+", "$1<MS>");
+        if (!isLiveSnowflake()) {
+            assertEquals(expected, answered, sql);
+        }
+    }
+
+    /**
+     * Asserts one statement is refused, in words that hold {@code words}: for a refusal whose rest differs by what runs
+     * it, as a compiler's message or a stack trace does.
+     */
+    protected void assertRefusedHolding(final String words, final String sql) {
+        final String answered = answer(sql);
+        assertTrue(answered.startsWith("REFUSED ") && answered.contains(words), sql + " => " + answered);
+    }
+
+    /** Asserts one statement's columns are the engine's of today, where the account's are not known to be the same. */
+    protected void assertEngineShape(final String expected, final String sql) {
+        final String answered = shape(sql);
+        if (!isLiveSnowflake()) {
+            assertEquals(expected, answered, sql);
+        }
     }
 
     /** Asserts one statement's columns are the measured ones. */

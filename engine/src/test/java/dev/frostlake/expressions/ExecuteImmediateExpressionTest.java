@@ -33,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class ExecuteImmediateExpressionTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE TABLE t (id INTEGER, v INTEGER)");
@@ -117,11 +128,7 @@ public class ExecuteImmediateExpressionTest extends BaseDatabaseTest {
     @Test
     public void selectEmbeddedFormIsRejected() {
         // EXECUTE IMMEDIATE cannot appear inside a SELECT list — it is a statement, not an expression.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT EXECUTE IMMEDIATE 'SELECT 1'");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 25 unexpected ''SELECT 1''.",
+            refusal("SELECT EXECUTE IMMEDIATE 'SELECT 1'"));
     }
 }

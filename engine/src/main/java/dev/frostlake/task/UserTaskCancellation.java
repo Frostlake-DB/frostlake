@@ -20,7 +20,6 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Schema;
 
-import java.util.Locale;
 
 /**
  * The one implementation of {@code SYSTEM$USER_TASK_CANCEL_ONGOING_EXECUTIONS('task_name')}, shared
@@ -65,7 +64,8 @@ public final class UserTaskCancellation {
         if (schema == null || !schema.hasTask(bareName)) {
             throw new RuntimeException(notFound(name));
         }
-        final String qualifiedName = (databaseName + "." + schemaName + "." + bareName).toUpperCase(Locale.ROOT);
+        final String qualifiedName = TaskScheduler.schedulerKey(schema.getDatabaseName(), schema.getName(),
+            schema.getTask(bareName).getName());
         if (scheduler == null || !scheduler.hasRunningExecutions(qualifiedName)) {
             return "Task " + name + " has no currently running executions." + CANCEL_QUERY_HINT;
         }

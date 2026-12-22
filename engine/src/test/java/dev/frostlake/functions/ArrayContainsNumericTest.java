@@ -31,6 +31,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class ArrayContainsNumericTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -53,12 +64,8 @@ public class ArrayContainsNumericTest extends BaseDatabaseTest {
         // VARCHAR is NOT — ARRAY_CONTAINS('b', [..]) fails "Invalid argument types for function
         // 'ARRAY_CONTAINS': (VARCHAR(1), ARRAY)", as do a DATE and a BINARY needle, while a NUMBER, a
         // BOOLEAN and an explicit ::VARIANT all work. Cast the text and the match runs.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                scalar("SELECT ARRAY_CONTAINS('b', ARRAY_CONSTRUCT('a', 'b', 'c'))");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'ARRAY_CONTAINS': (VARCHAR(1), ARRAY)",
+            refusal("SELECT ARRAY_CONTAINS('b', ARRAY_CONSTRUCT('a', 'b', 'c'))"));
         assertTrue((Boolean) scalar("SELECT ARRAY_CONTAINS('b'::VARIANT, ARRAY_CONSTRUCT('a', 'b', 'c'))"));
         assertFalse((Boolean) scalar("SELECT ARRAY_CONTAINS('z'::VARIANT, ARRAY_CONSTRUCT('a', 'b', 'c'))"));
     }

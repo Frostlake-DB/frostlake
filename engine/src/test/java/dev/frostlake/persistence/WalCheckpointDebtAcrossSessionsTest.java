@@ -16,6 +16,7 @@
 
 package dev.frostlake.persistence;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
@@ -138,7 +139,7 @@ public class WalCheckpointDebtAcrossSessionsTest {
             }
         });
         loader.start();
-        loader.join();
+        BoundedWait.join(loader);
         if (failed[0] != null) {
             throw failed[0];
         }

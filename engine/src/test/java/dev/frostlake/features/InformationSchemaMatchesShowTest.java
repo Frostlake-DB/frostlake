@@ -99,4 +99,47 @@ public class InformationSchemaMatchesShowTest {
         assertEquals("YES", scalar("SELECT is_managed_access FROM information_schema.schemata"
             + " WHERE schema_name = 'PLAIN'"));
     }
+
+    /** One cell of the one row a SHOW lists. */
+    private String shown(final String show, final String column) {
+        final ResultSet shown = engine.executeQuery(show);
+        assertEquals(1, shown.getRowCount(), show);
+        return String.valueOf(shown.getRows().get(0).getValue(shown.getColumnIndex(column)));
+    }
+
+    @Test
+    public void aSchemasRetentionTimeIsWhatShowSchemasReports() {
+        engine.execute("CREATE SCHEMA own DATA_RETENTION_TIME_IN_DAYS = 5");
+        engine.execute("CREATE SCHEMA inherits");
+        assertEquals("5", String.valueOf(scalar("SELECT retention_time FROM information_schema.schemata"
+            + " WHERE schema_name = 'OWN'")), "the schema's own");
+        assertEquals("3", String.valueOf(scalar("SELECT retention_time FROM information_schema.schemata"
+            + " WHERE schema_name = 'INHERITS'")), "its database's");
+        for (final String schema : new String[] {"OWN", "INHERITS", "PUBLIC"}) {
+            assertEquals(shown("SHOW SCHEMAS LIKE '" + schema + "' IN DATABASE ims", "retention_time"),
+                String.valueOf(scalar("SELECT retention_time FROM information_schema.schemata WHERE schema_name = '"
+                    + schema + "'")), schema);
+        }
+        engine.execute("ALTER DATABASE ims SET DATA_RETENTION_TIME_IN_DAYS = 9");
+        assertEquals("9", String.valueOf(scalar("SELECT retention_time FROM information_schema.schemata"
+            + " WHERE schema_name = 'INHERITS'")), "an ALTER of the database moves it");
+        assertEquals("5", String.valueOf(scalar("SELECT retention_time FROM information_schema.schemata"
+            + " WHERE schema_name = 'OWN'")));
+    }
+
+    @Test
+    public void autoClusteringIsOffWhileReclusteringIsSuspended() {
+        engine.execute("CREATE TABLE keyed (a INT, b INT) CLUSTER BY (a)");
+        engine.execute("CREATE TABLE plain (a INT)");
+        final String keyed = "SELECT auto_clustering_on FROM information_schema.tables WHERE table_name = 'KEYED'";
+        assertEquals("YES", scalar(keyed));
+        assertEquals("ON", shown("SHOW TABLES LIKE 'KEYED'", "automatic_clustering"));
+        assertEquals("NO", scalar("SELECT auto_clustering_on FROM information_schema.tables WHERE table_name = "
+            + "'PLAIN'"));
+        engine.execute("ALTER TABLE keyed SUSPEND RECLUSTER");
+        assertEquals("NO", scalar(keyed));
+        assertEquals("OFF", shown("SHOW TABLES LIKE 'KEYED'", "automatic_clustering"));
+        engine.execute("ALTER TABLE keyed RESUME RECLUSTER");
+        assertEquals("YES", scalar(keyed));
+    }
 }

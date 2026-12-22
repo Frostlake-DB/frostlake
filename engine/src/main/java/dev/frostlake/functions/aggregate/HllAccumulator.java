@@ -20,7 +20,6 @@ import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.functions.MultiArgumentAccumulator;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -118,21 +117,6 @@ public class HllAccumulator implements AggregateFunction.Accumulator, MultiArgum
             estimate = M * Math.log((double) M / zeroRegisters);
         }
         return Math.round(estimate);
-    }
-
-    @Override
-    public void reset() {
-        Arrays.fill(registers, (byte) 0);
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final byte[] otherRegisters = ((HllAccumulator) other).registers;
-        for (int i = 0; i < M; i++) {
-            if (otherRegisters[i] > registers[i]) {
-                registers[i] = otherRegisters[i];
-            }
-        }
     }
 
     /** 64-bit hash of a string: FNV-1a followed by a SplitMix64 finalizer for good bit avalanche. */

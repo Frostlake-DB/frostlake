@@ -64,4 +64,13 @@ public class TaskExecutionSnapshot implements Serializable {
 
     /** The user the run was scheduled by; null when none is known. */
     public String scheduledByUser;
+
+    /** What the run gave SYSTEM$SET_RETURN_VALUE; null when it set none. */
+    public String returnValue;
+
+    /** Whether the run's failure suspended its task; false in a snapshot taken before that was kept. */
+    public boolean autoSuspended;
+
+    /** The configuration the run used; null when none was set or the snapshot predates it. */
+    public String config;
 }

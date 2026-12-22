@@ -28,12 +28,13 @@ public class ExistsFilterNullTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
     public void createTables() {
-        answer("CREATE OR REPLACE TABLE t (id VARCHAR, n INT, s VARCHAR)");
-        answer("INSERT INTO t SELECT 'p1', 2, 'a' UNION ALL SELECT 'p2', 3, 'b' UNION ALL SELECT 'p3', NULL, NULL");
-        answer("CREATE OR REPLACE TABLE u (k INT)");
-        answer("INSERT INTO u VALUES (1)");
-        answer("CREATE OR REPLACE TABLE u2 (k INT)");
-        answer("INSERT INTO u2 VALUES (1), (2)");
+        engine.execute("CREATE OR REPLACE TABLE t (id VARCHAR, n INT, s VARCHAR)");
+        engine.execute(
+            "INSERT INTO t SELECT 'p1', 2, 'a' UNION ALL SELECT 'p2', 3, 'b' UNION ALL SELECT 'p3', NULL, NULL");
+        engine.execute("CREATE OR REPLACE TABLE u (k INT)");
+        engine.execute("INSERT INTO u VALUES (1)");
+        engine.execute("CREATE OR REPLACE TABLE u2 (k INT)");
+        engine.execute("INSERT INTO u2 VALUES (1), (2)");
     }
 
     @Test
@@ -111,8 +112,9 @@ public class ExistsFilterNullTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aColumnCastForTheComparisonStaysTwoValued() {
-        answer("CREATE OR REPLACE TABLE tc (id VARCHAR, n INT, d NUMBER(10,2), f FLOAT, s VARCHAR, n1 NUMBER(10,1))");
-        answer("INSERT INTO tc SELECT 'p1', 2, 2, 2, '2', 2 UNION ALL SELECT 'p2', 3, 3, 3, '3', 3 UNION ALL "
+        engine.execute(
+            "CREATE OR REPLACE TABLE tc (id VARCHAR, n INT, d NUMBER(10,2), f FLOAT, s VARCHAR, n1 NUMBER(10,1))");
+        engine.execute("INSERT INTO tc SELECT 'p1', 2, 2, 2, '2', 2 UNION ALL SELECT 'p2', 3, 3, 3, '3', 3 UNION ALL "
             + "SELECT 'p3', NULL, NULL, NULL, NULL, NULL");
         final String cast = "p1|false ;; p2|true ;; p3|false";
         final String kept = "p1|false ;; p2|true ;; p3|null";
@@ -139,11 +141,11 @@ public class ExistsFilterNullTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anUpdatesSetValueKeepsTheNull() {
-        answer("CREATE OR REPLACE TABLE tu (k INT, a INT, b BOOLEAN, s VARCHAR)");
-        answer("INSERT INTO tu VALUES (1, 2, TRUE, 'x'), (NULL, 3, FALSE, 'y'), (2, 5, NULL, 'z')");
-        answer("UPDATE tu SET b = NOT EXISTS (SELECT 1 FROM u WHERE u.k = tu.k)");
+        engine.execute("CREATE OR REPLACE TABLE tu (k INT, a INT, b BOOLEAN, s VARCHAR)");
+        engine.execute("INSERT INTO tu VALUES (1, 2, TRUE, 'x'), (NULL, 3, FALSE, 'y'), (2, 5, NULL, 'z')");
+        engine.execute("UPDATE tu SET b = NOT EXISTS (SELECT 1 FROM u WHERE u.k = tu.k)");
         assertAnswer("1|false ;; 2|true ;; null|true", "SELECT k, b FROM tu ORDER BY k");
-        answer("UPDATE tu SET b = EXISTS (SELECT 1 FROM u WHERE u.k = tu.k)");
+        engine.execute("UPDATE tu SET b = EXISTS (SELECT 1 FROM u WHERE u.k = tu.k)");
         assertAnswer("1|true ;; 2|false ;; null|null", "SELECT k, b FROM tu ORDER BY k");
     }
 

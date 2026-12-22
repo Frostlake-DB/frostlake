@@ -147,7 +147,7 @@ public class ScriptVariableInScalarConstructTest extends BaseDatabaseTest {
     public void uncastVariableStaysRejectedByTheStrictFamily() {
         // The rule itself must keep firing: live rejects ARRAY_CONTAINS over a bare VARCHAR needle in
         // every source position tried (literal, column, scripting variable and SQL-UDF parameter).
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Uncaught exception of type 'EXPRESSION_ERROR' on line 3 at position 9 : SQL compilation error: error line 1 at position 0\nInvalid argument types for function 'ARRAY_CONTAINS': (VARCHAR(3), VARIANT)", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 ret("""
@@ -156,6 +156,6 @@ public class ScriptVariableInScalarConstructTest extends BaseDatabaseTest {
                       RETURN ARRAY_CONTAINS(v, PARSE_JSON('["abc"]'));
                     END;""");
             }
-        });
+        }).getMessage());
     }
 }

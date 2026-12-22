@@ -52,46 +52,54 @@ public class CreateOrReplaceViewDurabilityTest extends BaseDatabaseTest {
         return names.toString();
     }
 
-    private void refuses(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+    private void refuses(final String sql, final String expected) {
+        assertEquals(expected, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(sql);
             }
-        }, sql);
+        }, sql).getMessage(), sql);
     }
 
     /** Every way a replacement can fail leaves the original in place. */
     @Test
     public void aFailedReplacementLeavesTheOriginalStanding() {
-        final String[] invalid = {
-            "CREATE OR REPLACE VIEW cd_v AS SELECT k + 1 FROM cd_t",
-            "CREATE OR REPLACE VIEW cd_v AS SELECT no_such_fn(k) AS x FROM cd_t",
-            "CREATE OR REPLACE VIEW cd_v (a, b) AS SELECT k FROM cd_t",
-            "CREATE OR REPLACE VIEW cd_v AS SELECT k AS x FROM no_such_table",
-            "CREATE OR REPLACE VIEW cd_v AS SELECT no_such_col AS x FROM cd_t",
+        final String[][] invalid = {
+            {"CREATE OR REPLACE VIEW cd_v AS SELECT k + 1 FROM cd_t",
+                "SQL compilation error:\nMissing column specification"},
+            {"CREATE OR REPLACE VIEW cd_v AS SELECT no_such_fn(k) AS x FROM cd_t",
+                "SQL compilation error:\nUnknown function NO_SUCH_FN."},
+            {"CREATE OR REPLACE VIEW cd_v (a, b) AS SELECT k FROM cd_t",
+                "SQL compilation error:\nInvalid column definition list"},
+            {"CREATE OR REPLACE VIEW cd_v AS SELECT k AS x FROM no_such_table",
+                hinted("SQL compilation error:\nObject 'TEST_DB.TEST_SCHEMA.NO_SUCH_TABLE' does not exist or not authorized.")},
+            {"CREATE OR REPLACE VIEW cd_v AS SELECT no_such_col AS x FROM cd_t",
+                "SQL compilation error: error line 1 at position 38\ninvalid identifier 'NO_SUCH_COL'"},
         };
-        for (final String attempt : invalid) {
+        for (final String[] attempt : invalid) {
             engine.execute("CREATE OR REPLACE VIEW cd_v AS SELECT k AS original FROM cd_t");
-            refuses(attempt);
+            refuses(attempt[0], attempt[1]);
             assertEquals("ORIGINAL", columnsOf("cd_v"),
-                "the original view should have survived: " + attempt);
+                "the original view should have survived: " + attempt[0]);
         }
     }
 
     /** The same for a materialized view, which had the identical drop-first ordering. */
     @Test
     public void aFailedMaterializedReplacementLeavesTheOriginalStanding() {
-        final String[] invalid = {
-            "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_fn(k) AS x FROM cd_t",
-            "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS x FROM no_such_table",
-            "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_col AS x FROM cd_t",
+        final String[][] invalid = {
+            {"CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_fn(k) AS x FROM cd_t",
+                "SQL compilation error:\nUnknown function NO_SUCH_FN."},
+            {"CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS x FROM no_such_table",
+                hinted("SQL compilation error:\nObject 'TEST_DB.TEST_SCHEMA.NO_SUCH_TABLE' does not exist or not authorized.")},
+            {"CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_col AS x FROM cd_t",
+                "SQL compilation error: error line 1 at position 52\ninvalid identifier 'NO_SUCH_COL'"},
         };
-        for (final String attempt : invalid) {
+        for (final String[] attempt : invalid) {
             engine.execute("CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS original FROM cd_t");
-            refuses(attempt);
+            refuses(attempt[0], attempt[1]);
             assertEquals("ORIGINAL", columnsOf("cd_mv"),
-                "the original materialized view should have survived: " + attempt);
+                "the original materialized view should have survived: " + attempt[0]);
         }
     }
 
@@ -139,5 +147,29 @@ public class CreateOrReplaceViewDurabilityTest extends BaseDatabaseTest {
         final String flat = e.getMessage().replace('\n', ' ');
         final int at = flat.indexOf("error: ");
         return at < 0 ? flat.trim() : flat.substring(at + "error: ".length()).trim();
+    }
+
+    /** A table the body misses is named in full, under CREATE MATERIALIZED VIEW as under CREATE VIEW. */
+    @Test
+    public void aMaterializedViewNamesAMissingTableInFullAsAViewDoes() {
+        engine.execute("CREATE SCHEMA cd_other");
+        engine.execute("USE SCHEMA test_schema");
+        for (final String kind : new String[] {"VIEW", "MATERIALIZED VIEW"}) {
+            refuses("CREATE " + kind + " cd_new AS SELECT k FROM no_such_table",
+                hinted("SQL compilation error:\nObject 'TEST_DB.TEST_SCHEMA.NO_SUCH_TABLE' does not exist or not"
+                    + " authorized."));
+            refuses("CREATE " + kind + " cd_new AS SELECT k FROM cd_other.no_such_table",
+                hinted("SQL compilation error:\nObject 'TEST_DB.CD_OTHER.NO_SUCH_TABLE' does not exist or not"
+                    + " authorized."));
+            refuses("CREATE " + kind + " cd_new AS SELECT k FROM test_db.cd_other.no_such_table",
+                hinted("SQL compilation error:\nObject 'TEST_DB.CD_OTHER.NO_SUCH_TABLE' does not exist or not"
+                    + " authorized."));
+            // One that finds its table is created and read.
+            engine.execute("CREATE " + kind + " cd_found AS SELECT k FROM cd_t");
+            final ResultSet found = engine.executeQuery("SELECT k FROM cd_found");
+            assertEquals(1, found.getRowCount(), kind);
+            assertEquals("1", String.valueOf(found.getRows().get(0).getValue(0)), kind);
+            engine.execute("DROP " + kind + " cd_found");
+        }
     }
 }

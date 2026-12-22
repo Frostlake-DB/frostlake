@@ -21,14 +21,14 @@
        "expect": {"value": "0"}}
     ]},
     {"name": "show-parameters-in-session", "steps": [
-      {"sql": "SHOW PARAMETERS IN SESSION"}
+      {"sql": "SHOW PARAMETERS IN SESSION", "expect": {"columns": ["key", "value", "default", "level", "description", "type"]}}
     ]},
     {"name": "show-parameters-in-account", "steps": [
       {"sql": "SHOW PARAMETERS IN ACCOUNT"},
       {"sql": "SELECT COUNT(*) > 0 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "true"}}
     ]},
     {"name": "show-sessions-is-not-a-statement", "steps": [
-      {"sql": "SHOW SESSIONS", "expect": {"error": {}}}
+      {"sql": "SHOW SESSIONS", "expect": {"error": {"messageContains": "Object type or Class 'SESSIONS' does not exist or not authorized"}}}
     ]},
     {"name": "sessions-is-still-a-usable-name", "steps": [
       {"sql": "CREATE TABLE sessions (id INTEGER)"},
@@ -118,7 +118,8 @@
       {"sql": "SHOW TRANSACTIONS", "expect": {"rowCount": 0}}
     ]},
     {"name": "show-variables-empty", "steps": [
-      {"sql": "SHOW VARIABLES"}
+      {"sql": "SHOW VARIABLES", "expect": {"columns": ["session_id", "created_on", "updated_on", "name", "value", "type", "comment"]}},
+      {"sql": "SHOW VARIABLES LIKE 'NO_SUCH_VARIABLE'", "expect": {"rowCount": 0}}
     ]},
     {"name": "show-accounts", "steps": [
       {"sql": "USE ROLE ORGADMIN"},
@@ -168,14 +169,14 @@
       {"sql": "CREATE TABLE uc_t (\n    plain NUMBER,\n    withdefault NUMBER DEFAULT 7,\n    commented NUMBER COMMENT 'a comment',\n    autocol NUMBER AUTOINCREMENT)"},
       {"sql": "SHOW COLUMNS IN TABLE test_db.test_schema.uc_t"},
       {"sql": "SELECT \"schema_evolution_record\", \"write_default\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"column_name\" = 'PLAIN'",
-       "expect": {"rows": [["NULL", "NULL"]]}}
+       "expect": {"rows": [[null, null]]}}
     ]},
     {"name": "a-derived-column-follows-the-same-rules", "steps": [
       {"sql": "CREATE TABLE uc_t (\n    plain NUMBER,\n    withdefault NUMBER DEFAULT 7,\n    commented NUMBER COMMENT 'a comment',\n    autocol NUMBER AUTOINCREMENT)"},
       {"sql": "CREATE VIEW uc_v AS SELECT plain + 1 AS derived FROM uc_t"},
       {"sql": "SHOW COLUMNS IN TABLE test_db.test_schema.uc_v"},
       {"sql": "SELECT '<' || \"default\" || '>', '<' || \"expression\" || '>', '<' || \"comment\" || '>', '<' || \"autoincrement\" || '>', \"schema_evolution_record\", \"write_default\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"column_name\" = 'DERIVED'",
-       "expect": {"rows": [["<>", "<>", "<>", "<>", "NULL", "NULL"]]}}
+       "expect": {"rows": [["<>", "<>", "<>", "<>", null, null]]}}
     ]}
   ]
 }

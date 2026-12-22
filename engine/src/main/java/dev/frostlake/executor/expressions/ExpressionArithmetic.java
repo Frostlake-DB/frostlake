@@ -824,9 +824,10 @@ public final class ExpressionArithmetic {
             // A FLOAT operand makes the result FLOAT, as it does for the other four operators. Without
             // this the BigDecimal below answered a scale-0 decimal whenever the remainder happened to
             // be whole — 2 % 7.5 read back as 2 where live gives 2.0 — and only that shape showed it,
-            // because any remainder with a fraction rendered the same either way.
+            // because any remainder with a fraction rendered the same either way. A zero one is a POSITIVE zero, as
+            // MOD's is.
             if (isFloatType(left) || isFloatType(right)) {
-                return ((Number) left).doubleValue() % ((Number) right).doubleValue();
+                return ((Number) left).doubleValue() % ((Number) right).doubleValue() + 0.0;
             }
             // Otherwise use BigDecimal.remainder (also dividend-signed) for precision. Only the operand
             // RESCALE can overflow here — the remainder's raw is bounded by the divisor's, which fit.

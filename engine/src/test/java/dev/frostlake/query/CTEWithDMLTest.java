@@ -18,9 +18,13 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -40,6 +44,15 @@ public class CTEWithDMLTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO source VALUES (3, 'C')");
 
         engine.execute("CREATE TABLE target (id INTEGER, value VARCHAR)");
+    }
+
+    /** The rows of {@code target} as {@code id|value}, by id. */
+    private List<String> targetRows() {
+        final List<String> rows = new ArrayList<>();
+        for (final Row row : engine.executeQuery("SELECT id, value FROM target ORDER BY id").getRows()) {
+            rows.add(row.getValue(0) + "|" + row.getValue(1));
+        }
+        return rows;
     }
 
     @Test
@@ -140,34 +153,27 @@ public class CTEWithDMLTest extends BaseDatabaseTest {
     public void testCTESyntaxValidation() {
         logger.info("Testing CTE syntax variations");
 
-        // Test RECURSIVE keyword parsing (even if not fully supported)
-        try {
-            engine.execute("""
-            INSERT INTO target 
+        // A recursive CTE feeds the INSERT every row it generates.
+        assertEquals(5L, ((Number) engine.executeQuery("""
+            INSERT INTO target
                 WITH RECURSIVE numbers AS (
                     SELECT 1 as n
                     UNION ALL
                     SELECT n + 1 FROM numbers WHERE n < 5
                 )
             SELECT n, 'num' FROM numbers
-                """);
-            logger.info("RECURSIVE keyword parsed successfully");
-        } catch (final Exception e) {
-            logger.info("RECURSIVE CTE limitation: {}", e.getMessage());
-        }
+            """).getRows().get(0).getValue(0)).longValue());
+        assertEquals(List.of("1|num", "2|num", "3|num", "4|num", "5|num"), targetRows());
 
-        // Test CTE with explicit column list parsing
-        try {
-            engine.execute("""
-            INSERT INTO target 
+        engine.execute("DELETE FROM target");
+        // A CTE's column list renames its columns; the INSERT takes them by position.
+        assertEquals(1L, ((Number) engine.executeQuery("""
+            INSERT INTO target
                 WITH filtered (id, val) AS (
                     SELECT id, value FROM source WHERE id = 1
                 )
             SELECT * FROM filtered
-                """);
-            logger.info("CTE with column list parsed successfully");
-        } catch (final Exception e) {
-            logger.info("CTE column list limitation: {}", e.getMessage());
-        }
+            """).getRows().get(0).getValue(0)).longValue());
+        assertEquals(List.of("1|A"), targetRows());
     }
 }

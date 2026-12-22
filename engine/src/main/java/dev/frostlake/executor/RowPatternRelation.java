@@ -294,7 +294,7 @@ final class RowPatternRelation {
                                  final FrostlakeParser.MatchRecognizeClauseContext clause) {
         final boolean outerBody = RelationBody.begin();
         try {
-            return executor.planSelectFromContext(executor.parseSelectStatement(query), lateralContext, cteResults);
+            return executor.planPatternInput(executor.parseSelectStatement(query), lateralContext, cteResults);
         } catch (final RuntimeException refused) {
             throw placedInClause(refused, clause);
         } finally {

@@ -58,14 +58,4 @@ public class ApproxPercentileAccumulator implements AggregateFunction.Accumulato
         }
         return digest.estimate(percentile);
     }
-
-    @Override
-    public void reset() {
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        values.addAll(((ApproxPercentileAccumulator) other).values);
-    }
 }
