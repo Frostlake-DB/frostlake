@@ -48,6 +48,17 @@ public class ContactTest extends BaseDatabaseTest {
         return engine.executeQuery("SHOW CONTACTS LIKE 'c2'");
     }
 
+    /** The purposes the table's contacts stand for, in name order, as GET_CONTACTS lists them: "STEWARD,SUPPORT". */
+    private String attachedPurposes() {
+        final ResultSet attached = engine.executeQuery(
+            "SELECT purpose FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('c_t', 'TABLE')) ORDER BY purpose");
+        final StringBuilder purposes = new StringBuilder();
+        while (attached.next()) {
+            purposes.append(purposes.length() == 0 ? "" : ",").append(attached.getValue(0));
+        }
+        return purposes.toString();
+    }
+
     @Test
     public void showListsAContactWithItsComment() {
         final ResultSet listed = contacts();
@@ -141,10 +152,15 @@ public class ContactTest extends BaseDatabaseTest {
     @Test
     public void attachingTakesNoParentheses() {
         engine.execute("ALTER TABLE c_t SET CONTACT SUPPORT = c1");
+        assertEquals("SUPPORT", attachedPurposes());
         engine.execute("ALTER TABLE c_t SET CONTACT SUPPORT = c1, STEWARD = c2");
+        assertEquals("STEWARD,SUPPORT", attachedPurposes());
         engine.execute("ALTER TABLE c_t SET CONTACT ACCESS_APPROVAL = c2");
+        assertEquals("ACCESS_APPROVAL,STEWARD,SUPPORT", attachedPurposes());
         engine.execute("ALTER TABLE c_t UNSET CONTACT SUPPORT");
+        assertEquals("ACCESS_APPROVAL,STEWARD", attachedPurposes());
         engine.execute("ALTER TABLE c_t UNSET CONTACT STEWARD, ACCESS_APPROVAL");
+        assertEquals("", attachedPurposes());
     }
 
     @Test
@@ -161,6 +177,7 @@ public class ContactTest extends BaseDatabaseTest {
     @Test
     public void aQuotedPurposeIsAccepted() {
         engine.execute("ALTER TABLE c_t SET CONTACT 'support' = c1");
+        assertEquals("SUPPORT", attachedPurposes());
     }
 
     @Test
@@ -190,7 +207,9 @@ public class ContactTest extends BaseDatabaseTest {
 
     @Test
     public void unsettingAPurposeThatWasNeverSetIsANoOp() {
+        engine.execute("ALTER TABLE c_t SET CONTACT SUPPORT = c1");
         engine.execute("ALTER TABLE c_t UNSET CONTACT ACCESS_APPROVAL");
+        assertEquals("SUPPORT", attachedPurposes());
     }
 
     @Test

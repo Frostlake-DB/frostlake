@@ -201,4 +201,21 @@ public class AlertHistoryFunctionTest extends BaseDatabaseTest {
         assertEquals("[TRIGGERED, SELECT v FROM q, INSERT INTO q VALUES (2)]",
             String.valueOf(rs.getRows().get(1).getValues()));
     }
+
+    /** An alert name or a limit given as NULL is one not given. */
+    @Test
+    public void aNullArgumentIsAnArgumentNotGiven() {
+        engine.executeQuery("CREATE ALERT s_nulled SCHEDULE = '60 MINUTE' IF (EXISTS (SELECT 1)) THEN SELECT 1");
+        engine.executeQuery("ALTER ALERT s_nulled RESUME");
+        try {
+            final String mine = " WHERE name = 'S_NULLED'";
+            assertEquals(Arrays.asList("SCHEDULED"), states(engine.executeQuery(
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.ALERT_HISTORY(ALERT_NAME => NULL))" + mine)));
+            assertEquals(Arrays.asList("SCHEDULED"), states(engine.executeQuery(
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.ALERT_HISTORY(ALERT_NAME => NULL, RESULT_LIMIT => NULL))"
+                    + mine)));
+        } finally {
+            engine.executeQuery("ALTER ALERT s_nulled SUSPEND");
+        }
+    }
 }

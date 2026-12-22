@@ -18,6 +18,7 @@ package dev.frostlake.jdbc;
 
 import java.io.InputStream;
 import java.io.Reader;
+import java.io.StringReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
@@ -34,6 +35,7 @@ import java.sql.ResultSetMetaData;
 import java.sql.RowId;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
+import java.sql.SQLType;
 import java.sql.SQLWarning;
 import java.sql.SQLXML;
 import java.sql.Statement;
@@ -79,6 +81,9 @@ public abstract class AbstractFrostlakeResultSet implements ResultSet {
     /** The zone the session's TIMEZONE named when the result was made (see {@link #sessionZone}). */
     private final ZoneId zone;
     private boolean closed;
+
+    /** The fetch size, as set: a hint the result keeps and never reads, every row being held already. */
+    private int fetchSize;
     private boolean lastReadWasNull;
     // The row the cursor stands on, from 0: -1 before the first, rowCount() or more once next() has passed the last.
     private int cursor = -1;
@@ -854,12 +859,13 @@ public abstract class AbstractFrostlakeResultSet implements ResultSet {
     @Override
     public void setFetchSize(final int rows) throws SQLException {
         checkClosed();
+        fetchSize = rows;
     }
 
     @Override
     public int getFetchSize() throws SQLException {
         checkClosed();
-        return 0;
+        return fetchSize;
     }
 
     @Override
@@ -975,12 +981,13 @@ public abstract class AbstractFrostlakeResultSet implements ResultSet {
 
     @Override
     public Reader getCharacterStream(final int columnIndex) throws SQLException {
-        throw new SQLFeatureNotSupportedException();
+        final String text = getString(columnIndex);
+        return text == null ? null : new StringReader(text);
     }
 
     @Override
     public Reader getCharacterStream(final String columnLabel) throws SQLException {
-        throw new SQLFeatureNotSupportedException();
+        return getCharacterStream(findColumn(columnLabel));
     }
 
     @Override
@@ -1015,12 +1022,13 @@ public abstract class AbstractFrostlakeResultSet implements ResultSet {
 
     @Override
     public Clob getClob(final int columnIndex) throws SQLException {
-        throw new SQLFeatureNotSupportedException();
+        final String text = getString(columnIndex);
+        return text == null ? null : new FrostlakeClob(text);
     }
 
     @Override
     public Clob getClob(final String columnLabel) throws SQLException {
-        throw new SQLFeatureNotSupportedException();
+        return getClob(findColumn(columnLabel));
     }
 
     @Override
@@ -1270,6 +1278,30 @@ public abstract class AbstractFrostlakeResultSet implements ResultSet {
 
     @Override
     public void updateObject(final String columnLabel, final Object x) throws SQLException {
+        throw readOnly();
+    }
+
+    @Override
+    public void updateObject(final int columnIndex, final Object x, final SQLType targetSqlType,
+                             final int scaleOrLength) throws SQLException {
+        throw readOnly();
+    }
+
+    @Override
+    public void updateObject(final String columnLabel, final Object x, final SQLType targetSqlType,
+                             final int scaleOrLength) throws SQLException {
+        throw readOnly();
+    }
+
+    @Override
+    public void updateObject(final int columnIndex, final Object x, final SQLType targetSqlType)
+            throws SQLException {
+        throw readOnly();
+    }
+
+    @Override
+    public void updateObject(final String columnLabel, final Object x, final SQLType targetSqlType)
+            throws SQLException {
         throw readOnly();
     }
 

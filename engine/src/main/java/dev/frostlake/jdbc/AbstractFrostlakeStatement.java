@@ -136,8 +136,17 @@ public abstract class AbstractFrostlakeStatement implements Statement {
      */
     protected void checkClosed() throws SQLException {
         if (closed) {
-            throw new SQLException("Statement is closed.", "0A000", 200024);
+            throw closedStatement();
         }
+    }
+
+    /**
+     * The refusal of a call on a closed statement.
+     *
+     * @return the refusal
+     */
+    static SQLException closedStatement() {
+        return new SQLException("Statement is closed.", "0A000", 200024);
     }
 
     /**

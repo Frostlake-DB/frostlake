@@ -12,6 +12,30 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **The functions over a HyperLogLog state take a state**: `HLL_ESTIMATE(1)`, `HLL_EXPORT(TRUE)`, `HLL_COMBINE(n)`
+  over a number column and `HLL_IMPORT(1)` are `Invalid argument types for function 'HLL_ESTIMATE': (NUMBER(1,0))` at
+  the call, and `HLL_IMPORT` of an object that is no exported state — no precision, registers that do not fit it,
+  indices without a count each — is `Invalid parameter value: HyperLogLog state. Reason: the object is no exported
+  state`; each answered an empty state. The sentence of the malformed state is the engine's own.
+- **SYSTEM$VERIFY_EXTERNAL_VOLUME, SYSTEM$VALIDATE_STORAGE_INTEGRATION, SYSTEM$VERIFY_CATALOG_INTEGRATION,
+  SYSTEM$EXTERNAL_TABLE_PIPE_STATUS and SYSTEM$GENERATE_SCIM_ACCESS_TOKEN count their arguments and need their
+  object** (documented signatures): a wrong count is `not enough arguments for function
+  [SYSTEM$VERIFY_EXTERNAL_VOLUME()], expected 1, got 0`, a volume, an integration of the function's kind or an external
+  table that is not there is `… does not exist or not authorized.`, and an action that is none of read, write, list,
+  delete and all is refused by its value. They answered a fixed text for any arguments.
+- **ARRAY_UNION_AGG takes an array**: a number, a text, a BOOLEAN, a date or an OBJECT argument is `Invalid argument
+  types for function 'ARRAY_UNION_AGG': (NUMBER(38,0))`; it answered `[]`.
+- **LIKE_ALL, LIKE_ANY and ILIKE_ANY written as calls refuse the types their operators refuse**: `LIKE_ALL([1], '!',
+  'a')` is `Invalid argument types for function 'LIKE_ALL': (ARRAY, VARCHAR(1), VARCHAR(1))`; it answered FALSE.
+- **CHECK_XML's second argument is a flag**: a text naming neither TRUE nor FALSE is `Boolean value 'x' is not
+  recognized`, and an ARRAY, an OBJECT, a BINARY or a date there is refused by the call's types.
+- **CURRENT_TASK_GRAPHS takes no argument of another name** (documented): `CURRENT_TASK_GRAPHS(BOGUS => 1)` is
+  `invalid argument for function [CURRENT_TASK_GRAPHS] unexpected argument [BOGUS] at position 1,`.
+- **SNOWFLAKE.CORE.GET_CONTACTS knows its domains**: a word that names none is `Unknown domain: x.`, as the functions
+  listing an object's tags refuse it, and a fourth argument is `too many arguments for function [GET_CONTACTS] expected
+  3, got 4`.
+- **NORMALIZE takes no BOOLEAN**: `NORMALIZE(TRUE, 0, 10)` is `Invalid argument types for function 'NORMALIZE':
+  (BOOLEAN, NUMBER(1,0), NUMBER(2,0))`; it failed with a Java number-format error.
 - **A CREATE TABLE … AS SELECT enforces the CHECK constraints of its column list** (documented): `CREATE TABLE t (a INT
   CHECK (a > 0)) AS SELECT -5` is `Operation on table DB.S.T failed because CHECK constraint …, which requires that a >
   0, was violated` and leaves no table, or the replaced one; the rows were written unjudged.
@@ -31,6 +55,13 @@ for exactly that reason.
 - **A hybrid table's foreign key names a table of its own database** (documented): one to a table of another database
   is `FOREIGN KEY constraints are supported only among hybrid tables that belong to the same database.`, in CREATE
   HYBRID TABLE and in ADD CONSTRAINT; it was created, and its parent's rows could be deleted from under it.
+- **A hybrid table's foreign key names a hybrid table** (documented): one to a table that is not hybrid is `FOREIGN
+  KEY constraints are supported only among hybrid tables that belong to the same database.`, in CREATE HYBRID TABLE
+  and in ADD CONSTRAINT; it was created and held no row to its key's parent. A table that is not hybrid still names a
+  hybrid one.
+- **ALTER TABLE … RENAME CONSTRAINT takes no name the table has**: a rename onto another constraint's name is
+  `constraint 'K' already exists for table 'T'` (`Object 'K' already exists.` for a foreign key), as ADD CONSTRAINT
+  under a taken name is; the table held two constraints of one name.
 - **A materialized view's TAG clause is judged whole**: a tag given two values is `Same tag T with multiple values
   provided, values = x, y`, as for a view.
 - **Dropping one column of a CHECK over several is refused** (live-verified): with `CONSTRAINT c CHECK (b > a)`, `ALTER
@@ -225,6 +256,26 @@ for exactly that reason.
   at whatever stands where the clause belongs — `USING`, `WHERE`, the end of the statement.
 - **DROP SCHEMA IF EXISTS INFORMATION_SCHEMA is refused**: it answered `Drop statement executed successfully
   (INFORMATION_SCHEMA already dropped).` for a schema that is there.
+- **A closed prepared or callable statement refuses its setters and runs (both JDBC drivers)**: every `set…`,
+  `clearParameters`, `getParameterMetaData`, `addBatch`, `executeBatch` and `execute…` of a closed statement is
+  `Statement is closed.` (0A000, 200024), as its other calls were; the setters bound silently, and `executeQuery` of
+  one with an unbound parameter said `Bind variable ? not set.` A closed callable statement's OUT getters,
+  `registerOutParameter` and `wasNull` say the same sentence with its SQLSTATE and code.
+- **A setter refuses a position the statement has no parameter for (both JDBC drivers)**: `setInt(0, …)` and
+  `setInt(2, …)` on `SELECT ?` are `Invalid parameter index: 2` (22000) as they are called; the value was kept and never
+  read. The positions are the text's `?` marks, or the numbers its `:n` binds name. The sentence is the driver's own.
+- **A stream setter refuses a negative length (both JDBC drivers)**: `Invalid stream length: -1` (22000).
+- **SYSTEM$REFERENCE issues no token for a relation the role holds nothing on**: a table, a view or a stream the
+  session does not know is `Table 'T' does not exist or not authorized.`, as one that is not there, whatever its kind;
+  a token was issued, which told a hidden relation from a missing one.
+- **A semantic view the role holds nothing on is not there**: DESCRIBE SEMANTIC VIEW is `Semantic View 'DB.S.SV' does
+  not exist or not authorized.` and SHOW SEMANTIC VIEWS leaves it out; both answered about every view. A hidden view's
+  refusal spells the noun `Semantic View`, as a missing one's does.
+- **A privacy policy is set on a table or a view, or dropped from one, by a role that may apply it**: one holding
+  APPLY on the policy or its ownership, or an account administrator, as the other policies of a schema ask.
+  `ALTER TABLE … ADD PRIVACY POLICY`, `ALTER VIEW … ADD PRIVACY POLICY`, their DROP forms and `CREATE TABLE … WITH
+  PRIVACY POLICY` by a role holding nothing on the policy are `Privacy policy 'DB.S.P' does not exist or not
+  authorized.` The check is the sibling policies'; the account's answer was not measured.
 
 ### Added
 
@@ -505,9 +556,66 @@ for exactly that reason.
 - **`INFORMATION_SCHEMA.SEMANTIC_VIEW_IMPORTS` and the `SOURCE_IMPORT` columns of the SEMANTIC_* views**
   (live-verified), with SEMANTIC_TABLES' `SOURCE_SEMANTIC_VIEW_CATALOG`, `_SCHEMA` and `_NAME`; the schema lists 65
   views, as the account's does.
+- **`DatabaseMetaData.getTablePrivileges` and `getColumnPrivileges` answer (both JDBC drivers)**, as Snowflake's
+  driver answers them: the privileges of `INFORMATION_SCHEMA.TABLE_PRIVILEGES` in the seven JDBC columns, no row
+  without a table pattern, and for columns the eight JDBC columns and no row. Both were refused as not supported.
+- **`ResultSet.getCharacterStream` and `getClob` read a column's text (both JDBC drivers)**, by position and by label,
+  NULL for a NULL, as Snowflake's driver does. Both were refused as not supported.
+- **Privileges on a semantic view and on a privacy policy** (documented): `GRANT` / `REVOKE { SELECT | REFERENCES |
+  MONITOR | ALL } ON SEMANTIC VIEW`, `GRANT` / `REVOKE APPLY ON PRIVACY POLICY`, `GRANT OWNERSHIP ON` either, and
+  `SHOW GRANTS ON SEMANTIC VIEW` / `ON PRIVACY POLICY`; they were syntax errors. A privilege the kind does not take is
+  `Invalid object type 'SEMANTIC_VIEW' for privilege 'INSERT'.` (`'POLICY'` for a privacy policy), and a name that is
+  no semantic view is `Semantic View 'DB.S.X' does not exist or not authorized.` A role holding one of them sees the
+  object, and is told the OWNERSHIP it lacks to alter, replace or drop it.
 
 ### Fixed
 
+- **No two dynamic table refreshes start in one millisecond**: refreshes that ran within a millisecond shared a
+  `REFRESH_START_TIME`, so `DYNAMIC_TABLE_REFRESH_HISTORY` ordered by it could tell them out of the order they ran.
+- **An imported HyperLogLog state keeps its precision**: `HLL_EXPORT(HLL_IMPORT(…))` of a state declaring precision 12
+  told precision 14, and a dense state of another precision than the engine's own was read as register triples, its
+  estimate about 1. A state now carries its precision through its binary form, and `HLL_COMBINE` of states counted at
+  different precisions meets at the lower one instead of dropping the coarser state.
+- **The integration and volume checks answer what their pages document**: `SYSTEM$VERIFY_EXTERNAL_VOLUME` tells
+  `success`, the active storage location and each step's result, `SYSTEM$VALIDATE_STORAGE_INTEGRATION` `"status" :
+  "success"` and the actions asked for, `SYSTEM$VERIFY_CATALOG_INTEGRATION` `"success" : true`, and
+  `SYSTEM$GENERATE_SCIM_ACCESS_TOKEN` the token itself rather than a JSON object; a NULL name answers NULL, and
+  `SYSTEM$TYPEOF` of each is `VARCHAR[LOB]`, where it was `NULL[LOB]`.
+- **SNOWFLAKE.CORE.GET_CONTACTS takes a contact's name as its third argument** (documented) and keeps the purposes
+  that contact is attached for; three arguments were refused. A table that is not there is named as a table under the
+  TABLE domain.
+- **A text that spells no number is refused in words**: `APPROX_PERCENTILE('a', 0.5)` and a NORMALIZE bound of `'a'` are
+  `Numeric value 'a' is not recognized`; both failed with a Java number-format error.
+- **`TASK_HISTORY(TASK_NAME => NULL)` reads the name as not given**; it failed with a Java null-pointer error.
+- **Type refusals carry their place**: a text handed to an `FL_GET_*` / `FL_IS_*` accessor and a value that is no
+  BINARY handed to `BINARY_AS_STRING` are `SQL compilation error: error line 1 at position 7` and then `Invalid
+  argument types for function 'FL_GET_SIZE': (VARCHAR(3))`; the first lacked the place and the second said `expected
+  BINARY, got VARCHAR`.
+- **GETBIT names a place below 0 as it names one past the last**: `GETBIT(1, -1)` is `Bit index -1 out of range; Should
+  be between 0 and 127`.
+- **The JDBC drivers report the build's version**: `getDatabaseProductVersion`, `getDriverVersion`, their major and
+  minor numbers and `Driver.getMajorVersion` / `getMinorVersion` answered `1.0.0`, 1 and 0 in every build; they answer
+  the version `CURRENT_VERSION()` does and its first two numbers.
+- **A stream setter binds the length it is given (both JDBC drivers)**: `setAsciiStream(1, stream, 2)` bound the whole
+  stream; it binds its first 2 bytes, a reader's first characters, and all of a shorter one. So do `setBinaryStream`,
+  `setUnicodeStream`, `setCharacterStream`, `setNCharacterStream`, `setClob`, `setNClob` and `setBlob`.
+- **A read-only result set refuses every write the same way (both JDBC drivers)**: each `update…` by position and by
+  label, `insertRow`, `updateRow`, `deleteRow`, `cancelRowUpdates`, `moveToInsertRow` and `moveToCurrentRow` is a
+  `SQLFeatureNotSupportedException` with no message; in process the forms by label and the row calls said
+  `ResultSet is not updatable`. A result set built over a table to write back to takes `updateBytes`, `updateDate`,
+  `updateTime` and `updateTimestamp` by position as by label.
+- **`ResultSet.getFetchSize` answers the size that was set (both JDBC drivers)**: it answered 0 after `setFetchSize(10)`.
+- **NaN and the infinities are bare words in a JSON text laid out across lines** (documented for the compact text): a
+  block's `RETURN ARRAY_CONSTRUCT('NaN'::FLOAT)` and a query's array at `JSON_INDENT = 2` read `"NaN"`, the string; they
+  read `NaN`, `Infinity` and `-Infinity`, as the compact text does.
+- **SHOW ACCOUNTS tells the engine's own account's `created_on` as a moment**: the cell held a wall clock without an
+  offset under its TIMESTAMP_LTZ column, which a driver read as UTC whatever the session's zone; it is
+  2020-01-01 00:00 UTC shown at the session's offset.
+- **The console asks again after an empty line**: an empty first line started a statement and showed the continuation
+  prompt. An error no command handles is printed on the console's terminal, not on the process's standard error.
+- **The `Main` and `StagesDemo` demos run to their end**: each ran a `CREATE TABLE` whose column list held the word
+  `final`, and the stages demo also created its stages before any database was current, named its file formats as
+  texts and listed with a wildcard where PATTERN takes a regular expression.
 - **A failed statement undoes exactly its own changes with `transaction.deferredApply=false` too**: inside an open
   transaction a failed MERGE, UPDATE, DELETE or INSERT rolled the whole transaction back, a refused INSERT OVERWRITE
   left the table empty, also after the COMMIT, and outside a transaction a MERGE that failed kept the rows it had
@@ -515,6 +623,22 @@ for exactly that reason.
   ROLLBACK brings back the rows a TRUNCATE or an INSERT OVERWRITE removed, as with deferred apply.
 - **An INSERT OVERWRITE into a hybrid parent is judged by its children's foreign keys where DML applies at once**; the
   child rows were left naming rows that were gone.
+- **An undone statement leaves no change behind with `transaction.deferredApply=false`**: a stream on the table, an
+  append-only stream, a stream on a view of it, SYSTEM$STREAM_BACKLOG and a CHANGES clause listed the rows of a
+  statement that failed and of a transaction that rolled back, and the version the next statement wrote counted the
+  failed one's rows. A table's time-travel snapshot waits for the transaction's COMMIT there, so no point in time and
+  no `CHANGES (INFORMATION => APPEND_ONLY)` read holds rows a ROLLBACK took back, and a TRUNCATE is a point of the
+  table's history, which it was not.
+- **A table emptied and restored keeps its COPY load history and its AUTOINCREMENT counter with
+  `transaction.deferredApply=false`**: a refused INSERT OVERWRITE and a rolled-back TRUNCATE or INSERT OVERWRITE forgot
+  the files the table had loaded, so the next COPY loaded them twice, and started the counter again at its first
+  value, so restored rows and new ones shared numbers. A committed TRUNCATE or INSERT OVERWRITE leaves the counter
+  where it was, as with deferred apply.
+- **A hybrid table's foreign keys hold at COMMIT with `transaction.deferredApply=false`**: they are judged once more
+  as the transaction commits, a refused COMMIT taking back what its statements wrote, and a statement reads the
+  parent and child rows without what other open transactions wrote. A child row could name a parent row of a
+  transaction that then rolled back, and a parent could be refused its DELETE for a child row that was never
+  committed.
 - **An UPDATE that renumbers several rows of a self-referencing hybrid table together is taken**: `UPDATE tree SET id =
   id + 10, parent = parent + 10` was refused as a foreign key violation, each new row judged against the rows as they
   were before the statement.
@@ -1176,6 +1300,20 @@ for exactly that reason.
 - **CREATE TASK IF NOT EXISTS and CREATE COMPUTE POOL IF NOT EXISTS say what they found**: over an object that is there
   they answer `<NAME> already exists, statement succeeded.` as every other kind does, where they answered
   `… successfully created.`
+- **SHOW TASKS names a related task created under a quoted name with its quotes**: the `predecessors` cell and
+  `task_relations`' `Predecessors`, `FinalizerTask` and `FinalizedRootTask` spell each part of the fully qualified name
+  as an identifier, so a predecessor created as `"kid"` reads `DB.S.\"kid\"` in the JSON text and no longer as the name
+  of the task `KID`; TASK_DEPENDENTS' `PREDECESSORS` and the REST API's `predecessors` and `finalize` follow.
+- **A transaction's uncommitted load follows a stage renamed meanwhile**: after `BEGIN; COPY INTO t FROM @s`, an
+  `ALTER STAGE s RENAME TO s2` by another session (or a rename of the stage's schema or database) and `COMMIT`, a COPY
+  from `@s2` skips the files already loaded; only committed loads were carried to the new name, so the files were
+  loaded twice.
+- **SHOW TRANSACTIONS lists an open transaction under its user's new name** after `ALTER USER … RENAME TO`.
+- **A renamed semantic view keeps the privileges granted on it**, and a semantic view created under a name a dropped
+  one had starts with its owner's alone.
+- **A vector pair function refuses operands of different types as a compilation error where only their values tell
+  the types**: `SQL compilation error:` now opens the sentence there too, as it does where the statement's
+  compilation knew them.
 
 ### Changed
 

@@ -101,4 +101,41 @@ public class CurrentTaskGraphsFunctionTest extends BaseDatabaseTest {
                 + "Invalid identifier CURRENT_TASK_GRAPHS",
             StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(CURRENT_TASK_GRAPHS())"));
     }
+
+    /** The function takes its two arguments by name: any other name is refused, and a quoted one is no name of it. */
+    @Test
+    public void anArgumentOfAnotherNameIsRefused() {
+        assertEquals("SQL compilation error: error line 1 at position 20\n"
+            + "invalid argument for function [CURRENT_TASK_GRAPHS] unexpected argument [BOGUS] at position 1,",
+            StatementAnswers.refusalOf(engine,
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(BOGUS => 1))"));
+        assertEquals("SQL compilation error: error line 1 at position 20\n"
+            + "invalid argument for function [CURRENT_TASK_GRAPHS] unexpected argument [BOGUS] at position 2,",
+            StatementAnswers.refusalOf(engine,
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 1, BOGUS => 1))"));
+        assertEquals("SQL compilation error: error line 1 at position 20\n"
+            + "invalid argument for function [CURRENT_TASK_GRAPHS] unexpected argument [\"RESULT_LIMIT\"] at position 1,",
+            StatementAnswers.refusalOf(engine,
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(\"RESULT_LIMIT\" => 1))"));
+        assertEquals(0, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+            + "result_limit => 1, root_task_name => 'c_no_such_root'))").getRowCount(), "the names in any case");
+    }
+
+    /** A root name or a limit given as NULL is one not given. */
+    @Test
+    public void aNullArgumentIsAnArgumentNotGiven() {
+        engine.execute("CREATE TASK c_nulled SCHEDULE = '60 MINUTE' AS SELECT 1");
+        engine.execute("ALTER TASK c_nulled RESUME");
+        try {
+            final String mine = " WHERE ROOT_TASK_NAME = 'C_NULLED'";
+            assertEquals(1, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+                + "ROOT_TASK_NAME => NULL))" + mine).getRowCount());
+            assertEquals(1, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+                + "RESULT_LIMIT => NULL))" + mine).getRowCount());
+            assertEquals(1, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+                + "RESULT_LIMIT => NULL, ROOT_TASK_NAME => NULL))" + mine).getRowCount());
+        } finally {
+            engine.execute("ALTER TASK c_nulled SUSPEND");
+        }
+    }
 }

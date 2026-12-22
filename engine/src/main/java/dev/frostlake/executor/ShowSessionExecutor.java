@@ -50,7 +50,6 @@ import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.values.VariantJsonFormat;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -85,7 +84,7 @@ final class ShowSessionExecutor {
      * fixed moment rather than the engine's start time — a SHOW that answered a different created_on
      * on every run would be worse than one that answers a stable placeholder.
      */
-    private static final LocalDateTime ACCOUNT_CREATED_ON = LocalDateTime.of(2020, 1, 1, 0, 0, 0);
+    private static final Instant ACCOUNT_CREATED_ON = Instant.parse("2020-01-01T00:00:00Z");
 
     /** The parameters a task carries that an alert does not: the task's own (see {@link #showParametersInTask}). */
     private static final Set<String> TASK_ONLY = new HashSet<>(Arrays.asList("SERVERLESS_TASK_MAX_STATEMENT_SIZE",
@@ -690,7 +689,7 @@ final class ShowSessionExecutor {
             identity.getRegion(),
             "ENTERPRISE",
             identity.getAccountUrl(),
-            ACCOUNT_CREATED_ON,
+            ShowResultHelpers.createdOn(ACCOUNT_CREATED_ON),
             ShowResultHelpers.text(null),
             identity.getAccountLocator(),
             identity.getAccountLocatorUrl(),

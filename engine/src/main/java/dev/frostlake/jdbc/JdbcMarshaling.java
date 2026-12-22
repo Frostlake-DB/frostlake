@@ -1602,6 +1602,76 @@ public final class JdbcMarshaling {
         return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
     }
 
+    /**
+     * The first characters of a character stream, for a setter that names how many it binds.
+     *
+     * @param reader the stream, or null
+     * @param length the number of characters to bind
+     * @return that many characters, or all of a shorter stream; null for no stream
+     * @throws SQLException when the length is negative, or the stream cannot be read
+     */
+    public static String readToString(final Reader reader, final long length) throws SQLException {
+        requireStreamLength(length);
+        if (reader == null) {
+            return null;
+        }
+        final StringBuilder sb = new StringBuilder();
+        final char[] buf = new char[2048];
+        try {
+            long left = length;
+            while (left > 0) {
+                final int n = reader.read(buf, 0, (int) Math.min(buf.length, left));
+                if (n == -1) {
+                    break;
+                }
+                sb.append(buf, 0, n);
+                left -= n;
+            }
+        } catch (final IOException e) {
+            throw new SQLException("Failed to read character-stream parameter: " + e.getMessage(), e);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The first bytes of a byte stream as UTF-8 text, for a setter that names how many it binds.
+     *
+     * @param in     the stream, or null
+     * @param length the number of bytes to bind
+     * @return the text of that many bytes, or of all of a shorter stream; null for no stream
+     * @throws SQLException when the length is negative, or the stream cannot be read
+     */
+    public static String readToString(final InputStream in, final long length) throws SQLException {
+        final byte[] bytes = readToBytes(in, length);
+        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * The first bytes of a byte stream, for a setter that names how many it binds.
+     *
+     * @param in     the stream, or null
+     * @param length the number of bytes to bind
+     * @return that many bytes, or all of a shorter stream; null for no stream
+     * @throws SQLException when the length is negative, or the stream cannot be read
+     */
+    public static byte[] readToBytes(final InputStream in, final long length) throws SQLException {
+        requireStreamLength(length);
+        if (in == null) {
+            return null;
+        }
+        try {
+            return in.readNBytes((int) Math.min(Integer.MAX_VALUE, length));
+        } catch (final IOException e) {
+            throw new SQLException("Failed to read binary-stream parameter: " + e.getMessage(), e);
+        }
+    }
+
+    private static void requireStreamLength(final long length) throws SQLException {
+        if (length < 0) {
+            throw new SQLException("Invalid stream length: " + length, "22000");
+        }
+    }
+
     /** Read a byte stream fully into a byte[] (for PreparedStatement binary/blob parameters). */
     public static byte[] readToBytes(final InputStream in) throws SQLException {
         if (in == null) {

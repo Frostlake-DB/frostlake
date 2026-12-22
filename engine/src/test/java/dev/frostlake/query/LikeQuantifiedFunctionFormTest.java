@@ -134,4 +134,22 @@ public class LikeQuantifiedFunctionFormTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | invalid value ['ab'] for parameter 'escape'"},
         });
     }
+
+    /** A subject or a pattern the operator refuses by its type is refused in a call as well, at the call. */
+    @Test
+    public void aCallRefusesTheTypesItsOperatorRefuses() {
+        assertCells(new String[][] {
+            {"SELECT LIKE_ALL([1], '!', 'a')", "REFUSED SQL compilation error: error line 1 at position 7 | Invalid "
+                + "argument types for function 'LIKE_ALL': (ARRAY, VARCHAR(1), VARCHAR(1))"},
+            {"SELECT ILIKE_ANY('a', '!', [1])", "REFUSED SQL compilation error: error line 1 at position 7 | Invalid "
+                + "argument types for function 'ILIKE_ANY': (VARCHAR(1), VARCHAR(1), ARRAY)"},
+            {"SELECT LIKE_ANY('a', NULL, NULL, OBJECT_CONSTRUCT('a', 1))", "REFUSED SQL compilation error: error line "
+                + "1 at position 7 | Invalid argument types for function 'LIKE_ANY': (VARCHAR(1), NULL, OBJECT)"},
+            {"SELECT LIKE_ALL(X'61', '!', 'a')", "REFUSED SQL compilation error: error line 1 at position 7 | Invalid "
+                + "argument types for function 'LIKE_ALL': (BINARY(1), VARCHAR(1), VARCHAR(1))"},
+            {"SELECT [1] LIKE ALL ('a') ESCAPE '!'", "REFUSED SQL compilation error: error line 1 at position 11 | "
+                + "Invalid argument types for function 'LIKE_ALL': (ARRAY, VARCHAR(1), VARCHAR(1))"},
+            {"SELECT LIKE_ALL(1, '!', '1'), ILIKE_ANY(TRUE, '!', 'TRUE')", "true|true"},
+        });
+    }
 }

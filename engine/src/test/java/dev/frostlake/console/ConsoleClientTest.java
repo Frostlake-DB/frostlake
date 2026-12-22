@@ -105,6 +105,21 @@ public class ConsoleClientTest {
     }
 
     @Test
+    public void anEmptyLineBeforeAStatementAsksAgain() throws IOException {
+        assertEquals("""
+            frostlake> frostlake> frostlake> ... ... ┼─────┼
+            │ ONE │
+            ┼─────┼
+            │ 1   │
+            ┼─────┼
+            1 row(s) returned (N ms)
+
+            frostlake>\s""", answered("", "   ", "SELECT", "", "1 AS one;"),
+            "an empty line starts no statement, and inside one it is a line of it");
+        assertEquals("frostlake> frostlake> Goodbye!\n", answered("", "!quit"));
+    }
+
+    @Test
     public void anAnswerOfNoRowsSaysSo() throws IOException {
         assertEquals("""
             frostlake> (No rows)

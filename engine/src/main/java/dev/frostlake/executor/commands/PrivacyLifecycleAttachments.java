@@ -17,10 +17,12 @@
 package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.PrivacyPolicy;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.StorageLifecyclePolicy;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
@@ -42,7 +44,8 @@ import java.util.Locale;
  * kinds of type, and is dropped alone: {@code Successfully detached storage lifecycle policy 'DB.S.P' from the
  * table.}, or {@code No storage lifecycle policy attached.}. The policy is looked up first, then the columns, then a
  * second policy of the kind is refused: {@code Object T already has a PRIVACY_POLICY. Only one PRIVACY_POLICY is
- * allowed at a time.}
+ * allowed at a time.} A privacy policy is set or dropped by a session that may apply it: one holding APPLY on
+ * the policy or its ownership, or an account administrator.
  *
  * <p>A column a storage lifecycle policy reads cannot be dropped while it is attached, and a renamed one is read by
  * its new name.
@@ -53,9 +56,11 @@ final class PrivacyLifecycleAttachments {
     private static final String STORAGE_NOUN = "Storage lifecycle policy";
 
     private final Catalog catalog;
+    private final QueryExecutor queryExecutor;
 
-    PrivacyLifecycleAttachments(final Catalog catalog) {
+    PrivacyLifecycleAttachments(final Catalog catalog, final QueryExecutor queryExecutor) {
         this.catalog = catalog;
+        this.queryExecutor = queryExecutor;
     }
 
     /**
@@ -195,6 +200,10 @@ final class PrivacyLifecycleAttachments {
             throw new RuntimeException(SqlCompilationError.doesNotExist(PRIVACY_NOUN,
                 catalog.qualifiedExactName(written)));
         }
+        // Setting or dropping the policy takes APPLY on the policy, as the other policies of a schema do, unless an
+        // account administrator does it; one the session holds nothing on is not there.
+        ApplyPrivileges.require(queryExecutor, Privilege.APPLY_PRIVACY_POLICY, "PRIVACY_POLICY",
+            catalog.qualifiedExactName(written), policy.getOwner());
         return policy;
     }
 

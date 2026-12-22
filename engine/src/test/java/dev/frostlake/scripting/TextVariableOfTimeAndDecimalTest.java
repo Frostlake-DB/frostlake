@@ -86,6 +86,15 @@ public class TextVariableOfTimeAndDecimalTest extends MeasuredCellsTestSupport {
             block("r VARCHAR(23);", "r := '2024-01-15 10:20:30'::TIMESTAMP_NTZ;"));
     }
 
+    /** A number's text follows its type's scale: the literal 1.50 is a NUMBER(2,1), so its last zero is not kept. */
+    @Test
+    public void aNumbersTextFollowsItsScale() {
+        assertEngineAnswer("1.5", block("r VARCHAR;", "r := 1.50;"));
+        assertEngineAnswer("1.50", block("r VARCHAR;", "r := 1.50::NUMBER(3,2);"));
+        assertEngineAnswer("1.50", block("n NUMBER(3,2) DEFAULT 1.5; r VARCHAR;", "r := n;"));
+        assertEngineAnswer("1.5|1.50", "SELECT 1.50::VARCHAR, 1.50::NUMBER(3,2)::VARCHAR");
+    }
+
     /** A decimal below a millionth keeps its digits, a bare one and one a VARIANT holds alike. */
     @Test
     public void aSmallDecimalKeepsItsDigitsInPlace() {

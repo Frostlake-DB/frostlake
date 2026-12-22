@@ -98,8 +98,13 @@ public class AlterConstraintClausesTest extends BaseDatabaseTest {
 
     @Test
     public void enforcementFlagsAreAccepted() {
+        engine.execute("ALTER TABLE t ALTER CONSTRAINT u2 RELY");
         engine.execute("ALTER TABLE t ALTER CONSTRAINT u2 ENFORCED");
+        // No surface reads the flag back; what is read is that it leaves the constraint and its RELY as they were.
+        assertEquals("true", relyOf("U2"));
         engine.execute("ALTER TABLE t MODIFY CONSTRAINT u2 NOT ENFORCED");
+        assertEquals("true", relyOf("U2"));
+        assertEquals("false", relyOf("U1"));
     }
 
     @Test

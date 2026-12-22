@@ -54,6 +54,10 @@ public final class HybridKeys {
         }
     }
 
+    /** The refusal of a hybrid table's foreign key to a table of another database, or to one that is not hybrid. */
+    public static final String AMONG_HYBRID_TABLES =
+        "FOREIGN KEY constraints are supported only among hybrid tables that belong to the same database.";
+
     /** Refuse a hybrid table declared without a PRIMARY KEY: {@code A hybrid table must contain primary key.} */
     public static void requirePrimaryKey(final Table table) {
         if (table.isHybrid() && table.getPrimaryKeys().isEmpty()) {
@@ -93,8 +97,7 @@ public final class HybridKeys {
                                                final String parentName) {
         final String[] parent = QualifiedName.parse(parentName).parts();
         if (table.isHybrid() && parent.length == 3 && !parent[0].equals(databaseName)) {
-            throw new RuntimeException("FOREIGN KEY constraints are supported only among hybrid tables that belong to"
-                + " the same database.");
+            throw new RuntimeException(AMONG_HYBRID_TABLES);
         }
     }
 

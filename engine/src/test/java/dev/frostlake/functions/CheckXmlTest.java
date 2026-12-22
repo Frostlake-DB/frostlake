@@ -65,4 +65,22 @@ public class CheckXmlTest extends BaseDatabaseTest {
                 + "too many arguments for function [CHECK_XML('<a/>', TRUE, 3)] expected 2, got 3",
             StatementAnswers.refusalOf(engine, "SELECT CHECK_XML('<a/>', TRUE, 3)"));
     }
+
+    /** The second argument is a flag: a text naming none is refused on the row, another type by the call's types. */
+    @Test
+    public void theSecondArgumentIsAFlag() {
+        assertEquals("Boolean value 'x' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT CHECK_XML('<a/>', 'x')"));
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "Invalid argument types for function 'CHECK_XML': (VARCHAR(4), ARRAY)",
+            StatementAnswers.refusalOf(engine, "SELECT CHECK_XML('<a/>', [1])"));
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "Invalid argument types for function 'CHECK_XML': (VARCHAR(4), DATE)",
+            StatementAnswers.refusalOf(engine, "SELECT CHECK_XML('<a/>', '2024-01-01'::DATE)"));
+        assertEquals("[null, null, null, null, null]", StatementAnswers.firstRowOf(engine,
+            "SELECT CHECK_XML('<a/>', 'true'), CHECK_XML('<a/>', 'FALSE'), CHECK_XML('<a/>', TRUE), "
+                + "CHECK_XML('<a/>', 1), CHECK_XML('<a/>', NULL)").toString());
+        assertEquals("[prematurely terminated XML document in a tag, pos 2]", StatementAnswers.firstRowOf(engine,
+            "SELECT CHECK_XML('<a', TRUE)").toString(), "the flag changes nothing about validity");
+    }
 }

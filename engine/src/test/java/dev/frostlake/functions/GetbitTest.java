@@ -75,4 +75,16 @@ public class GetbitTest extends BaseDatabaseTest {
             "Numeric value 'a' is not recognized",
             StatementAnswers.refusalOf(engine, "SELECT GETBIT('a', 1)"));
     }
+
+    /** A place before the first is out of range as one past the last is, named as it is read. */
+    @Test
+    public void aPlaceBelowZeroIsOutOfRange() {
+        assertEquals("Bit index -1 out of range; Should be between 0 and 127",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1, -1)"));
+        assertEquals("Bit index -3 out of range; Should be between 0 and 127",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1, -2.5)"));
+        assertEquals("Bit index 128 out of range; Should be between 0 and 127",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1, 128)"));
+        assertEquals(0L, num("SELECT GETBIT(1, 127)"));
+    }
 }

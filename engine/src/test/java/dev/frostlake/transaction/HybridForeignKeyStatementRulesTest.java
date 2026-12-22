@@ -36,10 +36,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a hybrid table's foreign keys ask of one statement (documented): the keys hold among hybrid tables of one
- * database, every row a statement writes names a parent row, the rows of a table that is its own parent are judged
- * as the statement leaves them, and a refused statement writes nothing. Each case runs where sessions take turns,
- * where they write in parallel, both with the write-ahead log, which the rows are read back from, and where DML
- * applies at once.
+ * database and name no table that is not hybrid, every row a statement writes names a parent row, the rows of a
+ * table that is its own parent are judged as the statement leaves them, and a refused statement writes nothing. Each
+ * case runs where sessions take turns, where they write in parallel, both with the write-ahead log, which the rows
+ * are read back from, and where DML applies at once.
  */
 public class HybridForeignKeyStatementRulesTest {
 
@@ -145,6 +145,29 @@ public class HybridForeignKeyStatementRulesTest {
             refusal("INSERT INTO x3 VALUES (2, 8)"));
         requireRows(parallelWrites, deferredApply, "SELECT LISTAGG(table_name, ' ') WITHIN GROUP (ORDER BY table_name)"
             + " FROM d.information_schema.tables WHERE table_schema = 'PUBLIC'", "C P X2 X3 X4");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,true", "true,true", "false,false"})
+    public void aKeyNamesNoTableThatIsNotHybrid(final boolean parallelWrites, final boolean deferredApply) {
+        prepare(parallelWrites, deferredApply);
+        run("CREATE TABLE std (id INT PRIMARY KEY)", "CREATE HYBRID TABLE y2 (id INT PRIMARY KEY, pid INT)");
+        assertEquals(OTHER_DATABASE, refusal("CREATE HYBRID TABLE y1 (id INT PRIMARY KEY, pid INT,"
+            + " FOREIGN KEY (pid) REFERENCES std (id))"));
+        assertEquals(OTHER_DATABASE,
+            refusal("CREATE HYBRID TABLE y1 (id INT PRIMARY KEY, pid INT REFERENCES std (id))"));
+        assertEquals(OTHER_DATABASE,
+            refusal("CREATE OR REPLACE HYBRID TABLE y2 (id INT PRIMARY KEY, pid INT REFERENCES d.PUBLIC.std)"));
+        assertEquals(OTHER_DATABASE,
+            refusal("ALTER TABLE y2 ADD CONSTRAINT y2_fk FOREIGN KEY (pid) REFERENCES std (id)"));
+        // A table that is not hybrid names a hybrid one, holding no row to the key, and a hybrid table names itself
+        // while a table that is not hybrid has its name.
+        run("CREATE TABLE y3 (id INT, pid INT REFERENCES p (id))", "INSERT INTO y3 VALUES (1, 99)",
+            "CREATE TABLE y4 (id INT PRIMARY KEY, up INT)",
+            "CREATE OR REPLACE HYBRID TABLE y4 (id INT PRIMARY KEY, up INT, FOREIGN KEY (up) REFERENCES y4 (id))",
+            "INSERT INTO y4 VALUES (1, 1)");
+        requireRows(parallelWrites, deferredApply, "SELECT LISTAGG(table_name, ' ') WITHIN GROUP (ORDER BY table_name)"
+            + " FROM d.information_schema.tables WHERE table_schema = 'PUBLIC'", "C P STD Y2 Y3 Y4");
     }
 
     @ParameterizedTest

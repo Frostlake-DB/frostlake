@@ -73,8 +73,14 @@ public final class HiddenObject {
         return refusal(kind, object.getName());
     }
 
-    /** The noun a refusal of a missing object opens with: {@code File format} for FILE_FORMAT. */
+    /**
+     * The noun a refusal of a missing object opens with: {@code File format} for FILE_FORMAT, and {@code Semantic
+     * View} for a semantic view, as a statement over a missing one spells it.
+     */
     private static String noun(final String kind) {
+        if ("SEMANTIC_VIEW".equals(kind)) {
+            return "Semantic View";
+        }
         return kind.charAt(0) + kind.substring(1).toLowerCase(Locale.ROOT).replace('_', ' ');
     }
 }

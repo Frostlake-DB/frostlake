@@ -520,6 +520,29 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
         versions.subList(versionsBefore, versions.size()).clear();
     }
 
+    /**
+     * Drops records a statement captured as it wrote, which is then undone: the ones no read consumed yet, wherever
+     * other sessions' records stand among them.
+     *
+     * @param captured the records, told by identity
+     */
+    public synchronized void dropCaptured(final Set<StreamRecord> captured) {
+        final List<StreamRecord> kept = new ArrayList<>(records.size());
+        final int unconsumed = Math.max(0, held(currentOffset));
+        for (int i = 0; i < records.size(); i++) {
+            if (i < unconsumed || !captured.contains(records.get(i))) {
+                kept.add(records.get(i));
+            }
+        }
+        if (kept.size() == records.size()) {
+            return;
+        }
+        changeCount++;
+        listedChanges++;
+        records.clear();
+        records.addAll(kept);
+    }
+
     /** @return the versions past the stream's offset, the oldest first, as SYSTEM$STREAM_BACKLOG lists them */
     public List<StreamVersion> getPendingVersions() {
         RowReads.reading(this);

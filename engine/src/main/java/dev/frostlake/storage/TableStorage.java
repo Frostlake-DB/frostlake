@@ -1185,11 +1185,7 @@ public class TableStorage implements RowsLocked {
         rows.clear();
         rowIds.clear();
         primaryKeyIndex.clear();
-        metadata.markDataChanged(StatementClock.commitInstant());
-        writes.incrementAndGet();
-
-        // Reset to identity start value
-        metadata.setNextIdentityValue(null);
+        written();
     }
 
     /** The next IDENTITY/AUTOINCREMENT value. The sequence is the table's own; see {@link Table#drawIdentityValue}. */

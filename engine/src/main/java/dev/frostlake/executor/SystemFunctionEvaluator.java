@@ -145,7 +145,7 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$CANCEL_ALL_QUERIES":
                 return "Query cancelled.";
             case "SYSTEM$REFERENCE":
-                return ObjectReferenceTokens.create(catalog, args);
+                return ObjectReferenceTokens.create(catalog, args, security);
             case "SYSTEM$STREAM_GET_TABLE_TIMESTAMP":
                 return ChangeTimes.streamTableTimestamp(catalog, storageEngine, sight,
                     args.isEmpty() ? null : args.get(0));
@@ -206,13 +206,13 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$PIPE_FORCE_RESUME":
                 return forcePipeResume(args);
             case "SYSTEM$EXTERNAL_TABLE_PIPE_STATUS":
-                return "{\"executionState\": \"RUNNING\", \"pendingFileCount\": 0}";
+                return IntegrationChecks.externalTablePipeStatus(catalog, args.get(0));
             case "SYSTEM$AUTO_REFRESH_STATUS":
                 return AutoRefreshStatus.answer(catalog, args.isEmpty() ? null : args.get(0));
             case "SYSTEM$QUERY_REFERENCE":
                 return UUID.randomUUID().toString();
             case "SYSTEM$GENERATE_SCIM_ACCESS_TOKEN":
-                return "{\"token\": \"" + UUID.randomUUID() + "\", \"expires_at\": null}";
+                return IntegrationChecks.generateScimAccessToken(catalog, args.get(0));
             case "SYSTEM$GET_TAG":
                 return TagReferencesFunction.systemGetTag(catalog, args, sight);
             case "SYSTEM$GET_TAG_ALLOWED_VALUES":
@@ -221,9 +221,11 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$GET_TAG_ON_CURRENT_TABLE":
                 return null;
             case "SYSTEM$VALIDATE_STORAGE_INTEGRATION":
+                return IntegrationChecks.validateStorageIntegration(catalog, args);
             case "SYSTEM$VERIFY_EXTERNAL_VOLUME":
+                return IntegrationChecks.verifyExternalVolume(catalog, args.get(0));
             case "SYSTEM$VERIFY_CATALOG_INTEGRATION":
-                return "{\"status\": \"OK\"}";
+                return IntegrationChecks.verifyCatalogIntegration(catalog, args.get(0));
             default:
                 throw new RuntimeException("Unsupported system function: " + funcName);
         }

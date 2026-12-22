@@ -144,4 +144,19 @@ public class TaskHistoryFunctionTest extends BaseDatabaseTest {
             "SELECT * FROM TABLE(test_db.INFORMATION_SCHEMA.TASK_HISTORY(RESULT_LIMIT => 1))");
         assertNotNull(qualified);
     }
+
+    /** A task name given as NULL is a name not given: the runs of every task are told, as with no argument. */
+    @Test
+    public void aNullTaskNameIsANameNotGiven() {
+        engine.execute("ALTER TASK my_task RESUME");
+        try {
+            final String mine = "name, state, scheduled_from";
+            assertEquals(runs(mine, ""), runs(mine, "TASK_NAME => NULL"));
+            assertTrue(runs(mine, "TASK_NAME => NULL").contains("[MY_TASK, SCHEDULED, SCHEDULE]"),
+                String.valueOf(runs(mine, "TASK_NAME => NULL")));
+            assertEquals(runs(mine, ""), runs(mine, "TASK_NAME => NULL, RESULT_LIMIT => NULL, ERROR_ONLY => NULL"));
+        } finally {
+            engine.execute("ALTER TASK my_task SUSPEND");
+        }
+    }
 }

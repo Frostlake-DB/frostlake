@@ -70,4 +70,14 @@ public class GeneratorTest extends BaseDatabaseTest {
         Assumptions.assumeFalse(isLiveSnowflake(), "TIMELIMIT 0 is nondeterministic on live Snowflake");
         assertEquals(0L, count("SELECT COUNT(*) FROM TABLE(GENERATOR(TIMELIMIT => 0))"));
     }
+
+    /** A name the function does not know is ignored, a bound written twice is its last, and a NULL bound is none. */
+    @Test
+    public void anUnknownNameIsIgnoredAndARepeatedBoundIsItsLast() {
+        assertEquals(2L, count("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 2, BOGUS => 1))"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM TABLE(GENERATOR(BOGUS => 1))"));
+        assertEquals(4L, count("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 3, ROWCOUNT => 4))"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => NULL))"));
+        assertEquals(0L, count("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 3, ROWCOUNT => NULL))"));
+    }
 }

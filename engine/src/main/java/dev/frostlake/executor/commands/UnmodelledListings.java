@@ -228,7 +228,7 @@ final class UnmodelledListings {
         }
         if (listing == ShowListing.SEMANTIC_VIEWS && schemas != null) {
             return new ResultSet(columns.getColumns(), SemanticViewCommandHandler.showRows(schemas,
-                ctx.TERSE() != null));
+                ctx.TERSE() != null, queryExecutor.definitionOwnership()));
         }
         if (listing == ShowListing.EXTERNAL_FUNCTIONS && schemas != null) {
             // The external functions of the scope's schemas, as SHOW USER FUNCTIONS lists them.

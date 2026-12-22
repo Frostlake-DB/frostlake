@@ -347,6 +347,31 @@ public final class CopyCommandExecutor {
         return portable(stageDir.toAbsolutePath().normalize() + File.separator);
     }
 
+    /**
+     * Follows a stage whose files moved with a rename of it, of its schema or of its database: the files a
+     * transaction still open loaded from it stay loaded, for that transaction now and for everyone once it commits,
+     * under the keys they have there now.
+     *
+     * @param oldPrefix what the load keys of the stage's files began with
+     * @param newPrefix what they begin with now
+     */
+    public synchronized void stageMoved(final String oldPrefix, final String newPrefix) {
+        for (final List<UncommittedLoad> loads : uncommittedLoads.values()) {
+            for (final UncommittedLoad load : loads) {
+                final List<String> moved = new ArrayList<>();
+                for (final String key : load.keys()) {
+                    if (key.startsWith(oldPrefix)) {
+                        moved.add(key);
+                    }
+                }
+                for (final String key : moved) {
+                    load.keys().remove(key);
+                    load.keys().add(newPrefix + key.substring(oldPrefix.length()));
+                }
+            }
+        }
+    }
+
     public CopyCommandExecutor(final QueryExecutor executor) {
         this.executor = executor;
     }

@@ -71,4 +71,77 @@ public class GetContactsFunctionTest extends BaseDatabaseTest {
         }
         assertEquals("[PURPOSE, EMAIL, URL, USER, LEVEL]", names.toString());
     }
+
+    /** With a contact named, only the purposes that contact is attached for are told; the contact has to exist. */
+    @Test
+    public void aNamedContactNarrowsThePurposes() {
+        engine.execute("CREATE CONTACT gc_one EMAIL_DISTRIBUTION_LIST = 'one@example.com'");
+        engine.execute("CREATE CONTACT gc_two URL = 'https://example.com/two'");
+        engine.execute("CREATE TABLE gc_n (a INT)");
+        engine.execute("ALTER TABLE gc_n SET CONTACT SUPPORT = gc_one, ACCESS_APPROVAL = gc_two, STEWARD = gc_one");
+        assertEquals("[STEWARD|one@example.com|null|null|TABLE, SUPPORT|one@example.com|null|null|TABLE]",
+            narrowed("'gc_n', 'TABLE', 'gc_one'").toString());
+        assertEquals("[ACCESS_APPROVAL|null|https://example.com/two|null|TABLE]",
+            narrowed("'gc_n', 'TABLE', 'test_db.test_schema.GC_TWO'").toString());
+        assertEquals(3, narrowed("'gc_n', 'TABLE', NULL").size(), "a NULL contact is a contact not given");
+        assertEquals("SQL compilation error:\nContact 'TEST_DB.TEST_SCHEMA.GC_NONE' does not exist or not authorized."
+            + " Your primary role SYSADMIN must have at least one privilege granted on CONTACT "
+            + "TEST_DB.TEST_SCHEMA.GC_NONE.", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_n', 'TABLE', 'gc_none'))"));
+    }
+
+    private List<String> narrowed(final String arguments) {
+        final ResultSet rows = engine.executeQuery("SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS(" + arguments
+            + "))");
+        final List<String> told = new ArrayList<>();
+        for (final Row row : rows.getRows()) {
+            told.add(row.getValue(0) + "|" + row.getValue(1) + "|" + row.getValue(2) + "|" + row.getValue(3) + "|"
+                + row.getValue(4));
+        }
+        return told;
+    }
+
+    /** The object and its domain are required, a fourth argument is one too many, and a NULL is an argument missing. */
+    @Test
+    public void theArgumentsAreCounted() {
+        engine.execute("CREATE TABLE gc_c (a INT)");
+        assertEquals("SQL compilation error: error line 1 at position 20\n"
+            + "too many arguments for function [GET_CONTACTS] expected 3, got 4", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_c', 'TABLE', 'x', 'y'))"));
+        assertEquals("SQL compilation error: error line 1 at position 419\n"
+            + "missing required argument [OBJECT_NAME] for function [GET_CONTACTS]", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS())"));
+        assertEquals("SQL compilation error: error line 1 at position 419\n"
+            + "missing required argument [DOMAIN] for function [GET_CONTACTS]", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_c'))"));
+        assertEquals("SQL compilation error: error line 1 at position 419\n"
+            + "missing required argument [OBJECT_NAME] for function [GET_CONTACTS]", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS(NULL, 'TABLE'))"));
+        assertEquals("SQL compilation error: error line 1 at position 419\n"
+            + "missing required argument [DOMAIN] for function [GET_CONTACTS]", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_c', NULL))"));
+    }
+
+    /** A word that names no domain is refused as written; a domain that holds no contacts here answers no rows. */
+    @Test
+    public void theDomainHasToBeOne() {
+        engine.execute("CREATE TABLE gc_d (a INT)");
+        engine.execute("CREATE VIEW gc_dv AS SELECT a FROM gc_d");
+        assertEquals("Unknown domain: bogus.", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_d', 'bogus'))"));
+        assertEquals("Unknown domain: TABLE .", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_d', 'TABLE '))"));
+        assertTrue(contacts("test_schema", "SCHEMA").isEmpty());
+        assertTrue(contacts("test_db", "database").isEmpty());
+        assertTrue(contacts("gc_dv", "TABLE").isEmpty(), "TABLE stands for a view too");
+        assertTrue(contacts("gc_dv", "VIEW").isEmpty());
+        assertEquals("SQL compilation error:\nTable 'TEST_DB.TEST_SCHEMA.GC_NONE' does not exist or not authorized."
+            + " Your primary role SYSADMIN must have at least one privilege granted on TABLE "
+            + "TEST_DB.TEST_SCHEMA.GC_NONE.", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_none', 'TABLE'))"));
+        assertEquals("SQL compilation error:\nView 'TEST_DB.TEST_SCHEMA.GC_NONE' does not exist or not authorized."
+            + " Your primary role SYSADMIN must have at least one privilege granted on TABLE "
+            + "TEST_DB.TEST_SCHEMA.GC_NONE.", StatementAnswers.refusalOf(engine,
+            "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_CONTACTS('gc_none', 'VIEW'))"));
+    }
 }

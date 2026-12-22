@@ -58,7 +58,9 @@ public class CommentAndPolicyDropPrivilegeTest extends UnprivilegedRoleTestSuppo
 
     /** Another privilege on the object makes it known, and the refusal then names the one the statement needs. */
     private void assertRefused(final String privilege, final String[] kind, final String known, final String sql) {
-        assertHidden(kind[0].charAt(0) + kind[0].substring(1).toLowerCase(Locale.ROOT), kind[3], "D.S.O", sql);
+        // A semantic view that is not there is a "Semantic View", both words capital.
+        assertHidden("SEMANTIC VIEW".equals(kind[0]) ? "Semantic View"
+            : kind[0].charAt(0) + kind[0].substring(1).toLowerCase(Locale.ROOT), kind[3], "D.S.O", sql);
         if (known != null) {
             prepare("GRANT " + known + " ON " + kind[0] + " o TO ROLE r1");
             assertNeeds(privilege, kind[2], kind[3], "O", "D.S.O", sql);
@@ -123,7 +125,7 @@ public class CommentAndPolicyDropPrivilegeTest extends UnprivilegedRoleTestSuppo
             "GRANT CREATE SEMANTIC VIEW ON SCHEMA d.s TO ROLE r1", "GRANT SELECT ON TABLE t TO ROLE r1");
         for (final String sql : new String[] {"ALTER SEMANTIC VIEW v SET COMMENT = 'c'",
             "COMMENT ON SEMANTIC VIEW v IS 'c'", "ALTER SEMANTIC VIEW v RENAME TO v2"}) {
-            assertHidden("Semantic view", "SEMANTIC VIEW", "D.S.V", sql);
+            assertHidden("Semantic View", "SEMANTIC VIEW", "D.S.V", sql);
         }
         assertTakenByHidden("Semantic_view", "V", "CREATE OR REPLACE SEMANTIC VIEW v" + body);
         run("CREATE SEMANTIC VIEW own" + body, "ALTER SEMANTIC VIEW own SET COMMENT = 'c'",

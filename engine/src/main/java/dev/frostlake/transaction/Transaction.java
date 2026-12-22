@@ -20,6 +20,7 @@ import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.model.Stream;
+import dev.frostlake.metastore.model.StreamRecord;
 import dev.frostlake.metastore.model.StreamSourceType;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
@@ -33,6 +34,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -49,6 +51,15 @@ public class Transaction {
     private final long id;
     private TransactionState state;
     private final List<TransactionLog> logs;
+    /** The records streams captured of this transaction's writes where DML applies at once (see StreamCaptures). */
+    private final StreamCaptures captures = new StreamCaptures();
+    /**
+     * The tables this transaction wrote where DML applies at once, whose time-travel snapshot waits for its end: the
+     * rows a statement left are a state of the table only once they are committed.
+     */
+    private final Set<TableStorage> unsnapshotted = new LinkedHashSet<>();
+    /** How many records streams had captured when each named savepoint was made. */
+    private final Map<String, Integer> savepointCaptures = new HashMap<>();
     private final TransactionWriteSet writeSet = new TransactionWriteSet();   // deferred-apply buffer (Phase 1)
     private final List<String> walStatements = new ArrayList<>();   // mutating SQL to log on commit (WAL)
     // The statements run inside this transaction, whose changes become visible when it commits.
@@ -286,6 +297,7 @@ public class Transaction {
         savepoint.noteStreamReads(new LinkedHashMap<>(streamsToConsume));
         savepoint.noteOutcomes(outcomes.size());
         savepoint.noteLogs(getLogCount());
+        savepoint.noteCaptures(captures.size());
         return savepoint;
     }
 
@@ -319,6 +331,9 @@ public class Transaction {
             if (savepoint.logsBefore() >= 0) {
                 undoLogsFrom(savepoint.logsBefore());
             }
+            if (savepoint.capturesBefore() >= 0) {
+                undoCapturesFrom(savepoint.capturesBefore());
+            }
         }
     }
 
@@ -329,6 +344,44 @@ public class Transaction {
     private synchronized void undoLogsFrom(final int first) {
         for (int i = logs.size() - 1; i >= first; i--) {
             undoOperation(logs.remove(i));
+        }
+    }
+
+    /**
+     * A stream captured a record of a row this transaction wrote where DML applies at once: undoing the statement
+     * or the transaction takes it out of the stream again.
+     *
+     * @param stream the stream
+     * @param record the record it captured
+     */
+    public void noteCaptured(final Stream stream, final StreamRecord record) {
+        captures.add(stream, record);
+    }
+
+    /**
+     * Takes the records streams captured from an index on out of them, with whatever the running statement counted
+     * towards the version it would have written of the tables they read.
+     */
+    private void undoCapturesFrom(final int first) {
+        if (captures.dropFrom(first) && streamManager != null) {
+            streamManager.dropImmediateStatement();
+        }
+    }
+
+    /**
+     * Keeps tables a statement of this transaction wrote at once from being snapshotted until the transaction ends.
+     *
+     * @param tables the tables the statement wrote
+     */
+    public synchronized void holdSnapshots(final Set<TableStorage> tables) {
+        unsnapshotted.addAll(tables);
+    }
+
+    /** Makes the tables whose snapshot waited due on this thread: the statement ending the transaction takes it. */
+    private synchronized void releaseSnapshots() {
+        if (!unsnapshotted.isEmpty()) {
+            storageEngine.markDirtyAgain(unsnapshotted);
+            unsnapshotted.clear();
         }
     }
 
@@ -888,12 +941,66 @@ public class Transaction {
     /**
      * Refuses the COMMIT where a table cannot take a change buffered for it (see
      * {@link TransactionWriteSet#requireApplicable}), or where a hybrid table's row would name a parent row that is
-     * not there (see {@link ForeignKeyCommitCheck}), before the log keeps it and before anything is written.
+     * not there (see {@link ForeignKeyCommitCheck}), before the log keeps it and before anything is written. Where
+     * DML applies at once the rows are written already, and the same keys are judged from the operations logged (see
+     * {@link LoggedForeignKeyCommitCheck}): a COMMIT refused there takes them back as a ROLLBACK does.
+     *
+     * @param transactions the engine's transactions, which tell what the other open ones wrote
      */
-    void requireApplicable() {
+    void requireApplicable(final TransactionManager transactions) {
         if (!writeSet.isEmpty()) {
             writeSet.requireApplicable(storageEngine);
             new ForeignKeyCommitCheck(writeSet, catalog, storageEngine).requireHeld();
+        } else {
+            final List<TransactionLog> logged;
+            synchronized (this) {
+                logged = new ArrayList<>(logs);
+            }
+            if (!logged.isEmpty()) {
+                new LoggedForeignKeyCommitCheck(logged, catalog, storageEngine, transactions).requireHeld();
+            }
+        }
+    }
+
+    /**
+     * Whether this transaction logged a write to a table that applied at once: rows other transactions must not
+     * count as committed.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @return whether an operation on it is logged
+     */
+    synchronized boolean loggedWritesTo(final String fullyQualifiedName) {
+        for (final TransactionLog log : logs) {
+            if (log.getTableName().equals(fullyQualifiedName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Takes this transaction's logged writes to a table back out of a copy of the table's rows, the latest first:
+     * the rows as they stand without them.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @param rows               the table's rows by identity, changed in place
+     */
+    synchronized void takeLoggedWritesFrom(final String fullyQualifiedName, final Map<Long, Row> rows) {
+        for (int i = logs.size() - 1; i >= 0; i--) {
+            final TransactionLog log = logs.get(i);
+            if (!log.getTableName().equals(fullyQualifiedName)) {
+                continue;
+            }
+            if (log instanceof InsertLog) {
+                rows.remove(Long.valueOf(((InsertLog) log).getRowId()));
+            } else if (log instanceof UpdateLog) {
+                final Long id = Long.valueOf(((UpdateLog) log).getRowId());
+                if (rows.containsKey(id)) {
+                    rows.put(id, ((UpdateLog) log).getOldRow());
+                }
+            } else if (log instanceof DeleteLog) {
+                rows.put(Long.valueOf(((DeleteLog) log).getRowId()), ((DeleteLog) log).getRow());
+            }
         }
     }
 
@@ -941,6 +1048,7 @@ public class Transaction {
                 entry.getKey().consumeTo(entry.getValue().getCut(), entry.getValue().getSequence());
             }
             streamsToConsume.clear();
+            releaseSnapshots();
             if (applied != null) {
                 storageEngine.snapshotDirtyTables();
             }
@@ -955,8 +1063,11 @@ public class Transaction {
     /** Empties the transaction as it ends, at no moment another session's statement reads it (see holds). */
     private synchronized void ended() {
         logs.clear();
+        captures.clear();
         writeSet.clear();
         savepoints.clear();
+        savepointCaptures.clear();
+        unsnapshotted.clear();
         tableLocks.clear();
         insertLocks.clear();
     }
@@ -967,6 +1078,8 @@ public class Transaction {
             for (int i = logs.size() - 1; i >= 0; i--) {
                 undoOperation(logs.get(i));
             }
+            undoCapturesFrom(0);
+            releaseSnapshots();
         }
         // Deferred-apply path: nothing was written to storage, so discarding the write set IS the
         // rollback (the clear below). Streams read by this txn's DML are NOT consumed on rollback.
@@ -994,6 +1107,7 @@ public class Transaction {
         }
         // Store the current log size as the savepoint
         savepoints.put(name, logs.size());
+        savepointCaptures.put(name, Integer.valueOf(captures.size()));
     }
 
     public synchronized void rollbackToSavepoint(final String name) {
@@ -1011,6 +1125,10 @@ public class Transaction {
         // Remove all logs after the savepoint
         while (logs.size() > logIndex) {
             logs.remove(logs.size() - 1);
+        }
+        final Integer captured = savepointCaptures.get(name);
+        if (captured != null) {
+            undoCapturesFrom(captured.intValue());
         }
 
         // Remove savepoints created AFTER this one (not including this one)

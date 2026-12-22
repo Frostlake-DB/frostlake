@@ -41,6 +41,7 @@ import dev.frostlake.metastore.CreationGrants;
 import dev.frostlake.metastore.DroppedObject;
 import dev.frostlake.metastore.FutureGrants;
 import dev.frostlake.metastore.GrantNames;
+import dev.frostlake.metastore.HybridForeignKeys;
 import dev.frostlake.metastore.HybridKeys;
 import dev.frostlake.metastore.MaterializedViewValidity;
 import dev.frostlake.metastore.NoCurrentDatabaseRefusal;
@@ -435,7 +436,7 @@ public class CreateTableHandler implements CommandHandler {
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
                 if (replaced != null) {
                     grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
                 }
@@ -490,7 +491,7 @@ public class CreateTableHandler implements CommandHandler {
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
                 if (replaced != null) {
                     grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
                 }
@@ -582,7 +583,7 @@ public class CreateTableHandler implements CommandHandler {
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
                 final String envelopeName = ((parts.length == 3
                         ? queryExecutor.getEngineConfig().getAccountId() + "." : "")
                     + databaseName + "." + schema.getName() + "." + tableName).toUpperCase(Locale.ROOT);
@@ -693,10 +694,12 @@ public class CreateTableHandler implements CommandHandler {
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 HybridKeys.requireParentsInDatabase(table, databaseName);
+                new HybridForeignKeys(catalog).requireHybridParents(table,
+                    QualifiedName.key(databaseName, schema.getName(), tableName));
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
                 if (replaced != null) {
                     grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
                 }

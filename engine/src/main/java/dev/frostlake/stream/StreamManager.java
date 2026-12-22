@@ -35,6 +35,7 @@ import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.transaction.ImmediateStatementChanges;
 import dev.frostlake.transaction.Transaction;
+import dev.frostlake.transaction.TransactionManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -58,6 +59,8 @@ public class StreamManager {
 
     private final Catalog catalog;
     private final ConcurrentHashMap<String, AtomicLong> rowIdCounters;
+    /** The engine's transactions, or null where none are wired (see {@link #setTransactions}). */
+    private TransactionManager transactions;
     /**
      * The versions the running statement writes where DML applies at once (the name-based track calls): each
      * thread's statement its own, since statements of different sessions apply their changes at once.
@@ -105,6 +108,31 @@ public class StreamManager {
         immediateChanges.get().writeVersions(storage, lasting);
     }
 
+    /** Forget what the running statement counted towards the versions it writes: it is undone. */
+    public void dropImmediateStatement() {
+        immediateChanges.get().drop();
+    }
+
+    /**
+     * Wire the engine's transactions: a record a stream captures of a statement applied at once is noted in the
+     * statement's transaction, which takes it out of the stream again when the statement or the transaction is
+     * undone.
+     *
+     * @param transactions the engine's transactions
+     */
+    public void setTransactions(final TransactionManager transactions) {
+        this.transactions = transactions;
+    }
+
+    /** A stream captures a record of a statement applied at once (see {@link #setTransactions}). */
+    private void capture(final Stream stream, final StreamRecord record) {
+        stream.addRecord(record);
+        final Transaction writing = transactions == null ? null : transactions.getCurrentTransaction();
+        if (writing != null) {
+            writing.noteCaptured(stream, record);
+        }
+    }
+
     /**
      * Track a TRUNCATE applied at once: each row leaves as a DELETE, and the statement's version is a TRUNCATE.
      *
@@ -117,8 +145,12 @@ public class StreamManager {
             return;
         }
         final int rows = emptied.getRowCount();
+        final String tableName = QualifiedName.parse(qualifiedTableName).last().toUpperCase(Locale.ROOT);
         for (int i = 0; i < rows; i++) {
-            trackDelete(streams, qualifiedTableName, emptied.getRow(i).copy(), emptied.getRowId(i));
+            for (final Stream stream : streams) {
+                capture(stream, new StreamRecord(emptied.getRow(i).copy().getValues(), ChangeType.DELETE, false,
+                    emptied.getRowId(i), tableName));
+            }
         }
         immediateChanges.get().addTruncated(qualifiedTableName, streams, rows);
     }
@@ -151,7 +183,7 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(record);
+                capture(stream, record);
                 logger.debug("Tracked INSERT to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {
@@ -297,7 +329,7 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(deleteRecord);
+                capture(stream, deleteRecord);
 
                 final StreamRecord insertRecord = new StreamRecord(
                     newRow.getValues(),
@@ -306,7 +338,7 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(insertRecord);
+                capture(stream, insertRecord);
 
                 logger.debug("Tracked UPDATE to stream: {}", stream.getName());
             }
@@ -344,7 +376,7 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(record);
+                capture(stream, record);
                 logger.debug("Tracked DELETE to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {

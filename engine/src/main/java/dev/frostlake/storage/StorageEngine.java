@@ -25,6 +25,7 @@ import dev.frostlake.metastore.StatementSession;
 import dev.frostlake.metastore.model.Table;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -207,6 +208,30 @@ public class StorageEngine {
      */
     public void noteWrittenTables(final Set<TableStorage> tables) {
         writtenTables.get().addAll(tables);
+    }
+
+    /**
+     * Hands over the tables this thread wrote since its last snapshot and takes no snapshot of them: what an open
+     * transaction wrote where DML applies at once is no state of the table to travel back to until it commits.
+     *
+     * @return the tables, no longer due on this thread
+     */
+    public Set<TableStorage> takeDirtyTables() {
+        final Set<TableStorage> dirty = dirtyTables.get();
+        final Set<TableStorage> taken = new LinkedHashSet<TableStorage>(dirty);
+        dirty.clear();
+        return taken;
+    }
+
+    /**
+     * Makes tables due for a snapshot on this thread again (see {@link #takeDirtyTables}).
+     *
+     * @param tables the tables
+     */
+    public void markDirtyAgain(final Collection<TableStorage> tables) {
+        if (timeTravelEnabled) {
+            dirtyTables.get().addAll(tables);
+        }
     }
 
     /** Take one time-travel snapshot of every table this thread mutated since its last call, then reset. */

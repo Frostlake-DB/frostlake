@@ -16,6 +16,7 @@
 
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BuildInfo;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import org.slf4j.Logger;
@@ -72,8 +73,6 @@ public class DatabaseDriver implements Driver {
     private static final Map<String, Thread> FILE_SHUTDOWN_HOOKS = new HashMap<>();
     /** The OS lock held on each open data directory, released when its engine closes. */
     private static final Map<String, DataDirectoryLock> FILE_LOCKS = new HashMap<>();
-    private static final int MAJOR_VERSION = 1;
-    private static final int MINOR_VERSION = 0;
 
     // Register driver with DriverManager
     static {
@@ -442,12 +441,12 @@ public class DatabaseDriver implements Driver {
 
     @Override
     public int getMajorVersion() {
-        return MAJOR_VERSION;
+        return BuildInfo.versionPart(BuildInfo.version(), 0);
     }
 
     @Override
     public int getMinorVersion() {
-        return MINOR_VERSION;
+        return BuildInfo.versionPart(BuildInfo.version(), 1);
     }
 
     @Override

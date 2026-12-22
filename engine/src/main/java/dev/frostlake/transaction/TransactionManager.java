@@ -19,8 +19,10 @@ package dev.frostlake.transaction;
 import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.storage.Row;
 import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.storage.StorageEngine;
+import dev.frostlake.storage.TableStorage;
 import dev.frostlake.stream.StreamManager;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -28,7 +30,9 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -99,12 +103,32 @@ public class TransactionManager {
     /** Wire the engine's StreamManager so committed deferred changes emit CDC events at apply time. */
     public void setStreamManager(final StreamManager streamManager) {
         this.streamManager = streamManager;
+        if (streamManager != null) {
+            streamManager.setTransactions(this);
+        }
     }
 
     /** Wire the engine's write-ahead log so a committed transaction's statements are made durable on commit
      *  (null when {@code durability.walEnabled} is off, in which case nothing is logged). */
     public void setWalSink(final WalSink walSink) {
         this.walSink = walSink;
+    }
+
+    /**
+     * Carries a renamed user into the transactions its sessions hold open: SHOW TRANSACTIONS names the user as it is
+     * called now.
+     *
+     * @param from the user's name before, as the catalog kept it
+     * @param to   its name now
+     */
+    public void renameUser(final String from, final String to) {
+        for (final Transaction open : getActiveTransactions()) {
+            if (from.equals(open.getUser())) {
+                open.setUser(to);
+            } else if (from.toUpperCase(Locale.ROOT).equals(open.getUser())) {
+                open.setUser(to.toUpperCase(Locale.ROOT));
+            }
+        }
     }
 
     public Transaction beginTransaction() {
@@ -595,7 +619,7 @@ public class TransactionManager {
         // Judged before the log keeps the transaction and before any table is written: what is refused here leaves
         // no trace in either.
         try {
-            txn.requireApplicable();
+            txn.requireApplicable(this);
         } catch (final RuntimeException refused) {
             final RuntimeException notApplied = new RuntimeException("Failed to commit transaction", refused);
             endUnapplied(txn, TransactionState.FAILED, notApplied);
@@ -755,6 +779,82 @@ public class TransactionManager {
 
     public void releaseSavepoint(final String name) {
         throw new UnsupportedOperationException("Savepoints are not supported");
+    }
+
+    /**
+     * A table's rows as this thread's transaction is to read them where DML applies at once: the rows stored, which
+     * hold its own writes, without what the other open transactions wrote - rows that are not committed and may
+     * never be. What reads committed rows where every write stands in the table at once - a hybrid table's foreign
+     * keys - reads them here.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @return the rows
+     */
+    public List<Row> rowsWithoutOpenWrites(final String fullyQualifiedName) {
+        final TableStorage stored = storageEngine.getTableStorage(fullyQualifiedName);
+        final List<Transaction> writers = openWritersOf(fullyQualifiedName);
+        if (writers.isEmpty()) {
+            return new ArrayList<>(stored.scan());
+        }
+        return new ArrayList<>(withoutWritesOf(writers, fullyQualifiedName, stored, null).values());
+    }
+
+    /**
+     * The rows of a table that other open transactions deleted or changed where DML applies at once, as they were:
+     * the table no longer holds them, and they are committed still, so a key one of them holds is not free.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @return the rows, none where no other open transaction wrote the table
+     */
+    public List<Row> rowsOpenWritesTook(final String fullyQualifiedName) {
+        final List<Transaction> writers = openWritersOf(fullyQualifiedName);
+        if (writers.isEmpty()) {
+            return Collections.emptyList();
+        }
+        final Map<Long, Row> standing = new LinkedHashMap<>();
+        final Map<Long, Row> left = withoutWritesOf(writers, fullyQualifiedName,
+            storageEngine.getTableStorage(fullyQualifiedName), standing);
+        final List<Row> taken = new ArrayList<>();
+        for (final Map.Entry<Long, Row> row : left.entrySet()) {
+            if (standing.get(row.getKey()) != row.getValue()) {
+                taken.add(row.getValue());
+            }
+        }
+        return taken;
+    }
+
+    /** The other open transactions that logged a write to a table that applied at once. */
+    private List<Transaction> openWritersOf(final String fullyQualifiedName) {
+        final Transaction own = currentTransaction.get();
+        final List<Transaction> writers = new ArrayList<>();
+        for (final Transaction open : activeTransactions.values()) {
+            if (open != own && open.loggedWritesTo(fullyQualifiedName)) {
+                writers.add(open);
+            }
+        }
+        return writers;
+    }
+
+    /**
+     * A table's rows by identity with the logged writes of some transactions taken back.
+     *
+     * @param standing takes the rows as they are stored, by identity, or null
+     */
+    private static Map<Long, Row> withoutWritesOf(final List<Transaction> writers, final String fullyQualifiedName,
+                                                  final TableStorage stored, final Map<Long, Row> standing) {
+        final List<Long> ids = new ArrayList<>();
+        final List<Row> rows = stored.scanWithIds(ids);
+        final Map<Long, Row> left = new LinkedHashMap<>();
+        for (int i = 0; i < rows.size(); i++) {
+            left.put(ids.get(i), rows.get(i));
+        }
+        if (standing != null) {
+            standing.putAll(left);
+        }
+        for (final Transaction writer : writers) {
+            writer.takeLoggedWritesFrom(fullyQualifiedName, left);
+        }
+        return left;
     }
 
     public Transaction getCurrentTransaction() {

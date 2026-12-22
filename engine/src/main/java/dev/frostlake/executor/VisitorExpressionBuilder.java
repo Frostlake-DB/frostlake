@@ -805,7 +805,7 @@ public class VisitorExpressionBuilder {
                     args.isEmpty() ? null : args.get(0));
 
             case "SYSTEM$GENERATE_SCIM_ACCESS_TOKEN":
-                return "{\"token\": \"" + UUID.randomUUID() + "\", \"expires_at\": null}";
+                return IntegrationChecks.generateScimAccessToken(queryExecutor.getCatalog(), args.get(0));
 
             case "SYSTEM$PIPE_FORCE_RESUME":
                 return queryExecutor.evaluateSystemFunction(rawName, args);
@@ -820,7 +820,7 @@ public class VisitorExpressionBuilder {
             }
 
             case "SYSTEM$EXTERNAL_TABLE_PIPE_STATUS":
-                return "{\"executionState\": \"RUNNING\"}";
+                return IntegrationChecks.externalTablePipeStatus(queryExecutor.getCatalog(), args.get(0));
 
             case "SYSTEM$AUTO_REFRESH_STATUS":
                 return AutoRefreshStatus.answer(queryExecutor.getCatalog(), args.isEmpty() ? null : args.get(0));
@@ -829,16 +829,19 @@ public class VisitorExpressionBuilder {
                 return UUID.randomUUID().toString();
 
             case "SYSTEM$REFERENCE":
-                return ObjectReferenceTokens.create(queryExecutor.getCatalog(), args);
+                return ObjectReferenceTokens.create(queryExecutor.getCatalog(), args,
+                    queryExecutor.getSecurityManager());
 
             // ── Wait ───────────────────────────────────────────────────────────
             case "SYSTEM$WAIT":
                 return SystemWait.waitFor(args);
 
             case "SYSTEM$VALIDATE_STORAGE_INTEGRATION":
+                return IntegrationChecks.validateStorageIntegration(queryExecutor.getCatalog(), args);
             case "SYSTEM$VERIFY_EXTERNAL_VOLUME":
+                return IntegrationChecks.verifyExternalVolume(queryExecutor.getCatalog(), args.get(0));
             case "SYSTEM$VERIFY_CATALOG_INTEGRATION":
-                return "{\"status\": \"OK\"}";
+                return IntegrationChecks.verifyCatalogIntegration(queryExecutor.getCatalog(), args.get(0));
 
             default:
                 throw new RuntimeException("Unsupported system function: " + rawName);

@@ -29,7 +29,7 @@ import java.util.List;
  * GETBIT(integer_expr, bit_position) — the value (0 or 1) of the bit at the 0-based {@code bit_position},
  * counting from the least significant bit. {@code GETBIT(11, 0)} is 1 and {@code GETBIT(11, 2)} is 0
  * (11 = binary 1011). A position beyond the value's set bits yields 0. Either NULL argument yields NULL;
- * a negative position is an error. Uses {@link BigInteger#testBit} so positions well past 64 bits are safe.
+ * a position below 0 is out of range as one past the last place is. Uses {@link BigInteger#testBit} so positions well past 64 bits are safe.
  */
 public class Getbit extends NumericArgumentFunction {
     /** The last of the 128 places a bit is read from. */
@@ -42,15 +42,12 @@ public class Getbit extends NumericArgumentFunction {
         if (args.get(0) == null || args.get(1) == null) return null;
         // The bits of all 128, as the shifts that set them keep them (live-verified).
         final BigInteger value = BitwiseOperand.wide(args.get(0));
-        // A bit's place is read as the whole number it gives, a fraction rounded, through the 64-bit slot; one past
-        // the 128 places is refused naming it as written: "Bit index 3000000000 out of range; Should be between 0
+        // A bit's place is read as the whole number it gives, a fraction rounded, through the 64-bit slot; one before
+        // or past the 128 places is refused naming it as written: "Bit index 3000000000 out of range; Should be between 0
         // and 127" (live-verified).
         WholeNumberArgument.requireFittingFloat(args.get(1), WholeNumberArgument.WIDE, false);
         final BigInteger place = WholeNumbers.decimalOf(args.get(1)).setScale(0, RoundingMode.HALF_UP).toBigInteger();
-        if (place.signum() < 0) {
-            throw new RuntimeException("GETBIT bit_position must be non-negative: " + place);
-        }
-        if (place.compareTo(BigInteger.valueOf(LAST_PLACE)) > 0) {
+        if (place.signum() < 0 || place.compareTo(BigInteger.valueOf(LAST_PLACE)) > 0) {
             throw new RuntimeException("Bit index " + place + " out of range; Should be between 0 and " + LAST_PLACE);
         }
         return value.testBit(place.intValue()) ? 1L : 0L;

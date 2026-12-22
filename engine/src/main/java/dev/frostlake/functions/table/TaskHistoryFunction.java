@@ -91,7 +91,8 @@ public class TaskHistoryFunction extends TableFunction {
     @Override
     public ResultSet execute(final Map<String, Object> namedArgs) {
         final List<ResultSetColumn> columns = columns();
-        final String filterTaskName = namedArgs.containsKey("TASK_NAME")
+        // A name given as NULL is a name not given, as the other arguments read a NULL.
+        final String filterTaskName = namedArgs.get("TASK_NAME") != null
             ? namedArgs.get("TASK_NAME").toString().toUpperCase(Locale.ROOT).replaceAll("^'|'$", "") : null;
         final int resultLimit = TaskGraphRuns.limit(namedArgs.get("RESULT_LIMIT"), 100);
         final HistoryTimeRange range = new HistoryTimeRange("TASK_HISTORY", "SCHEDULED_TIME_RANGE", namedArgs,

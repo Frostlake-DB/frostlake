@@ -196,7 +196,7 @@ final class ForeignKeyCommitCheck {
         return true;
     }
 
-    private static boolean anyEquals(final List<Row> rows, final Table parent, final List<String> referenced,
+    static boolean anyEquals(final List<Row> rows, final Table parent, final List<String> referenced,
                                      final List<Object> value) {
         for (final Row row : rows) {
             final List<Object> held = valuesOf(parent, referenced, row);
@@ -211,12 +211,12 @@ final class ForeignKeyCommitCheck {
         return false;
     }
 
-    private static List<Object> keyOf(final Table table, final List<String> columns, final Row row) {
+    static List<Object> keyOf(final Table table, final List<String> columns, final Row row) {
         return row == null ? null : HybridKeys.keyOf(table, columns, row);
     }
 
     /** A row's values under a key's columns as the row holds them. */
-    private static List<Object> valuesOf(final Table table, final List<String> columns, final Row row) {
+    static List<Object> valuesOf(final Table table, final List<String> columns, final Row row) {
         final List<Object> values = new ArrayList<>();
         for (final String column : columns) {
             final int slot = table.getColumnIndex(column);

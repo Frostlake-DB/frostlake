@@ -40,8 +40,10 @@ import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.Token;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
@@ -62,6 +64,10 @@ import java.util.Locale;
 final class SnowflakeDriverRows {
 
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** Reads the bare NaN and Infinity a semi-structured value spells its non-finite numbers with. */
+    private static final ObjectMapper NON_FINITE_JSON =
+        JsonMapper.builder().enable(JsonReadFeature.ALLOW_NON_NUMERIC_NUMBERS).build();
 
     private SnowflakeDriverRows() {
     }
@@ -235,12 +241,28 @@ final class SnowflakeDriverRows {
                 if (node.isNumber()) {
                     return coerce(node.decimalValue(), false);
                 }
-                return compactKeepingNumbers((String) value);
+                return compactKeepingNumbers(JSON, (String) value);
             } catch (final RuntimeException notJson) {
-                return value;
+                return compactHoldingNonFinite((String) value);
             }
         }
         return value;
+    }
+
+    /**
+     * An array or object strict JSON refuses for the bare {@code NaN} or {@code Infinity} it holds, compacted like
+     * any other with those words kept as sent; any other text, a bare word and a plain string among them, as it is.
+     */
+    private static Object compactHoldingNonFinite(final String text) {
+        final String trimmed = text.trim();
+        if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) {
+            return text;
+        }
+        try {
+            return compactKeepingNumbers(NON_FINITE_JSON, text);
+        } catch (final RuntimeException notJson) {
+            return text;
+        }
     }
 
     /**
@@ -248,10 +270,10 @@ final class SnowflakeDriverRows {
      * re-serialisation respells a DOUBLE in Java's shortest form — 1.000000000000000e+00 as 1.0 — which
      * is the one place the account's display and the engine's canonical text differ.
      */
-    private static String compactKeepingNumbers(final String text) {
+    private static String compactKeepingNumbers(final ObjectMapper mapper, final String text) {
         final StringBuilder out = new StringBuilder();
         boolean separate = false;
-        try (JsonParser parser = JSON.createParser(text)) {
+        try (JsonParser parser = mapper.createParser(text)) {
             JsonToken token = parser.nextToken();
             while (token != null) {
                 if (token == JsonToken.END_OBJECT || token == JsonToken.END_ARRAY) {

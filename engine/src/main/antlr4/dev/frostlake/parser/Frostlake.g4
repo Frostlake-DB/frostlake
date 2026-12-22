@@ -3888,7 +3888,10 @@ securableKind
     | JOIN POLICY
     | PACKAGES POLICY
     | PROJECTION POLICY
+    | PRIVACY POLICY
     | CONTACT
+    // A semantic view takes SELECT, REFERENCES and MONITOR (documented).
+    | SEMANTIC VIEW
     // A Cortex Search service takes USAGE, which lets a role query it, and OPERATE (documented).
     | CORTEX SEARCH SERVICE
     // A compute pool takes MODIFY, MONITOR, OPERATE and USAGE (documented).

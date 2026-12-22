@@ -705,7 +705,8 @@ final class TypeInferencer {
             // SYSTEM$GET_TAG's value is one more: VARCHAR in SYSTEM$TYPEOF, VARCHAR(134217728) as a column.
             // SYSTEM$ABORT_TRANSACTION's sentence reads VARCHAR too, whatever its argument.
             // So do the tag's list, the clustering report, the allow list, the platform's description and a
-            // task's own name. SYSTEM$CLUSTERING_DEPTH is a FLOAT and SYSTEM$LAST_CHANGE_COMMIT_TIME a NUMBER(38,0).
+            // task's own name, and the checks of an external volume, an integration and an external table's pipe.
+            // SYSTEM$CLUSTERING_DEPTH is a FLOAT and SYSTEM$LAST_CHANGE_COMMIT_TIME a NUMBER(38,0).
             if (WIDTHLESS_SYSTEM_CALLS.contains(funcName)) {
                 return WidthlessStringType.WIDTHLESS;
             }
@@ -992,7 +993,9 @@ final class TypeInferencer {
     private static final Set<String> WIDTHLESS_SYSTEM_CALLS = Set.of(
         "SYSTEM$TYPEOF", "SYSTEM$WAIT", "SYSTEM$GET_TAG", "SYSTEM$GET_TAG_ALLOWED_VALUES",
         "SYSTEM$ABORT_TRANSACTION", "SYSTEM$CLUSTERING_INFORMATION", "SYSTEM$ALLOWLIST", "SYSTEM$WHITELIST",
-        "SYSTEM$GET_SNOWFLAKE_PLATFORM_INFO", "SYSTEM$CURRENT_USER_TASK_NAME");
+        "SYSTEM$GET_SNOWFLAKE_PLATFORM_INFO", "SYSTEM$CURRENT_USER_TASK_NAME", "SYSTEM$VERIFY_EXTERNAL_VOLUME",
+        "SYSTEM$VALIDATE_STORAGE_INTEGRATION", "SYSTEM$VERIFY_CATALOG_INTEGRATION",
+        "SYSTEM$EXTERNAL_TABLE_PIPE_STATUS", "SYSTEM$GENERATE_SCIM_ACCESS_TOKEN");
 
     /** The SYSTEM$ functions that answer a VARCHAR(1), whatever the text they answer. */
     private static final Set<String> ONE_CHARACTER_SYSTEM_CALLS = Set.of(

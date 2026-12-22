@@ -91,4 +91,20 @@ public class FlGetSizeTest extends StagedFileTestSupport {
                 + "too many arguments for function [FL_GET_SIZE(null, null)] expected 1, got 2",
             StatementAnswers.refusalOf(engine, "SELECT FL_GET_SIZE(NULL, NULL)"));
     }
+
+    /** A text is no file: each accessor refuses one by the call's types, at the call. */
+    @Test
+    public void aTextIsRefusedByItsTypeAtTheCall() {
+        final String[] accessors = {"FL_GET_CONTENT_TYPE", "FL_GET_ETAG", "FL_GET_FILE_TYPE", "FL_GET_LAST_MODIFIED",
+            "FL_GET_RELATIVE_PATH", "FL_GET_SCOPED_FILE_URL", "FL_GET_SIZE", "FL_GET_STAGE", "FL_GET_STAGE_FILE_URL",
+            "FL_IS_AUDIO", "FL_IS_COMPRESSED", "FL_IS_DOCUMENT", "FL_IS_IMAGE", "FL_IS_VIDEO"};
+        for (final String accessor : accessors) {
+            assertEquals("SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function '" + accessor + "': (VARCHAR(3))",
+                StatementAnswers.refusalOf(engine, "SELECT " + accessor + "('abc')"));
+        }
+        assertEquals("SQL compilation error: error line 2 at position 5\n"
+            + "Invalid argument types for function 'FL_GET_SIZE': (DATE)",
+            StatementAnswers.refusalOf(engine, "SELECT 1,\n     FL_GET_SIZE('2024-01-01'::DATE)"));
+    }
 }

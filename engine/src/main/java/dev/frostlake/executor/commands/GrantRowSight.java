@@ -98,8 +98,11 @@ final class GrantRowSight {
         return security.sees(kind, recorded, catalog.getObjectOwnerRole(kind, recorded));
     }
 
-    /** A kind as a refusal words it: TABLE is Table, DYNAMIC_TABLE Dynamic table. */
+    /** A kind as a refusal words it: TABLE is Table, DYNAMIC_TABLE Dynamic table, SEMANTIC_VIEW Semantic View. */
     private static String kindWord(final String kind) {
+        if ("SEMANTIC_VIEW".equals(kind)) {
+            return "Semantic View";
+        }
         final String words = kind.toLowerCase(Locale.ROOT).replace('_', ' ');
         return Character.toUpperCase(words.charAt(0)) + words.substring(1);
     }

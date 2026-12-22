@@ -279,14 +279,14 @@ final class ShowPipelineExecutor {
         final StringBuilder json = new StringBuilder("{");
         if (task.isFinalizer()) {
             json.append("\"FinalizedRootTask\":\"")
-                .append(dbName).append('.').append(scName).append('.').append(task.getFinalizedRootTask()).append("\",");
+                .append(qualifiedTaskJson(dbName, scName, task.getFinalizedRootTask())).append("\",");
         }
         json.append("\"Predecessors\":").append(predecessorsJson(task, dbName, scName, false));
         final Schema schema = catalog.databaseExact(dbName).schemaExact(scName);
         final Task finalizer = schema == null || task.isFinalizer() ? null : TaskGraphs.finalizerOf(schema, task);
         if (finalizer != null) {
             json.append(",\"FinalizerTask\":\"")
-                .append(dbName).append('.').append(scName).append('.').append(finalizer.getName()).append('"');
+                .append(qualifiedTaskJson(dbName, scName, finalizer.getName())).append('"');
         }
         return json.append('}').toString();
     }
@@ -298,7 +298,7 @@ final class ShowPipelineExecutor {
     private String predecessorsJson(final Task task, final String dbName, final String scName, final boolean sorted) {
         final List<String> names = new ArrayList<>();
         for (final String predecessor : task.getPredecessors()) {
-            names.add(dbName + "." + scName + "." + QualifiedName.parse(predecessor).last());
+            names.add(qualifiedTaskJson(dbName, scName, QualifiedName.parse(predecessor).last()));
         }
         if (sorted) {
             Collections.sort(names);
@@ -311,6 +311,16 @@ final class ShowPipelineExecutor {
             json.append('"').append(name).append('"');
         }
         return json.append(']').toString();
+    }
+
+    /**
+     * A task's fully qualified name inside a JSON string: each part quoted where an identifier needs its quotes, so
+     * a task created as {@code "kid"} reads {@code DB.S."kid"}, the quotes escaped for the JSON text.
+     */
+    private static String qualifiedTaskJson(final String dbName, final String scName, final String taskName) {
+        final String qualified = SqlIdentifiers.spellCanonicalEscaped(dbName) + "."
+            + SqlIdentifiers.spellCanonicalEscaped(scName) + "." + SqlIdentifiers.spellCanonicalEscaped(taskName);
+        return qualified.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     /** SHOW TASKS IN ACCOUNT: every database's tasks, in database order. */

@@ -20,6 +20,7 @@ import dev.frostlake.metastore.model.DynamicTableRefreshRecord;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -47,6 +48,22 @@ public final class DynamicTableRefreshHistory {
         while (records.size() > KEPT || records.get(0).getStart().isBefore(kept)) {
             records.remove(0);
         }
+    }
+
+    /**
+     * The moment a refresh beginning now starts at: a millisecond past the last recorded refresh's start when the
+     * clock has not moved on that far, so no two refreshes of the history start in one millisecond and a listing
+     * ordered by start time tells them in the order they ran.
+     *
+     * @param now the clock's reading
+     * @return the start of the refresh
+     */
+    public synchronized Instant startOfNext(final Instant now) {
+        if (records.isEmpty()) {
+            return now;
+        }
+        final Instant floor = records.get(records.size() - 1).getStart().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
+        return now.isBefore(floor) ? floor : now;
     }
 
     /**

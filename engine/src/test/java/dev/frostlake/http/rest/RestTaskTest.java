@@ -97,6 +97,17 @@ public class RestTaskTest extends BaseRestTest {
         error(400, post(tasks("tsk_modes"), "{\"name\":\"bad\",\"definition\":\"SELECT 1\",\"config\":[1]}"));
     }
 
+    /** A predecessor and a finalized root created under quoted names read back as names that address them. */
+    @Test
+    public void aQuotedPredecessorAndRootKeepTheirQuotes() throws Exception {
+        schema("tsk_quoted");
+        sql("CREATE TASK tsk_quoted.s.\"kid\" AS SELECT 1");
+        sql("CREATE TASK tsk_quoted.s.c AFTER tsk_quoted.s.\"kid\" AS SELECT 1");
+        sql("CREATE TASK tsk_quoted.s.fin FINALIZE = tsk_quoted.s.\"kid\" AS SELECT 1");
+        assertEquals("\"kid\"", ok(get(tasks("tsk_quoted") + "/c")).path("predecessors").get(0).asString());
+        assertEquals("\"kid\"", ok(get(tasks("tsk_quoted") + "/fin")).path("finalize").asString());
+    }
+
     @Test
     public void putCreatesAnAbsentTaskAndResetsWhatALaterBodyLeavesOut() throws Exception {
         schema("tsk_put");

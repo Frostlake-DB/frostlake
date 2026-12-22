@@ -72,4 +72,24 @@ public class NormalizeTest extends BaseDatabaseTest {
             + "Invalid argument types for function 'NORMALIZE': (ARRAY, NUMBER(1,0), NUMBER(2,0))",
             StatementAnswers.refusalOf(engine, "SELECT NORMALIZE([1], 0, 10)"));
     }
+
+    /** A BOOLEAN is no value on a linear scale, as the value or as a bound, and a bound's text has to spell a number. */
+    @Test
+    public void aBooleanAndATextThatSpellsNoNumberAreRefused() {
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "Invalid argument types for function 'NORMALIZE': (BOOLEAN, NUMBER(1,0), NUMBER(2,0))",
+            StatementAnswers.refusalOf(engine, "SELECT NORMALIZE(TRUE, 0, 10)"));
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "Invalid argument types for function 'NORMALIZE': (NUMBER(1,0), BOOLEAN, NUMBER(2,0))",
+            StatementAnswers.refusalOf(engine, "SELECT NORMALIZE(1, TRUE, 10)"));
+        assertEquals("SQL compilation error: error line 1 at position 7\n"
+            + "Invalid argument types for function 'NORMALIZE': (NUMBER(1,0), NUMBER(1,0), BOOLEAN)",
+            StatementAnswers.refusalOf(engine, "SELECT NORMALIZE(1, 0, FALSE)"));
+        assertEquals("Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT NORMALIZE(1, 'a', 10)"));
+        assertEquals("Numeric value 'b' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT NORMALIZE(1, 0, 'b')"));
+        assertEquals("[0.5]", StatementAnswers.firstRowOf(engine, "SELECT NORMALIZE(5, '0', '10')").toString(),
+            "a bound's text that spells a number is read as it");
+    }
 }

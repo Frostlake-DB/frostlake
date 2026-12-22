@@ -34,7 +34,21 @@ import java.sql.SQLException;
 public final class FrostlakeClob implements NClob {
 
     /** The text, or null once the CLOB is freed. */
-    private StringBuilder text = new StringBuilder();
+    private StringBuilder text;
+
+    /** An empty CLOB, as a connection makes one. */
+    public FrostlakeClob() {
+        this.text = new StringBuilder();
+    }
+
+    /**
+     * A CLOB holding a column's text, as a result set reads one.
+     *
+     * @param value the text it starts with
+     */
+    FrostlakeClob(final String value) {
+        this.text = new StringBuilder(value);
+    }
 
     /** The text held, for the streams that write into it. */
     StringBuilder buffer() throws SQLException {

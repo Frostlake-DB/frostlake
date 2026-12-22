@@ -1083,6 +1083,7 @@ final class InsertExecutor {
         } else {
             final TableStorage stored = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
             final int insertIndex = stored.getRowCount();
+            new HybridKeyGuard(executor).refuseKeyOfOpenWrite(table, fullyQualifiedName, row);
             stored.insert(row);
             if (executor.getTransactionManager().hasActiveTransaction()) {
                 executor.getTransactionManager().getCurrentTransaction().logInsert(fullyQualifiedName, insertIndex,

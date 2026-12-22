@@ -91,4 +91,18 @@ public class ApproxPercentileTest extends BaseDatabaseTest {
             "[null]",
             StatementAnswers.firstRowOf(engine, "SELECT APPROX_PERCENTILE(v, 0.5) FROM (SELECT NULL::NUMBER v UNION ALL SELECT NULL)").toString());
     }
+
+    /** A text that spells no number is refused in the words its accumulating form refuses it in. */
+    @Test
+    public void aTextThatSpellsNoNumberIsRefused() {
+        assertEquals("Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT APPROX_PERCENTILE('a', 0.5)"));
+        assertEquals("Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT APPROX_PERCENTILE(t, 0.5) FROM (SELECT 'a' AS t)"));
+        assertEquals("Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT APPROX_PERCENTILE(t, 0.5) OVER () FROM (SELECT 'a' AS t)"));
+        assertEquals("[2.0]", StatementAnswers.firstRowOf(engine,
+            "SELECT APPROX_PERCENTILE(t, 0.5) FROM (SELECT '1' AS t UNION ALL SELECT '3')").toString(),
+            "a text that spells a number is read as it");
+    }
 }

@@ -17,6 +17,7 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -246,9 +247,25 @@ public class RowAccessPolicyAttachmentTest extends BaseDatabaseTest {
     @Test
     public void aSizedColumnStillMatchesAnUnsizedArgument() {
         engine.execute("ALTER TABLE typ_t ADD ROW ACCESS POLICY rap1 ON (s20)");
+        assertEquals("RAP1 on [\"S20\"]", attachedTo("typ_t"));
         engine.execute("ALTER TABLE typ_t DROP ALL ROW ACCESS POLICIES");
+        assertEquals("", attachedTo("typ_t"));
         engine.execute("CREATE ROW ACCESS POLICY rap_n AS (v NUMBER) RETURNS BOOLEAN -> TRUE");
         engine.execute("ALTER TABLE typ_t ADD ROW ACCESS POLICY rap_n ON (m)");
+        assertEquals("RAP_N on [\"M\"]", attachedTo("typ_t"));
+    }
+
+    /** The row access policy POLICY_REFERENCES lists for a table and the columns it reads, or nothing. */
+    private String attachedTo(final String table) {
+        final ResultSet references = engine.executeQuery("SELECT policy_name, ref_arg_column_names FROM TABLE("
+            + "INFORMATION_SCHEMA.POLICY_REFERENCES(REF_ENTITY_NAME => '" + table
+            + "', REF_ENTITY_DOMAIN => 'TABLE'))");
+        final StringBuilder attached = new StringBuilder();
+        while (references.next()) {
+            attached.append(references.getValue(0)).append(" on ")
+                .append(String.valueOf(references.getValue(1)).replaceAll("\\s", ""));
+        }
+        return attached.toString();
     }
 
     /** FLOAT and NUMBER are different families, however numeric they both are. */

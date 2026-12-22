@@ -106,6 +106,21 @@ public class UdfReturnTypeCompatibilityTest extends BaseDatabaseTest {
         assertEquals("RT_B5() RETURN VARCHAR", listed("SHOW USER FUNCTIONS", "RT_B5"));
     }
 
+    /**
+     * The declared return type settles the family alone: the body's value is answered with its own precision and
+     * scale. A NUMBER(8,4) parameter answered under RETURNS NUMBER(8,4) reads a text and a smaller scale at the
+     * parameter's scale, and an argument of a larger scale with every digit it has.
+     */
+    @Test
+    public void theBodysValueKeepsItsOwnScale() {
+        engine.execute("CREATE FUNCTION rt_f0(x NUMBER(8,4)) RETURNS NUMBER(8,4) AS 'x'");
+        final ResultSet answered = engine.executeQuery(
+            "SELECT rt_f0('7.5')::VARCHAR, rt_f0(1)::VARCHAR, rt_f0(1.23456)::VARCHAR");
+        assertEquals("7.5000", String.valueOf(answered.getRows().get(0).getValue(0)));
+        assertEquals("1.0000", String.valueOf(answered.getRows().get(0).getValue(1)));
+        assertEquals("1.23456", String.valueOf(answered.getRows().get(0).getValue(2)));
+    }
+
     @Test
     public void booleanIsItsOwnFamily() {
         assertRefused("CREATE FUNCTION rt_b6() RETURNS BOOLEAN AS '1'",

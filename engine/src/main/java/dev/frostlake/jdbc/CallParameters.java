@@ -98,7 +98,7 @@ final class CallParameters {
      */
     ResultSet at(final Statement owner, final int index) throws SQLException {
         if (owner.isClosed()) {
-            throw new SQLException("Statement is closed");
+            throw AbstractFrostlakeStatement.closedStatement();
         }
         lastRead = row != null && index >= 1 && index <= row.getMetaData().getColumnCount() ? row : null;
         return lastRead;

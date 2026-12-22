@@ -9287,6 +9287,39 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             "Invalid argument types for function '" + function + "': (" + types + ")"));
     }
 
+    /**
+     * LIKE_ALL, LIKE_ANY and ILIKE_ANY written as calls take what their operators take: a subject or a pattern the
+     * operator refuses by its type is refused in the same sentence, the types listed as the call holds them - the
+     * subject's, the escape's, then each pattern's, a NULL written as a pattern skipped - at the call:
+     * {@code LIKE_ALL([1], '!', 'a')} is "Invalid argument types for function 'LIKE_ALL': (ARRAY, VARCHAR(1),
+     * VARCHAR(1))".
+     */
+    private void rejectQuantifiedLikeCallTypes(final String funcName, final List<Expression> args,
+                                               final Expression call) {
+        if (args.size() < 3
+                || !("LIKE_ALL".equals(funcName) || "LIKE_ANY".equals(funcName) || "ILIKE_ANY".equals(funcName))) {
+            return;
+        }
+        boolean refused = refusedLikeAnyOperand(args.get(0));
+        for (int i = 2; i < args.size(); i++) {
+            refused = refused || refusedLikeAnyOperand(args.get(i));
+        }
+        if (!refused) {
+            return;
+        }
+        final StringBuilder types = new StringBuilder(strictArgTypeText(args.get(0)));
+        types.append(", ").append(strictArgTypeText(args.get(1)));
+        for (int i = 2; i < args.size(); i++) {
+            final Expression pattern = args.get(i);
+            if (!(pattern instanceof LiteralExpression
+                    && ((LiteralExpression) pattern).getType() == LiteralType.NULL)) {
+                types.append(", ").append(strictArgTypeText(pattern));
+            }
+        }
+        throw new RuntimeException(positionedArgumentTypes(call, "Invalid argument types for function '" + funcName
+            + "': (" + types + ")"));
+    }
+
     /** Whether LIKE ANY, LIKE ALL or ILIKE ANY refuses an operand: a predicate, a ROW or a type LIKE refuses. */
     private boolean refusedLikeAnyOperand(final Expression operand) {
         return PredicateExpressions.isPredicate(operand) || operand instanceof RowExpression
@@ -9492,6 +9525,30 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         BINARY_STRICT_ARGS.put("ENCRYPT_RAW", new int[]{0, 1, 2, 3});
         BINARY_STRICT_ARGS.put("DECRYPT_RAW", new int[]{0, 1, 2, 3, 5});
         BINARY_STRICT_ARGS.put("TRY_DECRYPT_RAW", new int[]{0, 1, 2, 3, 5});
+        // BINARY_AS_STRING reads bytes and nothing that would have to be converted to them.
+        BINARY_STRICT_ARGS.put("BINARY_AS_STRING", new int[]{0});
+    }
+
+    /**
+     * The functions reading a HyperLogLog state in its BINARY form: a number, a BOOLEAN, a date or a time, an ARRAY
+     * and an OBJECT are no state and are refused by their type as the statement compiles, at the call -
+     * {@code HLL_ESTIMATE(1)} is "Invalid argument types for function 'HLL_ESTIMATE': (NUMBER(1,0))".
+     */
+    private static final Map<String, int[]> HLL_STATE_ARGS = new HashMap<>();
+    static {
+        HLL_STATE_ARGS.put("HLL_ESTIMATE", new int[]{0});
+        HLL_STATE_ARGS.put("HLL_EXPORT", new int[]{0});
+        HLL_STATE_ARGS.put("HLL_COMBINE", new int[]{0});
+    }
+
+    /**
+     * HLL_IMPORT reads a state in its OBJECT form: a number, a BOOLEAN, a date or a time, a BINARY and an ARRAY are
+     * refused by their type as a text is, {@code HLL_IMPORT(1)} "Invalid argument types for function 'HLL_IMPORT':
+     * (NUMBER(1,0))".
+     */
+    private static final Map<String, int[]> HLL_OBJECT_ARGS = new HashMap<>();
+    static {
+        HLL_OBJECT_ARGS.put("HLL_IMPORT", new int[]{0});
     }
 
     /**
@@ -9905,6 +9962,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             new Class<?>[] {StringType.class, NumericType.class, BooleanType.class, DateTimeType.class}, call);
         rejectArgumentTypes(funcName, args, PASSPHRASE_CIPHERTEXT_ARGS, new Class<?>[] {StringType.class,
             NumericType.class, BooleanType.class, DateTimeType.class, VariantType.class}, call);
+        rejectArgumentTypes(funcName, args, HLL_STATE_ARGS, new Class<?>[] {NumericType.class, BooleanType.class,
+            DateTimeType.class, ArrayType.class, ObjectType.class}, call);
+        rejectArgumentTypes(funcName, args, HLL_OBJECT_ARGS, new Class<?>[] {NumericType.class, BooleanType.class,
+            DateTimeType.class, BinaryType.class, ArrayType.class}, call);
         rejectNonNumberBitAggregateArgument(funcName, args, call);
         rejectNonMapArgumentInStrictFunction(funcName, args);
         rejectObjectInArrayPosition(funcName, args, call);
@@ -9920,7 +9981,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         rejectNonStringFormatArgument(funcName, args);
         rejectFormatOverNonTextSource(funcName, args, call);
         rejectNonVectorArgument(funcName, args, call);
-        rejectFileArgument(funcName, args);
+        rejectFileArgument(funcName, args, call);
         rejectGeoArgument(funcName, args);
         rejectSemiStructuredOrderingAggregate(funcName, args);
         // The unit rule is asked BEFORE the family rule: a temporal TRUNC's second argument is a
@@ -9945,6 +10006,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         rejectTagLookupArguments(funcName, args, call);
         rejectCompileTimeSystemCall(funcName, args, call);
         rejectStructuredLikeArgument(funcName, args, call);
+        rejectQuantifiedLikeCallTypes(funcName, args, call);
         rejectSearchOptions(funcName, args, call);
         rejectUnsearchableData(funcName, args, call);
         rejectMalformedExtractionPath(funcName, args);
@@ -14838,7 +14900,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private static final Set<String> ORDERING_AGGREGATES = new HashSet<>(Arrays.asList(
         "MAX", "MIN", "MODE"));
 
-    private void rejectFileArgument(final String funcName, final List<Expression> args) {
+    private void rejectFileArgument(final String funcName, final List<Expression> args, final Expression call) {
         if (args.isEmpty()) {
             return;
         }
@@ -14856,8 +14918,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 && (inferred instanceof StringType || inferred instanceof BinaryType
                     || inferred instanceof DateTimeType
                     || inferred instanceof GeographyType || inferred instanceof GeometryType)) {
-            throw new RuntimeException("Invalid argument types for function '" + funcName
-                + "': (" + strictArgTypeList(args) + ")");
+            throw argumentTypesRefusal(funcName, args, call);
         }
     }
 

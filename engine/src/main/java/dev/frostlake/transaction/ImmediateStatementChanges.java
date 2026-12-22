@@ -110,6 +110,12 @@ public final class ImmediateStatementChanges {
         capturing.clear();
     }
 
+    /** Forgets what the running statement counted: it is undone, and writes no version. */
+    public synchronized void drop() {
+        changes.clear();
+        capturing.clear();
+    }
+
     private static void addVersion(final List<Stream> streams, final StreamVersion version) {
         for (final Stream stream : streams) {
             stream.addVersion(version);

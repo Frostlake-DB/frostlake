@@ -58,6 +58,8 @@ public enum Privilege {
     IMPERSONATE,
     MODIFY_PROGRAMMATIC_AUTHENTICATION_METHODS,
     APPLY_PROJECTION_POLICY,
+    // Applies every privacy policy of the account: what its administrators hold; no GRANT takes it.
+    APPLY_PRIVACY_POLICY,
     APPLY_TAG,
     EXECUTE_TASK,
     EXECUTE_MANAGED_TASK,

@@ -17,6 +17,7 @@
 package dev.frostlake.jdbc;
 
 import dev.frostlake.BaseJdbcTest;
+import java.io.IOException;
 import java.net.MalformedURLException;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Assumptions;
@@ -60,5 +61,45 @@ public class UncommonJdbcCallsTest extends BaseJdbcTest {
     @Test
     public void theMetadataAnswersItsFixedFacts() throws SQLException {
         UncommonJdbcCalls.theMetadataAnswersItsFixedFacts(connection);
+    }
+
+    @Test
+    public void aStreamBindsTheLengthItIsGiven() throws SQLException {
+        UncommonJdbcCalls.aStreamBindsTheLengthItIsGiven(connection);
+    }
+
+    @Test
+    public void aSetterRefusesAPositionTheStatementHasNot() throws SQLException {
+        UncommonJdbcCalls.aSetterRefusesAPositionTheStatementHasNot(connection);
+    }
+
+    @Test
+    public void aClosedStatementRefusesItsBindsAndRuns() throws SQLException {
+        UncommonJdbcCalls.aClosedStatementRefusesItsBindsAndRuns(connection);
+    }
+
+    @Test
+    public void aColumnsTextReadsAsAStreamAndAsAClob() throws SQLException, IOException {
+        UncommonJdbcCalls.aColumnsTextReadsAsAStreamAndAsAClob(connection);
+    }
+
+    @Test
+    public void theVersionsAreTheBuilds() throws SQLException {
+        UncommonJdbcCalls.theVersionsAreTheBuilds(connection);
+    }
+
+    @Test
+    public void thePrivilegeListingsAnswer() throws SQLException {
+        UncommonJdbcCalls.thePrivilegeListingsAnswer(connection);
+    }
+
+    @Test
+    public void aNonFiniteNumberIsBareInALaidOutAnswer() throws SQLException {
+        UncommonJdbcCalls.aNonFiniteNumberIsBareInALaidOutAnswer(connection);
+    }
+
+    @Test
+    public void theAccountsCreationIsAMomentInTheSessionsZone() throws SQLException {
+        UncommonJdbcCalls.theAccountsCreationIsAMomentInTheSessionsZone(connection);
     }
 }

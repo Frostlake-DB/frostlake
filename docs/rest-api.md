@@ -570,7 +570,7 @@ object when it has none, and the account takes an empty `config` sent back as no
 create-or-alter unsets the task's. `session_parameters` answers an empty object (the task's session parameters are not
 read back), `owner_role_type` null, and a predecessor in the task's own schema by its bare name. The graph runs answer `first_error_code` 0 for a run without one and `run_id` as the RUN_ID's
 low 32 bits, as the account does. A RETRY LAST with nothing to retry is `400` with the account's codes: `091457` when
-the graph never ran, `091456` when its last run had no failures. `predecessors` become the `AFTER` list, a bare name naming a task of the path's schema; `condition` and
+the graph never ran, `091456` when its last run had no failures. `predecessors` become the `AFTER` list, a bare name naming a task of the path's schema (one created under a quoted name that needs its quotes is read back with them, `"kid"`); `condition` and
 `definition` are SQL and are sent as written. The graph endpoints keep the runs of the path's task in the path's schema.
 `config` is written as `CONFIG` (the object as JSON text) and read back from the listing; `session_parameters` become
 one `<name> = <value>` each; `overlap_policy`, `success_integration` and `serverless_task_min_statement_size` are

@@ -1398,9 +1398,9 @@ public class GrantRevokeHandler implements CommandHandler {
     }
 
     /**
-     * The privileges a network policy, a network rule, a password, aggregation, authentication, join, packages or
-     * projection policy, a contact, a secret, a compute pool, an external volume, an integration or a task takes; null
-     * for another kind.
+     * The privileges a network policy, a network rule, a password, aggregation, authentication, join, packages,
+     * projection or privacy policy, a semantic view, a contact, a secret, a compute pool, an external volume, an
+     * integration or a task takes; null for another kind.
      */
     private static List<String> securityObjectPrivileges(final String objectType) {
         switch (objectType) {
@@ -1415,7 +1415,10 @@ public class GrantRevokeHandler implements CommandHandler {
             case "JOIN_POLICY":
             case "PACKAGES_POLICY":
             case "PROJECTION_POLICY":
+            case "PRIVACY_POLICY":
                 return List.of("APPLY");
+            case "SEMANTIC_VIEW":
+                return List.of("MONITOR", "REFERENCES", "SELECT");
             case "CONTACT":
                 return List.of("APPLY", "MODIFY");
             case "SECRET":
@@ -1504,6 +1507,8 @@ public class GrantRevokeHandler implements CommandHandler {
             case "JOIN_POLICY":
             case "PACKAGES_POLICY":
             case "PROJECTION_POLICY":
+            case "PRIVACY_POLICY":
+            case "SEMANTIC_VIEW":
             case "CONTACT":
             case "SECRET":
             case "EXTERNAL_VOLUME":

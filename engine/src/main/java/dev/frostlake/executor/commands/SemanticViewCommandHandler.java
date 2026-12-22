@@ -24,7 +24,9 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.GrantNames;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
@@ -146,6 +148,9 @@ public final class SemanticViewCommandHandler {
             AccountPrivileges.requireOwnership(queryExecutor, "SEMANTIC_VIEW", schema.getSemanticViewExact(name),
                 schema.qualifiedName(name));
             schema.dropSemanticViewExact(name);
+        } else {
+            // A view under a name no semantic view holds starts with none of the privileges a dropped one left.
+            GrantNames.created(catalog, "SEMANTIC_VIEW", schema.qualifiedName(name));
         }
         final SemanticView view = new SemanticView(name, new ArrayList<SemanticTable>(tables.values()),
             relationships, expressions, body.commentClause() != null ? ddl.extractComment(body.commentClause())
@@ -311,7 +316,8 @@ public final class SemanticViewCommandHandler {
     }
 
     /**
-     * The view a statement names, or the refusal of a missing one.
+     * The view a statement names, or the refusal of a missing one; one the session holds no privilege on is not
+     * there for it.
      *
      * @param parts the name's parts, as written
      * @return the view
@@ -322,6 +328,10 @@ public final class SemanticViewCommandHandler {
         if (view == null) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Semantic View",
                 owner.qualifiedName(parts[parts.length - 1])));
+        }
+        final String fullName = owner.qualifiedName(view.getName());
+        if (HiddenObject.hides(queryExecutor.getSecurityManager(), "SEMANTIC_VIEW", fullName, view.getOwner())) {
+            throw HiddenObject.refusal("SEMANTIC_VIEW", fullName);
         }
         return view;
     }
@@ -466,13 +476,15 @@ public final class SemanticViewCommandHandler {
     }
 
     /**
-     * The SHOW SEMANTIC VIEWS rows of the given schemas, each schema's by name.
+     * The SHOW SEMANTIC VIEWS rows of the given schemas, each schema's by name: the views the session sees.
      *
      * @param schemas the schemas listed
      * @param terse   whether the statement was written SHOW TERSE
+     * @param sight   which objects the session sees
      * @return the rows
      */
-    public static List<Row> showRows(final List<Schema> schemas, final boolean terse) {
+    public static List<Row> showRows(final List<Schema> schemas, final boolean terse,
+                                     final DefinitionOwnership sight) {
         final List<Row> rows = new ArrayList<Row>();
         for (final Schema schema : schemas) {
             final List<SemanticView> views = new ArrayList<SemanticView>(schema.getSemanticViews());
@@ -483,6 +495,9 @@ public final class SemanticViewCommandHandler {
                 }
             });
             for (final SemanticView view : views) {
+                if (!sight.sees("SEMANTIC_VIEW", schema.qualifiedName(view.getName()), view.getOwner())) {
+                    continue;
+                }
                 final Object created = ShowResultHelpers.createdOn(view.getCreatedTime());
                 if (terse) {
                     rows.add(new Row(Arrays.<Object>asList(created, view.getName(), "SEMANTIC_VIEW",
@@ -549,6 +564,7 @@ public final class SemanticViewCommandHandler {
             throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(newName)
                 + "' already exists."));
         }
+        final String grantedBefore = from.qualifiedName(view.getName());
         if (to == from) {
             from.renameSemanticView(view.getName(), newName);
         } else {
@@ -560,6 +576,8 @@ public final class SemanticViewCommandHandler {
             view.rename(newName);
             to.addSemanticView(view);
         }
+        // The privileges granted on the view go with it to its new name.
+        GrantNames.renamed(catalog, "SEMANTIC_VIEW", grantedBefore, to.qualifiedName(view.getName()));
         view.markDdl(null);
         return null;
     }

@@ -139,10 +139,27 @@ public class PrivilegeCheckLeftoversTest {
 
     @Test
     public void aReferenceTokenGivesNoPrivilegeTheRoleLacks() {
+        // A relation the role holds nothing on is not known to it: no token is issued, as for one that is not there.
         as("pc_none");
-        say("SET r = (SELECT SYSTEM$REFERENCE('TABLE', 't', 'SESSION', 'SELECT'))");
-        assertEquals("REFUSED SQL compilation error:\nObject 'PC.PUBLIC.T'" + HIDDEN + "PC.PUBLIC.T.",
-            say("SELECT * FROM IDENTIFIER($r)"));
+        assertEquals("REFUSED SQL compilation error:\nTable 'NOSUCH'" + HIDDEN + "NOSUCH.",
+            say("SELECT SYSTEM$REFERENCE('TABLE', 'nosuch', 'SESSION', 'SELECT')"));
+        assertEquals("REFUSED SQL compilation error:\nTable 'T'" + HIDDEN + "T.",
+            say("SELECT SYSTEM$REFERENCE('TABLE', 't', 'SESSION', 'SELECT')"));
+        assertEquals("REFUSED SQL compilation error:\nTable 'PC.PUBLIC.T'" + HIDDEN + "PC.PUBLIC.T.",
+            say("SELECT SYSTEM$REFERENCE('TABLE', 'pc.public.t', 'SESSION', 'SELECT')"));
+        assertEquals("REFUSED SQL compilation error:\nView 'V'" + HIDDEN + "V.",
+            say("SELECT SYSTEM$REFERENCE('VIEW', 'v', 'SESSION', 'SELECT')"));
+        assertEquals("REFUSED SQL compilation error:\nStream 'ST' does not exist or not authorized. Your primary role "
+            + "PC_NONE must have at least one privilege granted on STREAM ST.",
+            say("SELECT SYSTEM$REFERENCE('STREAM', 'st', 'SESSION', 'SELECT')"));
+        // Its kind is not told either: a hidden view asked for as a table is a table that is not there.
+        assertEquals("REFUSED SQL compilation error:\nTable 'V'" + HIDDEN + "V.",
+            say("SELECT SYSTEM$REFERENCE('TABLE', 'v', 'SESSION', 'SELECT')"));
+        assertEquals("REFUSED SQL compilation error:\nTable 'MV'" + HIDDEN + "MV.",
+            say("SELECT SYSTEM$REFERENCE('TABLE', 'mv', 'SESSION', 'SELECT')"));
+        as("pc_ok");
+        assertEquals("REFUSED Object type VIEW does not match the specified type TABLE for reference creation",
+            say("SELECT SYSTEM$REFERENCE('TABLE', 'v', 'SESSION', 'SELECT')"));
         as("pc_some");
         say("SET r = (SELECT SYSTEM$REFERENCE('TABLE', 't', 'SESSION', 'SELECT'))");
         assertEquals(lacks("PC_SOME", "SELECT", "table", "T", "TABLE PC.PUBLIC.T"),

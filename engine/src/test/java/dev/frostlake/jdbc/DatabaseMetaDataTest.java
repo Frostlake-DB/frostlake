@@ -17,6 +17,7 @@
 package dev.frostlake.jdbc;
 
 import dev.frostlake.BaseJdbcTest;
+import dev.frostlake.BuildInfo;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
@@ -70,7 +71,7 @@ public class DatabaseMetaDataTest extends BaseJdbcTest {
     public void testGetDatabaseProductVersion() throws SQLException {
         Assumptions.assumeFalse(isSnowflakeDriver(), DRIVER_IDENTITY);
         final DatabaseMetaData metaData = connection.getMetaData();
-        assertEquals("1.0.0", metaData.getDatabaseProductVersion());
+        assertEquals(BuildInfo.version(), metaData.getDatabaseProductVersion());
     }
 
     @Test

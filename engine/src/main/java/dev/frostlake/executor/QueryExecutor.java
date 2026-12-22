@@ -3890,7 +3890,7 @@ public class QueryExecutor implements ImportLocalizer {
                             threadState().flowChainResults.add(stageAnswer);
                             // Time-travel snapshots per stage, mirroring the per-statement behavior below.
                             if (lateralContext == null) {
-                                storageEngine.snapshotDirtyTables();
+                                snapshotWrittenTables();
                             }
                         }
                     }
@@ -4038,7 +4038,7 @@ public class QueryExecutor implements ImportLocalizer {
 
                 // One time-travel snapshot per statement for any table it mutated (was per row → O(N^2)).
                 if (lateralContext == null) {
-                    storageEngine.snapshotDirtyTables();
+                    snapshotWrittenTables();
                 }
                 // A statement that answered nothing to hand out - one a block's flow runs - completes all the same.
                 completeChildStatement(stageRow, stageText(stageRow), null);
@@ -9853,37 +9853,45 @@ public class QueryExecutor implements ImportLocalizer {
      */
     public void emptyTableContents(final String fullyQualifiedName) {
         // Truncation also discards the table's COPY load history: a re-COPY after TRUNCATE
-        // reloads the same files, while after DELETE it still skips them. Under deferred-apply the history goes
-        // with the rows: at once for the transaction itself, for everyone at its commit, and not at a ROLLBACK.
+        // reloads the same files, while after DELETE it still skips them. The history goes with the rows: at once
+        // for the transaction itself, for everyone at its commit, and not where the statement or the transaction
+        // is undone.
         final Table emptied = stagedTable(fullyQualifiedName);
+        if (!transactionManager.hasActiveTransaction()) {
+            transactionManager.beginTransaction();
+        }
+        final Transaction own = transactionManager.getCurrentTransaction();
+        if (emptied != null) {
+            copyExecutor.forgetLoadsAtCommit(emptied, own);
+        }
         if (deferredApply) {
-            if (!transactionManager.hasActiveTransaction()) {
-                transactionManager.beginTransaction();
-            }
-            final Transaction own = transactionManager.getCurrentTransaction();
-            if (emptied != null) {
-                copyExecutor.forgetLoadsAtCommit(emptied, own);
-            }
             own.getWriteSet()
                 .recordTruncate(fullyQualifiedName, storageEngine.getTableStorage(fullyQualifiedName).getRowIds());
         } else {
-            if (emptied != null) {
-                copyExecutor.forgetLoads(emptied);
-            }
+            // The streams' records are the transaction's, as the rows are: taken back with them.
             if (streamManager != null && storageEngine.hasTable(fullyQualifiedName)) {
                 streamManager.trackTruncate(fullyQualifiedName, storageEngine.getTableStorage(fullyQualifiedName));
             }
             // Each row leaves as a logged delete, as a DELETE's does: the statement that empties the table and then
             // fails, or the transaction that rolls back, stores the rows again.
-            if (!transactionManager.hasActiveTransaction()) {
-                transactionManager.beginTransaction();
-            }
-            final Transaction own = transactionManager.getCurrentTransaction();
             final TableStorage held = storageEngine.getTableStorage(fullyQualifiedName);
             for (int i = held.getRowCount() - 1; i >= 0; i--) {
                 own.logDelete(fullyQualifiedName, i, held.getRowId(i), held.getRow(i));
             }
             storageEngine.truncateTable(fullyQualifiedName);
+        }
+    }
+
+    /**
+     * Takes the time-travel snapshot of the tables the statement wrote. Where DML applies at once and the statement
+     * runs in a transaction that outlives it, the rows it left are not committed: the snapshot waits for the
+     * transaction's end, so no point in time holds rows a ROLLBACK took back.
+     */
+    private void snapshotWrittenTables() {
+        if (!deferredApply && transactionManager.isLastingTransaction()) {
+            transactionManager.getCurrentTransaction().holdSnapshots(storageEngine.takeDirtyTables());
+        } else {
+            storageEngine.snapshotDirtyTables();
         }
     }
 
@@ -10926,6 +10934,7 @@ public class QueryExecutor implements ImportLocalizer {
         for (final Table table : loaded) {
             table.getLoads().stageMoved(oldKeys, newKeys);
         }
+        copyExecutor.stageMoved(oldKeys, newKeys);
         if (StatementClock.isReplay()) {
             return;
         }
@@ -13453,6 +13462,14 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 return;
             }
+            case "SEMANTIC_VIEW": {
+                final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+                if (!schema.holdsRelation(name, RelationKind.SEMANTIC_VIEW)) {
+                    throw new RuntimeException(SqlCompilationError.doesNotExist("Semantic View",
+                        schema.qualifiedName(name)));
+                }
+                return;
+            }
             case "CORTEX_SEARCH_SERVICE": {
                 final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
                 if (!schema.hasCortexSearchServiceExact(name)) {
@@ -13677,6 +13694,12 @@ public class QueryExecutor implements ImportLocalizer {
             }
             case "EVENT_TABLE":
                 return grantedObject("TABLE", parts, arity, writtenTypes);
+            case "SEMANTIC_VIEW": {
+                final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+                final SemanticView view = schema.getSemanticViewExact(parts[parts.length - 1]);
+                return new GrantedObject("SEMANTIC_VIEW", schema.qualifiedName(view.getName()), view.getOwner(),
+                    view.getCreatedTime(), memberSpellings(schema, view.getName()));
+            }
             case "SCHEMA": {
                 final Schema schema = catalog.resolveSchema(QualifiedName.of(parts));
                 final String full = QualifiedName.join(schema.getDatabaseName(), schema.getName());
@@ -13983,6 +14006,10 @@ public class QueryExecutor implements ImportLocalizer {
             case "CORTEX_SEARCH_SERVICE":
                 catalog.requireOwningSchema(QualifiedName.of(parts))
                     .getCortexSearchServiceExact(parts[parts.length - 1]).setOwner(owner);
+                return true;
+            case "SEMANTIC_VIEW":
+                catalog.requireOwningSchema(QualifiedName.of(parts))
+                    .getSemanticViewExact(parts[parts.length - 1]).setOwner(owner);
                 return true;
             case "NETWORK_POLICY":
                 catalog.getSecurityObjects().get(SecurityObjectKind.NETWORK_POLICY, parts[parts.length - 1]).setOwner(owner);
@@ -25525,7 +25552,7 @@ public class QueryExecutor implements ImportLocalizer {
             : dynamicTable.refreshesFull() ? "FULL" : "INCREMENTAL";
         final DynamicTableRefreshRecord record = new DynamicTableRefreshRecord(home.getDatabaseName(),
             home.getName(), dynamicTable.getName(), dynamicTable.getTargetLag(), dynamicTable.getCreatedTime(),
-            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, Instant.now(),
+            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, notBefore(start),
             changed == null ? new long[5] : changed, noData ? null : dynamicTable.getWarehouse(),
             noData ? new ArrayList<DynamicTableRefreshInput>() : inputs, dependency, dependencyTimestamp);
         catalog.getDynamicTableRefreshHistory().add(reinitReason == null ? record : record.reinitialized(reinitReason));
@@ -25552,7 +25579,7 @@ public class QueryExecutor implements ImportLocalizer {
             : dynamicTable.refreshesFull() ? "FULL" : "INCREMENTAL";
         final DynamicTableRefreshRecord record = new DynamicTableRefreshRecord(home.getDatabaseName(),
             home.getName(), dynamicTable.getName(), dynamicTable.getTargetLag(), dynamicTable.getCreatedTime(),
-            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, Instant.now(), new long[5],
+            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, notBefore(start), new long[5],
             dynamicTable.getWarehouse(), inputs, null, null).failed(String.format(Locale.ROOT, "%06d", Integer.valueOf(code)),
             message);
         catalog.getDynamicTableRefreshHistory().add(reinitReason == null ? record : record.reinitialized(reinitReason));
@@ -25586,6 +25613,12 @@ public class QueryExecutor implements ImportLocalizer {
             tables.addAll(read);
         }
         return tables;
+    }
+
+    /** The clock's reading, or the given moment when the clock is still behind it. */
+    private static Instant notBefore(final Instant moment) {
+        final Instant now = Instant.now();
+        return now.isBefore(moment) ? moment : now;
     }
 
     /**
@@ -25707,7 +25740,7 @@ public class QueryExecutor implements ImportLocalizer {
     public long[] refreshDynamicTableNow(final Schema home, final DynamicTable dynamicTable) {
         final boolean outer = beginDynamicTableRefresh();
         try {
-            final Instant start = Instant.now();
+            final Instant start = catalog.getDynamicTableRefreshHistory().startOfNext(Instant.now());
             final String reinitReason = reinitialization(home, dynamicTable, start);
             final DynamicTableRefresh unchanged = reinitReason == null ? unchangedFullRefresh(home, dynamicTable)
                 : null;

@@ -16,6 +16,7 @@
 
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BuildInfo;
 import dev.frostlake.http.DatabaseHttpServer;
 import java.math.BigDecimal;
 import java.net.ServerSocket;
@@ -246,7 +247,7 @@ public class JdbcDriverTest {
 
             assertNotNull(meta);
             assertEquals("Frostlake SQL Engine", meta.getDatabaseProductName());
-            assertEquals("1.0.0", meta.getDatabaseProductVersion());
+            assertEquals(BuildInfo.version(), meta.getDatabaseProductVersion());
             assertEquals("Frostlake JDBC Driver", meta.getDriverName());
 
             assertTrue(meta.supportsOuterJoins());

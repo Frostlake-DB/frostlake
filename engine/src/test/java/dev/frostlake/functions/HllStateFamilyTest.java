@@ -191,4 +191,93 @@ public class HllStateFamilyTest extends BaseDatabaseTest {
         assertEquals(at + "too many arguments for function [HLL_COMBINE(\"values\".S, \"values\".S)] expected 1, got 2",
             cell("SELECT HLL_COMBINE(s, s) FROM (SELECT HLL_ACCUMULATE(a) s FROM hz)"));
     }
+
+    private static final String NO_STATE =
+        "Invalid parameter value: HyperLogLog state. Reason: the object is no exported state";
+
+    private String typesRefusal(final String function, final String types) {
+        return "SQL compilation error: error line 1 at position 7\nInvalid argument types for function '" + function
+            + "': (" + types + ")";
+    }
+
+    /** A state is a BINARY, and an exported one an OBJECT: a value typed as anything else is refused by its type. */
+    @Test
+    public void anArgumentThatIsNoStateIsRefusedByItsType() {
+        engine.execute("CREATE TABLE hll_n (n INT)");
+        assertEquals(typesRefusal("HLL_ESTIMATE", "NUMBER(1,0)"),
+            StatementAnswers.refusalOf(engine, "SELECT HLL_ESTIMATE(1)"));
+        assertEquals(typesRefusal("HLL_ESTIMATE", "NUMBER(38,0)"),
+            StatementAnswers.refusalOf(engine, "SELECT HLL_ESTIMATE(n) FROM hll_n"), "over no row too");
+        assertEquals(typesRefusal("HLL_EXPORT", "BOOLEAN"), StatementAnswers.refusalOf(engine, "SELECT HLL_EXPORT(TRUE)"));
+        assertEquals(typesRefusal("HLL_EXPORT", "ARRAY"), StatementAnswers.refusalOf(engine, "SELECT HLL_EXPORT([1])"));
+        assertEquals(typesRefusal("HLL_COMBINE", "NUMBER(1,0)"),
+            StatementAnswers.refusalOf(engine, "SELECT HLL_COMBINE(1)"));
+        assertEquals(typesRefusal("HLL_COMBINE", "NUMBER(38,0)"),
+            StatementAnswers.refusalOf(engine, "SELECT HLL_COMBINE(n) FROM hll_n"));
+        assertEquals(typesRefusal("HLL_COMBINE", "DATE"),
+            StatementAnswers.refusalOf(engine, "SELECT HLL_COMBINE('2024-01-01'::DATE)"));
+        assertEquals(typesRefusal("HLL_IMPORT", "NUMBER(1,0)"), StatementAnswers.refusalOf(engine, "SELECT HLL_IMPORT(1)"));
+        assertEquals(typesRefusal("HLL_IMPORT", "ARRAY"), StatementAnswers.refusalOf(engine, "SELECT HLL_IMPORT([1])"));
+        assertEquals(typesRefusal("HLL_IMPORT", "BINARY(1)"),
+            StatementAnswers.refusalOf(engine, "SELECT HLL_IMPORT(X'00')"));
+        assertEquals(typesRefusal("HLL_IMPORT", "VARCHAR(1)"), StatementAnswers.refusalOf(engine, "SELECT HLL_IMPORT('a')"));
+    }
+
+    /** An object that is no exported state is refused on the row, and a JSON null is no object at all. */
+    @Test
+    public void anObjectThatIsNoExportedStateIsRefused() {
+        final String[] malformed = {
+            "PARSE_JSON('{\"a\":1}')",
+            "PARSE_JSON('[1]')",
+            "PARSE_JSON('1')",
+            "PARSE_JSON('{\"precision\":12}')",
+            "PARSE_JSON('{\"precision\":12,\"version\":4}')",
+            "PARSE_JSON('{\"precision\":99,\"sparse\":{\"indices\":[],\"maxLzCounts\":[]},\"version\":4}')",
+            "PARSE_JSON('{\"precision\":\"12\",\"sparse\":{\"indices\":[],\"maxLzCounts\":[]},\"version\":4}')",
+            "PARSE_JSON('{\"sparse\":{\"indices\":[],\"maxLzCounts\":[]},\"version\":4}')",
+            "PARSE_JSON('{\"precision\":12,\"sparse\":{\"indices\":[1,2],\"maxLzCounts\":[1]},\"version\":4}')",
+            "PARSE_JSON('{\"precision\":12,\"sparse\":{\"indices\":[1]},\"version\":4}')",
+            "PARSE_JSON('{\"precision\":12,\"sparse\":{\"indices\":[4096],\"maxLzCounts\":[1]},\"version\":4}')",
+            "PARSE_JSON('{\"precision\":12,\"sparse\":{\"indices\":[-1],\"maxLzCounts\":[1]},\"version\":4}')",
+            "PARSE_JSON('{\"precision\":12,\"sparse\":{\"indices\":[1],\"maxLzCounts\":[99]},\"version\":4}')",
+            "PARSE_JSON('{\"precision\":12,\"sparse\":{\"indices\":[1],\"maxLzCounts\":[\"a\"]},\"version\":4}')",
+            "PARSE_JSON('{\"dense\":[1,2],\"precision\":4,\"version\":4}')",
+        };
+        for (final String state : malformed) {
+            assertEquals(NO_STATE, StatementAnswers.refusalOf(engine, "SELECT HLL_IMPORT(" + state + ")"), state);
+        }
+        assertEquals("[null]", StatementAnswers.firstRowOf(engine, "SELECT HLL_IMPORT(PARSE_JSON('null'))").toString());
+    }
+
+    /** An imported state keeps the precision it declares through its binary form, sparse or dense. */
+    @Test
+    public void anImportedStateKeepsItsPrecision() {
+        final String sparse = "{\"precision\":12,\"sparse\":{\"indices\":[1,255,4000],\"maxLzCounts\":[1,2,3]},"
+            + "\"version\":4}";
+        assertEquals(sparse, cell("SELECT TO_JSON(HLL_EXPORT(HLL_IMPORT(PARSE_JSON('" + sparse + "'))))"));
+        assertEquals("3", cell("SELECT HLL_ESTIMATE(HLL_IMPORT(PARSE_JSON('" + sparse + "')))"));
+        final String empty = "{\"precision\":12,\"sparse\":{\"indices\":[],\"maxLzCounts\":[]},\"version\":4}";
+        assertEquals(empty, cell("SELECT TO_JSON(HLL_EXPORT(HLL_IMPORT(PARSE_JSON('" + empty + "'))))"));
+        assertEquals("0", cell("SELECT HLL_ESTIMATE(HLL_IMPORT(PARSE_JSON('" + empty + "')))"));
+        // A dense state of 4096 registers, each holding 1, is read as 4096 registers and not as register triples.
+        final String dense = "HLL_IMPORT(OBJECT_CONSTRUCT('dense', ARRAY_AGG(1), 'precision', 12, 'version', 4))";
+        final String registers = " FROM TABLE(GENERATOR(ROWCOUNT => 4096))";
+        assertEquals("[4096, 5907, 12, 4096]", StatementAnswers.firstRowOf(engine, "SELECT LENGTH(" + dense
+            + "), HLL_ESTIMATE(" + dense + "), HLL_EXPORT(" + dense + "):precision, ARRAY_SIZE(HLL_EXPORT(" + dense
+            + "):dense)" + registers).toString());
+        assertEquals("[14]", StatementAnswers.firstRowOf(engine,
+            "SELECT HLL_EXPORT(HLL_IMPORT(HLL_EXPORT(HLL_ACCUMULATE(a)))):precision FROM hz").toString(),
+            "the engine's own states keep theirs");
+    }
+
+    /** States counted at different precisions combine at the lower one, losing no value of either. */
+    @Test
+    public void statesOfDifferentPrecisionsCombineAtTheLowerOne() {
+        final String imported = "HLL_IMPORT(PARSE_JSON('{\"precision\":12,\"sparse\":{\"indices\":[1,255,4000],"
+            + "\"maxLzCounts\":[1,2,3]},\"version\":4}'))";
+        final String both = " FROM (SELECT HLL_ACCUMULATE(a) AS s FROM hz UNION ALL SELECT " + imported + ")";
+        final long own = Long.parseLong(cell("SELECT HLL_ESTIMATE(HLL_ACCUMULATE(a)) FROM hz"));
+        assertEquals("[12, " + (own + 3) + "]", StatementAnswers.firstRowOf(engine,
+            "SELECT HLL_EXPORT(HLL_COMBINE(s)):precision, HLL_ESTIMATE(HLL_COMBINE(s))" + both).toString());
+    }
 }

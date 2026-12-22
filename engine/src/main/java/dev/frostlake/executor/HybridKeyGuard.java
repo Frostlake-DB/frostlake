@@ -278,6 +278,30 @@ final class HybridKeyGuard {
     }
 
     /**
+     * Refuse a row an INSERT writes at once that takes a primary or UNIQUE key of a row another open transaction
+     * deleted or changed: the table no longer holds that row, and it is committed still and comes back when the
+     * transaction rolls back. An UPDATE or a MERGE of the table waits for that transaction's lock instead.
+     *
+     * @param table the table
+     * @param name  its full name
+     * @param row   the row about to be stored
+     */
+    void refuseKeyOfOpenWrite(final Table table, final String name, final Row row) {
+        final List<EnforcedKey> keys = enforcedKeys(table);
+        if (keys.isEmpty()) {
+            return;
+        }
+        for (final Row standing : executor.getTransactionManager().rowsOpenWritesTook(name)) {
+            for (final EnforcedKey key : keys) {
+                final List<Object> value = key.valueOf(row);
+                if (value != null && value.equals(key.valueOf(standing))) {
+                    throw key.repeatedBy(row);
+                }
+            }
+        }
+    }
+
+    /**
      * Refuse a DELETE of a hybrid table's rows while a child row still names a key value only they hold, before any
      * row is deleted.
      *
@@ -401,6 +425,7 @@ final class HybridKeyGuard {
         if (executor.isDeferredApply()) {
             return executor.getTransactionManager().getCurrentTransaction().getWriteSet().overlayRows(storage, rows);
         }
-        return new ArrayList<>(rows.scan());
+        // Where DML applies at once the table holds what other open transactions wrote, which is not committed.
+        return executor.getTransactionManager().rowsWithoutOpenWrites(storage);
     }
 }

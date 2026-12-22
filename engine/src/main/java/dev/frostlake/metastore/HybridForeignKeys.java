@@ -106,6 +106,45 @@ public final class HybridForeignKeys {
     }
 
     /**
+     * Refuse a hybrid table whose foreign key names a table that is not hybrid: such keys hold only among hybrid
+     * tables (documented). A key on the table itself, and one whose parent is not there, are let by.
+     *
+     * @param table              the table that holds the keys
+     * @param fullyQualifiedName its full name
+     */
+    public void requireHybridParents(final Table table, final String fullyQualifiedName) {
+        if (!table.isHybrid()) {
+            return;
+        }
+        for (final ForeignKeyConstraint key : of(table, fullyQualifiedName)) {
+            requireHybridParent(table, fullyQualifiedName, key.getReferencedTable());
+        }
+    }
+
+    /**
+     * Refuse a foreign key of a hybrid table that names a table that is not hybrid.
+     *
+     * @param table              the table that holds the key
+     * @param fullyQualifiedName its full name
+     * @param parentName         the key's parent, by its full name
+     */
+    public void requireHybridParent(final Table table, final String fullyQualifiedName, final String parentName) {
+        final String named = QualifiedName.key(QualifiedName.parse(parentName).parts());
+        if (!table.isHybrid() || named.equals(fullyQualifiedName)) {
+            return;
+        }
+        final Table parent;
+        try {
+            parent = catalog.resolveTable(parentName);
+        } catch (final RuntimeException gone) {
+            return;
+        }
+        if (parent != table && !parent.isHybrid()) {
+            throw new RuntimeException(HybridKeys.AMONG_HYBRID_TABLES);
+        }
+    }
+
+    /**
      * The parent a key names, by the full name its rows are stored by.
      *
      * @param key the key

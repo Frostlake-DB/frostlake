@@ -133,10 +133,9 @@ public class SmallDecimalTextTest extends MeasuredCellsTestSupport {
             "SELECT 0.0000001::VARIANT, 0.00000012::VARIANT, 0.000001::VARIANT, 0.00001::VARIANT, 1.5::VARIANT");
         // Must answer; what it answers is left open, as the account's answer is not known.
         engine.execute("SELECT TO_VARIANT(0.0000001)");
-        // Snowflake's driver spells the cells of a parsed small decimal its own way.
+        // Whatever driver carries them: a cell Snowflake's driver reads back as the engine's value is the engine's cell.
         assertEngineAnswer(
-            readsThroughSnowflakeDriver() ? "1.0E-7|1.0E-7|1.2E-7|1.5E-7|1.0E-6"
-                : "0.0000001|1.0E-7|0.00000012|1.5E-7|0.000001",
+            "0.0000001|1.0E-7|0.00000012|1.5E-7|0.000001",
             "SELECT PARSE_JSON('0.0000001'), PARSE_JSON('1e-7'), PARSE_JSON('0.00000012'), PARSE_JSON('1.5e-7'), "
                 + "PARSE_JSON('0.000001')");
         assertAnswer(

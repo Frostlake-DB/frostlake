@@ -119,10 +119,16 @@ public final class VariantJsonFormat {
         } else if (node.isObject()) {
             writeObject(node, indent, depth, out);
         } else {
-            // A DOUBLE takes the account's fifteen-decimal form at every width, as it does compact.
-            out.append(VariantJsonText.isRewritableDouble(node)
-                ? VariantJsonText.doubleText(node.doubleValue()) : node.toString());
+            // A DOUBLE takes the account's fifteen-decimal form at every width, as it does compact, and a
+            // non-finite one its bare word, which a standard writer would quote into a string.
+            out.append(VariantJsonText.isRewritableDouble(node) ? VariantJsonText.doubleText(node.doubleValue())
+                : isNonFiniteDouble(node) ? Double.toString(node.doubleValue()) : node.toString());
         }
+    }
+
+    private static boolean isNonFiniteDouble(final JsonNode node) {
+        return node.isFloatingPointNumber() && !node.isBigDecimal()
+            && (Double.isNaN(node.doubleValue()) || Double.isInfinite(node.doubleValue()));
     }
 
     private static void writeArray(final JsonNode node, final int indent, final int depth,

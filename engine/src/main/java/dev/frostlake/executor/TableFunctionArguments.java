@@ -55,13 +55,15 @@ public final class TableFunctionArguments {
     private static final String ALERT_HISTORY = "ALERT_HISTORY";
     private static final String COPY_HISTORY = "COPY_HISTORY";
     private static final String GENERATOR = "GENERATOR";
+    private static final String GET_CONTACTS = "GET_CONTACTS";
+    private static final String CURRENT_TASK_GRAPHS = "CURRENT_TASK_GRAPHS";
 
     /** The database and the schema the SNOWFLAKE.CORE-only functions must be qualified with. */
     private static final String SNOWFLAKE = "SNOWFLAKE";
     private static final String CORE = "CORE";
 
     /** The table functions that exist ONLY as SNOWFLAKE.CORE's. */
-    private static final Set<String> SNOWFLAKE_CORE_ONLY = new HashSet<>(Arrays.asList("GET_CONTACTS"));
+    private static final Set<String> SNOWFLAKE_CORE_ONLY = new HashSet<>(Arrays.asList(GET_CONTACTS));
 
     /** The schema the INFORMATION_SCHEMA-only functions must be qualified with. */
     private static final String INFORMATION_SCHEMA = "INFORMATION_SCHEMA";
@@ -75,7 +77,7 @@ public final class TableFunctionArguments {
         new HashSet<>(Arrays.asList(QUERY_HISTORY, "QUERY_HISTORY_BY_SESSION", "QUERY_HISTORY_BY_USER",
             "QUERY_HISTORY_BY_WAREHOUSE", TASK_HISTORY, TAG_REFERENCES, "TAG_REFERENCES_ALL_COLUMNS",
             ALERT_HISTORY, COPY_HISTORY, "TASK_DEPENDENTS",
-            "CURRENT_TASK_GRAPHS", "COMPLETE_TASK_GRAPHS", "SERVERLESS_TASK_HISTORY",
+            CURRENT_TASK_GRAPHS, "COMPLETE_TASK_GRAPHS", "SERVERLESS_TASK_HISTORY",
             "DYNAMIC_TABLE_REFRESH_HISTORY", "POLICY_REFERENCES", DATA_METRIC_FUNCTION_REFERENCES));
 
     /**
@@ -112,6 +114,8 @@ public final class TableFunctionArguments {
         ACCEPTED_NAMES.put(SPLIT_TO_TABLE, new ArrayList<String>());
         ACCEPTED_NAMES.put(STRTOK_SPLIT_TO_TABLE, new ArrayList<String>());
         ACCEPTED_NAMES.put(InferSchemaArguments.FUNCTION, InferSchemaArguments.PARAMETERS);
+        // CURRENT_TASK_GRAPHS takes its two documented arguments by name and no other.
+        ACCEPTED_NAMES.put(CURRENT_TASK_GRAPHS, Arrays.asList("RESULT_LIMIT", "ROOT_TASK_NAME"));
         // TO_QUERY is deliberately absent: beyond SQL it takes ARBITRARY names, which bind to the
         // :name placeholders inside the text, so there is no list to check against.
 
@@ -365,6 +369,11 @@ public final class TableFunctionArguments {
                 && argumentTexts.size() > 2) {
             throw new RuntimeException(at(nameToken, "too many arguments for function ["
                 + shown(functionName, nameToken, qualified) + "] expected 2, got " + argumentTexts.size()));
+        }
+        if (GET_CONTACTS.equals(functionName) && argumentTexts.size() > 3) {
+            // The object, its domain and a contact are all a call takes.
+            throw new RuntimeException(at(nameToken, "too many arguments for function ["
+                + shown(functionName, nameToken, qualified) + "] expected 3, got " + argumentTexts.size()));
         }
         final int given = argumentTexts.size();
         if (FLATTEN.equals(functionName)) {

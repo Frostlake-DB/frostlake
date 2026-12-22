@@ -28,8 +28,8 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * Two tasks whose names differ only in case, {@code NC_KID} and {@code "nc_kid"}, are two tasks to a graph: a child
- * or a finalizer of one is none of the other's. SHOW TASKS is not run on the live account, so the engine alone is
- * asked.
+ * or a finalizer of one is none of the other's, and SHOW TASKS names the quoted one with its quotes. SHOW TASKS is not
+ * run on the live account, so the engine alone is asked.
  */
 public class TaskGraphNameCaseTest extends BaseDatabaseTest {
 
@@ -72,7 +72,7 @@ public class TaskGraphNameCaseTest extends BaseDatabaseTest {
         engine.execute("CREATE TASK nc_upper AFTER nc_kid AS SELECT 3");
         engine.execute("CREATE TASK nc_lower AFTER \"nc_kid\" AS SELECT 4");
         assertEquals("[\"" + PREFIX + "NC_KID\"]", taskCell("NC_UPPER", "predecessors"));
-        assertEquals("[\"" + PREFIX + "nc_kid\"]", taskCell("NC_LOWER", "predecessors"));
+        assertEquals("[\"" + PREFIX + "\\\"nc_kid\\\"\"]", taskCell("NC_LOWER", "predecessors"));
         assertEquals("NC_KID,NC_UPPER", dependents("test_db.test_schema.nc_kid"));
         assertEquals("nc_kid,NC_LOWER", dependents("test_db.test_schema.\"nc_kid\""));
     }
@@ -81,10 +81,10 @@ public class TaskGraphNameCaseTest extends BaseDatabaseTest {
     public void aTaskFollowsBothAndLeavesOneOfThem() {
         engine.execute("CREATE TASK nc_both AFTER nc_kid AS SELECT 3");
         engine.execute("ALTER TASK nc_both ADD AFTER \"nc_kid\"");
-        assertEquals("[\"" + PREFIX + "NC_KID\",\"" + PREFIX + "nc_kid\"]",
+        assertEquals("[\"" + PREFIX + "NC_KID\",\"" + PREFIX + "\\\"nc_kid\\\"\"]",
             taskCell("NC_BOTH", "predecessors"));
         engine.execute("ALTER TASK nc_both REMOVE AFTER nc_kid");
-        assertEquals("[\"" + PREFIX + "nc_kid\"]", taskCell("NC_BOTH", "predecessors"));
+        assertEquals("[\"" + PREFIX + "\\\"nc_kid\\\"\"]", taskCell("NC_BOTH", "predecessors"));
         assertEquals("Task NC_BOTH does not have predecessor NC_KID.",
             refusalOf("ALTER TASK nc_both REMOVE AFTER nc_kid"));
         assertEquals("nc_kid,NC_BOTH", dependents("test_db.test_schema.\"nc_kid\""));

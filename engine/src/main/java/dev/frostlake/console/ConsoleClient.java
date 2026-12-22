@@ -175,7 +175,10 @@ public class ConsoleClient {
                 executeSQL(sql);
 
             } catch (final Exception e) {
-                System.err.println("Error: " + e.getMessage());
+                // An error no command handled is shown where the session's output goes, and the session goes on.
+                logger.debug("Unexpected console error", e);
+                terminal.writer().println("Error: " + e.getMessage());
+                terminal.writer().flush();
             }
         }
 
@@ -247,6 +250,11 @@ public class ConsoleClient {
             // This allows !quit to work even if the user is mid-way through typing a command
             if (line.trim().startsWith("!") || line.trim().startsWith("\\")) {
                 return line.trim();
+            }
+
+            // An empty line before any statement text starts nothing: the same prompt asks again.
+            if (command.length() == 0 && line.trim().isEmpty()) {
+                continue;
             }
 
             command.append(line).append(" ");

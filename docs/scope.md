@@ -30,6 +30,8 @@ arguments read, a privacy policy to a table or a view with its entity key — an
 GET_DDL. Archival tiering and privacy budgets mean nothing to an in-memory engine, so neither kind changes what a
 query does: no row is archived or expires, and no budget is charged. As with SEARCH OPTIMIZATION, the observable
 surface is the metadata, and that is what Frostlake records and reports.
+A privacy policy takes APPLY and OWNERSHIP (`GRANT APPLY ON PRIVACY POLICY`), and is set on a table or a view by a
+role that holds APPLY on the policy or its ownership, or by an account administrator.
 
 ## DBT PROJECT — never created
 

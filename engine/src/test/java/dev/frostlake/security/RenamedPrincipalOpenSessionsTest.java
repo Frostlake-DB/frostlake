@@ -19,6 +19,7 @@ package dev.frostlake.security;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
+import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.AfterEach;
@@ -120,6 +121,31 @@ public class RenamedPrincipalOpenSessionsTest {
         say(admin, "CREATE USER rp_ann PASSWORD = '" + PASSWORD + "'");
         assertEquals("RP_ANNA", say(ann, "SELECT CURRENT_USER()"));
         assertEquals("RP_ANN", say(signIn("RP_ANN"), "SELECT CURRENT_USER()"));
+    }
+
+    /** The user column of the one transaction SHOW TRANSACTIONS IN ACCOUNT lists. */
+    private String transactionUser() {
+        final ResultSet listed = engine.executeQuery("SHOW TRANSACTIONS IN ACCOUNT", admin);
+        assertEquals(1, listed.getRows().size());
+        for (int i = 0; i < listed.getColumns().size(); i++) {
+            if ("user".equalsIgnoreCase(listed.getColumns().get(i).getName())) {
+                return String.valueOf(listed.getRows().get(0).getValue(i));
+            }
+        }
+        throw new AssertionError("SHOW TRANSACTIONS has no user column");
+    }
+
+    @Test
+    public void anOpenTransactionIsListedUnderItsUsersNewName() {
+        final SessionContext ann = signIn("RP_ANN");
+        say(ann, "BEGIN");
+        assertEquals("RP_ANN", transactionUser());
+        say(admin, "ALTER USER rp_ann RENAME TO rp_anna");
+        assertEquals("RP_ANNA", transactionUser());
+        // A user that takes the old name is another user: the open transaction is not its own.
+        say(admin, "CREATE USER rp_ann PASSWORD = '" + PASSWORD + "'");
+        assertEquals("RP_ANNA", transactionUser());
+        say(ann, "ROLLBACK");
     }
 
     @Test

@@ -16,6 +16,8 @@
 
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BuildInfo;
+
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.RowIdLifetime;
@@ -28,8 +30,8 @@ import java.sql.SQLFeatureNotSupportedException;
  * what the account's own driver says, answer for answer (live-verified), since that is the SQL Frostlake answers.
  * What it says about the driver — the cursor moves forward only and closes at commit — holds for both transports
  * alike; a named parameter of a callable statement binds, a surface of this driver's own. The product and the
- * driver name themselves as Frostlake, and each transport supplies its URL and user. The catalog listings run
- * through {@link JdbcMetadataQueries} over the connection, whichever transport carries it.
+ * driver name themselves as Frostlake at the build's version, and each transport supplies its URL and user. The
+ * catalog listings run through {@link JdbcMetadataQueries} over the connection, whichever transport carries it.
  */
 public abstract class AbstractDatabaseMetaData implements java.sql.DatabaseMetaData {
 
@@ -58,17 +60,17 @@ public abstract class AbstractDatabaseMetaData implements java.sql.DatabaseMetaD
 
     @Override
     public String getDatabaseProductVersion() throws SQLException {
-        return "1.0.0";
+        return BuildInfo.version();
     }
 
     @Override
     public int getDatabaseMajorVersion() throws SQLException {
-        return 1;
+        return BuildInfo.versionPart(BuildInfo.version(), 0);
     }
 
     @Override
     public int getDatabaseMinorVersion() throws SQLException {
-        return 0;
+        return BuildInfo.versionPart(BuildInfo.version(), 1);
     }
 
     @Override
@@ -78,17 +80,17 @@ public abstract class AbstractDatabaseMetaData implements java.sql.DatabaseMetaD
 
     @Override
     public String getDriverVersion() throws SQLException {
-        return "1.0.0";
+        return BuildInfo.version();
     }
 
     @Override
     public int getDriverMajorVersion() {
-        return 1;
+        return BuildInfo.versionPart(BuildInfo.version(), 0);
     }
 
     @Override
     public int getDriverMinorVersion() {
-        return 0;
+        return BuildInfo.versionPart(BuildInfo.version(), 1);
     }
 
     @Override
@@ -935,16 +937,22 @@ public abstract class AbstractDatabaseMetaData implements java.sql.DatabaseMetaD
         throw new SQLFeatureNotSupportedException("getFunctionColumns not supported");
     }
 
+    /** Eight columns and no row: a privilege is granted on a table, never on one of its columns. */
     @Override
     public ResultSet getColumnPrivileges(final String catalog, final String schema, final String table,
                                          final String columnNamePattern) throws SQLException {
-        throw new SQLFeatureNotSupportedException("getColumnPrivileges not supported");
+        return connection.createStatement().executeQuery("""
+            SELECT CAST(NULL AS VARCHAR) AS TABLE_CAT, CAST(NULL AS VARCHAR) AS TABLE_SCHEM,
+                   CAST(NULL AS VARCHAR) AS TABLE_NAME, CAST(NULL AS VARCHAR) AS COLUMN_NAME,
+                   CAST(NULL AS VARCHAR) AS GRANTOR, CAST(NULL AS VARCHAR) AS GRANTEE,
+                   CAST(NULL AS VARCHAR) AS PRIVILEGE, CAST(NULL AS VARCHAR) AS IS_GRANTABLE WHERE 1=0""");
     }
 
+    /** The privileges granted on tables, one row each, as INFORMATION_SCHEMA.TABLE_PRIVILEGES lists them. */
     @Override
     public ResultSet getTablePrivileges(final String catalog, final String schemaPattern,
                                         final String tableNamePattern) throws SQLException {
-        throw new SQLFeatureNotSupportedException("getTablePrivileges not supported");
+        return JdbcMetadataQueries.tablePrivileges(connection, catalog, schemaPattern, tableNamePattern);
     }
 
     @Override

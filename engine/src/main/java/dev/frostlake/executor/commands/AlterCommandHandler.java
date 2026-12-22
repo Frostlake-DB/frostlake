@@ -51,6 +51,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.ColumnRenames;
 import dev.frostlake.metastore.DataMetricFunctions;
 import dev.frostlake.metastore.FutureGrants;
+import dev.frostlake.metastore.HybridForeignKeys;
 import dev.frostlake.metastore.HybridKeys;
 import dev.frostlake.metastore.InstanceFamilies;
 import dev.frostlake.metastore.MaterializedViewValidity;
@@ -965,7 +966,7 @@ public class AlterCommandHandler implements CommandHandler {
                         catalog.resolveTable(QualifiedName.of(tableParts)).markDdl(catalog.currentUserForDdl());
                         logger.trace("Swapped table {} with {}", tableName, other);
                     } else if (ctx.tableAction().PRIVACY() != null || ctx.tableAction().lifecycle != null) {
-                        new PrivacyLifecycleAttachments(catalog).alter(table, ctx.tableAction());
+                        new PrivacyLifecycleAttachments(catalog, queryExecutor).alter(table, ctx.tableAction());
                     } else if (ctx.tableAction().lifecycleDrop != null) {
                         answered = PrivacyLifecycleAttachments.detachStorage(table);
                     } else if (ctx.tableAction().RENAME() != null && ctx.tableAction().COLUMN() == null
@@ -1436,6 +1437,8 @@ public class AlterCommandHandler implements CommandHandler {
                                     KeyConstraintProperties.read(constraintCtx.keyConstraintProperty()).rely()));
                             HybridKeys.requireParentInDatabase(table,
                                 catalog.resolveOwningSchema(tableName).getDatabaseName(), fk.getReferencedTable());
+                            new HybridForeignKeys(catalog).requireHybridParent(table,
+                                queryExecutor.getFullyQualifiedTableName(tableName), fk.getReferencedTable());
                             table.addForeignKey(fk);
                             table.markConstraintCreated(fk.getConstraintName());
                             logger.trace("Added FOREIGN KEY constraint to table {}: {} -> {}", tableName, columns,
@@ -1752,7 +1755,8 @@ public class AlterCommandHandler implements CommandHandler {
                 } else if (ctx.viewAction().UNSET() != null && ctx.viewAction().JOIN() != null) {
                     unsetViewJoinPolicy(view);
                 } else if (ctx.viewAction().PRIVACY() != null) {
-                    new PrivacyLifecycleAttachments(catalog).alterView(view, viewColumns(view), ctx.viewAction());
+                    new PrivacyLifecycleAttachments(catalog, queryExecutor).alterView(view, viewColumns(view),
+                        ctx.viewAction());
                 } else if (ctx.viewAction().CONTACT() != null && !ctx.viewAction().contactAssignment().isEmpty()) {
                     setContacts(view, ctx.viewAction().contactAssignment());
                 } else if (ctx.viewAction().CONTACT() != null) {
@@ -3564,6 +3568,12 @@ public class AlterCommandHandler implements CommandHandler {
     /** Rename a constraint, refusing an unknown name in live's wording for a missing constraint. */
     private static void requireConstraintRenamed(final Table table, final String oldName,
             final String newName) {
+        // A name another constraint of the table carries is refused as ADD CONSTRAINT refuses it.
+        if (!oldName.equalsIgnoreCase(newName) && table.hasRenamableConstraint(oldName)
+                && table.hasConstraintNamed(newName)) {
+            throw ColumnDefinitionParser.constraintNameTaken(newName, table.isForeignKeyNamed(oldName),
+                table.getName());
+        }
         if (!table.renameConstraint(oldName, newName)) {
             throw new RuntimeException(SqlCompilationError.of(
                 "constraint '" + oldName.toUpperCase(Locale.ROOT) + "' does not exist"));
@@ -4149,6 +4159,9 @@ public class AlterCommandHandler implements CommandHandler {
             // The sessions that run as the user go on running as it.
             if (queryExecutor.getSecurityManager() != null) {
                 queryExecutor.getSecurityManager().getSessionContext().renameUser(heldName, user.getName());
+            }
+            if (queryExecutor.getTransactionManager() != null) {
+                queryExecutor.getTransactionManager().renameUser(heldName, user.getName());
             }
             logger.trace("Renamed user {} to {}", userName, newName);
         } else if (!action.userProperty().isEmpty() || parameters != null) {

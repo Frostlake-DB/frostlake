@@ -1093,6 +1093,49 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
             || columnForeignKeyConstraintNames.containsValue(constraintName);
     }
 
+    /**
+     * Whether {@link #renameConstraint} would find a constraint of this name.
+     *
+     * @param constraintName the name, in any case
+     * @return whether a key constraint carries it
+     */
+    public boolean hasRenamableConstraint(final String constraintName) {
+        for (final UniqueConstraint unique : uniqueConstraints) {
+            if (unique.getConstraintName().equalsIgnoreCase(constraintName)) {
+                return true;
+            }
+        }
+        if (primaryKeyConstraintName != null && primaryKeyConstraintName.equalsIgnoreCase(constraintName)) {
+            return true;
+        }
+        for (final String name : uniqueConstraintNames.values()) {
+            if (name != null && name.equalsIgnoreCase(constraintName)) {
+                return true;
+            }
+        }
+        return isForeignKeyNamed(constraintName);
+    }
+
+    /**
+     * Whether a constraint name is a foreign key's: a declared one's, or the one a column's REFERENCES carries.
+     *
+     * @param constraintName the name, in any case
+     * @return whether a foreign key carries it
+     */
+    public boolean isForeignKeyNamed(final String constraintName) {
+        for (final ForeignKeyConstraint foreignKey : foreignKeys) {
+            if (foreignKey.getConstraintName().equalsIgnoreCase(constraintName)) {
+                return true;
+            }
+        }
+        for (final String name : columnForeignKeyConstraintNames.values()) {
+            if (name != null && name.equalsIgnoreCase(constraintName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** The columns a named constraint covers, or an empty list when no constraint carries that name. */
     public List<String> constraintColumns(final String constraintName) {
         for (final UniqueConstraint unique : uniqueConstraints) {

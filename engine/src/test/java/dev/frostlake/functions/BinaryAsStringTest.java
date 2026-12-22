@@ -53,4 +53,18 @@ public class BinaryAsStringTest extends BaseDatabaseTest {
             + "too many arguments for function [BINARY_AS_STRING(TO_BINARY('61', 'HEX'), 1)] expected 1, got 2",
             StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING(TO_BINARY('61', 'HEX'), 1)"));
     }
+
+    /** Only a BINARY is read: a text, a number, a BOOLEAN and a date are refused by the call's types. */
+    @Test
+    public void anArgumentThatIsNoBinaryIsRefusedByItsType() {
+        final String refused = "SQL compilation error: error line 1 at position 7\n"
+            + "Invalid argument types for function 'BINARY_AS_STRING': (";
+        assertEquals(refused + "VARCHAR(1))", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING('a')"));
+        assertEquals(refused + "NUMBER(1,0))", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING(1)"));
+        assertEquals(refused + "BOOLEAN)", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING(TRUE)"));
+        assertEquals(refused + "DATE)", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING('2024-01-01'::DATE)"));
+        engine.execute("CREATE TABLE bs_text (t VARCHAR(5))");
+        assertEquals(refused + "VARCHAR(5))", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING(t) FROM bs_text"),
+            "over no row too");
+    }
 }

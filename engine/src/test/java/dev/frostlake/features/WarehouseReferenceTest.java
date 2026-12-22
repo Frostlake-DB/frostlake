@@ -117,6 +117,8 @@ public class WarehouseReferenceTest extends BaseDatabaseTest {
         } catch (final RuntimeException refused) {
             LiveFeatureGate.skipIfAccountTierBlocks(refused);
         }
+        final ResultSet services = engine.executeQuery("SHOW CORTEX SEARCH SERVICES LIKE 'svc'");
+        assertEquals("PRESENT_WH", cell(services, soleRowWhere(services, "name", "SVC"), "warehouse"));
     }
 
     /** A statement that names no warehouse at all is not a reference, so nothing is checked. */
