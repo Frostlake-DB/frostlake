@@ -57,11 +57,9 @@ public class HavingAggregateSubqueryGroupingTest extends MeasuredCellsTestSuppor
             "false ;; true",
             "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(g.v) FROM g WHERE g.id < fz.id)) > 0 OR TRUE "
                 + "ORDER BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 14",
+        assertEngineAnswer("true|65 ;; false|67",
             "SELECT b, MAX((SELECT MAX(fz.id + g.v) FROM g)) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 41",
+        assertEngineAnswer("true ;; false",
             "SELECT b FROM fz GROUP BY b ORDER BY MAX((SELECT MAX(fz.id + g.v) FROM g))");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",

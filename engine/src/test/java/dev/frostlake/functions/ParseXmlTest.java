@@ -108,6 +108,14 @@ public class ParseXmlTest extends BaseDatabaseTest {
         assertEquals("DOUBLE", text("SELECT TYPEOF(PARSE_XML('<a>1e5</a>'):\"$\")"));
     }
 
+    /** The flag is a BOOLEAN: a text that names none is refused, one that names one is read. */
+    @Test
+    public void aFlagThatNamesNoBooleanIsRefused() {
+        assertEquals("Boolean value 'x' is not recognized", refusal("SELECT PARSE_XML('<a/>', 'x')"));
+        assertEquals("{\"$\":\"22\",\"@\":\"a\"}", text("SELECT TO_JSON(PARSE_XML('<a>22</a>', 'true'))"));
+        assertEquals("{\"$\":22,\"@\":\"a\"}", text("SELECT TO_JSON(PARSE_XML('<a>22</a>', 'false'))"));
+    }
+
     @Test
     public void disableAutoConvertKeepsText() {
         assertEquals("{\"$\":\"22\",\"@\":\"a\"}", text("SELECT TO_JSON(PARSE_XML('<a>22</a>', TRUE))"));

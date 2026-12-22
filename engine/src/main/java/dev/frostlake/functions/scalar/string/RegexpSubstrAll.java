@@ -33,7 +33,7 @@ import java.util.regex.Matcher;
  * VARIANT ARRAY with an element for every match at or after {@code position} (1-based, default 1), starting
  * from the {@code occurrence}-th match (default 1). With the {@code e} flag or an explicit {@code group_num}
  * (which implies {@code e}), each element is the matching capture group (group 1 by default) rather than the
- * whole match. No matches yields an empty array; any NULL argument yields NULL. REGEXP_EXTRACT_ALL is an
+ * whole match, the empty text where the group took no part in it. No matches yields an empty array; any NULL argument yields NULL. REGEXP_EXTRACT_ALL is an
  * exact alias.
  */
 public class RegexpSubstrAll extends TextArgumentFunction {

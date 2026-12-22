@@ -17,6 +17,7 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -485,10 +486,6 @@ public class LateralQuerySubqueryTest extends BaseDatabaseTest {
                 "p1, 3 | p2, 4 | p3, null"},
             {"SELECT x.id, (SELECT d.v FROM (SELECT x.n v) d) FROM t x ORDER BY 1",
                 "p1, 2 | p2, 3 | p3, null"},
-            {"SELECT x.id, (SELECT MAX(d.v) FROM (SELECT x.n v) d) FROM t x ORDER BY 1",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 14"},
-            {"SELECT x.id, x.n IN (SELECT d.v FROM (SELECT x.n v) d) FROM t x ORDER BY 1",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 21"},
             {"SELECT x.id, (SELECT l.v FROM LATERAL (SELECT x.n v) l WHERE l.v > 2) FROM t x ORDER BY 1",
                 "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 14"},
             {"SELECT x.id, (SELECT l.v FROM LATERAL (SELECT x.n v, 1 w) l) FROM t x ORDER BY 1",
@@ -504,6 +501,10 @@ public class LateralQuerySubqueryTest extends BaseDatabaseTest {
             {"SELECT x.id, EXISTS (SELECT 1 FROM LATERAL (SELECT x.n v) l) FROM t x ORDER BY 1",
                 "p1, true | p2, true | p3, true"},
         });
+        EngineOnlyAnswers.assertAnswer(engine, "p1|2 ;; p2|3 ;; p3|null",
+            "SELECT x.id, (SELECT MAX(d.v) FROM (SELECT x.n v) d) FROM t x ORDER BY 1");
+        EngineOnlyAnswers.assertAnswer(engine, "p1|true ;; p2|true ;; p3|false",
+            "SELECT x.id, x.n IN (SELECT d.v FROM (SELECT x.n v) d) FROM t x ORDER BY 1");
     }
 
     /** An IN over a query that joins a lateral query answers FALSE for a NULL subject; one over a lateral table function answers NULL. */

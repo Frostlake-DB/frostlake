@@ -28,6 +28,7 @@ import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StorageIntegrationReference;
 import dev.frostlake.executor.WarehouseReference;
 import dev.frostlake.executor.copy.StreamingDataSource;
+import dev.frostlake.executor.expressions.TaskConditionWalk;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
@@ -136,6 +137,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
             }
             final TaskProperties properties = new TaskProperties(catalog, schema);
             properties.compile(settings);
+            if (ctx.WHEN() != null && ctx.booleanExpr() != null) {
+                TaskConditionWalk.require(ddl.getOriginalText(ctx.booleanExpr()));
+            }
             final Task task = new Task(taskName, null, null, sqlText, null);
             // The owner is worked out here, for the checks that read it; the future grants apply only once the
             // task is added, so CREATE OR ALTER and a refused CREATE OR REPLACE leave the grants on the task that

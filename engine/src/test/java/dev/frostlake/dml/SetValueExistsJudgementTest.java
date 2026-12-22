@@ -16,14 +16,11 @@
 
 package dev.frostlake.dml;
 
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An EXISTS in an UPDATE's or a MERGE's SET value is judged as a select item of a query over the target is: one
@@ -45,15 +42,23 @@ public class SetValueExistsJudgementTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aNullTestOfTheTargetIsRefusedAtTheExists() {
-        assertRefusedAt(18, "UPDATE tm SET b = EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)");
-        assertRefusedAt(22, "UPDATE tm SET b = NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NOT NULL)");
-        assertRefusedAt(18, "UPDATE tm SET b = EXISTS (SELECT 1 FROM i WHERE i.k = tm.k AND tm.k IS NULL)");
-        assertRefusedAt(23, "UPDATE tm SET b = (NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL))");
-        assertRefusedAt(86, MERGE + "EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)");
-        assertRefusedAt(90, MERGE + "NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NOT NULL)");
-        assertRefusedAt(86, MERGE + "EXISTS (SELECT 1 FROM i WHERE i.k = tm.k AND tm.k IS NULL)");
-        assertRefusedAt(91, MERGE + "(NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL))");
+    public void aNullTestOfTheTargetIsAnsweredAtTheExists() {
+        EngineOnlyAnswers.assertAnswer(engine, "3|0",
+            "UPDATE tm SET b = EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)");
+        EngineOnlyAnswers.assertAnswer(engine, "3|0",
+            "UPDATE tm SET b = NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NOT NULL)");
+        EngineOnlyAnswers.assertAnswer(engine, "3|0",
+            "UPDATE tm SET b = EXISTS (SELECT 1 FROM i WHERE i.k = tm.k AND tm.k IS NULL)");
+        EngineOnlyAnswers.assertAnswer(engine, "3|0",
+            "UPDATE tm SET b = (NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL))");
+        EngineOnlyAnswers.assertAnswer(engine, "0",
+            MERGE + "EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)");
+        EngineOnlyAnswers.assertAnswer(engine, "0",
+            MERGE + "NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NOT NULL)");
+        EngineOnlyAnswers.assertAnswer(engine, "0",
+            MERGE + "EXISTS (SELECT 1 FROM i WHERE i.k = tm.k AND tm.k IS NULL)");
+        EngineOnlyAnswers.assertAnswer(engine, "0",
+            MERGE + "(NOT EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL))");
     }
 
     @Test
@@ -76,14 +81,4 @@ public class SetValueExistsJudgementTest extends MeasuredCellsTestSupport {
         assertAnswer("1|2 ;; 2|5 ;; null|1", "SELECT k, a FROM tm ORDER BY k");
     }
 
-    private void assertRefusedAt(final int position, final String sql) {
-        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute(sql);
-            }
-        });
-        assertEquals("SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position "
-            + position, refused.getMessage(), sql);
-    }
 }

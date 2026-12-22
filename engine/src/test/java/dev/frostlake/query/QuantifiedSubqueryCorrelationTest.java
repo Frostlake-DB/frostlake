@@ -70,26 +70,19 @@ public class QuantifiedSubqueryCorrelationTest extends MeasuredCellsTestSupport 
                 "REFUSED SQL compilation error: | Subquery containing correlated aggregate function [MAX(FZ.ID)] "
                 + "can only appear in having or select clause"},
             {"SELECT id FROM fz WHERE id = ANY (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id > ANY (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id = ANY (SELECT g.id FROM g WHERE fz.b) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE fz.b) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id = ANY (SELECT g.id FROM g WHERE g.id = fz.id UNION SELECT 7) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id UNION SELECT 7) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT b FROM fz GROUP BY b HAVING 55 = ANY (SELECT MAX(fz.id + g.v) FROM g)",
                 "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression"},
             {"SELECT b FROM fz GROUP BY b HAVING 55 IN (SELECT MAX(fz.id + g.v) FROM g)",
@@ -101,20 +94,15 @@ public class QuantifiedSubqueryCorrelationTest extends MeasuredCellsTestSupport 
                 "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
                 + "[SCALED_ROUND_INT_DIVIDE(SUM(FZ.ID), COUNT(FZ.ID))] can only appear in having or select clause"},
             {"SELECT id, id = ANY (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 16"},
+                "5|true ;; 7|false", ENGINE_ONLY},
             {"SELECT id, id IN (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "5|true ;; 7|false", ENGINE_ONLY},
             {"SELECT id, id <> ALL (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "5|false ;; 7|true", ENGINE_ONLY},
             {"SELECT id, id NOT IN (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 22"},
+                "5|false ;; 7|true", ENGINE_ONLY},
             {"SELECT id, id >= ALL (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "5|true ;; 7|true", ENGINE_ONLY},
         });
     }
 
@@ -161,28 +149,23 @@ public class QuantifiedSubqueryCorrelationTest extends MeasuredCellsTestSupport 
             {"SELECT id, id IN (SELECT g.id FROM g WHERE g.v > fz.id GROUP BY g.id) FROM fz ORDER BY id",
                 "5|true ;; 7|false"},
             {"SELECT id FROM fz WHERE id = SOME (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id != ALL (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "7", ENGINE_ONLY},
             {"SELECT b FROM fz GROUP BY b HAVING MAX(id) = ANY (SELECT g.id FROM g WHERE g.v > MAX(fz.id) LIMIT 1)",
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 45"},
             {"SELECT id FROM fz WHERE id = ANY (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) AND b ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE b AND id > ANY (SELECT g.id FROM g WHERE fz.b) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz QUALIFY id = ANY (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
                 "REFUSED SQL compilation error: error line 1 at position 18 | found QUALIFY clause but no window "
                 + "function."},
             {"SELECT id FROM fz ORDER BY id = ANY (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1), id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "7 ;; 5", ENGINE_ONLY},
             {"SELECT (SELECT 1 WHERE 5 = ANY (SELECT g.id FROM g WHERE g.id = fz.id LIMIT 1)) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8"},
+                "1 ;; null", ENGINE_ONLY},
         });
     }
 

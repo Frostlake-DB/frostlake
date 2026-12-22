@@ -39,16 +39,13 @@ public class ScalarOverloadCorrelationTest extends MeasuredCellsTestSupport {
                 + "def aggregate_state(self):\n        return self._s\n    def accumulate(self, x):\n        self._s "
                 + "+= str(x)\n    def merge(self, other):\n        self._s += other\n    def finish(self):\n        "
                 + "return 'agg:' + self._s\n$$");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("scalar1 ;; scalar2",
             "SELECT (SELECT mix(t2.v) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
         assertAnswer("agg:a ;; agg:b", "SELECT (SELECT mix(t2.s) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("A ;; B",
             "SELECT (SELECT UPPER(t2.s) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
         assertAnswer("a ;; b", "SELECT (SELECT MAX(t2.s) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("scalar1 ;; scalar2",
             "SELECT (SELECT mix(t2.v) FROM t t2 WHERE t2.v = t.v LIMIT 1) FROM t ORDER BY 1");
         assertAnswer("1", "SELECT v FROM t WHERE (SELECT mix(t.v)) = 'scalar1'");
         assertAnswer("1", "SELECT v FROM t WHERE (SELECT UPPER(t.s)) = 'A'");

@@ -45,11 +45,9 @@ public class SelectListPerGroupSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("5|y ;; 7|n",
             "SELECT id, CASE WHEN MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 THEN 'y' ELSE 'n' END FROM fz "
                 + "GROUP BY id ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 15",
+        assertEngineAnswer("5|51 ;; 7|null",
             "SELECT id, MAX((SELECT g.v FROM g WHERE g.id = fz.id)) + 1 FROM fz GROUP BY id ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 15",
+        assertEngineAnswer("5|50 ;; 7|null",
             "SELECT id, MAX((SELECT g.v FROM g WHERE g.id = fz.id)) AS m FROM fz GROUP BY id ORDER BY id");
         assertAnswer("5|false ;; 7|null",
             "SELECT id, NOT (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0) AS x FROM fz GROUP BY id ORDER BY id");

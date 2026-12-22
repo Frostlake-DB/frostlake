@@ -141,7 +141,7 @@ public class WalAppendOutsideTransactionTest {
     public void aStatementTheLogCannotKeepRefusesTheWritesAfterIt() throws ReflectiveOperationException, IOException {
         final DatabaseEngine engine = started(crashingEngine());
         breakTheLog(engine);
-        assertEquals("WAL append failed: null", assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE u (i INT)");
@@ -172,7 +172,7 @@ public class WalAppendOutsideTransactionTest {
     public void aCheckpointOnceTheLogMendsLetsWritesRunAgain() throws ReflectiveOperationException, IOException {
         final DatabaseEngine engine = started(crashingEngine());
         breakTheLog(engine);
-        assertEquals("WAL append failed: null", assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE u (i INT)");

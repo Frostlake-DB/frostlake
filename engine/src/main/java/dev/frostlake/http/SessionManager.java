@@ -171,6 +171,21 @@ public class SessionManager {
     }
 
     /**
+     * Removes a session that ended, unless another one has started under its id since.
+     *
+     * @param sessionId the session's id
+     * @param session   the session that ended
+     * @return false where the id names another session by now, which stays
+     */
+    public boolean removeSession(final String sessionId, final SessionContext session) {
+        if (sessions.remove(sessionId, session)) {
+            logger.info("Removed session: {}", sessionId);
+            return true;
+        }
+        return !sessions.containsKey(sessionId);
+    }
+
+    /**
      * Clean up expired sessions
      */
     private void cleanupExpiredSessions() {
@@ -183,13 +198,30 @@ public class SessionManager {
      * state for it — what releasing a session does. Removing the map entry alone used to leave an expired
      * session's transaction running, listed in SHOW TRANSACTIONS with its locks held, for the server's life.
      *
+     * <p>A session with a request that runs or waits to run is not idle, however long ago the request came: ending
+     * it rolled the transaction back that its statement had just answered success in.
+     *
      * @param idleMs how long a session may sit idle before it is ended
      * @return how many sessions were ended
      */
     public int expireSessionsIdleFor(final long idleMs) {
+        return endSessions(idleMs, false);
+    }
+
+    /**
+     * Ends every session, as {@link #expireSessionsIdleFor} ends an idle one; a session whose request still runs
+     * ends once that request is over.
+     *
+     * @return how many sessions were ended
+     */
+    public int endAllSessions() {
+        return endSessions(-1L, true);
+    }
+
+    private int endSessions(final long idleMs, final boolean all) {
         int removed = 0;
         for (final Map.Entry<String, SessionContext> entry : sessions.entrySet()) {
-            if (entry.getValue().isExpired(idleMs) && sessions.remove(entry.getKey(), entry.getValue())) {
+            if ((all || entry.getValue().endIfIdle(idleMs)) && sessions.remove(entry.getKey(), entry.getValue())) {
                 removed++;
                 logger.debug("Cleaned up expired session: {}", entry.getKey());
                 final ExpiredSessionListener listener = expiredSessionListener;

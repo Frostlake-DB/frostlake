@@ -34,17 +34,13 @@ public class AggregateArgumentRefusalPlaceTest extends MeasuredCellsTestSupport 
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
         engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 22",
+        assertEngineAnswer("true|65 ;; false|0",
             "SELECT b, MAX(IFF(b, (SELECT MAX(fz.id + g.v) FROM g), 0)) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 49",
+        assertEngineAnswer("false ;; true",
             "SELECT b FROM fz GROUP BY b ORDER BY MAX(IFF(b, (SELECT MAX(fz.id + g.v) FROM g), 0))");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 32",
+        assertEngineAnswer("true|65 ;; false|null",
             "SELECT b, MAX(CASE WHEN b THEN (SELECT MAX(fz.id + g.v) FROM g) END) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 24",
+        assertEngineAnswer("true|65 ;; false|67",
             "SELECT b, SUM(COALESCE((SELECT MAX(fz.id + g.v) FROM g), 0)) FROM fz GROUP BY b");
         assertAnswer(
             "REFUSED Division by zero",
@@ -55,8 +51,7 @@ public class AggregateArgumentRefusalPlaceTest extends MeasuredCellsTestSupport 
         assertAnswer(
             "REFUSED Single-row subquery returns more than one row.",
             "SELECT b, MAX(IFF(b, (SELECT g.v FROM g), 0)) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 2, position 2",
+        assertEngineAnswer("true|65 ;; false|0",
             "SELECT b, MAX(IFF(b,\n (SELECT MAX(fz.id + g.v) FROM g), 0)) FROM fz GROUP BY b");
     }
 }

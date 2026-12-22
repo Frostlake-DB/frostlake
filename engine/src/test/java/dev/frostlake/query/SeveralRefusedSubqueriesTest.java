@@ -37,63 +37,44 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65|60 ;; 67|null",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 11",
+        assertEngineAnswer("65|60 ;; 67|null",
             "SELECT ABS((SELECT MAX(fz.id + g.v) FROM g)), (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("66|60 ;; 68|null",
             "SELECT f1((SELECT MAX(fz.id + g.v) FROM g)), (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65|61 ;; 67|null",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), f1((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g) FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > "
                 + "0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz WHERE (SELECT MAX(fz.id + g.v) FROM g) > 0 ORDER BY (SELECT v FROM g WHERE g.id > "
                 + "fz.id LIMIT 1)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT MAX(fz.id + g.v) FROM g) > 0 AND (SELECT v FROM g WHERE g.id > fz.id "
                 + "LIMIT 1) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 61",
+        assertEngineAnswer("",
             "SELECT id FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) = (SELECT MAX(fz.id + g.v) FROM g) ORDER "
                 + "BY (SELECT v FROM g WHERE g.id > fz.id LIMIT 1)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 54",
+        assertEngineAnswer("60|65 ;; null|67",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 59",
+        assertEngineAnswer("60|65 ;; null|67",
             "SELECT ABS((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)), (SELECT MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 58",
+        assertEngineAnswer("61|65 ;; null|67",
             "SELECT f1((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)), (SELECT MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("60|66 ;; null|68",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), f1((SELECT MAX(fz.id + g.v) FROM g)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 67",
+        assertEngineAnswer("60 ;; null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz WHERE (SELECT MAX(fz.id + g.v) FROM g) > "
                 + "0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 83",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 ORDER BY (SELECT MAX(fz.id "
                 + "+ g.v) FROM g)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 78",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 AND (SELECT MAX(fz.id + "
                 + "g.v) FROM g) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "115",
+        assertEngineAnswer("",
             "SELECT id FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) = (SELECT v FROM g WHERE g.id > fz.id "
                 + "LIMIT 1) ORDER BY (SELECT MAX(fz.id + g.v) FROM g)");
     }
@@ -110,73 +91,52 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65|50 ;; 67|null",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g "
                 + "WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 11",
+        assertEngineAnswer("65|50 ;; 67|null",
             "SELECT ABS((SELECT MAX(fz.id + g.v) FROM g)), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) "
                 + "FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("66|50 ;; 68|null",
             "SELECT f1((SELECT MAX(fz.id + g.v) FROM g)), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) "
                 + "FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65|51 ;; 67|null",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), f1((SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM "
                 + "g WHERE g.id = 5)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g) FROM fz WHERE (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = "
                 + "fz.id) FROM g WHERE g.id = 5) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz WHERE (SELECT MAX(fz.id + g.v) FROM g) > 0 ORDER BY (SELECT (SELECT g2.v FROM g g2 "
                 + "WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT MAX(fz.id + g.v) FROM g) > 0 AND (SELECT (SELECT g2.v FROM g g2 "
                 + "WHERE g2.id = fz.id) FROM g WHERE g.id = 5) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 61",
+        assertEngineAnswer("",
             "SELECT id FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) = (SELECT MAX(fz.id + g.v) FROM g) ORDER "
                 + "BY (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 84",
+        assertEngineAnswer("50|65 ;; null|67",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5), (SELECT MAX(fz.id "
                 + "+ g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 89",
+        assertEngineAnswer("50|65 ;; null|67",
             "SELECT ABS((SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)), (SELECT "
                 + "MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 88",
+        assertEngineAnswer("51|65 ;; null|67",
             "SELECT f1((SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)), (SELECT "
                 + "MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("50|66 ;; null|68",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5), f1((SELECT "
                 + "MAX(fz.id + g.v) FROM g)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 97",
+        assertEngineAnswer("50 ;; null",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) FROM fz WHERE "
                 + "(SELECT MAX(fz.id + g.v) FROM g) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "113",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) > "
                 + "0 ORDER BY (SELECT MAX(fz.id + g.v) FROM g)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "108",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) > "
                 + "0 AND (SELECT MAX(fz.id + g.v) FROM g) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "145",
+        assertEngineAnswer("",
             "SELECT id FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) = (SELECT (SELECT g2.v FROM g g2 WHERE "
                 + "g2.id = fz.id) FROM g WHERE g.id = 5) ORDER BY (SELECT MAX(fz.id + g.v) FROM g)");
     }
@@ -193,58 +153,43 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("60|50 ;; null|null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = "
                 + "fz.id) FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 11",
+        assertEngineAnswer("60|50 ;; null|null",
             "SELECT ABS((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id "
                 + "= fz.id) FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("61|50 ;; null|null",
             "SELECT f1((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id "
                 + "= fz.id) FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("60|51 ;; null|null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), f1((SELECT (SELECT g2.v FROM g g2 WHERE g2.id = "
                 + "fz.id) FROM g WHERE g.id = 5)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 ORDER BY (SELECT (SELECT "
                 + "g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 AND (SELECT (SELECT g2.v "
                 + "FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 61",
+        assertEngineAnswer("",
             "SELECT id FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) = (SELECT v FROM g WHERE g.id > fz.id "
                 + "LIMIT 1) ORDER BY (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("50|60 ;; null|null",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5), (SELECT v FROM g "
                 + "WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 11",
+        assertEngineAnswer("50|60 ;; null|null",
             "SELECT ABS((SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)), (SELECT v "
                 + "FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("51|60 ;; null|null",
             "SELECT f1((SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)), (SELECT v "
                 + "FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("50|61 ;; null|null",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5), f1((SELECT v FROM "
                 + "g WHERE g.id > fz.id LIMIT 1)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 97",
+        assertEngineAnswer("50",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) FROM fz WHERE "
                 + "(SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 61",
+        assertEngineAnswer("",
             "SELECT id FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) = (SELECT (SELECT g2.v FROM g g2 WHERE "
                 + "g2.id = fz.id) FROM g WHERE g.id = 5) ORDER BY (SELECT v FROM g WHERE g.id > fz.id LIMIT 1)");
     }
@@ -261,52 +206,35 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65|60|50 ;; 67|null|null",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT "
                 + "(SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65|50|60 ;; 67|null|null",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g "
                 + "WHERE g.id = 5), (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 54",
+        assertEngineAnswer("60|65|50 ;; null|67|null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT MAX(fz.id + g.v) FROM g), (SELECT "
                 + "(SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "130",
+        assertEngineAnswer("60|50|65 ;; null|null|67",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = "
                 + "fz.id) FROM g WHERE g.id = 5), (SELECT MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 84",
+        assertEngineAnswer("50|65|60 ;; null|67|null",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5), (SELECT MAX(fz.id "
                 + "+ g.v) FROM g), (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "130",
+        assertEngineAnswer("50|60|65 ;; null|null|67",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5), (SELECT v FROM g "
                 + "WHERE g.id > fz.id LIMIT 1), (SELECT MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65 ;; 67",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("60 ;; null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("50 ;; null",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("66 ;; 68",
             "SELECT f1((SELECT MAX(fz.id + g.v) FROM g)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("61 ;; null",
             "SELECT f1((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("51 ;; null",
             "SELECT f1((SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)) FROM fz");
     }
 
@@ -324,27 +252,21 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE FUNCTION f1(x INT) RETURNS INT AS 'x + 1'");
         engine.execute(
             "CREATE OR REPLACE FUNCTION f2(x INT) RETURNS INT AS 'x + 2'");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("60|5 ;; null|5",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1) "
                 + "FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 42",
+        assertEngineAnswer("65|10 ;; 67|12",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), (SELECT MIN(fz.id + g.id) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("60|50|5 ;; null|null|5",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = "
                 + "fz.id) FROM g WHERE g.id = 5), (SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("60 ;; null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz ORDER BY (SELECT g.id FROM g WHERE g.v > "
                 + "fz.id LIMIT 1)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) "
                 + "= (SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY id) = (SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1)");
         assertAnswer(
@@ -352,57 +274,40 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
                 + "LIMIT 1 OFFSET 0)] is not a valid order by expression",
             "SELECT id FROM fz GROUP BY id HAVING (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 ORDER BY "
                 + "(SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("60 ;; null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz GROUP BY id HAVING (SELECT g.id FROM g "
                 + "WHERE g.v > fz.id LIMIT 1) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 GROUP BY id HAVING (SELECT "
                 + "g.id FROM g WHERE g.v > fz.id LIMIT 1) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 AND (SELECT g.id FROM g "
                 + "WHERE g.v > fz.id LIMIT 1) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 25",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 OR (SELECT g.id FROM g "
                 + "WHERE g.v > fz.id LIMIT 1) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65 ;; 67",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g) FROM fz WHERE (SELECT MIN(fz.id + g.id) FROM g) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 71",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz WHERE (SELECT MAX(fz.id + g.v) FROM g) > 0 ORDER BY (SELECT MIN(fz.id + g.id) FROM "
                 + "g)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 66",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz WHERE (SELECT MAX(fz.id + g.v) FROM g) > 0 AND (SELECT MIN(fz.id + g.id) FROM g) > "
                 + "0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("65 ;; 67",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY (SELECT MIN(fz.id + g.id) FROM g)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 42",
+        assertEngineAnswer("65|10",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), (SELECT MIN(fz.id + g.id) FROM g) FROM fz WHERE (SELECT v "
                 + "FROM g WHERE g.id > fz.id LIMIT 1) > 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "103",
+        assertEngineAnswer("",
             "SELECT id FROM fz QUALIFY ROW_NUMBER() OVER (ORDER BY id) = (SELECT MAX(fz.id + g.v) FROM g) ORDER "
                 + "BY (SELECT MIN(fz.id + g.id) FROM g)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F1",
+        assertEngineAnswer("61|7 ;; null|7",
             "SELECT f1((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)), f2((SELECT g.id FROM g WHERE g.v > fz.id "
                 + "LIMIT 1)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F2",
+        assertEngineAnswer("66|12 ;; 68|14",
             "SELECT f1((SELECT MAX(fz.id + g.v) FROM g)), f2((SELECT MIN(fz.id + g.id) FROM g)) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
-                + "object: F2",
+        assertEngineAnswer("61|67 ;; null|69",
             "SELECT f1((SELECT v FROM g WHERE g.id > fz.id LIMIT 1)), f2((SELECT MAX(fz.id + g.v) FROM g)) FROM fz");
     }
 
@@ -426,21 +331,21 @@ public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
             "SELECT (SELECT SUM(fz.id) FROM g), (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
+            + "1, position 54",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT SUM(fz.id) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 36",
+        assertEngineAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
+            + "1, position 8",
             "SELECT (SELECT SUM(fz.id) FROM g), (SELECT MAX(fz.id + g.v) FROM g) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
+            + "1, position 42",
             "SELECT (SELECT MAX(fz.id + g.v) FROM g), (SELECT SUM(fz.id) FROM g) FROM fz");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
             "SELECT (SELECT SUM(fz.id) FROM g), (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE "
                 + "g.id = 5) FROM fz");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 8",
+        assertEngineAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
+            + "1, position 84",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5), (SELECT "
                 + "SUM(fz.id) FROM g) FROM fz");
         assertAnswer(

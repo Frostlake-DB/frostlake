@@ -18,6 +18,7 @@ package dev.frostlake.rt.py;
 
 import com.snowflake.snowpark_java.DataFrame;
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.executor.udf.HandlerCall;
 import dev.frostlake.executor.udf.ImportedFileMissingException;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.Procedure;
@@ -98,6 +99,8 @@ public final class PythonProcedureExecutor {
 
         RuntimeException typedFailure = null;
         Object frame = null;
+        // The session takes a statement from a thread the handler started only until the handler returns.
+        final HandlerCall call = HandlerCall.begin();
         try {
             frame = PythonInterpreter.enterModule();
             PythonImports.prepare(procedure, procedure.getImports());
@@ -162,6 +165,9 @@ public final class PythonProcedureExecutor {
                 PythonInterpreter.eval(pythonCode);
             }
             } finally {
+                // Before this thread reads again for the CALL: a statement the handler's thread has under way ends
+                // first.
+                call.end();
                 if (parked) {
                     ScriptedRequest.resume();
                 }
@@ -224,6 +230,7 @@ public final class PythonProcedureExecutor {
             }
             throw new RuntimeException(refusal, e);
         } finally {
+            call.end();
             PythonInterpreter.leaveModule(frame);
         }
     }

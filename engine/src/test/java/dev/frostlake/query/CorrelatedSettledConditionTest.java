@@ -105,26 +105,27 @@ public class CorrelatedSettledConditionTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT MAX(value) FROM tt WHERE tt.id IN (fz.id, 1)) AS x FROM fz ORDER BY id",
                 "5|A ;; 7|A"},
             {"SELECT id, (SELECT value FROM tt WHERE tt.id < fz.id OR tt.id = 1) AS x FROM fz ORDER BY id",
-                "REFUSED Single-row subquery returns more than one row."},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = fz.id OR tt.id = 1 OR tt.id = 2) AS x FROM fz "
                 + "ORDER BY id",
-                "REFUSED Single-row subquery returns more than one row."},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
         });
     }
 
     @Test
-    public void aConditionLeftOpenKeepsTheRefusal() {
+    public void aConditionLeftOpenIsAnswered() {
         assertCells(new String[][] {
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = fz.id OR tt.value = fz.id::VARCHAR) AS x FROM fz "
                 + "ORDER BY id",
-                unsupportedAt(12)},
+                "5|null ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id OR g.id = 5) AS x FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|50 ;; 7|50", ENGINE_ONLY},
             {"SELECT id, (SELECT value || fz.id FROM tt WHERE tt.id = fz.id OR tt.id = 1) AS x FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|A5 ;; 7|A7", ENGINE_ONLY},
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = 1 AND fz.id > 5) AS x FROM fz ORDER BY id",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id IN (fz.id, 5)) AS x FROM fz ORDER BY id", unsupportedAt(12)},
+                "5|null ;; 7|A", ENGINE_ONLY},
+            {"SELECT id, (SELECT v FROM g WHERE g.id IN (fz.id, 5)) AS x FROM fz ORDER BY id",
+                "5|50 ;; 7|50", ENGINE_ONLY},
         });
     }
 }

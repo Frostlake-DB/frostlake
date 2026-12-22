@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -177,7 +178,7 @@ public class OuterColumnArgumentTypeTest extends BaseDatabaseTest {
         // The FROM-less subquery's own type comes before the shape of the correlated one it holds.
         assertEquals(at(65, VARCHAR_PLUS_BOOLEAN),
             refusal("SELECT id, (SELECT (SELECT g.v FROM g WHERE g.id = fz.id) + ('o' + TRUE)) FROM fz"));
-        assertEquals(plain("Unsupported subquery type cannot be evaluated at line 1, position 20"),
-            refusal("SELECT id, (SELECT (SELECT g.v FROM g WHERE g.id = fz.id)) FROM fz"));
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT (SELECT g.v FROM g WHERE g.id = fz.id)) FROM fz");
     }
 }

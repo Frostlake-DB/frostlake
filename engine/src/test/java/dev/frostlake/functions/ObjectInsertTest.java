@@ -78,7 +78,7 @@ public class ObjectInsertTest extends BaseDatabaseTest {
 
     @Test
     public void duplicateKeyWithoutUpdateFlagErrors() {
-        assertEquals("OBJECT_INSERT: key 'a' already exists; pass the update flag to overwrite it",
+        assertEquals("Duplicate field key 'a'",
             refusal("SELECT OBJECT_INSERT(OBJECT_CONSTRUCT('a', 1), 'a', 2)"));
     }
 

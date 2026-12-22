@@ -17,6 +17,7 @@
 package dev.frostlake.dml;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -70,14 +71,14 @@ public class UpdateTargetAliasSubqueryTest extends BaseDatabaseTest {
         assertEquals("p1, 3 | p2, 4 | p3, null", rows());
     }
 
-    /** The table's name is no qualifier beside its alias, and a subquery answering several rows is refused. */
+    /** The table's name is no qualifier beside its alias, and a subquery of plain rows reads the aliased row. */
     @Test
-    public void theTablesNameAndARowSubqueryAreRefused() {
+    public void theTablesNameIsNoQualifierAndARowSubqueryReadsTheAlias() {
         assertEquals("SQL compilation error: error line 1 at position 57|invalid identifier 'T.N'",
             refusal("UPDATE t x SET n = (SELECT MAX(y.k) FROM u y WHERE y.k = t.n)"));
-        assertEquals("SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 20",
-            refusal("UPDATE t x SET n = (SELECT y.k FROM u y WHERE y.k = x.n - 1)"));
         engine.execute("UPDATE t SET n = (SELECT MAX(y.k) FROM u y WHERE y.k = t.n)");
         assertEquals("p1, 2 | p2, 3 | p3, null", rows());
+        EngineOnlyAnswers.assertAnswer(engine, "3|0",
+            "UPDATE t x SET n = (SELECT y.k FROM u y WHERE y.k = x.n - 1)");
     }
 }

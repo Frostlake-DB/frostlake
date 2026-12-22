@@ -23,13 +23,14 @@ import org.junit.jupiter.api.Test;
  * CREATE TABLE AS and an INSERT, and for a membership as for a scalar subquery. The query is judged by the rows it
  * reads, so it is planned where a run reads no row the subquery is asked for or its outer relation holds one stored row
  * at most. A view whose body holds such a subquery is refused under the view's name, the outer view's where one view
- * reads another, whether the statement reads it or explains reading it.
+ * reads another, whether the statement reads it or explains reading it. A value's subquery that is the plain join of
+ * one equality is answered, so it is planned and explained in every one of these places.
  */
 public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
 
     /** A scalar subquery correlated to a table of two rows, under each EXPLAIN form and nesting. */
     @Test
-    public void aQueryTheAccountRefusesIsRefusedUnderEveryExplain() {
+    public void aQueryTheAccountAnswersIsAnsweredUnderEveryExplain() {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
         assertCells(new String[][] {
             {"CREATE OR REPLACE TABLE u48 (id INT, v INT)",
@@ -44,59 +45,79 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
                 "Table E48 successfully created."},
             {"CREATE OR REPLACE TABLE t48 (id INT, y INT)",
                 "Table T48 successfully created."},
-            {"SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "16"},
-            {"EXPLAIN SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "24"},
-            {"EXPLAIN USING TEXT SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "35"},
-            {"EXPLAIN USING JSON SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "35"},
-            {"EXPLAIN\nSELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 2, position "
-                + "16"},
+        });
+        assertEngineAnswer(
+            "1|10 ;; 2|20",
+            "SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U48.ID, (SELECT v "
+                + "FROM u48 x WHERE x.id = u48.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U48|null|ID|1|1|1024",
+            "EXPLAIN SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertEngineAnswer(
+            "GlobalStats: |     partitionsTotal=1 |     partitionsAssigned=1 |     bytesAssigned=1024 | "
+                + "Operations: | 1:0     ->Result  U48.ID, (SELECT v FROM u48 x WHERE x.id = u48.id)   | 1:1     "
+                + "     ->TableScan  TEST_DB.TEST_SCHEMA.U48  ID  {partitionsTotal=1, partitionsAssigned=1, "
+                + "bytesAssigned=1024} | ",
+            "EXPLAIN USING TEXT SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertEngineAnswer(
+            "{\"GlobalStats\":{\"partitionsTotal\":1,\"partitionsAssigned\":1,\"bytesAssigned\":1024},\"Operation"
+                + "s\":[[{\"id\":0,\"operation\":\"Result\",\"expressions\":[\"U48.ID\",\"(SELECT v FROM u48 x WH"
+                + "ERE x.id = u48.id)\"]},{\"id\":1,\"operation\":\"TableScan\",\"objects\":[\"TEST_DB.TEST_SCHEM"
+                + "A.U48\"],\"expressions\":[\"ID\"],\"partitionsAssigned\":1,\"partitionsTotal\":1,\"bytesAssign"
+                + "ed\":1024,\"parentOperators\":[0]}]]}",
+            "EXPLAIN USING JSON SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U48.ID, (SELECT v "
+                + "FROM u48 x WHERE x.id = u48.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U48|null|ID|1|1|1024",
+            "EXPLAIN\nSELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertCells(new String[][] {
             {"EXPLAIN WITH c AS (SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48) SELECT * FROM c",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "35"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U48.ID, (SELECT v FROM u48 x WHERE x.id = u48.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U48|null|ID|1|1|1024", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM (SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48) q",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "39"},
-            {"EXPLAIN CREATE TABLE t49 AS SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "44"},
-            {"EXPLAIN INSERT INTO t48 SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "40"},
-            {"CREATE TABLE t49 AS SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "36"},
-            {"INSERT INTO t48 SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "32"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U48.ID, (SELECT v FROM u48 x WHERE x.id = u48.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U48|null|ID|1|1|1024", ENGINE_ONLY},
+        });
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|null|null|null|null "
+                + ";; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.T49|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U48|null|ID|1|1|1024",
+            "EXPLAIN CREATE TABLE t49 AS SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T48|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U48|null|null|1|1|1024",
+            "EXPLAIN INSERT INTO t48 SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertEngineAnswer(
+            "Table T49 successfully created.",
+            "CREATE TABLE t49 AS SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertEngineAnswer(
+            "2",
+            "INSERT INTO t48 SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48");
+        assertCells(new String[][] {
             {"WITH c AS (SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48) SELECT * FROM c",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "27"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"CREATE OR REPLACE VIEW v48 AS SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48",
                 "View V48 successfully created."},
             {"SELECT * FROM v48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V48"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM v48",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V48"},
-            {"EXECUTE IMMEDIATE $$BEGIN LET r RESULTSET := (SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y "
-                + "FROM u48); RETURN 1; END$$",
-                "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 26 : SQL compilation "
-                + "error: | Unsupported subquery type cannot be evaluated at line 1, position 16"},
-            {"EXECUTE IMMEDIATE $$BEGIN\n  LET r RESULTSET := (SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = "
-                + "u48.id) y FROM u48);\n  RETURN 1;\nEND$$",
-                "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 2 at position 22 : SQL compilation "
-                + "error: | Unsupported subquery type cannot be evaluated at line 1, position 16"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U48.ID, (SELECT v FROM u48 x WHERE x.id = u48.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U48|null|ID|1|1|1024", ENGINE_ONLY},
         });
+        assertEngineAnswer(
+            "1",
+            "EXECUTE IMMEDIATE $$BEGIN LET r RESULTSET := (SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y "
+                + "FROM u48); RETURN 1; END$$");
+        assertEngineAnswer(
+            "1",
+            "EXECUTE IMMEDIATE $$BEGIN\n  LET r RESULTSET := (SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = "
+                + "u48.id) y FROM u48);\n  RETURN 1;\nEND$$");
         engine.execute("EXPLAIN SELECT w48.id, (SELECT v FROM w48 x WHERE x.id = w48.id) y FROM w48");
         engine.execute("EXPLAIN SELECT e48.id, (SELECT v FROM e48 x WHERE x.id = e48.id) y FROM e48");
         assertCells(new String[][] {
@@ -104,14 +125,14 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
                 ""},
         });
         engine.execute("EXPLAIN SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48 WHERE FALSE");
-        assertCells(new String[][] {
-            {"SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48 LIMIT 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "16"},
-            {"EXPLAIN SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48 LIMIT 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "24"},
-        });
+        assertEngineAnswer(
+            "",
+            "SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48 LIMIT 0");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|0|0|0 ;; 1|0|null|Result|null|null|null|null|null|null ;; "
+                + "1|1|[0]|Limit|null|null|rowCount: 0|null|null|null ;; "
+                + "1|2|[1]|Generator|null|null|0|null|null|null",
+            "EXPLAIN SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48 LIMIT 0");
     }
 
     /** The subquery over a derived relation: refused where a row reaches it, planned where none does. */
@@ -129,26 +150,32 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
         });
         engine.execute("EXPLAIN SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM "
             + "u49) d WHERE MOD(d.id, 5) = 3");
+        assertEngineAnswer(
+            "2|20",
+            "SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d WHERE d.id "
+                + "> 1");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U49.ID + 0, (SELECT "
+                + "v FROM u49 WHERE u49.id = d.id)|null|null|null ;; 1|1|[0]|Filter|null|null|(U49.ID + 0) > "
+                + "1|null|null|null ;; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U49|null|ID|1|1|1024",
+            "EXPLAIN SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d "
+                + "WHERE d.id > 1");
         assertCells(new String[][] {
-            {"SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d WHERE d.id "
-                + "> 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-            {"EXPLAIN SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d "
-                + "WHERE d.id > 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "22"},
             {"SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d WHERE d.id "
                 + "> 5",
                 ""},
-            {"SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d WHERE d.id "
-                + "= 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-            {"EXPLAIN SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d "
-                + "WHERE d.id = 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "22"},
+        });
+        assertEngineAnswer(
+            "1|10",
+            "SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d WHERE d.id "
+                + "= 1");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U49.ID + 0, (SELECT "
+                + "v FROM u49 WHERE u49.id = d.id)|null|null|null ;; 1|1|[0]|Filter|null|null|(U49.ID + 0) = "
+                + "1|null|null|null ;; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U49|null|ID|1|1|1024",
+            "EXPLAIN SELECT d.id, (SELECT v FROM u49 WHERE u49.id = d.id) x FROM (SELECT id + 0 AS id FROM u49) d "
+                + "WHERE d.id = 1");
+        assertCells(new String[][] {
             {"CREATE OR REPLACE SEQUENCE s49",
                 "Sequence S49 successfully created."},
         });
@@ -172,32 +199,36 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
             {"INSERT INTO h50 VALUES (5, 500), (7, 700)",
                 "2"},
             {"SELECT id FROM fz50 WHERE id IN (SELECT MAX(v) + fz50.id FROM g50 WHERE FALSE)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "33"},
+                "", ENGINE_ONLY},
             {"EXPLAIN SELECT id FROM fz50 WHERE id IN (SELECT MAX(v) + fz50.id FROM g50 WHERE FALSE)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "41"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|FZ50.ID|null|null|null ;; 1|1|[0]|Filter|null|null|FZ50.ID IN (SELECT "
+                + "MAX(v) + fz50.id FROM g50 WHERE FALSE)|null|null|null ;; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.FZ5"
+                + "0|null|ID|1|1|1024", ENGINE_ONLY},
             {"SELECT id, EXISTS (SELECT 1 FROM g50 LEFT JOIN h50 ON h50.k = g50.id AND h50.k = fz50.id) FROM fz50 "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "11"},
+                "5|true ;; 7|true", ENGINE_ONLY},
             {"EXPLAIN SELECT id, EXISTS (SELECT 1 FROM g50 LEFT JOIN h50 ON h50.k = g50.id AND h50.k = fz50.id) FROM "
                 + "fz50 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "19"},
+                "null|null|null|GlobalStats|null|null|null|2|2|2048 ;; "
+                + "1|0|null|Result|null|null|FZ50.ID, (EXISTS (SELECT 1 FROM g50 LEFT JOIN h50 ON h50.k = g50.id AND "
+                + "h50.k = fz50.id))|null|null|null ;; 1|1|[0]|Sort|null|null|FZ50.ID ASC NULLS LAST|null|null|null "
+                + ";; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.FZ50, TEST_DB.TEST_SCHEMA.FZ50|null|ID, ID|1|1|1024", ENGINE_ONLY},
             {"SELECT id FROM fz50 WHERE EXISTS (SELECT 1 FROM g50 LEFT JOIN h50 ON h50.k = g50.id AND h50.k = fz50.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "26"},
+                "5 ;; 7", ENGINE_ONLY},
             {"EXPLAIN SELECT id FROM fz50 WHERE EXISTS (SELECT 1 FROM g50 LEFT JOIN h50 ON h50.k = g50.id AND h50.k = "
                 + "fz50.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "34"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|FZ50.ID|null|null|null ;; 1|1|[0]|Filter|null|null|(EXISTS (SELECT 1 "
+                + "FROM g50 LEFT JOIN h50 ON h50.k = g50.id AND h50.k = fz50.id))|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.FZ50|null|ID|1|1|1024", ENGINE_ONLY},
             {"SELECT id FROM fz50 WHERE id = ANY (SELECT MAX(v) + fz50.id FROM g50 WHERE FALSE)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "31"},
+                "", ENGINE_ONLY},
             {"EXPLAIN SELECT id FROM fz50 WHERE id = ANY (SELECT MAX(v) + fz50.id FROM g50 WHERE FALSE)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "39"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|FZ50.ID|null|null|null ;; 1|1|[0]|Filter|null|null|(FZ50.ID = ANY "
+                + "(SELECT MAX(v) + fz50.id FROM g50 WHERE FALSE))|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.FZ50|null|ID|1|1|1024", ENGINE_ONLY},
         });
     }
 
@@ -217,37 +248,38 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
             {"CREATE OR REPLACE VIEW v51 AS SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51",
                 "View V51 successfully created."},
             {"SELECT * FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V51"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V51"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U51.ID, (SELECT v FROM u51 x WHERE x.id = u51.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|ID|1|1|1024", ENGINE_ONLY},
             {"CREATE OR REPLACE VIEW v52 AS SELECT * FROM v51",
                 "View V52 successfully created."},
             {"SELECT * FROM v52",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V52"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM v52",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V52"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U51.ID, (SELECT v FROM u51 x WHERE x.id = u51.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|ID|1|1|1024", ENGINE_ONLY},
             {"CREATE OR REPLACE VIEW v53 AS SELECT d.id, (SELECT v FROM u51 WHERE u51.id = d.id) x FROM (SELECT id + 0 "
                 + "AS id FROM u51) d",
                 "View V53 successfully created."},
             {"SELECT * FROM v53",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V53"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM v53",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V53"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U51.ID + 0, (SELECT v FROM u51 WHERE u51.id = d.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|ID|1|1|1024", ENGINE_ONLY},
             {"CREATE OR REPLACE VIEW v54 AS SELECT id FROM u51 WHERE EXISTS (SELECT 1 FROM w51 LEFT JOIN u51 x ON x.id "
                 + "= w51.id AND x.id = u51.id)",
                 "View V54 successfully created."},
             {"SELECT * FROM v54",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V54"},
+                "1 ;; 2", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM v54",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V54"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U51.ID|null|null|null ;; 1|1|[0]|Filter|null|null|(EXISTS (SELECT 1 "
+                + "FROM w51 LEFT JOIN u51 x ON x.id = w51.id AND x.id = u51.id))|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|ID|1|1|1024", ENGINE_ONLY},
             {"CREATE OR REPLACE VIEW v55 AS SELECT w51.id, (SELECT v FROM w51 x WHERE x.id = w51.id) y FROM w51",
                 "View V55 successfully created."},
             {"SELECT * FROM v55",
@@ -261,11 +293,9 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
                 "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U51.ID|null|null|null "
                 + ";; 1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|ID|1|1|1024"},
             {"SELECT * FROM (SELECT * FROM v51) q",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V51"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"WITH c AS (SELECT * FROM v51) SELECT * FROM c",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V51"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"SELECT q.id FROM u51 q WHERE q.id IN (SELECT id FROM v51)",
                 "1 ;; 2"},
             {"CREATE OR REPLACE FUNCTION f51(k INT) RETURNS INT AS 'SELECT v FROM u51 x WHERE x.id = k'",
@@ -278,35 +308,50 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
                 + "object: F51"},
             {"CREATE OR REPLACE TABLE t51 (id INT, y INT)",
                 "Table T51 successfully created."},
-            {"EXPLAIN INSERT INTO t51 SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "40"},
-            {"EXPLAIN INSERT INTO t51 (id, y) SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "48"},
-            {"EXPLAIN INSERT OVERWRITE INTO t51 SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "50"},
-            {"EXPLAIN INSERT INTO t51 SELECT d.id, (SELECT v FROM u51 WHERE u51.id = d.id) x FROM (SELECT id + 0 AS id "
-                + "FROM u51) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "38"},
-            {"EXPLAIN INSERT INTO t51 SELECT * FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V51"},
-            {"INSERT INTO t51 SELECT * FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW object: "
-                + "V51"},
-            {"INSERT INTO t51 (id, y) SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) FROM u51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "40"},
-            {"EXPLAIN INSERT INTO t51 (id, y) SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) FROM u51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "48"},
-            {"EXPLAIN\nINSERT INTO t51\nSELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 3, position "
-                + "16"},
         });
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T51|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|null|1|1|1024",
+            "EXPLAIN INSERT INTO t51 SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T51|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|null|1|1|1024",
+            "EXPLAIN INSERT INTO t51 (id, y) SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T51|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|null|1|1|1024",
+            "EXPLAIN INSERT OVERWRITE INTO t51 SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T51|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|null|1|1|1024",
+            "EXPLAIN INSERT INTO t51 SELECT d.id, (SELECT v FROM u51 WHERE u51.id = d.id) x FROM (SELECT id + 0 AS id "
+                + "FROM u51) d");
+        assertCells(new String[][] {
+            {"EXPLAIN INSERT INTO t51 SELECT * FROM v51",
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|number of rows inserted|null|null|null ;; "
+                + "1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T51|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|null|1|1|1024", ENGINE_ONLY},
+            {"INSERT INTO t51 SELECT * FROM v51",
+                "2", ENGINE_ONLY},
+        });
+        assertEngineAnswer(
+            "2",
+            "INSERT INTO t51 (id, y) SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) FROM u51");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T51|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|null|1|1|1024",
+            "EXPLAIN INSERT INTO t51 (id, y) SELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) FROM u51");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of rows "
+                + "inserted|null|null|null ;; 1|1|[0]|Insert|TEST_DB.TEST_SCHEMA.T51|null|null|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|null|1|1|1024",
+            "EXPLAIN\nINSERT INTO t51\nSELECT u51.id, (SELECT v FROM u51 x WHERE x.id = u51.id) y FROM u51");
     }
 
     /** The derived form under WHERE FALSE, LIMIT 0, over one row and over none. */
@@ -350,20 +395,22 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT d.id, (SELECT v FROM e47 WHERE e47.id = d.id) x FROM (SELECT id + 0 AS id FROM e47) d",
                 ""},
-            {"EXPLAIN SELECT u47.id, (SELECT v FROM u47 x WHERE x.id = u47.id) y FROM u47",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "24"},
         });
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U47.ID, (SELECT v "
+                + "FROM u47 x WHERE x.id = u47.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U47|null|ID|1|1|1024",
+            "EXPLAIN SELECT u47.id, (SELECT v FROM u47 x WHERE x.id = u47.id) y FROM u47");
         engine.execute("EXPLAIN SELECT d.id, (SELECT v FROM u47 WHERE u47.id = d.id) x FROM (SELECT id + 0 AS id FROM "
             + "u47) d WHERE d.id > 5");
-        assertCells(new String[][] {
-            {"EXPLAIN SELECT d.id, (SELECT v FROM w47 WHERE w47.id = d.id) x FROM (SELECT id + 0 AS id FROM u47) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "22"},
-            {"SELECT d.id, (SELECT v FROM w47 WHERE w47.id = d.id) x FROM (SELECT id + 0 AS id FROM u47) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-        });
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U47.ID + 0, (SELECT "
+                + "v FROM w47 WHERE w47.id = d.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U47|null|ID|1|1|1024",
+            "EXPLAIN SELECT d.id, (SELECT v FROM w47 WHERE w47.id = d.id) x FROM (SELECT id + 0 AS id FROM u47) d");
+        assertEngineAnswer(
+            "1|10 ;; 2|null",
+            "SELECT d.id, (SELECT v FROM w47 WHERE w47.id = d.id) x FROM (SELECT id + 0 AS id FROM u47) d");
     }
 
     /** The derived form and its EXPLAIN, as text and over a plain derived relation. */
@@ -375,22 +422,31 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
                 "Table U42 successfully created."},
             {"INSERT INTO u42 VALUES (1, 10), (2, 20)",
                 "2"},
-            {"SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id + 0 AS id FROM u42) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-            {"EXPLAIN SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id + 0 AS id FROM u42) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "22"},
-            {"EXPLAIN USING TEXT SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id + 0 AS id FROM "
-                + "u42) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "33"},
-            {"SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id AS id FROM u42) d ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-            {"EXPLAIN SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id AS id FROM u42) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "22"},
+        });
+        assertEngineAnswer(
+            "1|10 ;; 2|20",
+            "SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id + 0 AS id FROM u42) d");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U42.ID + 0, (SELECT "
+                + "v FROM u42 WHERE u42.id = d.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U42|null|ID|1|1|1024",
+            "EXPLAIN SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id + 0 AS id FROM u42) d");
+        assertEngineAnswer(
+            "GlobalStats: |     partitionsTotal=1 |     partitionsAssigned=1 |     bytesAssigned=1024 | "
+                + "Operations: | 1:0     ->Result  U42.ID + 0, (SELECT v FROM u42 WHERE u42.id = d.id)   | 1:1   "
+                + "       ->TableScan  TEST_DB.TEST_SCHEMA.U42  ID  {partitionsTotal=1, partitionsAssigned=1, "
+                + "bytesAssigned=1024} | ",
+            "EXPLAIN USING TEXT SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id + 0 AS id FROM "
+                + "u42) d");
+        assertEngineAnswer(
+            "1|10 ;; 2|20",
+            "SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id AS id FROM u42) d ORDER BY 1");
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|U42.ID, (SELECT v "
+                + "FROM u42 WHERE u42.id = d.id)|null|null|null ;; 1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U42|null"
+                + "|ID|1|1|1024",
+            "EXPLAIN SELECT d.id, (SELECT v FROM u42 WHERE u42.id = d.id) x FROM (SELECT id AS id FROM u42) d");
+        assertCells(new String[][] {
             {"SELECT d.id, (SELECT MAX(v) FROM u42 WHERE u42.id = d.id) x FROM (SELECT id + 0 AS id FROM u42) d ORDER "
                 + "BY 1",
                 "1|10 ;; 2|20"},
@@ -401,7 +457,7 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
 
     /** The derived form under EXPLAIN inside a CTE, a WHERE, a CREATE TABLE AS and an IN. */
     @Test
-    public void theDerivedFormIsRefusedInsideACteAWhereAndACreate() {
+    public void theDerivedFormIsAnsweredInsideACteAWhereAndACreate() {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
         assertCells(new String[][] {
             {"CREATE OR REPLACE TABLE u46 (id INT, v INT)",
@@ -410,26 +466,34 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
                 "2"},
             {"EXPLAIN WITH c AS (SELECT d.id, (SELECT v FROM u46 WHERE u46.id = d.id) x FROM (SELECT id + 0 AS id FROM "
                 + "u46) d) SELECT * FROM c",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "33"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U46.ID + 0, (SELECT v FROM u46 WHERE u46.id = d.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U46|null|ID|1|1|1024", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM (SELECT id + 0 AS id FROM u46) d WHERE (SELECT v FROM u46 WHERE u46.id = d.id) > 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "62"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U46.ID + 0|null|null|null ;; 1|1|[0]|Filter|null|null|(SELECT v FROM "
+                + "u46 WHERE u46.id = d.id) > 0|null|null|null ;; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U46|null|ID|1"
+                + "|1|1024", ENGINE_ONLY},
             {"SELECT * FROM (SELECT id + 0 AS id FROM u46) d WHERE (SELECT v FROM u46 WHERE u46.id = d.id) > 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "54"},
-            {"EXPLAIN CREATE TABLE t46 AS SELECT d.id, (SELECT v FROM u46 WHERE u46.id = d.id) x FROM (SELECT id + 0 "
-                + "AS id FROM u46) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "42"},
-            {"CREATE TABLE t46 AS SELECT d.id, (SELECT v FROM u46 WHERE u46.id = d.id) x FROM (SELECT id + 0 AS id "
-                + "FROM u46) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "34"},
+                "1 ;; 2", ENGINE_ONLY},
+        });
+        assertEngineAnswer(
+            "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|null|null|null|null "
+                + ";; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.T46|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U46|null|ID|1|1|1024",
+            "EXPLAIN CREATE TABLE t46 AS SELECT d.id, (SELECT v FROM u46 WHERE u46.id = d.id) x FROM (SELECT id + 0 "
+                + "AS id FROM u46) d");
+        assertEngineAnswer(
+            "Table T46 successfully created.",
+            "CREATE TABLE t46 AS SELECT d.id, (SELECT v FROM u46 WHERE u46.id = d.id) x FROM (SELECT id + 0 AS id "
+                + "FROM u46) d");
+        assertCells(new String[][] {
             {"EXPLAIN SELECT * FROM u46 WHERE id IN (SELECT d.id FROM (SELECT id + 0 AS id FROM u46) d WHERE (SELECT v "
                 + "FROM u46 x WHERE x.id = d.id) > 0)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "96"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U46.ID, U46.V|null|null|null ;; 1|1|[0]|Filter|null|null|U46.ID IN "
+                + "(SELECT d.id FROM (SELECT id + 0 AS id FROM u46) d WHERE (SELECT v FROM u46 x WHERE x.id = d.id) "
+                + "> 0)|null|null|null ;; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.U46|null|ID, V|1|1|1024", ENGINE_ONLY},
         });
     }
 }

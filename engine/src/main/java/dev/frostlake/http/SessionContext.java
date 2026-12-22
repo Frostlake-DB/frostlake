@@ -17,6 +17,7 @@
 package dev.frostlake.http;
 
 import dev.frostlake.RequestSession;
+import dev.frostlake.SessionState;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
 import dev.frostlake.security.SessionSettings;
@@ -56,6 +57,15 @@ public class SessionContext implements RequestSession {
     // and which of them runs, the others waiting for the session, or null when none does. Guarded by the list.
     private final List<StatementCancellation> requests = new ArrayList<StatementCancellation>();
     private StatementCancellation running;
+    // What the session's requests run one at a time on. It lives as long as the session's context does, so a request
+    // that kept the context past the session's end still meets the session's end on it.
+    private final SessionState state = new SessionState();
+    // How many requests of the session have come and are not answered yet, running or waiting to run, and whether
+    // the session has ended. Guarded by the lifecycle object, which is held for these two alone and never across a
+    // wait.
+    private final Object lifecycle = new Object();
+    private int requestsInFlight;
+    private boolean ended;
 
     // Session-specific variables (for stored procedures)
     private final Map<String, Object> sessionVariables;
@@ -94,6 +104,68 @@ public class SessionContext implements RequestSession {
 
     public boolean isExpired(final long timeoutMs) {
         return (System.currentTimeMillis() - lastAccessTime.get()) > timeoutMs;
+    }
+
+    /** The object the session's requests run one at a time on, and its end waits for them on. */
+    public SessionState getState() {
+        return state;
+    }
+
+    /**
+     * A request of the session comes: from here to {@link #requestLeaves} the session is not idle, however long the
+     * request runs or waits to run.
+     *
+     * @return false where the session has ended, and the request must not run
+     */
+    public boolean requestEnters() {
+        synchronized (lifecycle) {
+            if (ended) {
+                return false;
+            }
+            requestsInFlight++;
+        }
+        touch();
+        return true;
+    }
+
+    /** A request {@link #requestEnters} let in is over: the session idles from now, not from when the request came. */
+    public void requestLeaves() {
+        touch();
+        synchronized (lifecycle) {
+            requestsInFlight--;
+        }
+    }
+
+    /**
+     * Ends the session where it has idled: no request of it runs or waits to run, and none came for longer than the
+     * time given. Decided in one step with {@link #requestEnters}, so a request either came first and the session
+     * stays, or finds the session ended.
+     *
+     * @param timeoutMs how long a session may sit idle
+     * @return whether the session ended here
+     */
+    public boolean endIfIdle(final long timeoutMs) {
+        synchronized (lifecycle) {
+            if (ended || requestsInFlight > 0 || !isExpired(timeoutMs)) {
+                return false;
+            }
+            ended = true;
+            return true;
+        }
+    }
+
+    /** The session ends: no request of it runs from here on. Called holding {@link #getState}. */
+    public void markEnded() {
+        synchronized (lifecycle) {
+            ended = true;
+        }
+    }
+
+    /** Whether the session has ended: released, logged out, expired or aborted. */
+    public boolean isEnded() {
+        synchronized (lifecycle) {
+            return ended;
+        }
     }
 
     // Getters and setters

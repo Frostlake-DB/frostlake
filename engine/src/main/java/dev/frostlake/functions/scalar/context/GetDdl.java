@@ -773,8 +773,8 @@ public class GetDdl extends BuiltInFunction {
         }
         // Every key and check follows the columns as a TABLE-level line, however it was written: the unique keys
         // — a column's own first, then the table-level ones as declared — the checks, the primary key, and the
-        // foreign keys, a column's own first. A key an ALTER TABLE added comes after those the CREATE TABLE
-        // declared, in the order the keys were created. A name of the constraint's own is spelled and a generated
+        // foreign keys, a column's own first. A key or a check an ALTER TABLE added comes after those the CREATE
+        // TABLE declared, in the order they were created. A name of the constraint's own is spelled and a generated
         // one is not, and RELY ends the line with a space after it (live-verified).
         final List<String> keyNames = new ArrayList<String>();
         final List<String> keyLines = new ArrayList<String>();
@@ -794,7 +794,7 @@ public class GetDdl extends BuiltInFunction {
             }
         }
         for (final CheckConstraint check : table.getCheckConstraints()) {
-            keyNames.add(null);
+            keyNames.add(check.getName());
             keyLines.add((check.isAutoNamed() ? "" : "constraint " + check.getName() + " ")
                 + "check (" + check.getExpression() + ")");
         }
@@ -837,12 +837,12 @@ public class GetDdl extends BuiltInFunction {
     }
 
     /**
-     * The key lines in GET_DDL's order: those the CREATE TABLE declared, and the checks, where they stand, then the
-     * keys an ALTER TABLE added, in the order they were created.
+     * The key lines in GET_DDL's order: those the CREATE TABLE declared, its checks among them, where they stand,
+     * then the keys and the checks an ALTER TABLE added, in the order they were created.
      *
-     * @param names   each line's constraint name, null for a check
+     * @param names   each line's constraint name
      * @param lines   the lines, in the CREATE TABLE's order
-     * @param created the names of the keys an ALTER TABLE added, upper-cased, in the order they were created
+     * @param created the names of the constraints an ALTER TABLE added, upper-cased, in the order they were created
      * @return the lines in order
      */
     private static List<String> keysInCreationOrder(final List<String> names, final List<String> lines,

@@ -811,6 +811,11 @@ public class VisitorExpressionBuilder {
                 return queryExecutor.evaluateSystemFunction(rawName, args);
 
             case "SYSTEM$PIPE_STATUS": {
+                if (!args.isEmpty() && args.get(0) == null) {
+                    // A NULL names no pipe: it is refused as a constant that is no text.
+                    throw new RuntimeException(
+                        SqlCompilationError.of("argument needs to be a string: 'null'"));
+                }
                 final String pipeName = args.isEmpty() || args.get(0) == null ? "" : args.get(0).toString().replaceAll("^'|'$", "");
                 // Reflect the pipe's actual state (RUNNING/PAUSED); getPipe throws on an unknown pipe, matching Snowflake.
                 if (queryExecutor != null && !pipeName.isEmpty()) {

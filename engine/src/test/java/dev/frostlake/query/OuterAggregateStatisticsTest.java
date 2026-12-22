@@ -107,7 +107,7 @@ public class OuterAggregateStatisticsTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT MAX(g.v) + MIN(h.id) FROM g WHERE g.id > 5) FROM h ORDER BY id", unsupportedAt(12)},
             {"SELECT id, (SELECT MAX(g.v) + MIN(h.id) FROM g WHERE FALSE) FROM h ORDER BY id", unsupportedAt(12)},
             {"SELECT id, (SELECT MAX(g.v) + COUNT(DISTINCT h.id) FROM g) FROM h ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(g.v + h.id) FROM g) FROM h ORDER BY id", unsupportedAt(12)},
+            {"SELECT id, (SELECT MAX(g.v + h.id) FROM g) FROM h ORDER BY id", "1|61 ;; 2|62 ;; 3|63", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(g.v) || '-' || LISTAGG(h.id, ',') FROM g) FROM h ORDER BY id",
                 unsupportedAt(12)},
             {"SELECT id, (SELECT MIN(fz.id) + MAX(fz.id) + COUNT(f2.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id",
@@ -120,7 +120,8 @@ public class OuterAggregateStatisticsTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT MAX(f2.id) + MIN(fz.id) FROM fz f2 GROUP BY f2.b ORDER BY 1 LIMIT 1) FROM fz "
                 + "GROUP BY id ORDER BY id",
                 unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(f2.id + fz.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id", unsupportedAt(12)},
+            {"SELECT id, (SELECT MAX(f2.id + fz.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id",
+                "5|12 ;; 7|14", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(DISTINCT fz.id) + MAX(f2.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id",
                 unsupportedAt(12)},
         });

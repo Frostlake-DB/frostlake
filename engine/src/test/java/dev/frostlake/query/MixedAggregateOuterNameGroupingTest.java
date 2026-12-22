@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -97,8 +98,8 @@ public class MixedAggregateOuterNameGroupingTest extends BaseDatabaseTest {
             refusal("SELECT b, (SELECT MAX(fz.id + g.v) FROM G g), 'x' + TRUE FROM FZ GROUP BY b"));
         assertEquals(at(79, "invalid identifier 'NOSUCH'"),
             refusal("SELECT b FROM FZ GROUP BY b HAVING (SELECT MAX(fz.id + g.v) FROM G g) > 55 AND nosuch = 1"));
-        assertEquals("SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position 12",
-            refusal("SELECT id, (SELECT MAX(fz.id + g.v) FROM G g) FROM FZ GROUP BY id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(fz.id + g.v) FROM G g) FROM FZ GROUP BY id");
         assertEquals("SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position 11",
             refusal("SELECT b, (SELECT MAX(fz.id * 2) FROM G g) FROM FZ GROUP BY b"));
         // In the select list an aggregate in the subquery's WHERE is the subquery's own refusal.

@@ -553,6 +553,14 @@ public class CreateRelationalHandler implements CommandHandler {
             // The columns come from the body's SHAPE, no row read: a value-time fault in the body —
             // a narrowing cast, 1/0, a date that does not parse — is the reader's, not the creator's,
             // and the view is created with its columns known (live-verified).
+            // A view is not replaced by a body reading the view itself: the view there stands as it was. A RECURSIVE
+            // view's body names the view to recurse on it.
+            if (orReplace && ctx.RECURSIVE() == null && schema.hasViewExact(viewName)
+                    && ChangeTrackedQuery.namesView(catalog, schemaDatabaseName(parts), schema, viewName,
+                        ctx.selectStatement())) {
+                throw new RuntimeException(SqlCompilationError.PREFIX + " \nView definition refers to view being "
+                    + "defined: " + viewName);
+            }
             final SourcePosition displacedBody = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
             // A ROW the body selects or holds stands unread as the view is created; a read of the view refuses it.
             final Boolean outerViewBody = UnreadRowItems.beginViewBody();
@@ -1002,7 +1010,17 @@ public class CreateRelationalHandler implements CommandHandler {
             // (CREATE MATERIALIZED VIEW tmv AS SELECT 1 AS c).
             rejectFromLessMaterializedView(ctx.selectStatement());
             // What a materialized view's definition may not hold is refused before the body compiles.
-            new MaterializedViewDefinition(catalog, queryExecutor.getFunctionRegistry(), ctx).validate();
+            // The body's bare names are read in the view's own schema, as a view's are, whatever the session's.
+            final String[] source;
+            final String sessionDatabase = catalog.heldDatabaseName();
+            final String sessionSchema = catalog.heldSchemaName();
+            catalog.restoreContext(schemaDatabaseName(parts), schema.getName());
+            try {
+                new MaterializedViewDefinition(catalog, queryExecutor.getFunctionRegistry(), ctx).validate();
+                source = sourceRelation(ctx.selectStatement());
+            } finally {
+                catalog.restoreContext(sessionDatabase, sessionSchema);
+            }
 
             final String selectQuery = ddl.getOriginalText(ctx.selectStatement());
 
@@ -1023,7 +1041,6 @@ public class CreateRelationalHandler implements CommandHandler {
 
             if (ctx.SECURE() != null) mv.setSecure(true);
             mv.setListedText(listedText(ctx));
-            final String[] source = sourceRelation(ctx.selectStatement());
             if (source != null) {
                 mv.setSource(source[0], source[1], source[2]);
                 mv.bindBaseTable(MaterializedViewValidity.tableNamed(catalog, mv));
@@ -1054,8 +1071,8 @@ public class CreateRelationalHandler implements CommandHandler {
             try {
                 try {
                     // The body compiles as a definition, as a view's does, so a table it misses is named in full.
-                    mv.setResolvedColumns(queryExecutor.resolveViewShapeInScope(catalog.getCurrentDatabase(),
-                        catalog.getCurrentSchema(), selectQuery, mv.getColumnNames()));
+                    mv.setResolvedColumns(queryExecutor.resolveViewShapeInScope(schemaDatabaseName(parts),
+                        schema.getName(), selectQuery, mv.getColumnNames()));
                 } catch (final AggregationPolicyViolation refused) {
                     rejectPolicedSource(source);
                     throw refused;
@@ -1067,7 +1084,12 @@ public class CreateRelationalHandler implements CommandHandler {
                 DuplicateColumnNames.rejectAmong(mv.getResolvedColumns());
                 if (creates) {
                     // What it materialized is what a listing counts.
-                    mv.setMaterializedRows(populate(ctx, schema, mvName, parts.length == 3));
+                    catalog.restoreContext(schemaDatabaseName(parts), schema.getName());
+                    try {
+                        mv.setMaterializedRows(populate(ctx, schema, mvName, parts.length == 3));
+                    } finally {
+                        catalog.restoreContext(sessionDatabase, sessionSchema);
+                    }
                 }
             } catch (final RuntimeException bodyRefused) {
                 if (creates) {

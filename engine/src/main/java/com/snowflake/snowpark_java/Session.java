@@ -18,6 +18,7 @@ package com.snowflake.snowpark_java;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.LentScope;
+import dev.frostlake.executor.udf.HandlerCall;
 import dev.frostlake.executor.udf.SnowparkStatementFailure;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.storage.ResultSet;
@@ -58,6 +59,12 @@ public class Session {
     /** What the owner had bound of its session when it last ran a statement: a lent statement runs in it. */
     private volatile LentScope lentScope;
 
+    /**
+     * The run of the handler the session was made for, or null for a session made outside one: a statement another
+     * thread sends is taken only while that handler runs.
+     */
+    private final HandlerCall call;
+
     public Session(final DatabaseEngine engine) {
         this(engine, false);
     }
@@ -70,6 +77,7 @@ public class Session {
         this.engine = engine;
         this.ownersRights = ownersRights;
         this.owner = Thread.currentThread();
+        this.call = HandlerCall.current();
         this.lentScope = engine.lendableScope();
     }
 
@@ -101,6 +109,8 @@ public class Session {
         // A worker the handler hands the session to while it waits: the handler's statement holds the engine.
         final boolean lent = Thread.currentThread() != owner;
         if (lent) {
+            // Only while the handler runs: once it has returned, its statement no longer holds the engine for this.
+            admitLent();
             engine.beginLentStatement(lentScope);
         }
         try {
@@ -110,11 +120,27 @@ public class Session {
         } finally {
             if (lent) {
                 engine.endLentStatement();
+                if (call != null) {
+                    call.leaveLent();
+                }
             } else {
                 // A USE or a BEGIN the statement ran is where the next lent statement stands.
                 lentScope = engine.lendableScope();
             }
             queryInFlight.set(false);
+        }
+    }
+
+    /** Admits a statement of another thread to the handler's run, giving the query permit back when it is over. */
+    private void admitLent() {
+        if (call == null) {
+            return;
+        }
+        try {
+            call.enterLent();
+        } catch (final RuntimeException over) {
+            queryInFlight.set(false);
+            throw over;
         }
     }
 

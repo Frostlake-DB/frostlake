@@ -36,26 +36,26 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aPlainQuerysRowReadTwoLevelsDownIsRefused() {
+    public void aPlainQuerysRowReadTwoLevelsDownIsAnswered() {
         assertCells(new String[][] {
             {"SELECT id, (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE g2.id <= fz.id)) "
                 + "FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|1 ;; 7|1", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE g2.id "
                 + "<= fz.id)) ORDER BY id",
-                UNSUPPORTED},
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE g2.id = "
                 + "fz.id)) ORDER BY id",
-                UNSUPPORTED},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.v IN (SELECT g2.v FROM g g2 WHERE g2.id "
                 + "= fz.id)) ORDER BY id",
-                UNSUPPORTED},
+                "5", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(v) FROM g WHERE g.id = (SELECT MAX(g2.id) FROM g g2 WHERE g2.id = fz.id)) "
                 + "FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|50 ;; 7|null", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE EXISTS "
                 + "(SELECT 1 FROM g g3 WHERE g3.id = fz.id))) ORDER BY id",
-                unsupportedAt(24)},
+                "5", ENGINE_ONLY},
         });
     }
 
@@ -64,10 +64,10 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 "
                 + "WHERE fz.b)) > 0 ORDER BY b",
-                unsupportedAt(36)},
+                "true", ENGINE_ONLY},
             {"SELECT b, (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE fz.b)) FROM fz GROUP "
                 + "BY b ORDER BY b",
-                unsupportedAt(11)},
+                "false|0 ;; true|1", ENGINE_ONLY},
             {"SELECT b, (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE g2.id <= "
                 + "MAX(fz.id))) FROM fz GROUP BY b ORDER BY b",
                 unsupportedAt(11)},
@@ -89,7 +89,7 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
                 unsupportedAt(11)},
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 "
                 + "WHERE fz.b)) > 0 ORDER BY b",
-                unsupportedAt(36)},
+                "true", ENGINE_ONLY},
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT MAX((SELECT MAX(fz.id))) FROM g) > 0 ORDER BY b",
                 unsupportedAt(36)},
             {"SELECT b FROM fz GROUP BY b HAVING EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE "
@@ -105,7 +105,8 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
                 "true"},
             {"SELECT b, (SELECT COUNT(*) FROM g WHERE g.id = MAX(fz.id)) FROM fz GROUP BY b ORDER BY b",
                 "false|0 ;; true|1"},
-            {"SELECT b, (SELECT COUNT(*) FROM g WHERE fz.b) FROM fz GROUP BY b ORDER BY b", unsupportedAt(11)},
+            {"SELECT b, (SELECT COUNT(*) FROM g WHERE fz.b) FROM fz GROUP BY b ORDER BY b",
+                "false|0 ;; true|2", ENGINE_ONLY},
         });
     }
 }

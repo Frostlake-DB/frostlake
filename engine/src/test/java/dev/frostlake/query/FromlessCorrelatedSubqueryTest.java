@@ -17,6 +17,7 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -138,18 +139,18 @@ public class FromlessCorrelatedSubqueryTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aShapeTheAccountCannotPlanIsStillRefused() {
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE b) ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 24");
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.b AND fz.s = 'a') ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 24");
-        assertRefused("SELECT id FROM fz WHERE NOT EXISTS (SELECT 1 WHERE b) ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 28");
-        assertRefused("SELECT id, EXISTS (SELECT 1 WHERE b) FROM fz ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 11");
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE id = 5 LIMIT 1) ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 24");
-        assertRefused("SELECT v, (SELECT 1 WHERE v = 1) FROM q ORDER BY v",
-            "Unsupported subquery type cannot be evaluated at line 1, position 11");
+    public void aShapeTheAccountCannotPlanIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE b) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.b AND fz.s = 'a') ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "7",
+            "SELECT id FROM fz WHERE NOT EXISTS (SELECT 1 WHERE b) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|false",
+            "SELECT id, EXISTS (SELECT 1 WHERE b) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE id = 5 LIMIT 1) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "1|1 ;; 2|null",
+            "SELECT v, (SELECT 1 WHERE v = 1) FROM q ORDER BY v");
     }
 }

@@ -280,7 +280,8 @@ public final class RegexpHelper {
     /**
      * What the match a matcher stands on yields: with the {@code e} flag or a group number, that capture group (group
      * 1 by default, NULL past the pattern's groups) — a pattern with no groups falling back to the whole match — and
-     * otherwise the whole match.
+     * otherwise the whole match. A group that took no part in the match, {@code (x)?} beside the {@code b} of
+     * {@code (x)?b}, yields the empty text.
      *
      * @param matcher  the matcher, on a match
      * @param extract  whether a group is asked for
@@ -290,7 +291,11 @@ public final class RegexpHelper {
     public static String matchedText(final Matcher matcher, final boolean extract, final Integer groupNum) {
         if (extract && matcher.groupCount() >= 1) {
             final int group = groupNum != null ? groupNum : 1;
-            return group <= matcher.groupCount() ? matcher.group(group) : null;
+            if (group > matcher.groupCount()) {
+                return null;
+            }
+            final String captured = matcher.group(group);
+            return captured == null ? "" : captured;
         }
         return matcher.group();
     }

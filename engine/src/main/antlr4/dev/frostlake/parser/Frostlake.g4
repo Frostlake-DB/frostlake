@@ -639,12 +639,12 @@ import java.util.List;
         return word.equalsIgnoreCase(_input.LT(1).getText());
     }
 
-    /** Whether the next element of a CREATE HYBRID TABLE's column list is a secondary index,
+    /** Whether the next element of a CREATE TABLE's column list is a secondary index,
      *  INDEX <name> (<column>, …), rather than a column named INDEX. INDEX is no keyword (a column may be named
      *  INDEX, and FLATTEN answers one), so the clause is told by what follows the second word: an index's
      *  parentheses open on a column name, while a column's type takes numbers (INDEX NUMBER(38, 0)), nothing
      *  (INDEX NVARCHAR()) or a type (INDEX ARRAY(INT), INDEX VECTOR(FLOAT, 3)). Only a hybrid table takes an
-     *  index; in any other statement the words stay a column definition, as they always were. */
+     *  index; the clause is read in any table's list, and the statement refuses it for a table of another kind. */
     private boolean hybridIndexAhead() {
         final Token word = _input.LT(1);
         if (word == null || word.getType() != IDENTIFIER || !"INDEX".equalsIgnoreCase(word.getText())
@@ -656,35 +656,8 @@ import java.util.List;
             return false;
         }
         final String type = _input.LT(2).getText();
-        if ("ARRAY".equalsIgnoreCase(type) || "OBJECT".equalsIgnoreCase(type) || "MAP".equalsIgnoreCase(type)
-            || "VECTOR".equalsIgnoreCase(type)) {
-            return false;
-        }
-        return createsHybridTable();
-    }
-
-    /** Whether the statement being read is CREATE … HYBRID TABLE: HYBRID comes between the nearest CREATE behind
-     *  the parser and that CREATE's TABLE. A column list holds no CREATE of its own, so the nearest one is this
-     *  statement's. */
-    private boolean createsHybridTable() {
-        for (int back = 1; ; back++) {
-            final Token token = _input.LT(-back);
-            if (token == null) {
-                return false;
-            }
-            if (token.getType() == CREATE) {
-                for (int ahead = back - 1; ahead >= 1; ahead--) {
-                    final int type = _input.LT(-ahead).getType();
-                    if (type == HYBRID) {
-                        return true;
-                    }
-                    if (type == TABLE) {
-                        return false;
-                    }
-                }
-                return false;
-            }
-        }
+        return !("ARRAY".equalsIgnoreCase(type) || "OBJECT".equalsIgnoreCase(type) || "MAP".equalsIgnoreCase(type)
+            || "VECTOR".equalsIgnoreCase(type));
     }
 
     /** Whether a name may stand bare after SHOW GRANTS ON: any name but a lone kind word live reserves. Asked once
@@ -5495,7 +5468,7 @@ columnOrConstraint
 
 // A hybrid table's secondary index, written among its columns as GET_DDL writes it back:
 // INDEX <name> (<column>, …) [INCLUDE (<column>, …)]. The leading word is a plain identifier the predicate
-// checks, not an INDEX keyword (see hybridIndexAhead).
+// checks, not an INDEX keyword (see hybridIndexAhead). Read in every CREATE TABLE; only a hybrid table keeps it.
 hybridIndex
     : identifier identifier LPAREN identifierList RPAREN (INCLUDE LPAREN identifierList RPAREN)?
     ;

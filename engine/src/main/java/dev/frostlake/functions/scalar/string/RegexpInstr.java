@@ -30,7 +30,8 @@ import java.util.regex.Matcher;
  * 1-based position of the {@code occurrence}-th match (default 1) at or after {@code position} (default 1),
  * or 0 when there is none. {@code option} 0 (default) reports the match's first character; 1 reports the
  * character just after the match. With the {@code e} flag or an explicit {@code group_num}, the position of
- * that capture group is reported instead of the whole match.
+ * that capture group is reported instead of the whole match; a group that took no part in the match answers
+ * {@code position}, the place the search started at, under either option and for any occurrence.
  */
 public class RegexpInstr extends TextArgumentFunction {
     public RegexpInstr() { super("REGEXP_INSTR", IntegerResultWidths.COUNTER); }
@@ -69,7 +70,11 @@ public class RegexpInstr extends TextArgumentFunction {
         final boolean extract = groupNum != null || RegexpHelper.hasExtract(parameters);
         if (extract && matcher.groupCount() >= 1) {
             final int group = groupNum != null ? groupNum : 1;
-            if (group <= matcher.groupCount() && matcher.start(group) >= 0) {
+            if (group <= matcher.groupCount()) {
+                if (matcher.start(group) < 0) {
+                    // A group that took no part in the match is placed where the search started.
+                    return (long) position;
+                }
                 spanStart = matcher.start(group);
                 spanEnd = matcher.end(group);
             }

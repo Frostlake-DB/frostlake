@@ -191,8 +191,9 @@ public class LoopControlPlacementTest extends MeasuredCellsTestSupport {
             "EXECUTE IMMEDIATE $$ DECLARE s VARCHAR DEFAULT ''; BEGIN FOR i IN 1 TO 2 DO FOR j IN 1 TO 3 DO IF (j "
                 + "= 2) THEN EXIT outer; END IF; s := s || i || j || ' '; END FOR inner; END FOR outer; RETURN s; "
                 + "END; $$");
-        assertEngineAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 73 unexpected 's'.",
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 66 unexpected 'i'. | syntax error line "
+                + "1 at position 71 unexpected ';'.",
             "EXECUTE IMMEDIATE $$ DECLARE s VARCHAR DEFAULT ''; BEGIN FOR i IN 1 TO 3 DO EXIT WHEN i = 2; s := s "
                 + "|| i; END FOR; RETURN s; END; $$");
         assertAnswer(

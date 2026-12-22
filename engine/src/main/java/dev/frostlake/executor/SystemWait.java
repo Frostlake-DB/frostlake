@@ -94,13 +94,21 @@ public final class SystemWait {
             : amount > unitsInLongestSleep ? LONGEST_SLEEP_NANOS : amount * nanosPerUnit;
         // The wait is slept in slices, so its statement's timeout or cancel ends it where it stands, with the engine's
         // lock given up meanwhile: another session lists the statement RUNNING and may cancel it (live-verified).
+        // Inside a statement that goes on over rows it read the engine is held instead: what the statement writes
+        // is computed from those rows, and no other session's statement runs between its read and its write.
+        final boolean holding = StatementsHoldingRows.any();
         final long until = System.nanoTime() + nanos;
         long left = nanos;
         while (left > 0) {
             StatementCancellation.check();
             final long slice = Math.min(left, SLICE_NANOS);
             try {
-                TableLockGate.pauseReleased(Math.max(1L, slice / 1_000_000L));
+                final long millis = Math.max(1L, slice / 1_000_000L);
+                if (holding) {
+                    Thread.sleep(millis);
+                } else {
+                    TableLockGate.pauseReleased(millis);
+                }
             } catch (final InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;

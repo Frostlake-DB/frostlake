@@ -112,8 +112,9 @@ public class SessionScopedStateTest {
         final SessionContext idle = engine.createSession();
         engine.execute("BEGIN", idle);
         engine.execute("INSERT INTO ssdb.public.t VALUES (99)", idle);
-        final SessionContext other = engine.createSession();
         assertEquals(1, engine.expireIdleSessions(-1L) >= 1 ? 1 : 0);
+        // Read in a session started since: the sweep ended every session there was, and an ended one runs nothing.
+        final SessionContext other = engine.createSession();
         assertEquals(0L, ((Number) one(other, "SELECT COUNT(*) FROM ssdb.public.t WHERE a = 99")).longValue());
         engine.execute("SHOW TRANSACTIONS", other);
         assertEquals(0L, ((Number) one(other,

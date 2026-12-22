@@ -126,7 +126,7 @@ public class CheckConstraintPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void createOrAlterTakesNoCheck() {
-        final String refused = "REFUSED Unsupported feature 'CREATE OR ALTER with CHECK constraints'.";
+        final String refused = "REFUSED Unsupported feature 'CREATE OR ALTER TABLE with CHECK constraints'.";
         assertAnswer(refused, "CREATE OR ALTER TABLE c_alter (a INT CHECK (a > 0))");
         assertAnswer(refused, "CREATE OR ALTER TABLE c_alter (a INT, CONSTRAINT ck CHECK (a > 0))");
         assertAnswer("Table C_ALTER successfully created.", "CREATE OR ALTER TABLE c_alter (a INT)");

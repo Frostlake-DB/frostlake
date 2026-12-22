@@ -2929,7 +2929,8 @@ public class SyntaxErrorListener extends BaseErrorListener {
         if (returnColumn != null) {
             return returnColumn;
         }
-        final List<String> exitWhen = spokenTokens == null || offendingIndexes.isEmpty() || !statementParse
+        final List<String> exitWhen = spokenTokens == null || offendingIndexes.isEmpty()
+                || !statementParse && !blockReadsOn
             ? null : ExitWhenLines.lines(spokenTokens, offendingIndexes.get(0).intValue());
         if (exitWhen != null) {
             return exitWhen;

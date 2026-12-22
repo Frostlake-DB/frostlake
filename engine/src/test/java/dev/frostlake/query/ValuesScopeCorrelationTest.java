@@ -45,8 +45,7 @@ public class ValuesScopeCorrelationTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | Subquery containing correlated aggregate function [MAX(TV.V)] "
                 + "can only appear in having or select clause",
             "SELECT (SELECT MAX(v) FROM (VALUES (5), (7)) x) FROM tv ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("100 ;; 200 ;; 300",
             "SELECT (SELECT v FROM (VALUES (5)) x) FROM tv ORDER BY 1");
         assertAnswer("1|2 ;; 2|2",
             "SELECT g, (SELECT COUNT(*) FROM (VALUES (5), (7)) x WHERE column1 > g) FROM tv GROUP BY g ORDER BY 1");

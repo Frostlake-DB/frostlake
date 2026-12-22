@@ -53,8 +53,9 @@ public class MaterializedViewTagClauseTest extends MeasuredCellsTestSupport {
     public void aTagTakesOneValueAndHasToBeThere() {
         assertAnswer("REFUSED Same tag MVT_COST with multiple values provided, values = low, high",
             "CREATE MATERIALIZED VIEW mvt_two WITH TAG (mvt_cost = 'low', mvt_cost = 'high') AS SELECT a FROM mvt_t");
-        assertAnswer("REFUSED SQL compilation error: | Tag 'MVT_NONE' does not exist or not authorized. Your primary "
-                + "role <ROLE> must have at least one privilege granted on TAG MVT_NONE.",
+        assertAnswer("REFUSED SQL compilation error: | Tag 'TEST_DB.TEST_SCHEMA.MVT_NONE' does not exist or not "
+                + "authorized. Your primary role <ROLE> must have at least one privilege granted on TAG "
+                + "TEST_DB.TEST_SCHEMA.MVT_NONE.",
             "CREATE MATERIALIZED VIEW mvt_two WITH TAG (mvt_none = 'x') AS SELECT a FROM mvt_t");
         assertAnswer("REFUSED SQL compilation error: | Object 'MVT_TWO' does not exist or not authorized. Your primary "
                 + "role <ROLE> must have at least one privilege granted on TABLE MVT_TWO.", "SELECT * FROM mvt_two");

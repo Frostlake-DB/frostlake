@@ -36,12 +36,10 @@ public class HavingNotPerGroupSubqueryTest extends MeasuredCellsTestSupport {
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
         assertAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING NOT (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) = 50) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 46",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING NOT (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) IS NULL) ORDER BY "
                 + "id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) IS NULL ORDER BY id");
         assertAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING NOT (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) BETWEEN 0 AND "

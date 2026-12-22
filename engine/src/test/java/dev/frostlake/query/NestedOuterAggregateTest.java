@@ -80,8 +80,7 @@ public class NestedOuterAggregateTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
                 + "[MAX(M.I)] can only appear in having or select clause"},
             {"SELECT m.i, (SELECT ZEROIFNULL(m.i) FROM g LIMIT 1) FROM m GROUP BY m.i ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 13"},
+                "1|1 ;; 10|10", ENGINE_ONLY},
             {"SELECT (SELECT MAX(o.i) OVER () FROM g LIMIT 1) FROM o",
                 "REFUSED SQL compilation error: | Window function [MAX(O.I) OVER ()] contains a correlation."},
             {"SELECT (SELECT MAX(e.i) OVER () FROM g LIMIT 1) FROM e",

@@ -245,9 +245,12 @@ anything else alone.
 A session holds the current database and schema, session variables, `ALTER SESSION` settings and an open
 transaction. It lives until it is released or has been idle for `http.session.idleTimeoutMinutes` minutes: 240 by
 default, Snowflake's four hours (a session policy's `SESSION_IDLE_TIMEOUT_MINS` defaults to the same), and 0 keeps
-every session until it is released. Any request that names the session counts as activity, a heartbeat included.
+every session until it is released. Any request that names the session counts as activity, a heartbeat included,
+and a session is not idle while a request of it runs or waits to run: it idles from the end of its last request.
 The idle sweep runs a quarter of the timeout apart, at least a second and at most five minutes, so a session ends
-within that much of reaching its timeout. Ending one rolls back a transaction it left open.
+within that much of reaching its timeout. Ending one rolls back a transaction it left open. A request that came
+before its session ended and reaches its turn only afterwards does not run: it is answered as a failed statement
+(200, `success: false`) with `Session no longer exists.  New login required to access the service.`.
 
 - A request without `sessionId` runs in a new session; the response's `sessionId` names it, and `newSession` is
   `true`.
@@ -537,7 +540,8 @@ String url = "jdbc:snowflake://127.0.0.1:" + server.getPort() + "/?account=frost
 
 Each session stays its own - its role, database and schema, and its transaction, which the other connections do not
 read before COMMIT. Every request then runs alone on the engine, as a direct connection's statement does, and a
-statement waiting for another session's table lock lets the other transport's statements run meanwhile. `stop()` rolls
+statement waiting for another session's table lock lets the other transport's statements run meanwhile; so does a
+scheduled task's run or an alert's action that waits for one. `stop()` rolls
 back what the server's sessions left open and leaves the engine to its direct connections.
 
 `dev.frostlake.http.SnowflakeEndpoint` does all of that in one call - a free port of 127.0.0.1, plain HTTP, and the

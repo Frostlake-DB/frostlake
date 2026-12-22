@@ -32,7 +32,8 @@ import java.util.Set;
  * How many entities of one relation under an aggregation policy a group of a query's rows holds. Without an entity
  * key every row of the relation is one. A join repeats a row, and a repeated row is still one: a row of the relation
  * is known there by its values, and as many rows alike count as the relation itself holds. Of a UNION ALL's rows a
- * policy counts those its own arm gives (see {@link FloorRows}).
+ * policy counts those its own arm gives (see {@link FloorRows}). Under an entity key the rows a select hands out stand
+ * for their entities, so a query around a select that drops the key's columns still counts entities.
  */
 final class FloorCount {
 
@@ -65,7 +66,8 @@ final class FloorCount {
         this.keyPlaces = keyPlaces;
         this.repeated = repeated;
         this.source = source;
-        this.handedOn = floor.getCounted() == null && (!repeated || source == null) ? null : new FloorRows();
+        this.handedOn = floor.getCounted() == null && (!repeated || source == null) && keyPlaces.isEmpty() ? null
+            : new FloorRows();
     }
 
     AggregationFloor floor() {
@@ -104,9 +106,19 @@ final class FloorCount {
             final List<Object> shown = answered.get(i).getValues();
             final Object row = rowOf(values, shown, met, i);
             if (row != null) {
-                handedOn.add(shown, row);
+                // Under an entity key an output row stands for its entity, which a select dropping the key's
+                // columns goes on counting.
+                handedOn.add(shown, keyPlaces.isEmpty() ? row : entityOf(read.get(i)));
             }
         }
+    }
+
+    private List<Object> entityOf(final Row row) {
+        final List<Object> entity = new ArrayList<>(keyPlaces.size());
+        for (final Integer place : keyPlaces) {
+            entity.add(place.intValue() < row.getValues().size() ? row.getValue(place.intValue()) : null);
+        }
+        return entity;
     }
 
     /** Whether a group holds as many entities as the policy asks for. */
@@ -123,11 +135,7 @@ final class FloorCount {
                 found.add(own);
                 continue;
             }
-            final List<Object> entity = new ArrayList<>(keyPlaces.size());
-            for (final Integer place : keyPlaces) {
-                entity.add(place.intValue() < row.getValues().size() ? row.getValue(place.intValue()) : null);
-            }
-            found.add(entity);
+            found.add(entityOf(row));
         }
         return found.size() >= floor.getMinGroupSize();
     }

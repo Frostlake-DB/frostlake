@@ -406,8 +406,7 @@ public class SettledCorrelationMembershipTest extends MeasuredCellsTestSupport {
             "SELECT id, CASE WHEN k NOT IN (SELECT k FROM w3 WHERE p.id > 0 AND k = p.k) THEN 1 WHEN "
             + "NOT (k NOT IN (SELECT k FROM w3 WHERE p.id > 0 AND k = p.k)) THEN 0 ELSE 9 END FROM p "
             + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, k IN (SELECT p.k FROM w3) FROM p ORDER BY id");
         assertAnswer("1|null ;; 2|true ;; 3|true ;; 4|null ;; 5|null",
             "SELECT id, k IN (SELECT k FROM w3 GROUP BY k HAVING p.id > 0) FROM p ORDER BY id");
@@ -654,17 +653,13 @@ public class SettledCorrelationMembershipTest extends MeasuredCellsTestSupport {
             "SELECT id, k NOT IN (SELECT k FROM an WHERE COALESCE(p.k, 0) >= 0) FROM p ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM an WHERE COALESCE(p.k, 0) >= 0) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM w3 WHERE p.id = p.id) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM w3 WHERE p.id = p.id) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM w3 WHERE p.id = p.id) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM an WHERE p.id = p.id) FROM p ORDER BY id");
         assertAnswer("0|false ;; 1|true ;; 2|true ;; 3|false ;; 4|false",
             "SELECT id, k IN (SELECT k FROM w3 WHERE pz.id > 0) FROM pz ORDER BY id");

@@ -1028,8 +1028,8 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
 
     /**
      * Move a constraint to a new name — {@code ALTER TABLE … RENAME CONSTRAINT old TO new}. A name can
-     * live in four places (a declared UNIQUE, the primary key, a table-level FOREIGN KEY, and the
-     * per-column name an inline UNIQUE or REFERENCES carries), so all four are searched.
+     * live in five places (a declared UNIQUE, the primary key, a table-level FOREIGN KEY, the per-column
+     * name an inline UNIQUE or REFERENCES carries, and a CHECK), so all five are searched.
      *
      * @return whether a constraint of that name was found and renamed.
      */
@@ -1050,8 +1050,19 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
             primaryKeyConstraintName = newName;
             return true;
         }
-        return renameInNameMap(uniqueConstraintNames, oldName, newName)
-            || renameInNameMap(columnForeignKeyConstraintNames, oldName, newName);
+        if (renameInNameMap(uniqueConstraintNames, oldName, newName)
+                || renameInNameMap(columnForeignKeyConstraintNames, oldName, newName)) {
+            return true;
+        }
+        for (int i = 0; i < checkConstraints.size(); i++) {
+            final CheckConstraint check = checkConstraints.get(i);
+            if (check.getName().equalsIgnoreCase(oldName)) {
+                checkConstraints.set(i, new CheckConstraint(newName, check.getExpression(), false,
+                    check.getReferencedColumns()));
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Rename a per-column constraint name in one of the name maps, if it holds {@code oldName}. */
@@ -1097,7 +1108,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
      * Whether {@link #renameConstraint} would find a constraint of this name.
      *
      * @param constraintName the name, in any case
-     * @return whether a key constraint carries it
+     * @return whether a key or check constraint carries it
      */
     public boolean hasRenamableConstraint(final String constraintName) {
         for (final UniqueConstraint unique : uniqueConstraints) {
@@ -1110,6 +1121,11 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         }
         for (final String name : uniqueConstraintNames.values()) {
             if (name != null && name.equalsIgnoreCase(constraintName)) {
+                return true;
+            }
+        }
+        for (final CheckConstraint check : checkConstraints) {
+            if (check.getName().equalsIgnoreCase(constraintName)) {
                 return true;
             }
         }

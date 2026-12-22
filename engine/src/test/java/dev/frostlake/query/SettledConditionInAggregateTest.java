@@ -19,7 +19,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A condition the statistics settle is folded inside an aggregate's argument of a subquery read as a value: the
- * outer name in it correlates nothing, and the subquery is answered (live-verified).
+ * outer name in it correlates nothing, and the subquery is answered. A condition of an IFF they leave open is
+ * computed row by row, and the subquery is answered as well (live-verified).
  */
 public class SettledConditionInAggregateTest extends MeasuredCellsTestSupport {
 
@@ -48,7 +49,7 @@ public class SettledConditionInAggregateTest extends MeasuredCellsTestSupport {
             "5|x ;; 7|x",
             "SELECT id, (SELECT MAX(IFF(tt.id < fz.id, 'x', value)) FROM tt) AS x FROM fz ORDER BY id");
         assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
+            "5|x ;; 7|B",
             "SELECT id, (SELECT MAX(IFF(tt.id + 4 = fz.id, 'x', value)) FROM tt) AS x FROM fz ORDER BY id");
         assertAnswer(
             "5|0 ;; 7|0",
@@ -106,13 +107,13 @@ public class SettledConditionInAggregateTest extends MeasuredCellsTestSupport {
             "",
             "SELECT id, (SELECT MAX(IFF(tt.id = fz.id, 'x', value)) FROM tt) AS x FROM fz WHERE 1 = 0");
         assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
+            "5|x ;; 7|B",
             "SELECT id, (SELECT MAX(IFF(b, 'x', value)) FROM tt) AS x FROM fz ORDER BY id");
         assertAnswer(
             "5|x ;; 7|x",
             "SELECT id, (SELECT MAX(IFF(fz.id > 0, 'x', value)) FROM tt) AS x FROM fz ORDER BY id");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
+        assertEngineAnswer(
+            "5|B ;; 7|x",
             "SELECT id, (SELECT MAX(IFF(fz.id > 6, 'x', value)) FROM tt) AS x FROM fz ORDER BY id");
         assertAnswer(
             "5|2 ;; 7|2",
@@ -151,8 +152,8 @@ public class SettledConditionInAggregateTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "5|3 ;; 7|3",
             "SELECT id, (SELECT SUM(IFF(tt.id < fz.id, tt.id, 0)) FROM tt) AS x FROM fz ORDER BY id");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
+        assertEngineAnswer(
+            "5|B ;; 7|x",
             "SELECT id, (SELECT MAX(IFF(tt.id + 4 < fz.id, 'x', value)) FROM tt) AS x FROM fz ORDER BY id");
     }
 }

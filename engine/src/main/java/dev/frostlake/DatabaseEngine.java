@@ -53,6 +53,7 @@ import dev.frostlake.persistence.AutoSaveGuard;
 import dev.frostlake.persistence.CatalogSnapshot;
 import dev.frostlake.persistence.CheckpointDebt;
 import dev.frostlake.persistence.CounterMark;
+import dev.frostlake.persistence.InterruptHold;
 import dev.frostlake.persistence.MemoryTableDataStore;
 import dev.frostlake.persistence.PersistenceManager;
 import dev.frostlake.persistence.PurgedFileHold;
@@ -78,6 +79,7 @@ import dev.frostlake.stream.StreamManager;
 import dev.frostlake.system.SystemViews;
 import dev.frostlake.task.TaskExecutor;
 import dev.frostlake.task.TaskScheduler;
+import dev.frostlake.transaction.EngineLockRelease;
 import dev.frostlake.transaction.OptimisticWrite;
 import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.transaction.TableLockGate;
@@ -309,11 +311,20 @@ public class DatabaseEngine {
                 // The whole run alone, as a request that writes runs: its statements, its history rows and the
                 // checkpoint after it, none of them beside a session's statement.
                 final ExclusiveEngineLock held = enterExclusive();
+                // A statement of the run that meets a table or a stream another session's open transaction holds
+                // waits for it as a session's statement does, the engine and the monitor given up meanwhile so
+                // that the holder's own statements can end its transaction (see TableLockGate).
+                final EngineAccess locks = held == null ? null : access;
+                final EngineLockRelease displaced =
+                    locks == null ? null : TableLockGate.register(locks.scheduledRunRelease());
                 try {
                     synchronized (DatabaseEngine.this) {
                         work.run();
                     }
                 } finally {
+                    if (locks != null) {
+                        TableLockGate.restore(displaced);
+                    }
                     leaveExclusive(held);
                 }
             }
@@ -1476,6 +1487,8 @@ public class DatabaseEngine {
         }
         // Taken for this checkpoint, and owed again when it fails.
         final boolean owed = checkpointOwed.getAndSet(false);
+        // The snapshot is written through file channels, which a thread whose interrupt flag is set cannot use.
+        final boolean interrupted = InterruptHold.take();
         try {
             checkpointSeq++;
             // A file a purge takes off its stage from now on may postdate the snapshot.
@@ -1501,6 +1514,8 @@ public class DatabaseEngine {
                 checkpointOwed.set(true);
             }
             logger.error("WAL checkpoint failed", e);
+        } finally {
+            InterruptHold.giveBack(interrupted);
         }
     }
 
@@ -1753,10 +1768,15 @@ public class DatabaseEngine {
         if (runsLent()) {
             return executeStatement(sql);
         }
-        final ExclusiveEngineLock lock = exclusiveLock;
+        ExclusiveEngineLock lock = exclusiveLock;
         if (lock == null) {
             synchronized (this) {
-                return executeStatement(sql);
+                // Read again on the monitor: a client that asked for the engine's locks meanwhile (see #access)
+                // waited for the statements on the monitor, and every statement after them runs under the locks.
+                lock = exclusiveLock;
+                if (lock == null) {
+                    return executeStatement(sql);
+                }
             }
         }
         if (!lock.guardsCallers()) {
@@ -1782,11 +1802,15 @@ public class DatabaseEngine {
     public EngineAccess access() {
         EngineAccess held = access;
         if (held == null) {
-            synchronized (accessMaking) {
-                held = access;
-                if (held == null) {
-                    held = new EngineAccess(this, true);
-                    access = held;
+            // On the engine's monitor: the statements that still run on it end first, so none of them runs beside
+            // the first statement that runs under the locks.
+            synchronized (this) {
+                synchronized (accessMaking) {
+                    held = access;
+                    if (held == null) {
+                        held = new EngineAccess(this, true);
+                        access = held;
+                    }
                 }
             }
         }

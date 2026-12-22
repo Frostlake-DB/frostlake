@@ -54,7 +54,8 @@ public class QualifiedQuantifiedLeftoverTest extends MeasuredCellsTestSupport {
             {"SELECT id, k > ALL (" + correlated + ") FROM p ORDER BY id",
                 "1|false ;; 2|true ;; 3|true ;; 4|true ;; 5|true"},
             {"SELECT id FROM p WHERE k = ALL (" + correlated + ") ORDER BY id", "2 ;; 3 ;; 4 ;; 5"},
-            {"SELECT id, k = ANY (" + correlated + ") FROM p ORDER BY id", unsupportedAt(15)},
+            {"SELECT id, k = ANY (" + correlated + ") FROM p ORDER BY id", "1|false ;; 2|false ;; "
+                + "3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
         });
     }
 

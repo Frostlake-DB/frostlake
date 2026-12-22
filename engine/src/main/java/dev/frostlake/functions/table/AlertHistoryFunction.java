@@ -71,6 +71,13 @@ public class AlertHistoryFunction extends TableFunction {
         // Every argument is optional; values are checked where they are read.
     }
 
+    /** Arguments written without names fill the range's start and end, then RESULT_LIMIT and ALERT_NAME. */
+    @Override
+    public ResultSet execute(final List<Object> positionalArgs) {
+        return execute(inDeclaredOrder(positionalArgs, "SCHEDULED_TIME_RANGE_START", "SCHEDULED_TIME_RANGE_END",
+            "RESULT_LIMIT", "ALERT_NAME"));
+    }
+
     @Override
     public ResultSet execute(final Map<String, Object> namedArgs) {
         final String alertName = text(namedArgs.get("ALERT_NAME"));

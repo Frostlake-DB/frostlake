@@ -78,6 +78,12 @@ public abstract class MeasuredCellsTestSupport extends BaseDatabaseTest {
         return UNSUPPORTED + " at line 1, position " + position;
     }
 
+    /**
+     * Ends a cell of {@link #assertCells} whose answer is the engine's of today, where the account's own answer is
+     * not known to be the same.
+     */
+    protected static final String ENGINE_ONLY = "the engine's answer";
+
     /** A statement's answer: its rows, or its refusal on one line. */
     protected String answer(final String sql) {
         try {
@@ -145,10 +151,17 @@ public abstract class MeasuredCellsTestSupport extends BaseDatabaseTest {
         return type instanceof MapType ? "OBJECT" : type.getName();
     }
 
-    /** Asserts each statement of {@code cells} — a statement and its answer — reads as measured. */
+    /**
+     * Asserts each statement of {@code cells} — a statement and its answer — reads as measured. A cell that ends in
+     * {@link #ENGINE_ONLY} is asserted as {@link #assertEngineAnswer} asserts one.
+     */
     protected void assertCells(final String[][] cells) {
         for (final String[] cell : cells) {
-            assertEquals(cell[1], answer(cell[0]), cell[0]);
+            if (cell.length > 2 && ENGINE_ONLY.equals(cell[2])) {
+                assertEngineAnswer(cell[1], cell[0]);
+            } else {
+                assertEquals(cell[1], answer(cell[0]), cell[0]);
+            }
         }
     }
 

@@ -25,6 +25,7 @@ import dev.frostlake.executor.RequestQueryCancels;
 import dev.frostlake.executor.RequestSessionAborts;
 import dev.frostlake.executor.ScriptedStatements;
 import dev.frostlake.executor.SessionOnlyRequest;
+import dev.frostlake.executor.StatementsHoldingRows;
 import dev.frostlake.metastore.DatabaseReader;
 import dev.frostlake.metastore.DatabaseReads;
 import dev.frostlake.security.SecurityManager;
@@ -39,6 +40,7 @@ import dev.frostlake.transaction.ScriptedLocks;
 
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
@@ -54,6 +56,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * reach, before any of it runs (see {@link #run}).
  */
 public final class EngineAccess {
+
+    /** How long a scheduled run that waited for a lock asks for the engine at a time (see scheduledRunRelease). */
+    private static final long SCHEDULED_RUN_ASK_MILLIS = 10L;
 
     private final DatabaseEngine engine;
     private final ReentrantReadWriteLock engineLock = new ReentrantReadWriteLock();
@@ -317,7 +322,8 @@ public final class EngineAccess {
 
     private ExecutionResult runHolding(final String sql, final RequestSession session, final HeldRequest request,
                                        final EngineDatabaseHolds databases) {
-        final boolean reads = ReadOnlyRequest.reads(sql);
+        // A query that waits with the engine given up takes it alone first: sharing it, it would keep it for the wait.
+        final boolean reads = ReadOnlyRequest.reads(sql) && !StatementsHoldingRows.waitsReleased(sql);
         // A statement that changes its own session alone shares the engine as a request that only reads does:
         // what it writes is bound to the thread that serves the session. An engine that keeps a write-ahead log
         // logs it, and a log that owes a checkpoint takes it as the statement ends, so there it runs alone.
@@ -614,6 +620,58 @@ public final class EngineAccess {
                 }
                 for (int i = 0; i < held; i++) {
                     lockAlone();
+                }
+            }
+        };
+    }
+
+    /**
+     * {@link #lockRelease} for a run the engine starts on a thread of its own, which holds the engine alone and,
+     * taken after it, the engine's monitor: a wait gives both up. The engine is taken back never waiting for it
+     * longer than a moment under the monitor, which a request that holds the engine may itself wait for.
+     *
+     * @return the release, to be registered for the run's thread while it holds the monitor
+     */
+    EngineLockRelease scheduledRunRelease() {
+        return new EngineLockRelease() {
+            private int held;
+
+            @Override
+            public void release() {
+                held = engineLock.getWriteHoldCount();
+                for (int i = 0; i < held; i++) {
+                    engineLock.writeLock().unlock();
+                }
+            }
+
+            @Override
+            public void pause(final long millis) throws InterruptedException {
+                // The monitor is let go for as long as this waits.
+                engine.wait(millis);
+            }
+
+            @Override
+            public void reacquire() {
+                // The engine is asked for a moment at a time, in its queue so that the requests sharing it do not
+                // keep it for good, and the monitor let go between two asks for the request that needs it to end.
+                boolean interrupted = false;
+                boolean taken = held == 0;
+                while (!taken) {
+                    try {
+                        taken = engineLock.writeLock().tryLock(SCHEDULED_RUN_ASK_MILLIS, TimeUnit.MILLISECONDS);
+                        if (!taken) {
+                            engine.wait(1L);
+                        }
+                    } catch (final InterruptedException interruption) {
+                        interrupted = true;
+                    }
+                }
+                for (int i = 1; i < held; i++) {
+                    engineLock.writeLock().lock();
+                }
+                readings.dropped();
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
         };

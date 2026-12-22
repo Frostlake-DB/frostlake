@@ -21,6 +21,7 @@ import dev.frostlake.ExecutionResult;
 import dev.frostlake.LentScope;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.commands.FailureCode;
+import dev.frostlake.executor.udf.HandlerCall;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
@@ -48,6 +49,12 @@ public class SnowparkSession {
     /** What the owner had bound of its session when it last ran a statement: a lent statement runs in it. */
     private volatile LentScope lentScope;
 
+    /**
+     * The run of the handler the session was made for, or null for a session made outside one: a statement another
+     * thread sends is taken only while that handler runs.
+     */
+    private final HandlerCall call;
+
     public SnowparkSession(final DatabaseEngine engine) {
         this(engine, false);
     }
@@ -57,6 +64,7 @@ public class SnowparkSession {
         this.ownersRights = ownersRights;
         this.owner = Thread.currentThread();
         this.ownerRequest = ScriptedRequest.bound();
+        this.call = HandlerCall.current();
         this.lentScope = engine.lendableScope();
     }
 
@@ -99,7 +107,14 @@ public class SnowparkSession {
     private boolean lendIfForeign() {
         final boolean lent = Thread.currentThread() != owner;
         if (lent) {
+            if (call != null) {
+                // Only while the handler runs: once it has returned, its statement no longer holds the engine.
+                call.enterLent();
+            }
             if (ownerRequest != null && !ownerRequest.holdsEngineAlone()) {
+                if (call != null) {
+                    call.leaveLent();
+                }
                 // The request went alone as the handler started its thread; a thread made some other way is not
                 // known to it, and its statement would run beside other sessions' with nothing held.
                 throw new IllegalStateException("A statement sent from a thread the procedure's handler did not"
@@ -114,6 +129,9 @@ public class SnowparkSession {
     private void endLent(final boolean lent) {
         if (lent) {
             engine.endLentStatement();
+            if (call != null) {
+                call.leaveLent();
+            }
         } else {
             // A USE or a BEGIN the statement ran is where the next lent statement stands.
             lentScope = engine.lendableScope();

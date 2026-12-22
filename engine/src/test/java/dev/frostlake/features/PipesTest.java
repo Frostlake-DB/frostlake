@@ -87,6 +87,25 @@ public class PipesTest extends BaseDatabaseTest {
         return rs.getRows().get(0).getValue(4).toString();
     }
 
+    /** A NULL names no pipe: it is refused as a constant that is no text. */
+    @Test
+    public void testPipeStatusOfNullIsRefused() {
+        assertEquals("SQL compilation error:\nargument needs to be a string: 'null'",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT SYSTEM$PIPE_STATUS(NULL)");
+                }
+            }).getMessage());
+        assertEquals("SQL compilation error:\nPipe 'nosuch_pipe' does not exist or not authorized.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT SYSTEM$PIPE_STATUS('nosuch_pipe')");
+                }
+            }).getMessage());
+    }
+
     @Test
     public void testCreateSimplePipe() {
         logger.info("Testing CREATE PIPE with basic configuration");

@@ -259,6 +259,12 @@ public class TagReferencesFunction extends TableFunction {
             // A call without an argument misses the first one.
             TagReferencesFunction.requireArguments("TAG_REFERENCES", new ArrayList<Object>());
         }
+        if (namedArgs.size() == 1 && namedArgs.get("OBJECT_NAME") != null) {
+            // The object given by its name alone misses the domain, as the object written alone does.
+            final List<Object> given = new ArrayList<Object>();
+            given.add(namedArgs.get("OBJECT_NAME"));
+            TagReferencesFunction.requireArguments("TAG_REFERENCES", given);
+        }
         throw new RuntimeException("TAG_REFERENCES" + " requires an object name and an object domain");
     }
 

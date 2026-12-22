@@ -33,15 +33,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * ALTER TABLE … RENAME CONSTRAINT refuses a name another constraint of the table carries - a unique key's, the
- * primary key's, a foreign key's or a check's - and renames nothing. The sentence is the one ADD CONSTRAINT answers
- * for a taken name, a foreign key's worded as any object's; a rename has none of its own on record, so the class
- * runs on the embedded engine.
+ * primary key's, a foreign key's or a check's - and renames nothing. The sentence is any object's,
+ * {@code Object 'K' already exists.}, where ADD CONSTRAINT under a taken name answers its own for every constraint
+ * but a foreign key. The cells over a foreign key run on the embedded engine.
  */
 public class RenameConstraintOntoTakenNameTest extends BaseDatabaseTest {
 
     @Override
     protected void setupTest() {
-        Assumptions.assumeFalse(isLiveSnowflake(), "the sentence is ADD CONSTRAINT's");
         engine.execute("CREATE TABLE rp (id INT PRIMARY KEY)");
         engine.execute("CREATE TABLE rc (a INT, b INT, c INT CONSTRAINT uc UNIQUE, d INT, CONSTRAINT pk PRIMARY KEY (d),"
             + " CONSTRAINT k1 UNIQUE (a), CONSTRAINT k2 UNIQUE (b), CONSTRAINT fk FOREIGN KEY (a) REFERENCES rp (id),"
@@ -49,7 +48,7 @@ public class RenameConstraintOntoTakenNameTest extends BaseDatabaseTest {
     }
 
     private static String taken(final String name) {
-        return "SQL compilation error:\nconstraint '" + name + "' already exists for table 'RC'";
+        return "SQL compilation error:\nObject '" + name + "' already exists.";
     }
 
     private String refusalOf(final String sql) {
@@ -77,18 +76,32 @@ public class RenameConstraintOntoTakenNameTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aNameAnotherConstraintCarriesIsRefused() {
+    public void aUniqueKeyIsNotRenamedOntoAnotherUniqueKeysName() {
         assertEquals(taken("K2"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT k1 TO k2"));
+        // ADD CONSTRAINT under the taken name keeps its own sentence.
+        assertEquals("SQL compilation error:\nconstraint 'K2' already exists for table 'RC'",
+            refusalOf("ALTER TABLE rc ADD CONSTRAINT k2 UNIQUE (c)"));
+    }
+
+    @Test
+    public void aPrimaryKeysAUniqueKeysOrAChecksNameIsRefused() {
         assertEquals(taken("PK"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT k1 TO pk"));
+        assertEquals(taken("K1"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT pk TO k1"));
         assertEquals(taken("UC"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT pk TO uc"));
-        assertEquals(taken("FK"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT uc TO fk"));
+        assertEquals(taken("CK"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT k1 TO ck"));
         assertEquals(taken("CK"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT k2 TO ck"));
-        // A foreign key's refusal is worded as any object's, as it is when one is added under a taken name.
-        assertEquals("SQL compilation error:\nObject 'K1' already exists.",
-            refusalOf("ALTER TABLE rc RENAME CONSTRAINT fk TO k1"));
-        assertEquals("SQL compilation error:\nObject 'FK' already exists.",
-            refusalOf("ALTER TABLE rc ADD CONSTRAINT fk FOREIGN KEY (b) REFERENCES rp (id)"));
-        assertEquals(taken("K2"), refusalOf("ALTER TABLE rc ADD CONSTRAINT k2 UNIQUE (c)"));
+        final List<String> unchanged = new ArrayList<>();
+        Collections.addAll(unchanged, "FK", "K1", "K2", "PK", "UC");
+        assertEquals(unchanged, keys());
+    }
+
+    @Test
+    public void aForeignKeysNameIsRefused() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "the cells over a foreign key are the engine's");
+        assertEquals(taken("FK"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT uc TO fk"));
+        assertEquals(taken("K1"), refusalOf("ALTER TABLE rc RENAME CONSTRAINT fk TO k1"));
+        // A foreign key added under a taken name is worded alike.
+        assertEquals(taken("FK"), refusalOf("ALTER TABLE rc ADD CONSTRAINT fk FOREIGN KEY (b) REFERENCES rp (id)"));
         final List<String> unchanged = new ArrayList<>();
         Collections.addAll(unchanged, "FK", "K1", "K2", "PK", "UC");
         assertEquals(unchanged, keys());

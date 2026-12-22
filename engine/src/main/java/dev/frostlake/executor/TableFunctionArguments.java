@@ -57,6 +57,8 @@ public final class TableFunctionArguments {
     private static final String GENERATOR = "GENERATOR";
     private static final String GET_CONTACTS = "GET_CONTACTS";
     private static final String CURRENT_TASK_GRAPHS = "CURRENT_TASK_GRAPHS";
+    private static final String COMPLETE_TASK_GRAPHS = "COMPLETE_TASK_GRAPHS";
+    private static final String DYNAMIC_TABLE_REFRESH_HISTORY = "DYNAMIC_TABLE_REFRESH_HISTORY";
 
     /** The database and the schema the SNOWFLAKE.CORE-only functions must be qualified with. */
     private static final String SNOWFLAKE = "SNOWFLAKE";
@@ -77,8 +79,8 @@ public final class TableFunctionArguments {
         new HashSet<>(Arrays.asList(QUERY_HISTORY, "QUERY_HISTORY_BY_SESSION", "QUERY_HISTORY_BY_USER",
             "QUERY_HISTORY_BY_WAREHOUSE", TASK_HISTORY, TAG_REFERENCES, "TAG_REFERENCES_ALL_COLUMNS",
             ALERT_HISTORY, COPY_HISTORY, "TASK_DEPENDENTS",
-            CURRENT_TASK_GRAPHS, "COMPLETE_TASK_GRAPHS", "SERVERLESS_TASK_HISTORY",
-            "DYNAMIC_TABLE_REFRESH_HISTORY", "POLICY_REFERENCES", DATA_METRIC_FUNCTION_REFERENCES));
+            CURRENT_TASK_GRAPHS, COMPLETE_TASK_GRAPHS, "SERVERLESS_TASK_HISTORY",
+            DYNAMIC_TABLE_REFRESH_HISTORY, "POLICY_REFERENCES", DATA_METRIC_FUNCTION_REFERENCES));
 
     /**
      * How live NAMES a positional parameter, by function. Most report the 1-based position
@@ -116,6 +118,16 @@ public final class TableFunctionArguments {
         ACCEPTED_NAMES.put(InferSchemaArguments.FUNCTION, InferSchemaArguments.PARAMETERS);
         // CURRENT_TASK_GRAPHS takes its two documented arguments by name and no other.
         ACCEPTED_NAMES.put(CURRENT_TASK_GRAPHS, Arrays.asList("RESULT_LIMIT", "ROOT_TASK_NAME"));
+        // The history listings take their documented arguments by name and no other.
+        ACCEPTED_NAMES.put(TASK_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START", "SCHEDULED_TIME_RANGE_END",
+            "RESULT_LIMIT", "TASK_NAME", "ERROR_ONLY", "ROOT_TASK_ID"));
+        ACCEPTED_NAMES.put(QUERY_HISTORY, Arrays.asList("END_TIME_RANGE_START", "END_TIME_RANGE_END",
+            "RESULT_LIMIT", "INCLUDE_CLIENT_GENERATED_STATEMENT"));
+        ACCEPTED_NAMES.put(ALERT_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START", "SCHEDULED_TIME_RANGE_END",
+            "RESULT_LIMIT", "ALERT_NAME"));
+        ACCEPTED_NAMES.put(COMPLETE_TASK_GRAPHS, Arrays.asList("RESULT_LIMIT", "ROOT_TASK_NAME", "ERROR_ONLY"));
+        ACCEPTED_NAMES.put(DYNAMIC_TABLE_REFRESH_HISTORY, Arrays.asList("DATA_TIMESTAMP_START",
+            "DATA_TIMESTAMP_END", "RESULT_LIMIT", "NAME", "NAME_PREFIX", "ERROR_ONLY"));
         // TO_QUERY is deliberately absent: beyond SQL it takes ARBITRARY names, which bind to the
         // :name placeholders inside the text, so there is no list to check against.
 
@@ -147,6 +159,7 @@ public final class TableFunctionArguments {
 
         POSITIONAL_PARAMETER_NAMES.put(QUERY_HISTORY, Arrays.asList("END_TIME_RANGE_START"));
         POSITIONAL_PARAMETER_NAMES.put(TASK_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START"));
+        POSITIONAL_PARAMETER_NAMES.put(ALERT_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START"));
 
         final Map<String, TableFunctionParameterKind> generator = new HashMap<>();
         generator.put("ROWCOUNT", TableFunctionParameterKind.NUMBER);
@@ -180,6 +193,10 @@ public final class TableFunctionArguments {
         final Map<String, TableFunctionParameterKind> taskHistory = new HashMap<>();
         taskHistory.put("SCHEDULED_TIME_RANGE_START", TableFunctionParameterKind.TIMESTAMP);
         PARAMETER_KINDS.put(TASK_HISTORY, taskHistory);
+
+        final Map<String, TableFunctionParameterKind> alertHistory = new HashMap<>();
+        alertHistory.put("SCHEDULED_TIME_RANGE_START", TableFunctionParameterKind.TIMESTAMP);
+        PARAMETER_KINDS.put(ALERT_HISTORY, alertHistory);
 
         // COPY_HISTORY's table is a text and its range two timestamps, a positional call filling them in that order.
         final Map<String, TableFunctionParameterKind> copyHistory = new HashMap<>();

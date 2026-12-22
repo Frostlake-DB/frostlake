@@ -17,6 +17,7 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -99,7 +100,7 @@ public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
 
     /** A qualifier or a column the subquery's FROM does not hold, a correlation inside the window and the shapes the plan cannot evaluate are refused. */
     @Test
-    public void aNameTheSubquerysFromDoesNotHoldIsRefused() {
+    public void aNameTheSubquerysFromDoesNotHoldIsAnswered() {
         final String[][] cells = {
             {"SELECT id, n IN (SELECT SUM(y.n + x.n) OVER () FROM t y) FROM t x ORDER BY 1",
                 "SQL compilation error:|Window function [SUM(Y.N + X.N) OVER ()] contains a correlation."},
@@ -113,11 +114,11 @@ public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
                 "SQL compilation error: error line 1 at position 28|invalid identifier 'T.N'"},
             {"SELECT id, n IN (SELECT SUM(x.n) OVER () FROM t y) FROM t x ORDER BY 1",
                 "SQL compilation error:|Window function [SUM(X.N) OVER ()] contains a correlation."},
-            {"SELECT id, (SELECT MAX(y.n) OVER (ORDER BY y.id) FROM t y WHERE y.id = x.id) FROM t x ORDER BY 1",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 12"},
         };
         for (final String[] cell : cells) {
             assertEquals(cell[1], answer(cell[0]), cell[0]);
         }
+        EngineOnlyAnswers.assertAnswer(engine, "p1|2 ;; p2|3",
+            "SELECT id, (SELECT MAX(y.n) OVER (ORDER BY y.id) FROM t y WHERE y.id = x.id) FROM t x ORDER BY 1");
     }
 }

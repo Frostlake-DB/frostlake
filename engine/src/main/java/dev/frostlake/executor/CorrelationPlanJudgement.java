@@ -66,11 +66,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The correlated subqueries live refuses as it plans a statement, before any row exists. Live judges a
- * correlated subquery (see {@link CorrelatedSubqueryRule}) when it compiles the statement, so a filter, a
- * LIMIT, a HAVING or a QUALIFY that leaves no row for the subquery to read does not spare it:
- * {@code SELECT id, (SELECT v FROM g WHERE g.id = fz.id) FROM fz WHERE 1 = 0} is refused, and so are
- * {@code … LIMIT 0} and {@code … WHERE id = 6} over ids 5 and 7. Only a scan the planner prunes first
+ * The correlated subqueries live refuses as it plans a statement, before any row exists. Only a subquery whose
+ * shape is judged at all is refused here (see {@link CorrelatedSubqueryRule}): one holding a table function, a
+ * relation written LATERAL or an aggregate over the outer row alone; any other is computed for each outer row.
+ * Live judges such a subquery when it compiles the statement, so a filter, a LIMIT, a HAVING or a QUALIFY that
+ * leaves no row for the subquery to read does not spare it: the statement is refused under {@code WHERE 1 = 0},
+ * under {@code LIMIT 0} and under {@code WHERE id = 6} over ids 5 and 7. Only a scan the planner prunes first
  * spares it:
  *
  * <ul>

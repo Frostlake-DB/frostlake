@@ -19,6 +19,7 @@ package dev.frostlake.functions.scalar.semistructured;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
+import dev.frostlake.functions.scalar.conversion.BooleanWords;
 import dev.frostlake.types.ObjectType;
 import dev.frostlake.values.VariantValue;
 import org.w3c.dom.Attr;
@@ -74,7 +75,7 @@ public class ParseXml extends BuiltInFunction {
     public Object evaluate(final List<Object> args) {
         if (args.get(0) == null) return null;
         final String xml = args.get(0).toString();
-        final boolean disableAutoConvert = args.size() > 1 && SharedFunctionHelpers.isTruthy(args.get(1));
+        final boolean disableAutoConvert = args.size() > 1 && flag(args.get(1));
         final JsonNode model;
         try {
             model = parseDocument(xml, disableAutoConvert);
@@ -82,6 +83,18 @@ public class ParseXml extends BuiltInFunction {
             throw new RuntimeException("Error parsing XML: " + e.getMessage());
         }
         return model == null ? null : VariantValue.ofNode(model);
+    }
+
+    /** The second argument's truth: a text names TRUE or FALSE as a cast to BOOLEAN reads it, or is refused. */
+    private static boolean flag(final Object value) {
+        if (value instanceof String) {
+            final Boolean read = BooleanWords.read((String) value);
+            if (read == null) {
+                throw new RuntimeException("Boolean value '" + value + "' is not recognized");
+            }
+            return read.booleanValue();
+        }
+        return SharedFunctionHelpers.isTruthy(value);
     }
 
     /**

@@ -18,6 +18,7 @@ package dev.frostlake.functions;
 
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -47,6 +48,23 @@ public abstract class TableFunction {
      */
     public ResultSet execute(final List<Object> positionalArgs) {
         throw new UnsupportedOperationException("Positional argument execution not supported for " + name);
+    }
+
+    /**
+     * A call's positional arguments under the names of the parameters they fill, in the order the function
+     * declares them.
+     *
+     * @param positionalArgs the arguments as written, in order
+     * @param declared       the function's parameters, in their declared order
+     * @return the arguments by name; one past the last declared parameter is left out
+     */
+    protected static Map<String, Object> inDeclaredOrder(final List<Object> positionalArgs,
+                                                         final String... declared) {
+        final Map<String, Object> named = new HashMap<String, Object>();
+        for (int i = 0; positionalArgs != null && i < positionalArgs.size() && i < declared.length; i++) {
+            named.put(declared[i], positionalArgs.get(i));
+        }
+        return named;
     }
 
     /**

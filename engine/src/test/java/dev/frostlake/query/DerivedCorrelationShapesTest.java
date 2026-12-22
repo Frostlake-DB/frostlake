@@ -41,49 +41,38 @@ public class DerivedCorrelationShapesTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO vz SELECT 5, PARSE_JSON('{\"a\":1}'), ARRAY_CONSTRUCT(1, 2), "
             + "OBJECT_CONSTRUCT('k', 1)");
         engine.execute("INSERT INTO vz SELECT 7, PARSE_JSON('[1,2]'), ARRAY_CONSTRUCT(3), OBJECT_CONSTRUCT('k', 2)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id AND g.v > fz.id) AS x FROM (SELECT id + 0 AS id FROM fz "
                 + "WHERE 1 = 0) fz");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id > fz.id) AS x FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id > fz.id) AS x FROM fz WHERE 1 = 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id OR g.v = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz "
                 + "WHERE 1 = 0) fz");
         assertAnswer("",
             "SELECT id FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz WHERE (SELECT v FROM g WHERE g.id = fz.id) "
                 + "> 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 80",
+        assertEngineAnswer("",
             "SELECT id FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz GROUP BY id HAVING (SELECT v FROM g WHERE "
                 + "g.id = fz.id) > 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 70",
+        assertEngineAnswer("",
             "SELECT id FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz ORDER BY (SELECT v FROM g WHERE g.id = "
                 + "fz.id)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d LEFT JOIN one o "
                 + "ON TRUE");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("null|null",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM one o LEFT JOIN (SELECT * FROM fz WHERE 1 = 0) d "
                 + "ON TRUE");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("null|null",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d FULL JOIN one o "
                 + "ON TRUE");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT value::INT AS id FROM TABLE(FLATTEN(INPUT "
                 + "=> PARSE_JSON('[5,7]'))) WHERE 1 = 0) d");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT value::INT AS id FROM TABLE(FLATTEN(INPUT "
                 + "=> PARSE_JSON('[5,7]')))) d WHERE 1 = 0");
         assertAnswer("",

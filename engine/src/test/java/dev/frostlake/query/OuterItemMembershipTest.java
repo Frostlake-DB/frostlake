@@ -63,13 +63,11 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO wn VALUES (1), (NULL)");
         assertCells(new String[][] {
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM i) ORDER BY id",
@@ -77,19 +75,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM one) ORDER BY id",
@@ -97,19 +91,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM e) ORDER BY id",
@@ -117,19 +107,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + 1 FROM i) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + 1 FROM i) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + 1 FROM i) ORDER BY id",
@@ -137,19 +123,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + 1 FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k + 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + 1 FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + 1 FROM one) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + 1 FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + 1 FROM one) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + 1 FROM one) ORDER BY id",
@@ -157,19 +139,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + 1 FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k + 1 FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + 1 FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + 1 FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + 1 FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + 1 FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + 1 FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + 1 FROM e) ORDER BY id",
@@ -177,41 +155,31 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + 1 FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k + 1 FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + 1 FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + one.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + one.k FROM one) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + one.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + one.k FROM one) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + one.k FROM one) ORDER BY id",
@@ -219,11 +187,9 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + one.k FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k + one.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + one.k FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + e.k FROM e) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + e.k FROM e) ORDER BY id",
@@ -241,35 +207,27 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + e.k FROM e) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT i.k + o.id - o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
                 "1 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
                 "1 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
@@ -277,11 +235,9 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
                 "5"},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT one.k + o.id - o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT e.k + o.id - o.id FROM e) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT e.k + o.id - o.id FROM e) ORDER BY id",
@@ -443,13 +399,11 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ANY (SELECT e.k FROM e) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
                 "3 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
                 "3 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
@@ -457,19 +411,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
                 "3 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
                 "1 ;; 3 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
                 "1 ;; 3 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
@@ -477,11 +427,9 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
                 "1 ;; 3 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k FROM one WHERE one.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM e WHERE e.k = o.k) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM e WHERE e.k = o.k) ORDER BY id",
@@ -499,37 +447,29 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k FROM e WHERE e.k = o.k) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + i.k FROM i WHERE i.val > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + one.k FROM one WHERE one.val > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + one.k FROM one WHERE one.val > o.id) ORDER "
                 + "BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + one.k FROM one WHERE one.val > o.id) ORDER BY"
                 + " id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + one.k FROM one WHERE one.val > o.id) ORDER "
                 + "BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
@@ -541,12 +481,10 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.k + one.k FROM one WHERE one.val > o.id) ORDER "
                 + "BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + one.k FROM one WHERE one.val > o.id) ORDER BY"
                 + " id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + e.k FROM e WHERE e.val > o.id) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + e.k FROM e WHERE e.val > o.id) ORDER BY id",
@@ -564,13 +502,11 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.k + e.k FROM e WHERE e.val > o.id) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id FROM i) ORDER BY id",
                 "4"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id FROM i) ORDER BY id",
                 "4"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id FROM i) ORDER BY id",
@@ -578,19 +514,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.id FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id FROM one) ORDER BY id",
                 "4"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id FROM one) ORDER BY id",
                 "4"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id FROM one) ORDER BY id",
@@ -598,19 +530,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.id FROM one) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.id FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id FROM e) ORDER BY id",
@@ -618,254 +546,172 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ANY (SELECT o.id FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ANY (SELECT o.id FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + 1 FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + 1 FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k + 1 FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k + 1 FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + 1 FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + 1 FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k + 1 FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k + 1 FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + 1 FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + 1 FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k + 1 FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k + 1 FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + one.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + one.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k + one.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k + one.k FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|null", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|null", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|null", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT i.k + o.id - o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT one.k + o.id - o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT one.k + o.id - o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT one.k + o.id - o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|false ;; 3|false ;; 4|false ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT one.k + o.id - o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT i.k FROM i) FROM o ORDER BY id",
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 23"},
             {"SELECT id, o.k IN (SELECT o.k FROM i WHERE i.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM i WHERE i.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k FROM i WHERE i.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k FROM i WHERE i.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM one WHERE one.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM one WHERE one.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k FROM one WHERE one.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k FROM one WHERE one.k = o.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k + i.k FROM i WHERE i.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + one.k FROM one WHERE one.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + one.k FROM one WHERE one.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.k + one.k FROM one WHERE one.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.k + one.k FROM one WHERE one.val > o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|false ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|false ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.id FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|false ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|false ;; 5|true", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.id FROM one) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.id FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.id FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k <> ANY (SELECT o.id FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, o.k > ANY (SELECT o.id FROM e) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
         });
     }
 
@@ -922,53 +768,41 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT i.k + o.id * 0 FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT i.k + 0 * o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT i.k + o.k - o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k + LEAST(o.id, 0) FROM i) ORDER BY id",
                 "1 ;; 2 ;; 4"},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k + LEAST(o.id, 0) FROM i) ORDER BY id",
@@ -988,29 +822,23 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT i.k + LEAST(o.id, 0) FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT i.k + o.id - 1 FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k + IFF(o.id > 0, 0, 0) FROM i) ORDER BY id",
                 "1 ;; 2 ;; 4"},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k + IFF(o.id > 0, 0, 0) FROM i) ORDER BY id",
@@ -1048,29 +876,23 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT 0 * o.id FROM i) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT i.k + (o.id - o.id) FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE FALSE) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i WHERE FALSE) ORDER BY id",
@@ -1140,13 +962,11 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k FROM e WHERE e.val > 0) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM e, i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM e, i) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM e, i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM e, i) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM e, i) ORDER BY id",
@@ -1192,13 +1012,11 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k + 0 * e.k FROM e) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM e GROUP BY e.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM e GROUP BY e.k) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM e GROUP BY e.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM e GROUP BY e.k) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM e GROUP BY e.k) ORDER BY id",
@@ -1212,13 +1030,11 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k FROM e GROUP BY e.k) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM (SELECT * FROM e)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM (SELECT * FROM e)) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM (SELECT * FROM e)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM (SELECT * FROM e)) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM (SELECT * FROM e)) ORDER BY id",
@@ -1232,13 +1048,11 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k FROM (SELECT * FROM e)) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + tw.k FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + tw.k FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + tw.k FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + tw.k FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + tw.k FROM tw) ORDER BY id",
@@ -1252,53 +1066,41 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k + tw.k FROM tw) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + tw.val FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k + i.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + one.val FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + one.val FROM one) ORDER BY id",
@@ -1318,29 +1120,23 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k + one.val FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k * i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k * i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k * i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k * i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k * i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k * i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT o.k * i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT o.k * i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k * i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT i.k FROM i WHERE i.val > o.id) ORDER BY id",
                 "1 ;; 2 ;; 4"},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT i.k FROM i WHERE i.val > o.id) ORDER BY id",
@@ -1360,37 +1156,29 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT i.k FROM i WHERE i.val > o.id) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k < ALL (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k != ALL (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k >= ALL (SELECT o.k + i.k FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "3 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i WHERE i.k = 2) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM i WHERE i.k = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM i WHERE i.k = 2) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM i WHERE i.k = 2) ORDER BY id",
@@ -1443,375 +1231,265 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO nz VALUES (1), (2)");
         assertCells(new String[][] {
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k IN (SELECT o.id + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.id + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k IN (SELECT o.id + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k NOT IN (SELECT o.id + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.id + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k NOT IN (SELECT o.id + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k <> ALL (SELECT o.id + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.id + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k <> ALL (SELECT o.id + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k = ALL (SELECT o.id + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.id + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k = ALL (SELECT o.id + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k > ALL (SELECT o.id + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.id + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k > ALL (SELECT o.id + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k IN (SELECT o.k + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k IN (SELECT o.k + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k NOT IN (SELECT o.k + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.k + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k NOT IN (SELECT o.k + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k <> ALL (SELECT o.k + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.k + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k <> ALL (SELECT o.k + nn.k FROM nn) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k = ALL (SELECT o.k + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k = ALL (SELECT o.k + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + nn.k FROM nn) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k > ALL (SELECT o.k + nn.k FROM nn)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + nn.k FROM nn) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k > ALL (SELECT o.k + nn.k FROM nn) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id + nz.k FROM nz) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id + nz.k FROM nz) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k IN (SELECT o.id + nz.k FROM nz)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.id + nz.k FROM nz) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k IN (SELECT o.id + nz.k FROM nz) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id + nz.k FROM nz) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id + nz.k FROM nz) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k NOT IN (SELECT o.id + nz.k FROM nz)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
+                "3", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.id + nz.k FROM nz) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k NOT IN (SELECT o.id + nz.k FROM nz) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id + nz.k FROM nz) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id + nz.k FROM nz) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k <> ALL (SELECT o.id + nz.k FROM nz)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "3", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.id + nz.k FROM nz) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k <> ALL (SELECT o.id + nz.k FROM nz) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id + nz.k FROM nz) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id + nz.k FROM nz) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k = ALL (SELECT o.id + nz.k FROM nz)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.id + nz.k FROM nz) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k = ALL (SELECT o.id + nz.k FROM nz) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id + nz.k FROM nz) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id + nz.k FROM nz) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k > ALL (SELECT o.id + nz.k FROM nz)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.id + nz.k FROM nz) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k > ALL (SELECT o.id + nz.k FROM nz) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.id + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k IN (SELECT o.id + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.id + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k IN (SELECT o.id + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.id + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k NOT IN (SELECT o.id + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.id + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k NOT IN (SELECT o.id + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.id + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k <> ALL (SELECT o.id + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.id + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k <> ALL (SELECT o.id + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.id + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k = ALL (SELECT o.id + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.id + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k = ALL (SELECT o.id + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.id + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k > ALL (SELECT o.id + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.id + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k > ALL (SELECT o.id + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k IN (SELECT o.k + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k IN (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k NOT IN (SELECT o.k + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k NOT IN (SELECT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k <> ALL (SELECT o.k + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k <> ALL (SELECT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k = ALL (SELECT o.k + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k = ALL (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k > ALL (SELECT o.k + i.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k > ALL (SELECT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k IN (SELECT o.k FROM i)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "3", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k IN (SELECT o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i) OR id = 3 ORDER BY id",
@@ -1845,76 +1523,55 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o GROUP BY id, k HAVING o.k > ALL (SELECT o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + tw.val FROM tw) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k IN (SELECT o.k + tw.val FROM tw)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + tw.val FROM tw) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k IN (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + tw.val FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + tw.val FROM tw) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k NOT IN (SELECT o.k + tw.val FROM tw)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k NOT IN (SELECT o.k + tw.val FROM tw) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k NOT IN (SELECT o.k + tw.val FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + tw.val FROM tw) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k <> ALL (SELECT o.k + tw.val FROM tw)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 35"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k <> ALL (SELECT o.k + tw.val FROM tw) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k <> ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + tw.val FROM tw) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k = ALL (SELECT o.k + tw.val FROM tw)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + tw.val FROM tw) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k = ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + tw.val FROM tw) OR id = 3 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (o.k > ALL (SELECT o.k + tw.val FROM tw)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + tw.val FROM tw) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o GROUP BY id, k HAVING o.k > ALL (SELECT o.k + tw.val FROM tw) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "", ENGINE_ONLY},
         });
     }
 
@@ -1951,19 +1608,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO wn VALUES (1), (NULL)");
         assertCells(new String[][] {
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i LIMIT 1) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM i LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM i LIMIT 1) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM i LIMIT 1) ORDER BY id",
@@ -1971,87 +1624,63 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM i LIMIT 1) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + i.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i LIMIT 1) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id, o.k NOT IN (SELECT o.k + i.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + i.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i LIMIT 1) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id, o.k <> ALL (SELECT o.k + i.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + i.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i LIMIT 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + i.k FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i LIMIT 10) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + i.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i LIMIT 10) ORDER BY id",
                 ""},
             {"SELECT id, o.k NOT IN (SELECT o.k + i.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i LIMIT 10) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + i.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i LIMIT 10) ORDER BY id",
                 ""},
             {"SELECT id, o.k <> ALL (SELECT o.k + i.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i LIMIT 10) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + i.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i LIMIT 10) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + i.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i LIMIT 10) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i LIMIT 10) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM i LIMIT 10) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM i LIMIT 10) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM i LIMIT 10) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM i LIMIT 10) ORDER BY id",
@@ -2059,39 +1688,29 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM i LIMIT 10) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id, o.k NOT IN (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id, o.k <> ALL (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + i.k FROM i ORDER BY i.k LIMIT 2) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT MAX(i.k) + o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT MAX(i.k) + o.k FROM i) ORDER BY id",
@@ -2105,19 +1724,15 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT MAX(i.k) + o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i GROUP BY i.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k FROM i GROUP BY i.k) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k FROM i GROUP BY i.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k FROM i GROUP BY i.k) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k FROM i GROUP BY i.k) ORDER BY id",
@@ -2125,73 +1740,53 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k FROM i GROUP BY i.k) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT DISTINCT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT DISTINCT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT DISTINCT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id, o.k NOT IN (SELECT DISTINCT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT DISTINCT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT DISTINCT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT DISTINCT o.k + i.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id, o.k <> ALL (SELECT DISTINCT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT DISTINCT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT DISTINCT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT DISTINCT o.k + i.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT DISTINCT o.k + i.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k + i.k FROM i GROUP BY i.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k + i.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT o.k + i.k FROM i GROUP BY i.k) ORDER BY id",
                 ""},
             {"SELECT id, o.k NOT IN (SELECT o.k + i.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT o.k + i.k FROM i GROUP BY i.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ANY (SELECT o.k + i.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k <> ALL (SELECT o.k + i.k FROM i GROUP BY i.k) ORDER BY id",
                 ""},
             {"SELECT id, o.k <> ALL (SELECT o.k + i.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ALL (SELECT o.k + i.k FROM i GROUP BY i.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k = ALL (SELECT o.k + i.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k > ALL (SELECT o.k + i.k FROM i GROUP BY i.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.k > ALL (SELECT o.k + i.k FROM i GROUP BY i.k) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "1|false ;; 2|false ;; 3|null ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT COUNT(*) + o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT COUNT(*) + o.k FROM i) ORDER BY id",
@@ -2208,7 +1803,7 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aWindowItemBesideTheOuterRowIsRefusedBeforePruning() {
+    public void aWindowItemBesideTheOuterRowIsAnsweredBeforePruning() {
         engine.execute("CREATE OR REPLACE TABLE o (id INT, k INT, n NUMBER(10,2), f FLOAT, s VARCHAR, d DATE, ts "
             + "TIMESTAMP_NTZ, b BOOLEAN, v VARIANT, a ARRAY, ob OBJECT)");
         engine.execute("INSERT INTO o SELECT 1, 1, 1.50, 1.5, 'a', '2020-01-01'::DATE, '2020-01-01 "
@@ -2269,37 +1864,30 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO wn VALUES (1), (NULL)");
         assertCells(new String[][] {
             {"SELECT id FROM o WHERE o.id IN (SELECT SUM(val) OVER () - 70 + o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id NOT IN (SELECT SUM(val) OVER () - 70 + o.k FROM i) ORDER BY id",
                 "1 ;; 2 ;; 4 ;; 5"},
             {"SELECT id FROM o WHERE o.id = ANY (SELECT SUM(val) OVER () - 70 + o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id IN (SELECT SUM(val) OVER () + 1000 FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.id IN (SELECT ROW_NUMBER() OVER (ORDER BY val) + 100 + o.k FROM i) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id IN (SELECT SUM(val) OVER () - 70 + o.k FROM i WHERE FALSE) ORDER"
                 + " BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id, o.id IN (SELECT SUM(val) OVER () - 70 + o.k FROM i) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 20"},
+                "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id IN (SELECT o.k + 100 FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.id IN (SELECT o.k + one.val FROM one) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.id IN (SELECT SUM(val) OVER () - 70 + o.k FROM e) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id IN (SELECT SUM(val) OVER () - 70 + o.k FROM i LIMIT 0) ORDER BY "
                 + "id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id NOT IN (SELECT SUM(val) OVER () - 70 + o.k FROM i WHERE FALSE) "
                 + "ORDER BY id",
                 "1 ;; 2 ;; 3 ;; 4 ;; 5"},
@@ -2307,12 +1895,10 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
                 ""},
             {"SELECT id FROM o WHERE o.id IN (SELECT ROW_NUMBER() OVER (ORDER BY val) + o.k FROM i WHERE "
                 + "i.k > 100) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id IN (SELECT ROW_NUMBER() OVER (ORDER BY val) + o.k FROM i WHERE "
                 + "FALSE) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT SUM(val) OVER () - 70 + o.k FROM i WHERE FALSE) ORDER "
                 + "BY id",
                 ""},

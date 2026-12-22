@@ -26,6 +26,7 @@ import dev.frostlake.values.LobSize;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantText;
 import dev.frostlake.values.VariantValue;
+import dev.frostlake.values.VectorValue;
 import dev.frostlake.values.XmlVariants;
 
 import java.nio.charset.StandardCharsets;
@@ -56,17 +57,14 @@ public class ToChar extends BuiltInFunction {
     }
 
     /**
-     * A VECTOR has no text conversion, and the refusal is the SAME sentence a structured value gets —
-     * live quotes the whole call and names the conversion the written spelling routes through, so
-     * {@code TO_CHAR(v)} reports 'TO_CHAR' where {@code TO_VARCHAR(v)} reports 'TO_VARCHAR'.
-     *
-     * <p>Position 0 only, and the ARGUMENT beats the ARITY: live gives
-     * {@code TO_VARCHAR(v, 'x')} this same refusal rather than complaining about the format
-     * argument, echoing the format in the quoted call.
+     * A VECTOR alone converts to the text its cast to a string gives: {@code TO_VARCHAR([1,2,3]::VECTOR(INT,3))} is
+     * {@code [1,2,3]}. Beside a format it has no conversion, and the refusal is the sentence a structured value
+     * gets — the whole call quoted, the format included, and the conversion named as written, so
+     * {@code TO_VARCHAR(v, 'x')} reports 'TO_VARCHAR'.
      */
     @Override
-    public SemiStructuredRejection vectorRejection(final int position) {
-        return position == 0 ? SemiStructuredRejection.INVALID_TYPE_PARAMETER
+    public SemiStructuredRejection vectorRejection(final int position, final int argumentCount) {
+        return position == 0 && argumentCount > 1 ? SemiStructuredRejection.INVALID_TYPE_PARAMETER
             : SemiStructuredRejection.NONE;
     }
 
@@ -77,6 +75,9 @@ public class ToChar extends BuiltInFunction {
         // compiles (live-verified).
         if (args.size() >= 2 && args.get(1) == null) return null;
         final Object value = args.get(0);
+        if (value instanceof VectorValue) {
+            return ((VectorValue) value).castText();
+        }
         if (value instanceof VariantValue && XmlVariants.isXmlElement(((VariantValue) value).node())) {
             // An XML value converts to its XML text, as it displays: TO_VARCHAR(PARSE_XML('<r><a>1</a></r>')) is
             // <r><a>1</a></r>, and so is a staged XML record's (live-verified).

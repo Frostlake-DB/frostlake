@@ -257,6 +257,7 @@ public class DDLCommandHandler implements CommandHandler {
         if (ctx.TABLE() != null && ctx.DYNAMIC() == null && ctx.STREAM() == null) {
             CreatedObjectProperties.requireTableProperties(ctx);
         }
+        CreateTableHandler.refuseIndexOutsideHybrid(ctx);
         // An Iceberg table's column types are judged before anything else the statement names (live-verified).
         if (ctx.ICEBERG() != null && ctx.TABLE() != null) {
             IcebergColumnTypes.validate(ctx.columnList(), columnParser);

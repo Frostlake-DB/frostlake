@@ -37,12 +37,10 @@ public class LateralFunctionUnreadTest extends MeasuredCellsTestSupport {
         assertAnswer("",
             "SELECT fz.id, f.value FROM fz, TABLE(FLATTEN(INPUT => ARRAY_CONSTRUCT(fz.id, (SELECT v FROM g WHERE "
                 + "g.id = fz.id)))) f WHERE 1 = 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 78",
+        assertEngineAnswer("5|5 ;; 5|50 ;; 7|7",
             "SELECT fz.id, f.value FROM fz, TABLE(FLATTEN(INPUT => ARRAY_CONSTRUCT(fz.id, (SELECT v FROM g WHERE "
                 + "g.id = fz.id)))) f");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 95",
+        assertEngineAnswer("5|5 ;; 5|50 ;; 7|7",
             "SELECT d.id, f.value FROM (SELECT id FROM fz) d, TABLE(FLATTEN(INPUT => ARRAY_CONSTRUCT(d.id, (SELECT v "
                 + "FROM g WHERE g.id = d.id)))) f");
         assertAnswer("",

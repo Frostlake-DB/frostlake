@@ -18,6 +18,7 @@ package dev.frostlake.transaction;
 
 import dev.frostlake.metastore.model.Stream;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -116,7 +117,14 @@ public final class TableLockWait extends RuntimeException {
             waiter.beginWaiting(fullyQualifiedName, waitingQueryId, stream != null);
             waiter.waitOn(holder, began);
         }
-        for (final Transaction outer : aside) {
+        // The transactions that go on only once the waiter's work has ended wait as it does: those set aside for
+        // it, and the enclosing scopes' ones a procedure's or a block's own transaction was begun beside.
+        final List<Transaction> waitingWith = new ArrayList<Transaction>(aside);
+        for (Transaction outer = waiter == null ? null : waiter.getOuter(); outer != null;
+                outer = outer.getOuter()) {
+            waitingWith.add(outer);
+        }
+        for (final Transaction outer : waitingWith) {
             outer.waitOn(holder, began);
         }
         final long deadlockAfter = began + TimeUnit.SECONDS.toNanos(Math.max(0L, deadlockSeconds));
@@ -126,7 +134,7 @@ public final class TableLockWait extends RuntimeException {
         try {
             while (stillHeld(transactions) && System.nanoTime() < deadline) {
                 stop.check();
-                if (waiter != null && System.nanoTime() >= deadlockAfter && isDeadlockVictim(waiter, aside)) {
+                if (waiter != null && System.nanoTime() >= deadlockAfter && isDeadlockVictim(waiter, waitingWith)) {
                     throw deadlock(waitingQueryId);
                 }
                 release.pause(Math.max(1L, Math.min(POLL_MILLIS,
@@ -144,7 +152,7 @@ public final class TableLockWait extends RuntimeException {
             if (waiter != null) {
                 waiter.endWaiting();
             }
-            for (final Transaction outer : aside) {
+            for (final Transaction outer : waitingWith) {
                 outer.endWaiting();
             }
             release.reacquire();
@@ -171,20 +179,22 @@ public final class TableLockWait extends RuntimeException {
     /**
      * Whether the waiter's wait closes a cycle of waits - the holder waits, directly or through other transactions,
      * for the waiter - in which no transaction began waiting after it: the most recent waiting statement of a deadlock
-     * is the one refused. A transaction set aside for the waiter's work waits as the waiter does.
+     * is the one refused. A transaction set aside for the waiter's work, and one an enclosing scope began, waits as the
+     * waiter does.
      */
-    private boolean isDeadlockVictim(final Transaction waiter, final List<Transaction> aside) {
+    private boolean isDeadlockVictim(final Transaction waiter, final List<Transaction> waitingWith) {
         final long since = waiter.getWaitingOnSince();
         final Map<Transaction, Boolean> seen = new IdentityHashMap<>();
         Transaction next = holder;
-        while (next != null && next != waiter && !aside.contains(next) && seen.put(next, Boolean.TRUE) == null) {
+        while (next != null && next != waiter && !waitingWith.contains(next)
+                && seen.put(next, Boolean.TRUE) == null) {
             final Transaction waitsOn = next.getWaitingOn();
             if (waitsOn == null || next.getWaitingOnSince() - since > 0L) {
                 return false;
             }
             next = waitsOn;
         }
-        return next == waiter || aside.contains(next);
+        return next == waiter || waitingWith.contains(next);
     }
 
     private RuntimeException deadlock(final String waitingQueryId) {

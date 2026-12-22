@@ -17,17 +17,15 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * INTERVAL columns of the outer row read by a correlated subquery. The planner keeps statistics for both interval
@@ -38,8 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * live-verified.
  */
 public class CorrelatedIntervalOuterColumnTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void seed() {
@@ -84,20 +80,6 @@ public class CorrelatedIntervalOuterColumnTest extends BaseDatabaseTest {
         }
     }
 
-    private void assertUnsupported(final String[][] cells) {
-        for (final String[] cell : cells) {
-            final String sql = cell[0];
-            final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(sql);
-                }
-            }, sql);
-            assertTrue(refused.getMessage() != null && refused.getMessage().contains(UNSUPPORTED + cell[1]),
-                sql + " should be refused at " + cell[1] + " but read: " + refused.getMessage());
-        }
-    }
-
     @Test
     public void anIntervalColumnHoldingOneValueCorrelatesNothing() {
         assertCells(new String[][] {
@@ -114,27 +96,35 @@ public class CorrelatedIntervalOuterColumnTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aVaryingIntervalColumnIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT k FROM ivc WHERE EXISTS (SELECT 1 FROM g GROUP BY ivc.iv) ORDER BY k", "24"},
-            {"SELECT k FROM ivy2 WHERE EXISTS (SELECT 1 FROM g GROUP BY ivy2.ym) ORDER BY k", "25"},
-            {"SELECT k FROM ivn WHERE EXISTS (SELECT 1 FROM g GROUP BY ivn.iv) ORDER BY k", "24"},
-            {"SELECT k FROM ivc WHERE iv IN (SELECT ivc.iv FROM g) ORDER BY k", "31"},
-            {"SELECT k FROM ivo WHERE EXISTS (SELECT 1 FROM g WHERE ivo.iv > ivo.d2) ORDER BY k", "24"},
-        });
+    public void aVaryingIntervalColumnIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT k FROM ivc WHERE EXISTS (SELECT 1 FROM g GROUP BY ivc.iv) ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT k FROM ivy2 WHERE EXISTS (SELECT 1 FROM g GROUP BY ivy2.ym) ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT k FROM ivn WHERE EXISTS (SELECT 1 FROM g GROUP BY ivn.iv) ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT k FROM ivc WHERE iv IN (SELECT ivc.iv FROM g) ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT k FROM ivo WHERE EXISTS (SELECT 1 FROM g WHERE ivo.iv > ivo.d2) ORDER BY k");
     }
 
     @Test
-    public void anIntervalAggregateBesideAnOuterNameIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT k, (SELECT MAX(i2.iv) + ivc.iv FROM ivc i2) AS m FROM ivc ORDER BY k", "11"},
-            {"SELECT k, (SELECT MIN(i2.iv) + ivc.iv FROM ivc i2) AS m FROM ivc ORDER BY k", "11"},
-            {"SELECT k, (SELECT MAX(i2.iv) * ivc.k FROM ivc i2) AS m FROM ivc ORDER BY k", "11"},
-            {"SELECT k, (SELECT MAX(y2.ym) + ivy2.ym FROM ivy2 y2) AS m FROM ivy2 ORDER BY k", "11"},
-            {"SELECT id, (SELECT MAX(iv) * fz.id FROM ivc) AS m FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT MIN(i.d2) * fz.id FROM ivc AS i) AS m FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT MAX(f2.s) || fz.s FROM fz f2) AS m FROM fz ORDER BY id", "12"},
-        });
+    public void anIntervalAggregateBesideAnOuterNameIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "1|+3 01:00:00.000000000 ;; 2|+4 00:00:00.000000000",
+            "SELECT k, (SELECT MAX(i2.iv) + ivc.iv FROM ivc i2) AS m FROM ivc ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "1|+2 02:00:00.000000000 ;; 2|+3 01:00:00.000000000",
+            "SELECT k, (SELECT MIN(i2.iv) + ivc.iv FROM ivc i2) AS m FROM ivc ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "1|+2 00:00:00.000000000 ;; 2|+4 00:00:00.000000000",
+            "SELECT k, (SELECT MAX(i2.iv) * ivc.k FROM ivc i2) AS m FROM ivc ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "1|+54 ;; 2|+80",
+            "SELECT k, (SELECT MAX(y2.ym) + ivy2.ym FROM ivy2 y2) AS m FROM ivy2 ORDER BY k");
+        EngineOnlyAnswers.assertAnswer(engine, "5|+10 00:00:00.000000000 ;; 7|+14 00:00:00.000000000",
+            "SELECT id, (SELECT MAX(iv) * fz.id FROM ivc) AS m FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|+25 00:00:00.000000000 ;; 7|+35 00:00:00.000000000",
+            "SELECT id, (SELECT MIN(i.d2) * fz.id FROM ivc AS i) AS m FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|ba ;; 7|bb",
+            "SELECT id, (SELECT MAX(f2.s) || fz.s FROM fz f2) AS m FROM fz ORDER BY id");
         assertCells(new String[][] {
             {"SELECT k, (SELECT MAX(i2.k) + ivc.k FROM ivc i2) AS m FROM ivc ORDER BY k", "1, 3 | 2, 4"},
             {"SELECT k, (SELECT COUNT(*) + ivc.k FROM ivc i2) AS m FROM ivc ORDER BY k", "1, 3 | 2, 4"},

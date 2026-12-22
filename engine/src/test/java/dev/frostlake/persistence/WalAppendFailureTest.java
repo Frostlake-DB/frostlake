@@ -114,7 +114,7 @@ public class WalAppendFailureTest {
         engine.execute("CREATE TABLE t (i INT)");
         engine.execute("INSERT INTO t VALUES (1)");
         breakTheLog(engine);
-        assertEquals("WAL append failed: null", assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO t VALUES (2)");
@@ -123,7 +123,7 @@ public class WalAppendFailureTest {
         assertEquals("1", answer(engine, "SELECT i FROM t ORDER BY 1"));
         engine.execute("BEGIN");
         engine.execute("INSERT INTO t VALUES (3)");
-        assertEquals("WAL append failed: null", assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("COMMIT");

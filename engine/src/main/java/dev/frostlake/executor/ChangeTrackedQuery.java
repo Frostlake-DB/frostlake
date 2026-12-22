@@ -345,6 +345,60 @@ public final class ChangeTrackedQuery {
         }
     }
 
+    /**
+     * Whether a view's query names the view itself among the relations it reads, its subqueries and the views it
+     * reads included: a name that is no common table expression of the query and that, read in the view's schema, is
+     * the view, or a view whose own query reads it.
+     *
+     * @param catalog  the catalog
+     * @param database the view's database, which the query's bare names are read in
+     * @param holder   the view's schema
+     * @param view     the view's name
+     * @param query    the view's query
+     * @return true when the query reads the view
+     */
+    public static boolean namesView(final Catalog catalog, final String database, final Schema holder,
+                                    final String view, final FrostlakeParser.SelectStatementContext query) {
+        return namesView(catalog, database, holder, holder, view, query, new HashSet<View>());
+    }
+
+    /**
+     * @param database the database the query's bare names are read in
+     * @param scope    the schema they are read in
+     * @param holder   the schema of the view looked for
+     * @param followed the views whose queries were read on the way, each read once
+     */
+    private static boolean namesView(final Catalog catalog, final String database, final Schema scope,
+                                     final Schema holder, final String view,
+                                     final FrostlakeParser.SelectStatementContext query, final Set<View> followed) {
+        final Set<String> ctes = new HashSet<>();
+        QueryExecutor.collectCteNames(query, ctes);
+        final List<FrostlakeParser.TableQualifiedNameContext> names = new ArrayList<>();
+        relationNames(query, names);
+        for (final FrostlakeParser.TableQualifiedNameContext name : names) {
+            if (ctes.contains(ParseTreeText.getQualifiedName(name).toUpperCase(Locale.ROOT))) {
+                continue;
+            }
+            final String[] parts = catalog.withoutAccount(ParseTreeText.qualifiedNameParts(name), 3);
+            final String relationDatabase = parts.length == 3 ? parts[0] : database;
+            final Schema container = schemaNamed(catalog, relationDatabase,
+                parts.length >= 2 ? parts[parts.length - 2] : scope.getName());
+            final String relation = parts[parts.length - 1];
+            if (container == holder && view.equals(relation)) {
+                return true;
+            }
+            if (container == null || !container.hasViewExact(relation)) {
+                continue;
+            }
+            final View read = container.getView(relation);
+            final FrostlakeParser.SelectStatementContext body = followed.add(read) ? body(read) : null;
+            if (body != null && namesView(catalog, relationDatabase, container, holder, view, body, followed)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void relationNames(final ParseTree node, final List<FrostlakeParser.TableQualifiedNameContext> out) {
         if (node instanceof FrostlakeParser.TableSourceContext
                 && ((FrostlakeParser.TableSourceContext) node).tableQualifiedName() != null) {

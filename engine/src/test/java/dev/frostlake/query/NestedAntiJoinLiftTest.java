@@ -74,11 +74,10 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 18",
+        assertEngineAnswer("5|0",
             "UPDATE t SET k = (SELECT COUNT(*) FROM i WHERE i.val NOT IN (SELECT val FROM i i2 WHERE "
             + "i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("1|3 ;; 2|2 ;; 3|5 ;; 4|2 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
         assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
@@ -125,25 +124,22 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 83",
+        assertEngineAnswer("3|0",
             "UPDATE t SET k = -1 WHERE EXISTS (SELECT 1 FROM i WHERE i.k = t.k AND t.id NOT IN "
             + "(SELECT val FROM i i2 WHERE i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("1|-1 ;; 2|-1 ;; 3|null ;; 4|-1 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 78",
+        assertEngineAnswer("3|0",
             "UPDATE t SET k = -1 WHERE EXISTS (SELECT 1 FROM i WHERE i.k = t.k AND t.id <> ALL "
             + "(SELECT val FROM i i2 WHERE i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("1|-1 ;; 2|-1 ;; 3|null ;; 4|-1 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 69",
+        assertEngineAnswer("5|0",
             "UPDATE t SET k = -1 WHERE EXISTS (SELECT 1 FROM i WHERE t.id NOT IN (SELECT val FROM i "
             + "i2 WHERE i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("1|-1 ;; 2|-1 ;; 3|-1 ;; 4|-1 ;; 5|-1",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
         engine.execute("UPDATE t SET k = -1 WHERE 0 < (SELECT COUNT(*) FROM i WHERE t.id NOT IN (SELECT val FROM"
@@ -151,38 +147,34 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|-1 ;; 2|-1 ;; 3|-1 ;; 4|-1 ;; 5|-1",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 71",
+        assertEngineAnswer("3|0",
             "UPDATE t SET k = -1 WHERE t.k IN (SELECT i.k FROM i WHERE t.id NOT IN (SELECT val FROM i"
             + " i2 WHERE i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("1|-1 ;; 2|-1 ;; 3|null ;; 4|-1 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated",
+        assertEngineAnswer("0|0",
             "UPDATE t SET k = -1 WHERE EXISTS (SELECT 1 FROM i WHERE i.k = t.k AND i.val NOT IN "
             + "(SELECT val FROM i i2 WHERE i2.k = t.k))");
         assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 87",
+        assertEngineAnswer("2|0",
             "UPDATE t SET k = -1 WHERE NOT EXISTS (SELECT 1 FROM i WHERE i.k = t.k AND t.id NOT IN "
             + "(SELECT val FROM i i2 WHERE i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("1|1 ;; 2|2 ;; 3|-1 ;; 4|2 ;; 5|-1",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 83",
+        assertEngineAnswer("3|0",
             "UPDATE t SET k = -1 WHERE EXISTS (SELECT 1 FROM i WHERE i.k = t.k AND t.id NOT IN "
             + "(SELECT val FROM i i2 WHERE i2.k = i.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("1|-1 ;; 2|-1 ;; 3|null ;; 4|-1 ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 77",
+        assertEngineAnswer("3",
             "DELETE FROM t WHERE EXISTS (SELECT 1 FROM i WHERE i.k = t.k AND t.id NOT IN (SELECT val "
             + "FROM i i2 WHERE i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("3|null ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
         engine.execute("DELETE FROM t WHERE 0 < (SELECT COUNT(*) FROM i WHERE t.id NOT IN (SELECT val FROM i i2 "
@@ -190,11 +182,10 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 72",
+        assertEngineAnswer("3",
             "DELETE FROM t WHERE EXISTS (SELECT 1 FROM i WHERE i.k = t.k AND t.id <> ALL (SELECT val "
             + "FROM i i2 WHERE i2.k = t.k))");
-        assertAnswer("1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|5",
+        assertEngineAnswer("3|null ;; 5|5",
             "SELECT id, k FROM t ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
         engine.execute("MERGE INTO t USING o s ON t.id = s.id WHEN MATCHED THEN UPDATE SET k = (SELECT COUNT(*) "
@@ -232,23 +223,20 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id <> ALL (SELECT val FROM i i2 WHERE i2.k = "
             + "o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 80",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.id NOT IN (SELECT "
             + "val FROM i i2 WHERE i2.k = o.k)) ORDER BY id");
     }
 
     @Test
     public void aSelectReadsALiftedAntiJoin() {
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.k = (SELECT MAX(one.k) FROM one WHERE one.val"
             + " = o.id + 6)) FROM o ORDER BY id");
         assertAnswer("1|30 ;; 2|30 ;; 3|30 ;; 4|30 ;; 5|30",
             "SELECT id, (SELECT MAX(i.val) FROM i WHERE o.id NOT IN (SELECT val FROM i i2 WHERE i2.k "
             + "= o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null",
             "SELECT id, (SELECT i.val FROM i WHERE i.k = 3 AND o.id NOT IN (SELECT val FROM i i2 "
             + "WHERE i2.k = o.k)) FROM o ORDER BY id");
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
@@ -260,8 +248,7 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE 0 < (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT val FROM i "
             + "i2 WHERE i2.k = o.k)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 68",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT id FROM o WHERE o.k IN (SELECT i.k FROM i WHERE o.id NOT IN (SELECT val FROM i i2"
             + " WHERE i2.k = o.k)) ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false",
@@ -276,8 +263,7 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k = o.k"
             + " AND i2.val = o.id)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|5 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.k + 1 IN (SELECT k FROM nn WHERE nn.k > o.id "
             + "- 2)) FROM o ORDER BY id");
         assertAnswer("1|1 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0",
@@ -289,30 +275,25 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT (o.id IN (SELECT val FROM i i2 WHERE i2.k ="
             + " o.k))) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 66",
+        assertEngineAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.id NOT IN (SELECT val FROM i i2 "
             + "WHERE i2.k = o.k)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 75",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.id <> ALL (SELECT "
             + "val FROM i i2 WHERE i2.k = o.k)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 80",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.id NOT IN (SELECT "
             + "val FROM i i2 WHERE i2.k = i.k)) ORDER BY id");
         assertAnswer("",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.id IN (SELECT val "
             + "FROM i i2 WHERE i2.k = o.k)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 84",
+        assertEngineAnswer("3 ;; 5",
             "SELECT id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.id NOT IN "
             + "(SELECT val FROM i i2 WHERE i2.k = o.k)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 80",
+        assertEngineAnswer("4",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.id NOT IN (SELECT k"
             + " FROM nn WHERE nn.k = o.k)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated",
+        assertEngineAnswer("",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND i.val NOT IN (SELECT "
             + "val FROM i i2 WHERE i2.k = o.k)) ORDER BY id");
     }
@@ -397,15 +378,13 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT val FROM i i2 WHERE i2.k = "
             + "o.k + 0)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id + 1 NOT IN (SELECT val FROM i i2 WHERE "
             + "i2.k = o.k)) FROM o ORDER BY id");
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT val FROM i i2 WHERE i2.k = "
             + "o.k AND i2.val <> o.id)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 54",
+        assertEngineAnswer("1|0 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT val FROM i i2 WHERE i2.k = "
             + "o.k UNION ALL SELECT 1)) FROM o ORDER BY id");
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
@@ -426,8 +405,7 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE (o.id, o.k) NOT IN (SELECT val, k FROM i i2 "
             + "WHERE i2.k = o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = 2 AND (SELECT COUNT(*) FROM nn WHERE o.id"
             + " NOT IN (SELECT val FROM i i2 WHERE i2.k = o.k)) > 0) FROM o ORDER BY id");
     }
@@ -437,15 +415,13 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT val FROM i i2 WHERE i2.k > "
             + "o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k = o.k"
             + " AND i2.val > o.id)) FROM o ORDER BY id");
         assertAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id IN (SELECT val FROM i i2 WHERE i2.k >= "
             + "o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k = o.k"
             + " + 1)) FROM o ORDER BY id");
         assertAnswer("1|5 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
@@ -454,12 +430,10 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT val FROM i i2 WHERE i2.k + "
             + "0 = o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 54",
+        assertEngineAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT val + o.k FROM i i2 WHERE "
             + "i2.k = o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k = o.k"
             + " OR i2.val = o.id)) FROM o ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");
@@ -514,12 +488,10 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO g VALUES (5, 50, 'a'), (6, 60, 'c')");
         engine.execute("CREATE OR REPLACE TABLE h (k INT, w INT)");
         engine.execute("INSERT INTO h VALUES (5, 500), (7, 700)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("5|null ;; 7|null",
             "SELECT id, (SELECT MAX(v) FROM g WHERE NOT EXISTS (SELECT 1 FROM h WHERE h.k = fz.id)) "
             + "FROM fz ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("5|0 ;; 7|0",
             "SELECT id, (SELECT COUNT(*) FROM g WHERE NOT EXISTS (SELECT 1 FROM h WHERE h.k = fz.id))"
             + " FROM fz ORDER BY id");
         assertAnswer("5|60 ;; 7|60",
@@ -531,23 +503,19 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("5|null ;; 7|null",
             "SELECT id, (SELECT MAX(v) FROM g WHERE fz.id NOT IN (SELECT h.k FROM h WHERE h.w = fz.id"
             + " * 100)) FROM fz ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("5|60 ;; 7|60",
             "SELECT id, (SELECT MAX(v) FROM g WHERE fz.id IN (SELECT h.k FROM h WHERE h.w = fz.id * "
             + "100)) FROM fz ORDER BY id");
         assertAnswer("1|30 ;; 2|30 ;; 3|30 ;; 4|30 ;; 5|30",
             "SELECT id, (SELECT MAX(i.val) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k = "
             + "o.k AND i2.val = o.id)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k = "
             + "o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|null ;; 2|null ;; 3|30 ;; 4|null ;; 5|30",
             "SELECT id, (SELECT MAX(i.val) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k = "
             + "o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|5 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT EXISTS (SELECT 1 FROM one WHERE one.k = "
             + "o.k)) FROM o ORDER BY id");
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
@@ -566,19 +534,16 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id < ALL (SELECT k FROM nn WHERE nn.k = o.k))"
             + " FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|5 ;; 2|5 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id = ANY (SELECT k FROM nn WHERE nn.k = o.k))"
             + " FROM o ORDER BY id");
         assertAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE (o.id, o.k) NOT IN (SELECT k, k FROM nn WHERE "
             + "nn.k = o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|5 ;; 2|5 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.k IN (SELECT k FROM nn WHERE nn.k = o.id)) "
             + "FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT (o.k IN (SELECT k FROM nn WHERE nn.k = "
             + "o.id))) FROM o ORDER BY id");
         assertAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -587,7 +552,7 @@ public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
         assertAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM i i2 WHERE i2.val = "
             + "o.id)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated",
+        assertEngineAnswer("1 ;; 2",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IN (SELECT k FROM"
             + " nn WHERE nn.k = o.id)) ORDER BY id");
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",

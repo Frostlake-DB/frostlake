@@ -366,9 +366,8 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
                 + "'NULLIF('x', null)'",
             "SELECT GETVARIABLE(NULLIF('x', NULL))");
-        assertEngineAnswer(
-            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
-                + "'IFF((null) = 'x', null, null)'",
+        assertAnswer(
+            "null",
             "SELECT GETVARIABLE(NULLIF(NULL, 'x'))");
         assertEngineAnswer(
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "

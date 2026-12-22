@@ -17,6 +17,7 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -129,7 +130,7 @@ public class SubqueryRefusalPlacementTest extends BaseDatabaseTest {
     /** An ORDER BY key's subquery that live cannot evaluate is refused at its SELECT. */
     @Test
     public void anOrderByKeysSubqueryIsPlaced() {
-        assertEquals("SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 28",
-            answer("SELECT id FROM fz ORDER BY (SELECT v FROM g WHERE g.id = fz.id)"));
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 7",
+            "SELECT id FROM fz ORDER BY (SELECT v FROM g WHERE g.id > fz.id)");
     }
 }

@@ -23,8 +23,8 @@ import org.junit.jupiter.api.Test;
  * shape - is {@code STRUCTURED_CAST(x)}, its target never spelled, and a vector read into an array is {@code
  * FROM_VECTOR(x)}, whether a cast or TO_ARRAY reads it. TO_ARRAY, TO_OBJECT and TO_VARIANT over a value that is
  * one already are {@code identity(x)}, over a shaped one a STRUCTURED_CAST. A MAP and a vector convert to no
- * scalar, a vector to no OBJECT and to an ARRAY of its own elements' kind alone, and a MAP or a shaped OBJECT
- * wraps into no ARRAY: each is refused while the statement compiles. Every answer is live-verified.
+ * scalar but a vector's text, a vector to no OBJECT and to an ARRAY of its own elements' kind alone, and a MAP or a
+ * shaped OBJECT wraps into no ARRAY: each is refused while the statement compiles. Every answer is live-verified.
  */
 public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
 
@@ -36,9 +36,7 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
                 + "VARCHAR(134217728))] for parameter 'TO_VARCHAR'",
             "SELECT TO_ARRAY([1.5,0.1234567,3]::VECTOR(FLOAT,3))::ARRAY(FLOAT)::VARCHAR");
         assertAnswer(
-            "REFUSED SQL compilation error: | invalid type "
-                + "[CAST(TO_VECTOR(FROM_VECTOR(TO_VECTOR(ARRAY_CONSTRUCT(1.5, 0.1234567, 3)))) AS "
-                + "VARCHAR(134217728))] for parameter 'TO_VARCHAR'",
+            "[1.500000000000000e+00,1.234567016363144e-01,3.000000000000000e+00]",
             "SELECT TO_ARRAY([1.5,0.1234567,3]::VECTOR(FLOAT,3))::VECTOR(FLOAT,3)::VARCHAR");
         assertAnswer(
             "[1,2,3]",
@@ -98,8 +96,7 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
                 + "'TO_NUMBER'",
             "SELECT TO_ARRAY([1,2,3]::VECTOR(INT,3))::VECTOR(INT,3)::NUMBER");
         assertAnswer(
-            "REFUSED SQL compilation error: | invalid type [CAST(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)) AS "
-                + "VARCHAR(134217728))] for parameter 'TO_VARCHAR'",
+            "[1,2,3]",
             "SELECT [1,2,3]::VECTOR(INT,3)::VARCHAR");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [CAST(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)) AS NUMBER(38,"
@@ -661,8 +658,8 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
                 + "parameter 'TO_DATE'",
             "SELECT TRY_CAST([1,2,3]::VECTOR(INT,3) AS DATE)");
         assertAnswer(
-            "REFUSED SQL compilation error: | invalid type [TRY_CAST(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)))] for "
-                + "parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: | Function TRY_CAST cannot be used with arguments of types VECTOR(INT, "
+                + "3) and VARCHAR(134217728)",
             "SELECT TRY_CAST([1,2,3]::VECTOR(INT,3) AS VARCHAR)");
         assertAnswer(
             "REFUSED SQL compilation error: | Function TRY_CAST cannot be used with arguments of types VECTOR(INT,"
@@ -673,8 +670,7 @@ public class ShapedCastEchoTest extends MeasuredCellsTestSupport {
                 + "parameter 'TO_OBJECT'",
             "SELECT TRY_CAST([1,2,3]::VECTOR(INT,3) AS OBJECT)");
         assertAnswer(
-            "REFUSED SQL compilation error: | invalid type [CAST(TO_VECTOR(ARRAY_CONSTRUCT(1.5, 2, 3)) AS "
-                + "VARCHAR(134217728))] for parameter 'TO_VARCHAR'",
+            "[1.500000000000000e+00,2.000000000000000e+00,3.000000000000000e+00]",
             "SELECT [1.5,2,3]::VECTOR(FLOAT,3)::VARCHAR");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [CAST(TO_VECTOR(ARRAY_CONSTRUCT(1.5, 2, 3)) AS "

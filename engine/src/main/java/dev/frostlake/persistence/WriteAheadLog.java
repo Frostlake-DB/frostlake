@@ -29,6 +29,7 @@ import java.io.EOFException;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -230,19 +231,25 @@ public class WriteAheadLog {
 
     /** Cut the log's file back to its first {@code end} bytes, forced to disk, when it is longer. */
     private void cutAt(final long end) throws IOException {
-        try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE)) {
-            if (channel.size() > end) {
-                logger.warn("Cutting {} torn bytes off the end of the write-ahead log at {}", channel.size() - end,
+        // Through no channel: one is closed under a thread that is interrupted, and the cut is what keeps the next
+        // record behind the last whole one.
+        try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "rw")) {
+            if (file.length() > end) {
+                logger.warn("Cutting {} torn bytes off the end of the write-ahead log at {}", file.length() - end,
                     path);
-                channel.truncate(end);
-                channel.force(true);
+                file.setLength(end);
+                file.getFD().sync();
             }
         }
     }
 
-    /** Where the file ends before an append: what {@link #takeBack} cuts it back to when the append fails. */
+    /**
+     * Where the file ends before an append: what {@link #takeBack} cuts it back to when the append fails. Asked of
+     * the file's name and not of the append stream's channel, which the platform closes for good, and the stream
+     * with it, when the asking thread's interrupt flag is set.
+     */
     private long appendStart() throws IOException {
-        return fileOut.getChannel().size();
+        return Files.size(path);
     }
 
     /**
@@ -324,16 +331,21 @@ public class WriteAheadLog {
         if (statements == null || statements.isEmpty()) {
             return;
         }
-        final long start = appendStart();
+        final boolean interrupted = InterruptHold.take();
         try {
-            writeTransaction(out, WalRecord.transaction(statements,
-                statementInstants == null ? Collections.<Instant>emptyList() : statementInstants,
-                statementContexts == null ? Collections.<WalStatementContext>emptyList() : statementContexts));
-            out.flush();
-            fileOut.getFD().sync();
-        } catch (final IOException failed) {
-            takeBack(start);
-            throw failed;
+            final long start = appendStart();
+            try {
+                writeTransaction(out, WalRecord.transaction(statements,
+                    statementInstants == null ? Collections.<Instant>emptyList() : statementInstants,
+                    statementContexts == null ? Collections.<WalStatementContext>emptyList() : statementContexts));
+                out.flush();
+                fileOut.getFD().sync();
+            } catch (final IOException failed) {
+                takeBack(start);
+                throw failed;
+            }
+        } finally {
+            InterruptHold.giveBack(interrupted);
         }
     }
 
@@ -588,14 +600,19 @@ public class WriteAheadLog {
         if (marks == null || marks.isEmpty()) {
             return;
         }
-        final long start = appendStart();
+        final boolean interrupted = InterruptHold.take();
         try {
-            writeCounters(out, marks);
-            out.flush();
-            fileOut.getFD().sync();
-        } catch (final IOException failed) {
-            takeBack(start);
-            throw failed;
+            final long start = appendStart();
+            try {
+                writeCounters(out, marks);
+                out.flush();
+                fileOut.getFD().sync();
+            } catch (final IOException failed) {
+                takeBack(start);
+                throw failed;
+            }
+        } finally {
+            InterruptHold.giveBack(interrupted);
         }
     }
 
@@ -613,15 +630,20 @@ public class WriteAheadLog {
 
     /** Append a checkpoint marker referencing a durable state snapshot, and force it to disk. */
     public synchronized void appendCheckpoint(final String checkpointRef) throws IOException {
-        final long start = appendStart();
+        final boolean interrupted = InterruptHold.take();
         try {
-            out.writeByte(REC_CHECKPOINT);
-            writeString(out, checkpointRef);
-            out.flush();
-            fileOut.getFD().sync();
-        } catch (final IOException failed) {
-            takeBack(start);
-            throw failed;
+            final long start = appendStart();
+            try {
+                out.writeByte(REC_CHECKPOINT);
+                writeString(out, checkpointRef);
+                out.flush();
+                fileOut.getFD().sync();
+            } catch (final IOException failed) {
+                takeBack(start);
+                throw failed;
+            }
+        } finally {
+            InterruptHold.giveBack(interrupted);
         }
     }
 
@@ -634,6 +656,17 @@ public class WriteAheadLog {
      * never be read.
      */
     public synchronized List<WalRecord> readAll() throws IOException {
+        // The read asks the file's channel where it stands, and may copy and cut the file.
+        final boolean interrupted = InterruptHold.take();
+        try {
+            return readAllRecords();
+        } finally {
+            InterruptHold.giveBack(interrupted);
+        }
+    }
+
+    /** {@link #readAll}'s work. */
+    private List<WalRecord> readAllRecords() throws IOException {
         final List<WalRecord> records = new ArrayList<>();
         if (!Files.exists(path) || Files.size(path) == 0L) {
             return records;
@@ -829,6 +862,16 @@ public class WriteAheadLog {
      * can't leave a half-written log. No-op if the marker isn't found.
      */
     public synchronized void truncateToCheckpoint(final String checkpointRef) throws IOException {
+        final boolean interrupted = InterruptHold.take();
+        try {
+            truncateToMarker(checkpointRef);
+        } finally {
+            InterruptHold.giveBack(interrupted);
+        }
+    }
+
+    /** {@link #truncateToCheckpoint}'s work. */
+    private void truncateToMarker(final String checkpointRef) throws IOException {
         final List<WalRecord> all = readAll();
         int idx = -1;
         for (int i = 0; i < all.size(); i++) {

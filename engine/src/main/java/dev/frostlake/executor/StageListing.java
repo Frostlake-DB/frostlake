@@ -39,6 +39,8 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * {@code LIST @stage[/path] [PATTERN = '…']} — live's four columns over the files a stage holds (live-verified). LIST
@@ -98,6 +100,13 @@ final class StageListing {
         // against the file's stored path (live-verified).
         final String stored = stage.PERCENT() != null ? "" : executor.copyPatternPrefix(location);
         final String pattern = ctx.PATTERN() != null ? ParseTreeText.extractStringLiteral(ctx.STRING_LITERAL()) : null;
+        // A pattern that is no regular expression is refused whether or not the stage holds a file.
+        final Pattern matched;
+        try {
+            matched = pattern == null ? null : Pattern.compile(pattern);
+        } catch (final PatternSyntaxException unreadable) {
+            throw new RuntimeException("Invalid regular expression pattern '" + pattern + "'.");
+        }
         // Each column of a listing is nullable to the driver, which reads it as known (live-verified).
         final List<ResultSetColumn> cols = Arrays.asList(
             new ResultSetColumn("name", StringType.VARCHAR, null, null, true, true),
@@ -117,7 +126,7 @@ final class StageListing {
                 if (!relative.startsWith(prefix)) {
                     continue;
                 }
-                if (pattern != null && !(stored + relative).matches(pattern)) {
+                if (matched != null && !matched.matcher(stored + relative).matches()) {
                     continue;
                 }
                 final String name = shownStage == null ? relative : shownStage + "/" + relative;

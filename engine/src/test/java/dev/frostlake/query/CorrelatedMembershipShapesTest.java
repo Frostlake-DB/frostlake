@@ -17,17 +17,15 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Correlated EXISTS, IN and scalar shapes judged by their aggregates and derived tables: an aggregate over the
@@ -37,8 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * own outer column or made DISTINCT. Every cell is live-verified.
  */
 public class CorrelatedMembershipShapesTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void seed() {
@@ -73,33 +69,27 @@ public class CorrelatedMembershipShapesTest extends BaseDatabaseTest {
         }
     }
 
-    private void assertUnsupported(final String[][] cells) {
-        for (final String[] cell : cells) {
-            final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(cell[0]);
-                }
-            }, cell[0]);
-            assertTrue(refused.getMessage() != null && refused.getMessage().contains(UNSUPPORTED + cell[1]),
-                cell[0] + " should be refused at " + cell[1] + " but read: " + refused.getMessage());
-        }
-    }
-
     @Test
-    public void anAggregateBodyFilteredByTheOuterRowIsRefusedUnderExists() {
-        assertUnsupported(new String[][] {
-            {"SELECT id, EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id) FROM fz ORDER BY id", "11"},
-            {"SELECT id, EXISTS (SELECT MAX(v) FROM g WHERE g.id > fz.id) FROM fz ORDER BY id", "11"},
-            {"SELECT id, EXISTS (SELECT COUNT(*) FROM g WHERE g.id = fz.id) FROM fz ORDER BY id", "11"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id) ORDER BY id", "24"},
-            {"SELECT id FROM fz WHERE NOT EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id) ORDER BY id", "28"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT COUNT(*) FROM g WHERE g.id > fz.id) ORDER BY id", "24"},
-            {"SELECT id, EXISTS (SELECT COUNT(*) WHERE fz.id = 5) FROM fz ORDER BY id", "11"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT COUNT(*) WHERE fz.id = 5) ORDER BY id", "24"},
-            {"SELECT id, EXISTS (SELECT MAX(v) FROM g JOIN fz f2 ON f2.id = g.id AND f2.id = fz.id) FROM fz "
-                + "ORDER BY id", "11"},
-        });
+    public void anAggregateBodyFilteredByTheOuterRowIsAnsweredUnderExists() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT MAX(v) FROM g WHERE g.id > fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT COUNT(*) FROM g WHERE g.id = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE NOT EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT COUNT(*) FROM g WHERE g.id > fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT COUNT(*) WHERE fz.id = 5) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT COUNT(*) WHERE fz.id = 5) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT MAX(v) FROM g JOIN fz f2 ON f2.id = g.id AND f2.id = fz.id) FROM fz "
+                + "ORDER BY id");
         assertCells(new String[][] {
             {"SELECT id, EXISTS (SELECT 1 FROM g WHERE g.id = fz.id) FROM fz ORDER BY id", "5, true | 7, false"},
             {"SELECT id, EXISTS (SELECT MAX(v) FROM g HAVING MAX(v) > fz.id * 10) FROM fz ORDER BY id",
@@ -131,20 +121,22 @@ public class CorrelatedMembershipShapesTest extends BaseDatabaseTest {
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id GROUP BY g.s) ORDER BY id",
                 "5"},
         });
-        assertUnsupported(new String[][] {
-            {"SELECT id FROM fz WHERE id IN (SELECT COUNT(*) FROM g WHERE g.id > fz.id) ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id > fz.id) ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.s LIKE fz.s) ORDER BY id", "31"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE id IN (SELECT COUNT(*) FROM g WHERE g.id > fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id > fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.s LIKE fz.s) ORDER BY id");
     }
 
     @Test
     public void anInItemReadingTheOuterRowAloneOverAFromIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT id FROM fz WHERE id IN (SELECT fz.id + 0 FROM g) ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT x FROM (SELECT fz.id AS x FROM g)) ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT x - 1 FROM (SELECT fz.id + 1 AS x)) ORDER BY id", "31"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT fz.id + 0 FROM g) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT x FROM (SELECT fz.id AS x FROM g)) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT x - 1 FROM (SELECT fz.id + 1 AS x)) ORDER BY id");
         assertCells(new String[][] {
             {"SELECT id FROM fz WHERE id IN (SELECT fz.id) ORDER BY id", "5 | 7"},
             {"SELECT id, id IN (SELECT fz.id) FROM fz ORDER BY id", "5, true | 7, true"},
@@ -198,24 +190,32 @@ public class CorrelatedMembershipShapesTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aDerivedOuterValueAggregatedOrComparedWithItsColumnIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT id, (SELECT MAX(x) FROM (SELECT fz.id + 1 AS x)) FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT SUM(x) FROM (SELECT fz.id AS x)) FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT COUNT(x) FROM (SELECT fz.id + 1 AS x)) FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT MAX(x) FROM (SELECT fz.id + 1 AS x FROM g)) FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT MAX(x) FROM (SELECT g.v + fz.id AS x FROM g WHERE g.id = fz.id)) FROM fz ORDER BY id",
-                "12"},
-            {"SELECT id, (SELECT COUNT(*) FROM (SELECT fz.id + 1 AS x) WHERE x > fz.id) FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT COUNT(*) FROM (SELECT DISTINCT fz.id + 1 AS x FROM g)) FROM fz ORDER BY id", "12"},
-            {"SELECT id, (SELECT COUNT(*) FROM (SELECT v + fz.id AS x FROM g WHERE g.id = fz.id GROUP BY v)) FROM fz "
-                + "ORDER BY id", "12"},
-            {"SELECT id, (SELECT COUNT(*) FROM (SELECT fz.id + 1 AS x WHERE fz.id > 5 LIMIT 1)) FROM fz ORDER BY id",
-                "12"},
-            {"SELECT id, (SELECT COUNT(*) FROM (SELECT g.v AS x FROM g WHERE g.id = fz.id LIMIT 1)) FROM fz "
-                + "ORDER BY id", "12"},
-            {"SELECT id, (SELECT x + 1 FROM (SELECT fz.id AS x FROM g) LIMIT 1) FROM fz ORDER BY id", "12"},
-            {"SELECT id, EXISTS (SELECT MAX(x) FROM (SELECT fz.id AS x)) FROM fz ORDER BY id", "11"},
-        });
+    public void aDerivedOuterValueAggregatedOrComparedWithItsColumnIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|6 ;; 7|8",
+            "SELECT id, (SELECT MAX(x) FROM (SELECT fz.id + 1 AS x)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
+            "SELECT id, (SELECT SUM(x) FROM (SELECT fz.id AS x)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|1",
+            "SELECT id, (SELECT COUNT(x) FROM (SELECT fz.id + 1 AS x)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|6 ;; 7|8",
+            "SELECT id, (SELECT MAX(x) FROM (SELECT fz.id + 1 AS x FROM g)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|55 ;; 7|null",
+            "SELECT id, (SELECT MAX(x) FROM (SELECT g.v + fz.id AS x FROM g WHERE g.id = fz.id)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|1",
+            "SELECT id, (SELECT COUNT(*) FROM (SELECT fz.id + 1 AS x) WHERE x > fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|1",
+            "SELECT id, (SELECT COUNT(*) FROM (SELECT DISTINCT fz.id + 1 AS x FROM g)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|0",
+            "SELECT id, (SELECT COUNT(*) FROM (SELECT v + fz.id AS x FROM g WHERE g.id = fz.id GROUP BY v)) FROM fz "
+                + "ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|0 ;; 7|1",
+            "SELECT id, (SELECT COUNT(*) FROM (SELECT fz.id + 1 AS x WHERE fz.id > 5 LIMIT 1)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|0",
+            "SELECT id, (SELECT COUNT(*) FROM (SELECT g.v AS x FROM g WHERE g.id = fz.id LIMIT 1)) FROM fz "
+                + "ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|6 ;; 7|8",
+            "SELECT id, (SELECT x + 1 FROM (SELECT fz.id AS x FROM g) LIMIT 1) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT MAX(x) FROM (SELECT fz.id AS x)) FROM fz ORDER BY id");
     }
 }

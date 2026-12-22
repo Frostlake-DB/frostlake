@@ -69,6 +69,31 @@ public class MultiStatementHistoryRowsTest extends MeasuredCellsTestSupport {
         });
     }
 
+    /** A statement of the request that reads the history finds itself RUNNING, newer than the RUNNING request. */
+    @Test
+    public void theRunningStatementIsListedAboveItsRequest() {
+        engine.execute("CREATE OR REPLACE TABLE qh (qt VARCHAR, st VARCHAR, ty VARCHAR)");
+        engine.execute("SELECT 'first'; INSERT INTO qh SELECT LEFT(QUERY_TEXT, 24), EXECUTION_STATUS, QUERY_TYPE FROM "
+            + "TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(RESULT_LIMIT => 4)); SELECT 'done'");
+        assertCells(new String[][] {
+            {"SELECT st || '|' || ty || '|' || qt FROM qh WHERE qt NOT LIKE 'CREATE%' AND qt NOT LIKE 'ALTER%' "
+                + "ORDER BY st, ty",
+                "RUNNING|INSERT|INSERT INTO qh SELECT LE ;; RUNNING|MULTI_STATEMENT|SELECT 'first'; INSERT I ;; "
+                + "SUCCESS|SELECT|SELECT 'first'"},
+            {"SELECT COUNT(*) FROM qh", "4"},
+        });
+        // Newest first: the two newest rows are the running statement and its request.
+        engine.execute("TRUNCATE TABLE qh");
+        engine.execute("SELECT 'first'; INSERT INTO qh SELECT LEFT(QUERY_TEXT, 24), EXECUTION_STATUS, QUERY_TYPE FROM "
+            + "TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(RESULT_LIMIT => 2)); SELECT 'done'");
+        assertCells(new String[][] {
+            {"SELECT st || '|' || ty FROM qh ORDER BY ty", "RUNNING|INSERT ;; RUNNING|MULTI_STATEMENT"},
+            // Once the request is over all of its statements have ended.
+            {"SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(RESULT_LIMIT => 1000)) WHERE "
+                + "EXECUTION_STATUS = 'RUNNING' AND (QUERY_TEXT LIKE 'SELECT ''first''%' OR QUERY_TEXT LIKE 'INSERT INTO qh%')", "0"},
+        });
+    }
+
     @Test
     public void theRequestEndsLast() {
         engine.execute("SELECT 336301; SELECT 336302");

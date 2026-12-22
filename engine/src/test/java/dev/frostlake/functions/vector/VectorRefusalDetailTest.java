@@ -275,11 +275,11 @@ public class VectorRefusalDetailTest extends BaseDatabaseTest {
             answer("SELECT []::VECTOR(FLOAT,3)"));
     }
 
-    /** Beside a FROM clause, TO_VARCHAR's own refusal comes before the cast's value is ever read. */
+    /** Beside a FROM clause, the refusal of TO_VARCHAR with a format comes before the cast's value is ever read. */
     @Test
     public void toVarcharIsRefusedBeforeTheCastsValueIsRead() {
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, NULL)))] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,2,NULL]::VECTOR(FLOAT,3)) FROM vec_store"));
+        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, NULL)), 'x')] for parameter 'TO_VARCHAR'",
+            answer("SELECT TO_VARCHAR([1,2,NULL]::VECTOR(FLOAT,3), 'x') FROM vec_store"));
         assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function [UPPER(CAST(ARRAY_CONSTRUCT(1, 2, null) AS VECTOR(FLOAT, 3)), 1)] expected 1, got 2",
             answer("SELECT UPPER([1,2,NULL]::VECTOR(FLOAT,3), 1)"));
     }

@@ -83,8 +83,7 @@ public class SubqueryCollationTest extends MeasuredCellsTestSupport {
         assertAnswer("1|true ;; 2|false",
             "SELECT o3.id, EXISTS (SELECT 1 FROM j3 jj WHERE jj.id = o3.id AND s = 'ABC') e FROM o3 JOIN j3 ON j3.id "
                 + "= o3.id ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("1|true ;; 2|true",
             "SELECT o3.id, EXISTS (SELECT 1 FROM j3 WHERE j3.id = o3.id AND EXISTS (SELECT 1 FROM i3 WHERE i3.s = "
                 + "o3.s)) e FROM o3 ORDER BY 1");
         assertAnswer("1|2 ;; 2|null",

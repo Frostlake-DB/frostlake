@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * The refreshes of the account's dynamic tables, oldest first, each under the name its table held when it ran
@@ -51,9 +52,10 @@ public final class DynamicTableRefreshHistory {
     }
 
     /**
-     * The moment a refresh beginning now starts at: a millisecond past the last recorded refresh's start when the
-     * clock has not moved on that far, so no two refreshes of the history start in one millisecond and a listing
-     * ordered by start time tells them in the order they ran.
+     * The moment a refresh beginning now starts at: never in the millisecond of the last recorded refresh's start,
+     * so a listing ordered by start time tells the refreshes in the order they ran. A refresh that begins before the
+     * clock has left that millisecond waits out the rest of it, so no start lies ahead of the clock and a history
+     * read right after lists it.
      *
      * @param now the clock's reading
      * @return the start of the refresh
@@ -63,7 +65,12 @@ public final class DynamicTableRefreshHistory {
             return now;
         }
         final Instant floor = records.get(records.size() - 1).getStart().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
-        return now.isBefore(floor) ? floor : now;
+        Instant reading = now;
+        while (reading.isBefore(floor)) {
+            LockSupport.parkNanos(Duration.between(reading, floor).toNanos());
+            reading = Instant.now();
+        }
+        return reading;
     }
 
     /**

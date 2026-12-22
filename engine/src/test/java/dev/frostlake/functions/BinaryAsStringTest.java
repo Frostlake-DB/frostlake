@@ -63,6 +63,8 @@ public class BinaryAsStringTest extends BaseDatabaseTest {
         assertEquals(refused + "NUMBER(1,0))", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING(1)"));
         assertEquals(refused + "BOOLEAN)", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING(TRUE)"));
         assertEquals(refused + "DATE)", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING('2024-01-01'::DATE)"));
+        assertEquals(refused + "VARIANT)", StatementAnswers.refusalOf(engine,
+            "SELECT BINARY_AS_STRING(TO_VARIANT('ab'))"), "a VARIANT is not looked into for a BINARY");
         engine.execute("CREATE TABLE bs_text (t VARCHAR(5))");
         assertEquals(refused + "VARCHAR(5))", StatementAnswers.refusalOf(engine, "SELECT BINARY_AS_STRING(t) FROM bs_text"),
             "over no row too");

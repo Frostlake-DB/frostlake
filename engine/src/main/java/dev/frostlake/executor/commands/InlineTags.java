@@ -133,8 +133,9 @@ public final class InlineTags {
         for (final FrostlakeParser.TagAssignmentContext assignment : tags.tagAssignment()) {
             final String tagName = ParseTreeText.getQualifiedName(assignment.qualifiedName());
             if (!catalog.hasTagExact(tagName)) {
-                throw new RuntimeException(SqlCompilationError.doesNotExistAsSpelled("Tag",
-                    tagName.toUpperCase(Locale.ROOT)));
+                throw new RuntimeException(isMaterializedViewOwn(tags)
+                    ? SqlCompilationError.doesNotExist("Tag", catalog.qualifiedExactName(tagName))
+                    : SqlCompilationError.doesNotExistAsSpelled("Tag", tagName.toUpperCase(Locale.ROOT)));
             }
             final Tag tag = catalog.getTagExact(tagName);
             ApplyPrivileges.require(queryExecutor, Privilege.APPLY_TAG, "TAG", catalog.qualifiedExactName(tagName),
@@ -142,6 +143,16 @@ public final class InlineTags {
             TagValues.requireAllowed(tag, TagValues.text(assignment.qualifiedName(), assignment.tagValue(),
                 queryExecutor));
         }
+    }
+
+    /**
+     * Whether a tag clause is a CREATE MATERIALIZED VIEW's own, whose unknown tag is named by its whole path:
+     * {@code Tag 'DB.S.NOSUCH' does not exist or not authorized.}
+     */
+    private static boolean isMaterializedViewOwn(final FrostlakeParser.TagListContext tags) {
+        return tags.getParent() instanceof FrostlakeParser.CreateStatementContext
+            && ((FrostlakeParser.CreateStatementContext) tags.getParent()).MATERIALIZED() != null
+            && ((FrostlakeParser.CreateStatementContext) tags.getParent()).VIEW() != null;
     }
 
     /**

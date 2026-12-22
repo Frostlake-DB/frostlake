@@ -84,9 +84,6 @@ public class ConcurrentDatabaseEngine {
      */
     private final EngineDataLock dataLock;
 
-    // Track per-session state
-    private final ConcurrentHashMap<String, SessionState> sessionStates;
-
     // Each session's entry in the engine's directory of abortable sessions, by session id. The directory holds an
     // entry weakly, so this map is what keeps it for as long as the session lives.
     private final ConcurrentHashMap<String, AbortableHttpSession> abortable =
@@ -123,7 +120,6 @@ public class ConcurrentDatabaseEngine {
         this.dataLock = access.dataLock();
         this.catalogReadings = access.readings();
         this.signInRequired = engine.getConfig().isHttpPasswordAuthentication();
-        this.sessionStates = new ConcurrentHashMap<>();
         // An expired session is ended the way a released one is — its transaction rolled back and the
         // engine's state for it dropped — rather than merely forgotten by the manager.
         this.sessionManager.setExpiredSessionListener(new ExpiredSessionListener() {
@@ -174,10 +170,11 @@ public class ConcurrentDatabaseEngine {
         }
         // Refused before it is registered again: an aborted session that registered anew could be aborted anew.
         requireLiveSession(session);
-        registerForAbort(session);
+        admit(session);
         try {
             return executeInSession(sql, session, clientAutoCommit, false);
         } finally {
+            session.requestLeaves();
             // A session this request aborted — its own included — ends now that the request holds no lock.
             engine.getSessionDirectory().endAborted();
             if (session.getSettings().isAborted()) {
@@ -218,6 +215,33 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
+     * Counts a request in to its session, which is not idle from here to {@link SessionContext#requestLeaves}, and
+     * refuses the request of a session that has ended - released, logged out or expired - as the request of an
+     * aborted one is refused.
+     *
+     * @param session the session the request names
+     */
+    private static void admit(final SessionContext session) {
+        if (!session.requestEnters()) {
+            throw new RuntimeException(SessionDirectory.SESSION_GONE);
+        }
+    }
+
+    /**
+     * Refuses a request that came for a session before the session ended and reaches its turn only after: the
+     * session's transaction is rolled back and its temporary objects are dropped by then, and whatever the request
+     * began would stay with nobody to end it. Called holding the session's state.
+     *
+     * @param session the session a request runs in
+     */
+    private static void requireOpenSession(final SessionContext session) {
+        if (session.isEnded()) {
+            throw new RuntimeException(SessionDirectory.SESSION_GONE);
+        }
+        requireLiveSession(session);
+    }
+
+    /**
      * Runs a request in a session.
      *
      * @param sql              the statement text
@@ -232,6 +256,11 @@ public class ConcurrentDatabaseEngine {
         session.touch();
         final SessionState state = stateOf(session);
         synchronized (state) {
+            if (!ending) {
+                requireOpenSession(session);
+                // Registered under the session's state, so a session that has ended is not registered again.
+                registerForAbort(session);
+            }
             session.requestRuns(StatementCancellation.offered());
             CatalogReadings.bind(catalogReadings);
             // Under the session's lock, so the mode applied below is the one this request declared.
@@ -298,14 +327,11 @@ public class ConcurrentDatabaseEngine {
             }
 
             final long startTime = System.currentTimeMillis();
-            ExecutionResult result;
+            final ExecutionResult result;
             try {
+                // A query that read without holding the data judged what it read as it had its rows, inside the
+                // statement (see OptimisticRead): a table written since leaves it the answer of that moment.
                 result = engine.execute(sql);
-                if (reading != null && !OptimisticRead.holds()) {
-                    // A table was written while the answer was put together, after the query had its rows: the
-                    // request runs again, holding the data.
-                    result = engine.execute(sql);
-                }
             } catch (final RuntimeException failed) {
                 // A request that fails part-way keeps what its earlier statements did, so the
                 // session must take it back: a transaction a BEGIN opened stays open in the session
@@ -377,20 +403,11 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
-     * The object a session's requests synchronize on. putIfAbsent rather than get/put: two requests for one session
-     * must synchronize on the SAME state object, so a lost race here would defeat the lock.
+     * The object a session's requests synchronize on: the session's own, for as long as anything holds the session,
+     * so two requests of one session synchronize on the SAME object whenever they come, the session's end included.
      */
-    private SessionState stateOf(final SessionContext session) {
-        final String sessionId = session.getSessionId();
-        SessionState state = sessionStates.get(sessionId);
-        if (state == null) {
-            state = new SessionState();
-            final SessionState raced = sessionStates.putIfAbsent(sessionId, state);
-            if (raced != null) {
-                state = raced;
-            }
-        }
-        return state;
+    private static SessionState stateOf(final SessionContext session) {
+        return session.getState();
     }
 
     /**
@@ -434,14 +451,19 @@ public class ConcurrentDatabaseEngine {
      */
     public <T> T inSession(final SessionContext session, final SessionWork<T> work) throws IOException {
         requireLiveSession(session);
-        session.touch();
-        synchronized (stateOf(session)) {
-            lockAlone();
-            try {
-                return inScope(session, work);
-            } finally {
-                engineLock.writeLock().unlock();
+        admit(session);
+        try {
+            synchronized (stateOf(session)) {
+                requireOpenSession(session);
+                lockAlone();
+                try {
+                    return inScope(session, work);
+                } finally {
+                    engineLock.writeLock().unlock();
+                }
             }
+        } finally {
+            session.requestLeaves();
         }
     }
 
@@ -754,9 +776,23 @@ public class ConcurrentDatabaseEngine {
         if (entry != null) {
             engine.getSessionDirectory().unregister(entry.sessionNumber());
         }
-        sessionStates.remove(sessionId);
         engine.getQueryResultCache().forgetSession(sessionId);
         sessionManager.removeSession(sessionId);
+    }
+
+    /**
+     * Drops what is kept for a session that ended. A session a client started under the same id since - an expired
+     * session's id, sent again without asking for the session itself - keeps its place and its history.
+     */
+    private void forgetEnded(final SessionContext session) {
+        final String sessionId = session.getSessionId();
+        final AbortableHttpSession entry = abortable.get(sessionId);
+        if (entry != null && entry.serves(session) && abortable.remove(sessionId, entry)) {
+            engine.getSessionDirectory().unregister(entry.sessionNumber());
+        }
+        if (sessionManager.removeSession(sessionId, session)) {
+            engine.getQueryResultCache().forgetSession(sessionId);
+        }
     }
 
     /**
@@ -770,13 +806,10 @@ public class ConcurrentDatabaseEngine {
     public void endSession(final SessionContext session) {
         // A request of the session's that is still running ends first. A transaction it opened is the session's only
         // once the request captures it as it ends, so a session aborted while its request waits for a table lock is
-        // judged after that request: the abort ends the wait at once.
-        final SessionState state = sessionStates.get(session.getSessionId());
-        if (state == null) {
-            endSessionNow(session);
-            return;
-        }
-        synchronized (state) {
+        // judged after that request: the abort ends the wait at once. A request that came before the end and has not
+        // run yet finds the session ended when its turn comes, and is refused.
+        synchronized (stateOf(session)) {
+            session.markEnded();
             endSessionNow(session);
         }
     }
@@ -819,11 +852,11 @@ public class ConcurrentDatabaseEngine {
         if (!leavesAnything(session)) {
             // Nothing of the session's is left to drop or to roll back: it ends without a statement of any other
             // session waiting for it.
-            removeSession(session.getSessionId());
+            forgetEnded(session);
             return;
         }
         if (access.parallelWrites() && !engine.getConfig().isWalEnabled() && droppedBeside(session)) {
-            removeSession(session.getSessionId());
+            forgetEnded(session);
             return;
         }
         // What the session created TEMPORARY ends with it: under the engine's write lock, like the DROP it is.
@@ -833,7 +866,7 @@ public class ConcurrentDatabaseEngine {
         } finally {
             engineLock.writeLock().unlock();
         }
-        removeSession(session.getSessionId());
+        forgetEnded(session);
     }
 
     /**
@@ -996,13 +1029,12 @@ public class ConcurrentDatabaseEngine {
         if (sharesEngine) {
             // The engine goes on serving its other clients, so the sessions end as released ones do - every one,
             // however recently it ran: what each left open is rolled back, what it created TEMPORARY dropped.
-            sessionManager.expireSessionsIdleFor(-1L);
+            sessionManager.endAllSessions();
         }
         sessionManager.shutdown();
         if (!sharesEngine) {
             engine.shutdown();
         }
-        sessionStates.clear();
     }
 
 }

@@ -108,28 +108,22 @@ public class MembershipPlacementTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aCorrelatedInOverAnAggregateIsRefusedForAFilterOnlyAWhereTakes() {
+    public void aCorrelatedInOverAnAggregateIsAnsweredForAFilterOnlyAWhereTakes() {
         assertCells(new String[][] {
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id OR g.s = fz.s) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "5|true ;; 7|false", ENGINE_ONLY},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.id > fn.id) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "0|false ;; 2|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE fn.id = 5) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "0|false ;; 2|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, 0 IN (SELECT COALESCE(SUM(g.v), 0) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "0|true ;; 2|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, 0 IN (SELECT ZEROIFNULL(MAX(g.v)) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "0|true ;; 2|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id OR g.s = fz.s) ORDER BY id",
                 "5"},
             {"SELECT id FROM fn WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id > fn.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id) FROM fz ORDER BY id", "5|true ;; 7|false"},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.s = fz.s AND g.v > 1) FROM fz ORDER BY id",
                 "5|true ;; 7|false"},

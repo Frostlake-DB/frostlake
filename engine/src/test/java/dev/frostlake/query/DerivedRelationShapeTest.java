@@ -18,7 +18,8 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery over a derived relation of a shape of its own, judged before any row (live-verified): one
+ * A correlated subquery over a derived relation of a shape of its own, judged before any row (live-verified): the
+ * plain join of one equality is answered over a relation of any shape, and any other subquery over one
  * that computes over, groups, unites or joins its table, or stands beside another relation, is refused unless the
  * column it reads is a constant, the statistics of what the column computes settle the correlation, or something
  * prunes the relation - its own FALSE or a condition its statistics rule out, its own constant WHERE over a derived
@@ -39,82 +40,88 @@ public class DerivedRelationShapeTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO tt VALUES (1, 'A'), (2, 'B')");
         engine.execute("CREATE OR REPLACE TABLE one (id INT, b BOOLEAN)");
         engine.execute("INSERT INTO one VALUES (5, TRUE)");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id HAVING 1 = 0) "
+                + "fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT fz.id FROM fz JOIN one ON FALSE) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d, (SELECT * FROM "
+                + "one) o");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id AS id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id::INT AS id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT ABS(id) AS id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 UNION ALL "
+                + "SELECT id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id) fz WHERE 1 = 0");
+        assertEngineAnswer(
+            "",
+            "WITH fz AS (SELECT id + 0 AS id FROM test_schema.fz WHERE 1 = 0) SELECT id, (SELECT v FROM g WHERE g.id "
+                + "= fz.id) AS x FROM fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id AS id, id + 1 AS k FROM fz WHERE 1 "
+                + "= 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d JOIN one o ON "
+                + "TRUE");
+        assertEngineAnswer(
+            "",
+            "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d, one o");
+        assertEngineAnswer(
+            "",
+            "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM one o, (SELECT * FROM fz WHERE 1 = 0) d");
         assertCells(new String[][] {
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id HAVING 1 = 0) "
-                + "fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT fz.id FROM fz JOIN one ON FALSE) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d, (SELECT * FROM "
-                + "one) o",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id AS id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id::INT AS id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT ABS(id) AS id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 UNION ALL "
-                + "SELECT id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id) fz WHERE 1 = 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"WITH fz AS (SELECT id + 0 AS id FROM test_schema.fz WHERE 1 = 0) SELECT id, (SELECT v FROM g WHERE g.id "
-                + "= fz.id) AS x FROM fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "77"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id AS id, id + 1 AS k FROM fz WHERE 1 "
-                + "= 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d JOIN one o ON "
-                + "TRUE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-            {"SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d, one o",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
-            {"SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM one o, (SELECT * FROM fz WHERE 1 = 0) d",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "14"},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT 5 AS id FROM fz WHERE 1 = 0) fz",
                 ""},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT -id AS id FROM fz WHERE 1 = 0) fz",
                 ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT MAX(id) AS id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT DISTINCT id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 ORDER BY id) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
+        });
+        assertEngineAnswer(
+            "null|null",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT MAX(id) AS id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT DISTINCT id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 ORDER BY id) fz");
+        assertCells(new String[][] {
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz) fz WHERE 1 = 0",
                 ""},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT fz.id FROM fz JOIN one ON fz.id = "
                 + "one.id) fz WHERE 1 = 0",
                 ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id, b FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id, b FROM fz WHERE 1 = 0) fz");
+        assertCells(new String[][] {
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM (SELECT id FROM fz) WHERE 1 = "
                 + "0) fz",
                 ""},
-            {"SELECT fz.id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz, one WHERE 1 = 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "15"},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT fz.id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz, one WHERE 1 = 0");
+        assertCells(new String[][] {
             {"SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz) d, (SELECT * FROM one) o WHERE "
                 + "1 = 0",
                 ""},
@@ -127,25 +134,29 @@ public class DerivedRelationShapeTest extends MeasuredCellsTestSupport {
                 ""},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id * 10 AS id FROM fz WHERE 1 = 0) fz",
                 ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 UNION SELECT "
-                + "id FROM fz WHERE 1 = 0) fz",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0 UNION SELECT "
+                + "id FROM fz WHERE 1 = 0) fz");
+        assertCells(new String[][] {
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz) fz WHERE FALSE",
                 ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id) fz WHERE FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz GROUP BY id) fz WHERE FALSE");
+        assertCells(new String[][] {
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz WHERE id > 100) "
                 + "fz",
                 ""},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT NULL::INT AS id FROM fz WHERE 1 = 0) "
                 + "fz",
                 ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz) fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
         });
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz) fz ORDER BY id");
     }
 
     /** The folds of an IN list, a COALESCE and a settled condition. */
@@ -169,8 +180,7 @@ public class DerivedRelationShapeTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT MAX(IFF(tt.id IN (fz.id, 2), 'x', value)) FROM tt) AS x FROM fz ORDER BY id",
                 "5|x ;; 7|x"},
             {"SELECT id, (SELECT MAX(COALESCE(fz.id::VARCHAR, tt.value)) FROM tt) AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position "
-                + "12"},
+                "5|5 ;; 7|7", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(IFF(tt.id = fz.id, 'x', value)) FROM tt) AS x FROM fz ORDER BY id",
                 "5|B ;; 7|B"},
             {"SELECT id, (SELECT MAX(IFF(tt.id NOT IN (fz.id, 1), 'x', value)) FROM tt) AS x FROM fz ORDER BY id",

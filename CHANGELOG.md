@@ -12,6 +12,33 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **An ASOF JOIN's ON is a conjunction of equalities between its two sides**: a comparison other than `=`, an OR, a
+  NOT, a constant, and an equality whose sides do not read one side of the join each (`q.k = 1`, `q.t = q.k`,
+  `q.k + r.k = 2 * r.k`) are `ON clause for ASOF JOIN must contain conjunctions of equality conditions only.
+  Disjunctions are not allowed. Each side of an equality condition must only refer to either the left table or the
+  right table. Q.K = 1 is invalid.`, naming the first conjunct that is none as the plan spells it; they were answered
+  as an ordinary join condition. `ON q.k + 1 = r.k + 1` is still answered.
+- **A view is not replaced by a body that reads the view itself**: `CREATE OR REPLACE VIEW v AS SELECT * FROM v` over
+  a view that is there is `View definition refers to view being defined: V`, and the view stands as it was; it was
+  replaced, and every read of it then failed as nested too deeply. A body that reads the view through another view
+  (`CREATE OR REPLACE VIEW a AS SELECT * FROM b` where `b` reads `a`) is refused alike.
+- **A task's WHEN condition is built of comparisons, Boolean operators, conversions and the task functions**: `CREATE
+  TASK … WHEN 1 / 0 = 1` and `ALTER TASK … MODIFY WHEN` with arithmetic or any other function are `Invalid expression
+  for task condition expression. Only some data type conversions and the following functions are allowed:
+  [SYSTEM$GET_PREDECESSOR_RETURN_VALUE, SYSTEM$PREDECESSORS_STATE, SYSTEM$STREAM_HAS_DATA,
+  SYSTEM$TASK_COMPLETION_STATE]. Please see the documentation for more details.`; the task was created and every run
+  of it skipped. A list of values to be IN (`WHEN 1 IN (1, 2)`) and a concatenation (`WHEN 'a' || 'b' = 'ab'`) are
+  refused alike, and a conversion function (`WHEN TO_BOOLEAN('true')`) is taken.
+- **TASK_HISTORY, QUERY_HISTORY, ALERT_HISTORY, COMPLETE_TASK_GRAPHS and DYNAMIC_TABLE_REFRESH_HISTORY take their
+  documented argument names only**: `TASK_HISTORY(BOGUS => 1)` is `invalid argument for function [TASK_HISTORY]
+  unexpected argument [BOGUS] at position 1,` at the call; the name was ignored.
+- **`SYSTEM$PIPE_STATUS(NULL)`** is `argument needs to be a string: 'null'`; it answered a running pipe.
+- **PARSE_XML's second argument is a flag**: a text naming neither TRUE nor FALSE is `Boolean value 'x' is not
+  recognized`; it was read as FALSE.
+- **`LIST @stage PATTERN = '*.csv'`** is `Invalid regular expression pattern '*.csv'.`, over an empty stage too; it
+  answered no rows there and a Java exception over a stage with files.
+- **An INDEX clause in the column list of a table that is not hybrid** is `Hybrid indexes are allowed only for Hybrid
+  Tables`; it was read as a column of an unknown type (`Unsupported data type 'idx_id(id)'.`).
 - **The functions over a HyperLogLog state take a state**: `HLL_ESTIMATE(1)`, `HLL_EXPORT(TRUE)`, `HLL_COMBINE(n)`
   over a number column and `HLL_IMPORT(1)` are `Invalid argument types for function 'HLL_ESTIMATE': (NUMBER(1,0))` at
   the call, and `HLL_IMPORT` of an object that is no exported state — no precision, registers that do not fit it,
@@ -45,9 +72,9 @@ for exactly that reason.
   key's name, and a named constraint an added column brings are `constraint 'K' already exists for table 'T'`, as a
   key under a taken name is; the table held two constraints of one name.
 - **CREATE OR ALTER TABLE, COPY INTO and CREATE PIPE take no CHECK constraint** (documented): a column list with a CHECK
-  is `Unsupported feature 'CREATE OR ALTER with CHECK constraints'.`, and loading a table that has one is `Unsupported
-  feature 'COPY INTO on a table with CHECK constraints'.` (`CREATE PIPE on …` for a pipe). The sentences are the
-  engine's own.
+  is `Unsupported feature 'CREATE OR ALTER TABLE with CHECK constraints'.`, and loading a table that has one is
+  `Unsupported feature 'COPY INTO on a table with CHECK constraints'.` (`CREATE PIPE on …` for a pipe). The loading
+  sentences are the engine's own.
 - **A warehouse's MIN_CLUSTER_COUNT is at most its MAX_CLUSTER_COUNT, and its RESOURCE_MONITOR is there** (documented):
   `CREATE WAREHOUSE w MIN_CLUSTER_COUNT = 5 MAX_CLUSTER_COUNT = 2`, an ALTER … SET of either count past the other and
   `MAX_CLUSTER_COUNT = 0` are `invalid value '5' for property 'MIN_CLUSTER_COUNT'`, and a monitor the account has not
@@ -60,8 +87,7 @@ for exactly that reason.
   and in ADD CONSTRAINT; it was created and held no row to its key's parent. A table that is not hybrid still names a
   hybrid one.
 - **ALTER TABLE … RENAME CONSTRAINT takes no name the table has**: a rename onto another constraint's name is
-  `constraint 'K' already exists for table 'T'` (`Object 'K' already exists.` for a foreign key), as ADD CONSTRAINT
-  under a taken name is; the table held two constraints of one name.
+  `Object 'K' already exists.`; the table held two constraints of one name.
 - **A materialized view's TAG clause is judged whole**: a tag given two values is `Same tag T with multiple values
   provided, values = x, y`, as for a view.
 - **Dropping one column of a CHECK over several is refused** (live-verified): with `CONSTRAINT c CHECK (b > a)`, `ALTER
@@ -570,6 +596,144 @@ for exactly that reason.
 
 ### Fixed
 
+- **A scheduled run waits for the table and stream locks of open transactions**: a task's run, an alert's action
+  or any other statement the scheduler starts on a thread of its own wrote a table, read a stream or loaded a file
+  another session's open transaction held, and that transaction's COMMIT then overwrote what the run had written -
+  `BEGIN; UPDATE t SET v = v + 1 …` beside a task's `UPDATE t SET v = v + 10 …` left `v + 1`. The run's statement
+  now waits for the holder as a session's statement does, the engine given up meanwhile, runs over what the holder
+  left, and fails with the lock refusal (`000627`, or `000626` under `LOCK_TIMEOUT = 0`) when the task's
+  `LOCK_TIMEOUT` passes first. Both under the HTTP server's sessions and beside in-process connections.
+- **A request does not run in a session that has ended**: a request over HTTP that reached its turn after its
+  session was released, logged out or expired - one that waited behind another request of the session, or kept the
+  session's context - ran in the ended session; a transaction it began kept its table locks for the server's lifetime,
+  and what it created TEMPORARY was never dropped. It is refused with `Session no longer exists.  New login required
+  to access the service.`, as the request of an aborted session is; a request that came first is waited for, and the
+  session's end takes back what it began.
+- **The idle sweep leaves a session whose request runs or waits to run**: a statement that took longer than
+  `http.session.idleTimeoutMinutes`, the time it waited for the engine included, had its session ended under it - the
+  open transaction rolled back after the statement answered success - and the sweep waited for that statement before
+  it ended any other session. A session idles from the end of its last request, and the end of an expired session
+  leaves a session a client has started under the same id since.
+- **`SYSTEM$ABORT_SESSION` on a connection sharing the engine's session ends the session after its statement**: sent
+  beside a queued request of the aborted HTTP session it ended the session while it held the engine, and the two
+  waited for each other for good.
+- **The first in-process connection to an engine waits for the statements already running on it**: a statement sent
+  to the engine itself, or on a connection sharing its session, could run beside the first statement of a connection
+  made meanwhile, with nothing excluding the two.
+- **SYSTEM$WAIT inside a statement that reads rows no longer lets another session's statement in**: an `UPDATE t
+  SET v = v + 1, note = SYSTEM$WAIT(1)` gave the engine up for its wait, another session's `UPDATE` of the same rows
+  ran and committed meanwhile, and the waiting statement then wrote what it had computed from the rows it read before
+  — the other session's change was lost. A wait inside a DML or DDL statement, and inside a query that reads a
+  relation, now keeps what its statement holds; a cancel and an abort of its session still end it.
+- **A query that only waits does not stall the server**: `SELECT SYSTEM$WAIT(30)` kept sharing the engine while it
+  slept, so once one statement asked for the engine alone every session queued behind it for the wait. The query, a
+  `CALL SYSTEM$WAIT(30)` and a wait between the statements of a block give the engine up, with
+  `concurrency.parallelWrites` on too.
+- **A deadlock through a procedure's own transaction is found**: a procedure called inside its caller's transaction
+  that begins a transaction of its own and waits for a lock, whose holder then waits for a lock of the caller's
+  transaction, left both sessions waiting LOCK_TIMEOUT (twelve hours by default). The caller's transaction waits with
+  the procedure's, so the most recent waiter is refused once the detection time has passed.
+- **SYSTEM$ABORT_TRANSACTION of a procedure's own transaction leaves the caller's transaction open**: aborted while
+  its statement waited for a lock, the procedure's transaction took the session's hold on the caller's with it — the
+  caller's transaction kept its locks and its writes until the session ended, and the session could neither commit it
+  nor roll it back. It is the session's again when the procedure ends or acknowledges the abort with a ROLLBACK.
+- **A commit on an interrupted thread no longer closes the write-ahead log**: a statement run by a thread whose
+  interrupt flag was set (a task run stopped with the scheduler, a cancelled `Future`, a pool shut down) closed the
+  log's file as it asked for its length, after which every commit of every session failed and every checkpoint left an
+  orphan snapshot until the engine was restarted. The log's appends, reads and compaction and the checkpoint's snapshot
+  now complete on such a thread, the commit is durable, and the flag is still set when the statement returns.
+- **A stored procedure's session takes no statement once its handler has returned**: a thread a Java, Scala or Python
+  handler started and did not wait for went on running statements through the handler's `Session` after the CALL, with
+  nothing of the engine held, beside other sessions' statements. Such a statement is now refused with `The session of a
+  stored procedure cannot be used once the procedure's handler has returned: a query was submitted from a thread that
+  outlived it` (the sentence is the engine's own), and a statement such a thread has under way when the handler returns
+  is finished before the CALL goes on. A thread the handler waits for sends its statements as before.
+- **A query that reads beside other sessions' writes is one statement** (`concurrency.parallelWrites`): where another
+  session wrote a table the query had read after the query had its rows, the whole request was run a second time.
+  It left two rows in `QUERY_HISTORY` and two query IDs, so `LAST_QUERY_ID(-2)` named the dropped first run and
+  `RESULT_SCAN(LAST_QUERY_ID())` scanned that run's result instead of the statement before; the functions of the
+  select list were called again for every row, and the second run was out of reach of the client's cancel and query
+  timeout. The query now answers the rows of the moment it ended. A table written while the query still reads has
+  it read again inside the same statement, as before, under the same query ID, cancel and timeout - a handler such a
+  query calls is then called again for the rows read again.
+- **A table is not created under a database or schema that was dropped or made anew meanwhile**
+  (`concurrency.parallelWrites`): a `CREATE TABLE`, with or without `AS SELECT`, that let its database go for a moment
+  to take it alone stored its table through the schema it had found before. A `DROP DATABASE`, `CREATE OR REPLACE
+  DATABASE` or `DROP SCHEMA` of another session in that moment left the statement answering success for a table no
+  name reached, and every later `CREATE TABLE` of that name failing with `Table storage already exists`. The
+  statement now judges its place again once it holds it and answers as one begun after the other session's: the
+  database's refusal, or the table in the database that stands. A table another session created under the name in
+  that moment is met the same way, so `OR REPLACE` asks for OWNERSHIP of it.
+- **A capture group that took no part in a match is the empty text, at the position the search started from**: with
+  the `e` parameter or a group number, `REGEXP_SUBSTR('abc', '(x)?b', 1, 1, 'e')` is the empty text and
+  `REGEXP_SUBSTR_ALL` lists `""` for each such match, where they answered NULL, and `REGEXP_INSTR('zzabc', '(x)?b',
+  3, 1, 0, 'e')` is 3, its `position` argument, under either return option and for any occurrence, wherever the match
+  stands, where it answered the whole match's place.
+- **An aggregation policy's ENTITY KEY is counted through a derived table that leaves the key's column out**: over
+  `(SELECT dept FROM e)`, and over a join inside the derived table, a group holding three rows of one entity stays
+  below a floor of three and folds into the remainder; its rows were counted.
+- **A materialized view created in another schema reads its body's bare names in its own schema**, as a view does:
+  `CREATE MATERIALIZED VIEW s2.mv AS SELECT * FROM t2` from another schema reads `s2.t2`; it read, or missed, the
+  session's `t2`.
+- **A materialized view's unknown tag is named by its whole path**: `Tag 'DB.S.NOSUCH' does not exist or not
+  authorized.`, the hint alike; it was named as written.
+- **CREATE OR ALTER TABLE with a CHECK names the statement whole**: `Unsupported feature 'CREATE OR ALTER TABLE with
+  CHECK constraints'.`; the sentence lacked TABLE.
+- **A task whose WHEN condition fails when it is evaluated is a failed run**: TASK_HISTORY lists it `FAILED` with the
+  condition's error and its code (`001046` and `Invalid value ['NOSUCH_STREAM'] for function
+  'SYSTEM$STREAM_HAS_DATA', parameter 1: must be a valid stream name` for a stream that is not there), where it was
+  listed `SKIPPED` like a condition that answers FALSE. Its statement still does not run.
+- **The statement a request of several statements is running is in QUERY_HISTORY**: it is listed `RUNNING` under its
+  own text and kind, newer than the request's own `RUNNING` row; only the request was listed until the statement
+  ended.
+- **Refusals in the account's words**: `SELECT 1 UNION BY FOO SELECT 2` is `syntax error line 1 at position 18
+  unexpected 'FOO'.`, `OBJECT_INSERT` of a key the object holds `Duplicate field key 'a'`,
+  `BINARY_AS_STRING` over a VARIANT `Invalid argument types for function 'BINARY_AS_STRING': (VARIANT)` at the call,
+  and `TAG_REFERENCES(OBJECT_NAME => 't')` `missing required argument [DOMAIN] for function [TAG_REFERENCES]`.
+- **`CURRENT_TASK_GRAPHS(1)` and `ALERT_HISTORY(1)` read their arguments by position**: the first is the result
+  limit, the second is refused as `invalid type [NUMBER(1,0)] for parameter 'SCHEDULED_TIME_RANGE_START'`; both
+  raised a Java exception.
+- **`ALTER TABLE … RENAME CONSTRAINT` renames a CHECK constraint**; it answered `constraint 'CK' does not exist`. And
+  GET_DDL lists a CHECK an ALTER TABLE added after the constraints the table had, in the order they were created.
+- **INFORMATION_SCHEMA.COLUMNS spells a floating-point default without an exponent**: `DEFAULT 1e37` reads
+  `10000000000000000000000000000000000000` and `DEFAULT 1E2` `100`, where they read `1.0E37` and `100.0`.
+- **LEFT JOIN LATERAL of a subquery written without ON keeps the rows that match nothing**: `SELECT f.a, l.v FROM f
+  LEFT JOIN LATERAL (SELECT v FROM g WHERE g.k = f.a) l` answers a row of `f` no row of `g` matches with NULLs, as it
+  does with `ON TRUE`; it was dropped, the join answering as the inner join. A body with no FROM (`LEFT JOIN LATERAL
+  (SELECT 1 AS z WHERE f.a > 2) l`) and a FULL JOIN LATERAL written without ON keep such a row alike; RIGHT JOIN
+  LATERAL, a FULL one with an ON and a joined table function answer as before.
+- **A correlated subquery is computed for each outer row, whatever its shape**: `Unsupported subquery type cannot be
+  evaluated` no longer refuses a correlated subquery for the shape it takes. `(SELECT v FROM g WHERE g.id > fz.id)`,
+  an item computed from the row (`SELECT v + 1`, `MAX(fz.id + g.v)`, `MAX(CASE WHEN fz.b …)`), a second filter, a
+  LIMIT, `ORDER BY … LIMIT 1`, DISTINCT, GROUP BY, a HAVING reading the outer row, a UNION ALL, a window, LISTAGG,
+  ARRAY_AGG and a subquery of its own reading the outer row are answered, and so are IN, NOT IN, ANY, ALL and EXISTS
+  over such a query, in a select list, a WHERE (under OR too), a join's ON, a GROUP BY, an ORDER BY, a CASE, under an
+  aggregate, over a derived relation, and in an UPDATE's SET, a DELETE's WHERE and a MERGE. A value's subquery over
+  no row is NULL, and one that yields more than one row for a row is `SUBQUERY EXECUTION ERROR: Produced more than
+  one row` as that row is read; an uncorrelated one keeps `Single-row subquery returns more than one row.`. Still
+  judged by shape, and refused as before where the earlier rules refused them: a subquery holding a table function
+  or a relation written LATERAL, one holding an aggregate over the outer row alone (`(SELECT MAX(fz.id) FROM g)`), a
+  subquery of a SQL function's body, a membership in an outer join's ON, a NOT IN whose members may be NULL read as a
+  value, and a subquery that is the key of a window a QUALIFY reads. A derived table of the outer FROM that reads the
+  row beside it stays `invalid identifier`. Entries of this release that name `Unsupported subquery type cannot be
+  evaluated` for a correlated subquery of another kind than those describe what this entry replaces.
+- **A subquery nested in an aggregate over no row reads the outer row**: `(SELECT (SELECT MAX(w) FROM h WHERE h.id =
+  fz.id) + MIN(v) FROM g WHERE g.id >= fz.id)` answers NULL for a row no `g` row matches; it failed with an index
+  error.
+- **A VECTOR casts to VARCHAR**: `[1,2,3]::VECTOR(INT,3)::VARCHAR` is `[1,2,3]`, and a FLOAT vector's text writes each
+  element in scientific notation at fifteen decimal places, `[1.500000000000000e+00,1.234567016363144e-01,
+  3.000000000000000e+00]`; the cast was `invalid type [CAST(… AS VARCHAR(134217728))] for parameter 'TO_VARCHAR'`.
+  `TRY_CAST` of a vector to a string is `Function TRY_CAST cannot be used with arguments of types VECTOR(INT, 3) and
+  VARCHAR(134217728)`. `TO_VARCHAR` / `TO_CHAR` of a vector alone answer the same text, where they were `invalid type
+  [TO_VARCHAR(…)] for parameter 'TO_VARCHAR'`; beside a format they are refused as before.
+- **`GETVARIABLE(NULLIF(NULL, 'x'))` is NULL**: a NULL compared with a constant folds to the NULL name; it was
+  `argument 0 to function GETVARIABLE needs to be constant`.
+- **`EXIT WHEN …` in a block run from text reports both of its syntax errors**: `EXECUTE IMMEDIATE $$ … FOR i IN 1 TO
+  3 DO EXIT WHEN i = 2; … $$` is refused at the token after WHEN and at the semicolon, as the block written as a
+  statement is; it named one later token.
+- **A miscounted call of a user's function in a stored procedure's expression is placed one column further on for each
+  variable ahead of it**: `RETURN x + f2(1)` in a procedure's body is `error line 1 at position 29`, where the same
+  expression of an anonymous block stays at 28.
 - **No two dynamic table refreshes start in one millisecond**: refreshes that ran within a millisecond shared a
   `REFRESH_START_TIME`, so `DYNAMIC_TABLE_REFRESH_HISTORY` ordered by it could tell them out of the order they ran.
 - **An imported HyperLogLog state keeps its precision**: `HLL_EXPORT(HLL_IMPORT(…))` of a state declaring precision 12

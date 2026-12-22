@@ -222,6 +222,12 @@ public class TransactionManager {
                 logger.warn("Could not roll back a transaction a scope left open: {}", rollbackFailure.getMessage());
             }
         }
+        final Transaction aborted = txn == null ? abortedCurrent.get() : null;
+        if (depth > 0 && aborted != null && aborted.getOuter() != null && aborted.getScope() >= depth) {
+            // The scope's own transaction, begun beside an enclosing scope's, was aborted and never acknowledged:
+            // it ends with its scope, and the enclosing one is the session's again.
+            acknowledgeAborted();
+        }
         scopeDepth.set(Integer.valueOf(Math.max(0, depth - 1)));
         return leftOpen;
     }
@@ -585,7 +591,8 @@ public class TransactionManager {
 
     /**
      * Lets go of the aborted transaction this thread's session holds, which a COMMIT or a ROLLBACK does. The
-     * transaction is the session's last from then on.
+     * transaction is the session's last from then on, and the enclosing scope's transaction it was begun beside,
+     * which waited for it, is the session's again.
      *
      * @return the transaction, or null when the session held none
      */
@@ -595,6 +602,7 @@ public class TransactionManager {
             abortedCurrent.remove();
             abortedTransactions.remove(aborted.getId());
             publishCompletion(aborted);
+            resumeOuter(aborted);
         }
         return aborted;
     }

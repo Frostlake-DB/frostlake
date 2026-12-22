@@ -15,6 +15,7 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -36,8 +37,7 @@ public class CorrelatedDerivedItemTypeTest extends MeasuredCellsTestSupport {
             "SELECT k, (SELECT c + o.k FROM (SELECT 1 AS c)) AS x FROM o ORDER BY k");
         assertShape("K:NUMBER(38,0), X:NUMBER(38,0)",
             "SELECT k, (WITH d AS (SELECT 1 AS c) SELECT c + o.k FROM d) AS x FROM o ORDER BY k");
-        assertShape("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                    + "position 11",
+        EngineOnlyAnswers.assertAnswer(engine, "1|6 ;; 2|7",
             "SELECT k, (SELECT MAX(v) + o.k FROM (SELECT 5 AS v)) AS x FROM o ORDER BY k");
         assertShape("K:NUMBER(38,0), X:VARCHAR(134217728)",
             "SELECT k, (SELECT c || o.k FROM (SELECT 'a' AS c)) AS x FROM o ORDER BY k");

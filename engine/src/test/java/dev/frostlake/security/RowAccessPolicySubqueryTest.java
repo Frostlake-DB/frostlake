@@ -146,8 +146,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
                 "Row access policy 'RAP901_2' is successfully created."},
             {"ALTER TABLE rt901 ADD ROW ACCESS POLICY rap901_2 ON (v)", "Statement executed successfully."},
             {"SELECT v FROM rt901 ORDER BY v",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside ROW ACCESS "
-                + "POLICY"},
+                "a ;; b ;; c", ENGINE_ONLY},
             {"ALTER TABLE rt901 DROP ALL ROW ACCESS POLICIES", "Statement executed successfully."},
             {"CREATE OR REPLACE ROW ACCESS POLICY rap901_3 AS (val VARCHAR) RETURNS BOOLEAN -> (SELECT MAX(m.v) "
                 + "FROM rm901 m WHERE m.v = val AND m.v > 'a') IS NOT NULL",
@@ -172,8 +171,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
                 "Row access policy 'RAP901_6' is successfully created."},
             {"ALTER TABLE rt901 ADD ROW ACCESS POLICY rap901_6 ON (v)", "Statement executed successfully."},
             {"SELECT v FROM rt901 ORDER BY v",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside ROW ACCESS "
-                + "POLICY"},
+                "a ;; c", ENGINE_ONLY},
             {"ALTER TABLE rt901 DROP ALL ROW ACCESS POLICIES", "Statement executed successfully."},
             {"CREATE OR REPLACE ROW ACCESS POLICY rap901_7 AS (val VARCHAR) RETURNS BOOLEAN -> EXISTS (SELECT 1 "
                 + "FROM rm901 m WHERE m.v = val) OR val = 'b'",
@@ -204,8 +202,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
                 "Row access policy 'RAP901_11' is successfully created."},
             {"ALTER TABLE rt901 ADD ROW ACCESS POLICY rap901_11 ON (v)", "Statement executed successfully."},
             {"SELECT v FROM rt901 ORDER BY v",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside ROW ACCESS "
-                + "POLICY"},
+                "a ;; c", ENGINE_ONLY},
             {"ALTER TABLE rt901 DROP ALL ROW ACCESS POLICIES", "Statement executed successfully."},
         });
     }

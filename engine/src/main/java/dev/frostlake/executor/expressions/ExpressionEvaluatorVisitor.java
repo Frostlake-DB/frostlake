@@ -7605,7 +7605,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         // The source's nullability travels with the value: an out-of-range number prints it as part of
         // the type it could not fit, and this is the only frame that still holds the source expression.
-        final Object converted = ValueCaster.castValue(value, expr.getTargetType(),
+        final Object converted = ValueCaster.castValue(vectorAsCastText(value, expr), expr.getTargetType(),
             mayBeNull(expr.getExpression()), recursiveStepPrecision(expr.getExpression()),
             value instanceof BigDecimal ? exactSourceScale(expr.getExpression()) : -1);
         // A cast to a width-declared BINARY holds the bytes to it as the string cast holds its text:
@@ -8226,6 +8226,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             untypedNull, strictArgTypeText(source), targetText);
     }
 
+    /** A vector cast to a string reads as the text of its cast, which is not the text a result shows it as. */
+    private static Object vectorAsCastText(final Object value, final CastExpression expr) {
+        return value instanceof VectorValue && TypeInferencer.typeForName(expr.getTargetType()) instanceof StringType
+            ? ((VectorValue) value).castText() : value;
+    }
+
     /**
      * A cast to VECTOR, judged while the statement compiles — from the plan-time walk as well as per
      * row, so an empty table refuses too. A VECTOR value casts only to its OWN vector type:
@@ -8277,6 +8283,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (source instanceof VectorType && target instanceof ArrayType && !(target instanceof StructuredArrayType)) {
                 throw new RuntimeException(SqlCompilationError.of("Function TRY_CAST cannot be used with arguments"
                     + " of types " + strictArgTypeText(expr.getExpression()) + " and ARRAY"));
+            }
+            if (source instanceof VectorType && target instanceof StringType) {
+                // A vector casts to its text, and TRY_CAST takes no vector to convert.
+                throw new RuntimeException(SqlCompilationError.of("Function TRY_CAST cannot be used with arguments"
+                    + " of types " + strictArgTypeText(expr.getExpression()) + " and "
+                    + castTargetTypeText(expr.getTargetType())));
             }
             if (source instanceof VectorType && isPlainObjectTarget(target)) {
                 throw new RuntimeException(SqlCompilationError.of("invalid type [TRY_CAST("
@@ -9529,6 +9541,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         BINARY_STRICT_ARGS.put("BINARY_AS_STRING", new int[]{0});
     }
 
+    /** Functions whose listed positions do not look into a VARIANT for the BINARY they read. */
+    private static final Map<String, int[]> VARIANT_REJECTING_ARGS = new HashMap<>();
+    static {
+        VARIANT_REJECTING_ARGS.put("BINARY_AS_STRING", new int[]{0});
+    }
+
     /**
      * The functions reading a HyperLogLog state in its BINARY form: a number, a BOOLEAN, a date or a time, an ARRAY
      * and an OBJECT are no state and are refused by their type as the statement compiles, at the call -
@@ -9960,6 +9978,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         rejectArgumentTypes(funcName, args, BOOLEAN_REJECTING_ARGS, new Class<?>[] {BooleanType.class}, call);
         rejectArgumentTypes(funcName, args, BINARY_STRICT_ARGS,
             new Class<?>[] {StringType.class, NumericType.class, BooleanType.class, DateTimeType.class}, call);
+        rejectArgumentTypes(funcName, args, VARIANT_REJECTING_ARGS, new Class<?>[] {VariantType.class}, call);
         rejectArgumentTypes(funcName, args, PASSPHRASE_CIPHERTEXT_ARGS, new Class<?>[] {StringType.class,
             NumericType.class, BooleanType.class, DateTimeType.class, VariantType.class}, call);
         rejectArgumentTypes(funcName, args, HLL_STATE_ARGS, new Class<?>[] {NumericType.class, BooleanType.class,
@@ -12033,7 +12052,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
             final DataType vector = vectorArgumentType(args.get(position));
             if (vector != null) {
-                final SemiStructuredRejection onVector = function.vectorRejection(position);
+                final SemiStructuredRejection onVector = function.vectorRejection(position, args.size());
                 if (onVector != SemiStructuredRejection.NONE) {
                     throw new RuntimeException(
                         semiStructuredRejectionMessage(onVector, funcName, args, position, vector,
@@ -15447,10 +15466,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (!(TypeInferencer.typeForName(expr.getTargetType()) instanceof StringType)) {
             return;
         }
-        // A VECTOR joins the structured kinds here: it has no text conversion either, and live gives
-        // it the SAME sentence, naming 'TO_VARCHAR' whatever string spelling the cast was written in.
-        if (!StructuredTypes.isStructured(typeInferencer.inferSemiStructured(expr.getExpression()))
-                && vectorArgumentType(expr.getExpression()) == null) {
+        // A VECTOR is no structured kind here: it casts to its text, bracketed and comma separated.
+        if (!StructuredTypes.isStructured(typeInferencer.inferSemiStructured(expr.getExpression()))) {
             return;
         }
         final String source = strictConversionText(expr.getExpression());

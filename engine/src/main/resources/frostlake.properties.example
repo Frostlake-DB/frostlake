@@ -105,7 +105,11 @@ timeTravel.maxRetainedRows=1000000
 # alone. Everything else - other DDL, COPY, a procedure written in Python, Java or Scala (a JavaScript one runs its
 # statements as a SQL one does), a statement that reads a stream over a view, a stage or a dynamic table, a query of a
 # stream inside an open transaction - still runs alone or holds the data. A statement that draws from a sequence or an
-# identity column computes beside the others; one that runs again leaves a gap in the values.
+# identity column computes beside the others; one that runs again leaves a gap in the values. A query that reads
+# without holding the data is one statement all the same - one row of QUERY_HISTORY, one query ID, one cancel and
+# timeout - and where a table it read is written while it reads it reads again: a function with a handler (Java,
+# JavaScript, Python, Scala) is then called again for the rows read again, so a handler that acts outside the engine
+# should not count on one call for each row with this switch on.
 concurrency.parallelWrites=false
 
 # Persistence Configuration

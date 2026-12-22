@@ -17,6 +17,7 @@
 package dev.frostlake.task;
 
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.commands.FailureCode;
 import dev.frostlake.executor.commands.NewDataReads;
 import dev.frostlake.executor.commands.TargetLag;
 import dev.frostlake.metastore.Catalog;
@@ -192,13 +193,22 @@ public class TaskScheduler {
      * run does, where a look that shares the engine finds any.
      */
     void sweepDynamicTables() {
+        sweepDynamicTables(null);
+    }
+
+    /**
+     * {@link #sweepDynamicTables()} judging the lags at an instant.
+     *
+     * @param at the instant, or null for the instant of each look
+     */
+    void sweepDynamicTables(final Instant at) {
         // Looked at sharing the engine: the sweep comes round every few seconds, and takes the engine alone,
         // which every session's statement waits for, only where a table is due.
         final boolean[] due = new boolean[1];
         taskExecutor.runLooking(new Runnable() {
             @Override
             public void run() {
-                due[0] = !dueDynamicTables(Instant.now()).isEmpty();
+                due[0] = !dueDynamicTables(at != null ? at : Instant.now()).isEmpty();
             }
         });
         if (!due[0]) {
@@ -207,7 +217,7 @@ public class TaskScheduler {
         taskExecutor.runScheduled(new Runnable() {
             @Override
             public void run() {
-                refreshDueDynamicTables(Instant.now());
+                refreshDueDynamicTables(at != null ? at : Instant.now());
             }
         });
     }
@@ -739,20 +749,7 @@ public class TaskScheduler {
                     return;
                 }
                 try {
-                    taskExecutor.runScheduled(new Runnable() {
-                        @Override
-                        public void run() {
-                            // Judged holding the engine: a timer of an alert the catalog no longer holds where it
-                            // was armed - dropped or replaced, itself or its schema or database - evaluates nothing.
-                            if (!key.equals(heldAlerts().get(alert))) {
-                                logger.info("Alert {} is no longer an alert of the catalog — its timer is cancelled",
-                                    key);
-                                disarmTimersOf(alert);
-                                return;
-                            }
-                            new AlertRunner(catalog, taskExecutor).run(databaseName, schemaName, alert, "SCHEDULE");
-                        }
-                    });
+                    evaluateScheduled(key, databaseName, schemaName, alert);
                 } catch (final RuntimeException failure) {
                     logger.error("Alert {} evaluation failed: {}", key, failure.getMessage());
                 } finally {
@@ -831,6 +828,31 @@ public class TaskScheduler {
         task.setState(TaskState.SUSPENDED);
         unscheduleTask(qualifiedTaskName);
         disarmTimersOf(task);
+    }
+
+    /**
+     * An alert's timer fired: the alert is evaluated while it is the alert the catalog holds where the timer was
+     * armed. A timer of an alert since dropped or replaced - the alert itself, or the schema or the database it was
+     * in - evaluates nothing, and is cancelled.
+     *
+     * @param key          the key the timer was armed under
+     * @param databaseName the alert's database
+     * @param schemaName   the alert's schema
+     * @param alert        the alert the timer was armed for
+     */
+    void evaluateScheduled(final String key, final String databaseName, final String schemaName, final Alert alert) {
+        taskExecutor.runScheduled(new Runnable() {
+            @Override
+            public void run() {
+                // Judged holding the engine, so no statement drops the alert between the look and the evaluation.
+                if (!key.equals(heldAlerts().get(alert))) {
+                    logger.info("Alert {} is no longer an alert of the catalog — its timer is cancelled", key);
+                    disarmTimersOf(alert);
+                    return;
+                }
+                new AlertRunner(catalog, taskExecutor).run(databaseName, schemaName, alert, "SCHEDULE");
+            }
+        });
     }
 
     /**
@@ -1070,6 +1092,20 @@ public class TaskScheduler {
             retried == null ? 1 : retried.intValue()).ranAs(null, "0040003", SCHEDULED_BY.get());
     }
 
+    /**
+     * A run whose WHEN condition could not be evaluated: it began, and is listed FAILED with no query, the error
+     * the condition's own with its code in six digits ({@code 001046} for a stream that is not there); its
+     * statement did not run.
+     */
+    private TaskExecution conditionFailed(final Instant scheduledTime, final TaskTrigger trigger,
+                                          final Exception failure) {
+        final Integer retried = CURRENT_ATTEMPT.get();
+        return new TaskExecution(scheduledTime, scheduledTime, stamp(Instant.now()), TaskExecutionState.FAILED,
+            failure.getMessage(), 0, trigger, retried == null ? 1 : retried.intValue())
+            .configured(CURRENT_GRAPH_CONFIG.get())
+            .ranAs(null, String.format(Locale.ROOT, "%06d", FailureCode.of(failure).code()), SCHEDULED_BY.get());
+    }
+
     private void runTaskOnceInScope(final String qualifiedTaskName, final Task task, final GraphRun run,
                                     final TaskTrigger trigger) {
         // Read the way SQL reads the time, so what the run does next reads a later instant.
@@ -1096,11 +1132,11 @@ public class TaskScheduler {
                     }
                 }
             } catch (final Exception e) {
-                // A WHEN condition that cannot be evaluated (e.g. references a dropped object)
-                // skips the run — it must not fall through and execute the body unconditionally.
-                logger.warn("Failed to evaluate WHEN condition for task {} — skipping run: {}",
+                // A WHEN condition that cannot be evaluated (e.g. references a dropped object) fails the
+                // run — it must not fall through and execute the body unconditionally.
+                logger.warn("Failed to evaluate WHEN condition for task {} — the run fails: {}",
                     qualifiedTaskName, e.getMessage());
-                task.recordExecution(skipped(scheduledTime, trigger));
+                task.recordExecution(conditionFailed(scheduledTime, trigger, e));
                 return;
             }
         }

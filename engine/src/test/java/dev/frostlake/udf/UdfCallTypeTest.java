@@ -85,13 +85,11 @@ public class UdfCallTypeTest extends BaseDatabaseTest {
         return type.substring(0, type.indexOf(')') + 1);
     }
 
-    /** SYSTEM$TYPEOF over a call reads its body's type; TO_VARCHAR over a VECTOR-valued call is refused. */
+    /** SYSTEM$TYPEOF over a call reads its body's type; TO_VARCHAR over a VECTOR-valued call gives the vector's text. */
     @Test
     public void aCallIsTypedByItsBody() {
-        assertRefused("SELECT TO_VARCHAR(vec_unit([1,2,3]::VECTOR(FLOAT,3)))",
-            "SQL compilation error:\ninvalid type [TO_VARCHAR(VEC_UNIT(");
-        assertRefused("SELECT TO_VARCHAR(vec_unit([1,2,3]::VECTOR(FLOAT,3)))",
-            "))] for parameter 'TO_VARCHAR'");
+        assertEquals("[1.000000000000000e+00,0.000000000000000e+00,0.000000000000000e+00]",
+            rows("SELECT TO_VARCHAR(vec_unit([1,0,0]::VECTOR(FLOAT,3)))"));
         assertEquals("VECTOR(FLOAT, 3)[LOB]",
             rows("SELECT SYSTEM$TYPEOF(vec_unit([1,2,3]::VECTOR(FLOAT,3)))"));
         assertEquals("NUMBER(2,1)",
@@ -133,10 +131,8 @@ public class UdfCallTypeTest extends BaseDatabaseTest {
             "SQL compilation error:\ninvalid type [TO_VARCHAR(VEC_UNIT(");
         assertRefused("SELECT TO_VARCHAR(vec_unit([1,2,3]::VECTOR(FLOAT,3)), 'x')",
             "), 'x')] for parameter 'TO_VARCHAR'");
-        assertRefused("SELECT vec_unit([1,2,3]::VECTOR(FLOAT,3))::VARCHAR",
-            "SQL compilation error:\ninvalid type [CAST(VEC_UNIT(");
-        assertRefused("SELECT vec_unit([1,2,3]::VECTOR(FLOAT,3))::VARCHAR",
-            ") AS VARCHAR(134217728))] for parameter 'TO_VARCHAR'");
+        assertRefused("SELECT TRY_CAST(vec_unit([1,2,3]::VECTOR(FLOAT,3)) AS VARCHAR)",
+            "Function TRY_CAST cannot be used with arguments of types VECTOR(FLOAT, 3) and VARCHAR(134217728)");
         assertEquals("1.5",
             rows("SELECT UPPER(num_udf())"));
         assertEquals("2.5",

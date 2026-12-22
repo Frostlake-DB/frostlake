@@ -100,75 +100,61 @@ public class MergePairEvaluationTest extends MeasuredCellsTestSupport {
             {"MERGE INTO tg2 USING (SELECT 1 sid UNION ALL SELECT 3) src ON tg2.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM lk WHERE lk.k = src.sid) WHEN NOT MATCHED THEN INSERT"
                 + " VALUES (src.sid, (SELECT label FROM lk WHERE lk.k = src.sid))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 203"},
+                "1|1", ENGINE_ONLY},
             {"MERGE INTO tg2 USING (SELECT 1 sid UNION ALL SELECT 3) src ON tg2.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM lk WHERE lk.k = src.sid LIMIT 1)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 113"},
+                "2", ENGINE_ONLY},
             {"MERGE INTO tg3 USING (SELECT 1 sid UNION ALL SELECT 3) src ON tg3.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET n = (SELECT k FROM lk WHERE lk.k = src.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 113"},
+                "1", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label "
                 + "FROM lk WHERE lk.k = tg2.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 77"},
+                "2", ENGINE_ONLY},
             {"MERGE INTO tg2 t USING s2 s ON t.id = s.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label "
                 + "FROM lk WHERE lk.k = s.sid AND lk.k = t.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 78"},
+                "2", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN MATCHED AND (SELECT label FROM lk WHERE lk.k"
                 + " = s2.sid) = 'one' THEN DELETE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 61"},
+                "1", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = (SELECT k FROM lk WHERE lk.k = s2.sid) WHEN MATCHED THEN"
                 + " DELETE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 37"},
+                "1", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN NOT MATCHED AND (SELECT label FROM lk WHERE "
                 + "lk.k = s2.sid) = 'three' THEN INSERT VALUES (9, 'z')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 65"},
+                "1", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN MATCHED THEN UPDATE SET s = (SELECT w FROM "
                 + "lk WHERE lk.k = 1)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 77"},
+                "0", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = (SELECT k FROM lk WHERE lk.k = s2.sid) WHEN MATCHED AND "
                 + "(SELECT label FROM lk WHERE lk.k = s2.sid) = 'x' THEN UPDATE SET s = (SELECT label FROM lk "
                 + "WHERE lk.k = s2.sid) WHEN NOT MATCHED AND (SELECT label FROM lk WHERE lk.k = s2.sid) = 'x' "
                 + "THEN INSERT VALUES (1, (SELECT label FROM lk WHERE lk.k = s2.sid))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 37"},
+                "0|0", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN MATCHED AND (SELECT label FROM lk WHERE lk.k"
                 + " = s2.sid) = 'x' THEN UPDATE SET s = (SELECT label FROM lk WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 130"},
+                "0", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN MATCHED AND (SELECT label FROM lk WHERE lk.k"
                 + " = s2.sid) = 'x' THEN DELETE WHEN NOT MATCHED AND (SELECT label FROM lk WHERE lk.k = s2.sid)"
                 + " = 'x' THEN INSERT VALUES (1, 'a')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 61"},
+                "0|0", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN NOT MATCHED AND (SELECT label FROM lk WHERE "
                 + "lk.k = s2.sid) = 'x' THEN INSERT VALUES (1, (SELECT label FROM lk WHERE lk.k = s2.sid))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 137"},
+                "0", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN NOT MATCHED THEN INSERT VALUES (1, (SELECT "
                 + "label FROM lk WHERE lk.k = s2.sid)) WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM lk "
                 + "WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 84"},
+                "2|0", ENGINE_ONLY},
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid + 100 WHEN MATCHED THEN UPDATE SET s = (SELECT "
                 + "label FROM lk WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 83"},
+                "0", ENGINE_ONLY},
             {"MERGE INTO tg2 USING e2 ON tg2.id = e2.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label "
                 + "FROM lk WHERE lk.k = tg2.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 77"},
-            {"SELECT (SELECT label FROM lk WHERE lk.k = s2.sid) FROM s2",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8"},
+                "0", ENGINE_ONLY},
+        });
+        assertEngineAnswer(
+            "one ;; three",
+            "SELECT (SELECT label FROM lk WHERE lk.k = s2.sid) FROM s2");
+        assertCells(new String[][] {
             {"MERGE INTO tg2 USING s2 ON tg2.id = s2.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label "
                 + "FROM lk WHERE lk.k > 1)",
                 "REFUSED Single-row subquery returns more than one row."},

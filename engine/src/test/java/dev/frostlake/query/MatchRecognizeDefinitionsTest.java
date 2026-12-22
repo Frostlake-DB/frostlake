@@ -38,6 +38,19 @@ public class MatchRecognizeDefinitionsTest extends MeasuredCellsTestSupport {
             ('b', 2, 8, 8.0, '2024-02-02', 't'), (NULL, 1, 7, 7.0, '2024-03-01', 'u')""");
     }
 
+    /** A measure takes its name with AS: one written without it is a syntax error at the words that follow. */
+    @Test
+    public void aMeasureWithoutItsNameIsASyntaxError() {
+        engine.execute("CREATE OR REPLACE TABLE q (k INT, t INT)");
+        engine.execute("INSERT INTO q VALUES (1, 10), (2, 20)");
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 71 unexpected 'ROW'. | syntax error "
+                + "line 1 at position 79 unexpected 'MATCH'. | syntax error line 1 at position 85 unexpected "
+                + "'PATTERN'.",
+            "SELECT * FROM q MATCH_RECOGNIZE(ORDER BY t MEASURES MATCH_NUMBER() ONE ROW PER MATCH PATTERN (a+) "
+                + "DEFINE a AS t > 0)");
+    }
+
     @Test
     public void navigationOverThePartition() {
         assertAnswer(

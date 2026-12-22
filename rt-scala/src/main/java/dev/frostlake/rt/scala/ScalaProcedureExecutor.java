@@ -20,6 +20,7 @@ import com.snowflake.snowpark.FrostlakeSnowparkBridge;
 import com.snowflake.snowpark_java.Session;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.executor.udf.HandlerArguments;
+import dev.frostlake.executor.udf.HandlerCall;
 import dev.frostlake.executor.udf.JarHandlerLoader;
 import dev.frostlake.executor.udf.JavaHandlerFailure;
 import dev.frostlake.executor.udf.UdfConsoleCapture;
@@ -84,6 +85,20 @@ public final class ScalaProcedureExecutor {
                                          final List<Object> arguments,
                                          final Procedure procedure,
                                          final DatabaseEngine engine, final boolean ownersRights) throws Exception {
+        // The session takes a statement from a thread the handler started only until the handler returns.
+        final HandlerCall call = HandlerCall.begin();
+        try {
+            return invokeInCall(clazz, methodName, arguments, procedure, engine, ownersRights);
+        } finally {
+            call.end();
+        }
+    }
+
+    /** {@link #invokeHandler}'s work, inside the handler's run. */
+    private static Object invokeInCall(final Class<?> clazz, final String methodName,
+                                       final List<Object> arguments,
+                                       final Procedure procedure,
+                                       final DatabaseEngine engine, final boolean ownersRights) throws Exception {
         final Session session = new Session(engine, ownersRights);
 
         final Object[] args = new Object[arguments.size() + 1];

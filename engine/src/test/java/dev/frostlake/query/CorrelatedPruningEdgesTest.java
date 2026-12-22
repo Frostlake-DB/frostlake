@@ -17,6 +17,7 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -73,10 +74,8 @@ public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
                 "5, null | 7, null"},
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = fz.id AND tt.id = 1) AS x FROM fz ORDER BY id",
                 "5, null | 7, null"},
-            {"SELECT id, (SELECT value FROM tt WHERE tt.id < fz.id) AS x FROM fz ORDER BY id",
-                "Single-row subquery returns more than one row."},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 12"},
+                "5, 50 | 7, null"},
             {"SELECT id FROM fz WHERE id = (SELECT id FROM tt WHERE tt.id = fz.id) ORDER BY id",
                 "(0 rows)"},
             {"SELECT id, (SELECT value FROM tt t2 WHERE t2.id = fz.id) AS x FROM fz ORDER BY id",
@@ -97,6 +96,10 @@ public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
         for (final String[] cell : cells) {
             assertEquals(cell[1], answer(cell[0]), cell[0]);
         }
+        EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+            "SELECT id, (SELECT value FROM tt WHERE tt.id < fz.id) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+            "SELECT id, (SELECT v FROM g WHERE g.id >= fz.id) AS x FROM fz ORDER BY id");
     }
 
     /** LIMIT 0 folds a membership away; under IN a LIMIT refuses only beside a correlated filter. */
@@ -113,24 +116,8 @@ public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
                 "5 | 7"},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 0) ORDER BY id",
                 "(0 rows)"},
-            {"SELECT id FROM fz WHERE id IN (SELECT v - 45 FROM g WHERE g.id <= fz.id LIMIT 1) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id LIMIT 5) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 31"},
-            {"SELECT id FROM fz WHERE id NOT IN (SELECT id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 35"},
             {"SELECT id FROM fz WHERE EXISTS (SELECT v + fz.id FROM g LIMIT 0) ORDER BY id",
                 "(0 rows)"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 24"},
-            {"SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id ORDER BY v LIMIT 1) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT TOP 1 id FROM g WHERE g.id = fz.id) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id FETCH FIRST 1 ROW ONLY) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 31"},
             {"SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id LIMIT 0) ORDER BY id",
                 "(0 rows)"},
             {"SELECT id FROM fz WHERE EXISTS (SELECT id FROM g WHERE g.id = fz.id LIMIT 0) ORDER BY id",
@@ -149,12 +136,28 @@ public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
                 "(0 rows)"},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id = 5 LIMIT 1) ORDER BY id",
                 "(0 rows)"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) + fz.id FROM g LIMIT 0) ORDER BY id",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 24"},
         };
         for (final String[] cell : cells) {
             assertEquals(cell[1], answer(cell[0]), cell[0]);
         }
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT v - 45 FROM g WHERE g.id <= fz.id LIMIT 1) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id LIMIT 5) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "7",
+            "SELECT id FROM fz WHERE id NOT IN (SELECT id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT id FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id ORDER BY v LIMIT 1) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT TOP 1 id FROM g WHERE g.id = fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT id FROM g WHERE g.id = fz.id FETCH FIRST 1 ROW ONLY) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) + fz.id FROM g LIMIT 0) ORDER BY id");
     }
 
     /** FLATTEN or SPLIT_TO_TABLE over an outer column inside a subquery, over two outer rows; one row reads. */

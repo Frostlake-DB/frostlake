@@ -24,8 +24,9 @@ import org.junit.jupiter.api.Test;
  * WHERE conditions comparing its columns with outer columns, the aggregate standing under comparisons, arithmetic,
  * AND, OR or a COALESCE; one with an aggregate of its own is refused, {@code Aggregate functions cannot be nested},
  * naming the inner call nested in the outer one as the account prints them, and a shape no decorrelation takes is
- * refused as an unsupported subquery. An aggregate under an OR whose other side is a constant TRUE is never planned,
- * the condition settled for every group (all live-verified).
+ * refused as an unsupported subquery, where the plain join of one equality is answered under every aggregate. An
+ * aggregate under an OR whose other side is a constant TRUE is never planned, the condition settled for every group
+ * (all live-verified).
  */
 public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
 
@@ -57,14 +58,11 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
                 + "NUMBER(38,0))))] nested in [MAX(MAX((CAST(CAST(CORRELATION(FZ.B) AS NUMBER(2,0)) AS NUMBER(38,0))) "
                 + "+ (CAST(G.V AS NUMBER(38,0)))))]",
             "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(fz.b::INT + g.v) FROM g)) > 0 ORDER BY b");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING SUM((SELECT g.v FROM g WHERE g.id = fz.id)) IS NULL ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 15",
+        assertEngineAnswer("5|50 ;; 7|null",
             "SELECT id, MAX((SELECT g.v FROM g WHERE g.id = fz.id)) AS m FROM fz GROUP BY id ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id + 1)) > 0 ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING COUNT((SELECT g.v FROM g WHERE g.id = fz.id)) = 1 ORDER BY id");
@@ -74,8 +72,7 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MAX(FZ.ID)] "
                 + "nested in [MIN(CORRELATION(MAX(FZ.ID)))]",
             "SELECT b FROM fz GROUP BY b HAVING MIN((SELECT MAX(fz.id) FROM g)) > 5 ORDER BY b");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id LIMIT 1)) > 0 ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id >= fz.id)) > 0 ORDER BY id");
@@ -93,8 +90,7 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO fz2 VALUES (5, TRUE), (5, FALSE), (7, FALSE)");
         assertAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING COUNT((SELECT g.v FROM g WHERE g.id = fz.id)) = 0 ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) IS NULL ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MIN((SELECT g.v FROM g WHERE g.id = fz.id)) IS NOT NULL ORDER BY id");
@@ -103,8 +99,7 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
                 + "BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING SUM((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING AVG((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
         assertAnswer("5 ;; 7",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 OR TRUE ORDER BY id");
@@ -124,12 +119,10 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
                 + "g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
         assertAnswer("REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",
             "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY b");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 47",
+        assertEngineAnswer("5|true",
             "SELECT id, b FROM fz GROUP BY id, b HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id AND fz.b)) > 0 "
                 + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g2.v FROM g2 WHERE g2.id = fz.id)) > 0 ORDER BY id");
         assertAnswer("",
             "SELECT id FROM fz2 GROUP BY id HAVING SUM((SELECT g.v FROM g WHERE g.id = fz2.id)) > 60 ORDER BY id");
@@ -141,8 +134,9 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertEngineAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: [MIN(FZ.ID)] "
                 + "nested in [MAX(CORRELATION(MIN(FZ.ID)))]",
             "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MIN(fz.id) FROM g)) = 5 ORDER BY b");
-        // Must answer; what it answers is left open, as the account's answer is not known.
-        engine.execute("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT COUNT(fz.id) FROM g)) = 2 ORDER BY b");
+        // The count is of g's rows, one for each: both groups are kept.
+        assertAnswer("false ;; true",
+            "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT COUNT(fz.id) FROM g)) = 2 ORDER BY b");
         // Must answer; what it answers is left open, as the account's answer is not known.
         engine.execute("SELECT b FROM fz GROUP BY b HAVING MAX((SELECT COUNT(fz.id) FROM g)) = 1 ORDER BY b");
         assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
@@ -189,14 +183,11 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
                 + "NUMBER(38,0)))] nested in [MAX(SCALED_ROUND_INT_DIVIDE(CAST(SUM(CAST(G.V AS NUMBER(38,0))) AS "
                 + "NUMBER(38,0)), CAST(COUNT(G.V) AS NUMBER(18,0))))]",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT AVG(g.v) FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v + fz.id FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT fz.id FROM g WHERE g.id = fz.id)) > 0 ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT fz.id FROM g WHERE g.id = 5)) > 0 ORDER BY id");
         assertAnswer("5 ;; 7", "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT fz.id)) > 0 ORDER BY id");
         assertAnswer("5",
@@ -256,8 +247,7 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) BETWEEN 1 AND 100 "
                 + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) IN (50, 60) ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0) = TRUE ORDER BY "
@@ -336,14 +326,12 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING COUNT(DISTINCT (SELECT g.v FROM g WHERE g.id >= fz.id)) = 2 ORDER "
                 + "BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 98",
+        assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY "
                 + "MAX((SELECT g.v FROM g WHERE g.id = fz.id))");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT gs.s FROM gs WHERE gs.id = fz.id)) = 'a' ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 93",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 AND MAX((SELECT "
                 + "g.v FROM g WHERE g.id = fz.id + 0)) > 0 ORDER BY id");
         assertAnswer("5",
@@ -356,11 +344,9 @@ public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
             "SELECT fz.id FROM fz GROUP BY fz.id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 ORDER BY 1");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING SUM((SELECT g.v FROM g WHERE g.id = fz.id)) IS NOT NULL ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41",
+        assertEngineAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING MIN((SELECT g.v FROM g WHERE g.id = fz.id)) IS NULL ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 46",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING NOT (MIN((SELECT g.v FROM g WHERE g.id = fz.id)) IS NULL) ORDER BY "
                 + "id");
         assertAnswer("",

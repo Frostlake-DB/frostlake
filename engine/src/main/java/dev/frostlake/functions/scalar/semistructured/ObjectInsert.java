@@ -56,8 +56,7 @@ public class ObjectInsert extends VariantAccessorFunction {
             result.set(e.getKey(), e.getValue());
         }
         if (existed && !update && value != null) {
-            throw new RuntimeException(
-                "OBJECT_INSERT: key '" + key + "' already exists; pass the update flag to overwrite it");
+            throw new RuntimeException("Duplicate field key '" + key + "'");
         }
         // A SQL NULL value omits the pair entirely — the key is neither added nor kept. A VARIANT
         // JSON null (the text "null") is a real value and toNode restores it as a null member.

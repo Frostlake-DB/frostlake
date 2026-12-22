@@ -1419,10 +1419,13 @@ final class SubqueryEvaluator {
 
         final ResultSet resultSet = results.get(0);
         if (resultSet.getRowCount() > 1) {
-            // Live's own sentence, full stop included.
+            // Live's own sentences, the full stop of the first included: a subquery run once is refused as the
+            // statement starts, one run for an outer row as that row yields its second.
+            final boolean ranOnce = visitor.lateralReadCount() == outerReads;
             throw SubqueryAhead.raised(visitor.getQueryExecutor(), expr.getSubquery(),
-                new RuntimeException("Single-row subquery returns more than one row."),
-                visitor.lateralReadCount() == outerReads);
+                new RuntimeException(ranOnce ? "Single-row subquery returns more than one row."
+                    : "SUBQUERY EXECUTION ERROR: Produced more than one row"),
+                ranOnce);
         }
         if (!resultSet.getColumns().isEmpty() && resultSet.getColumns().get(0).isUncheckedConstant()
                 && readsOneProjection(expr)) {
@@ -3276,7 +3279,8 @@ final class SubqueryEvaluator {
                 || !fromKeys.containsValue(table);
             for (int i = 0; i < columns.size(); i++) {
                 final String colName = columns.get(i).getName();
-                final Object value = row.getValue(i);
+                // The row of a group no row fell into carries no cell: each of its columns reads NULL.
+                final Object value = i < row.size() ? row.getValue(i) : null;
                 if (knownByName) {
                     context.put(table.getName() + "." + colName, value);
                     noteCollation(collated, bound, table.getName() + "." + colName, columns.get(i));

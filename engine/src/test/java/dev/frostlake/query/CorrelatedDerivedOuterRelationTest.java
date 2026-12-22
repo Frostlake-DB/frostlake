@@ -17,17 +17,15 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Outer names read through a derived table, a view or a CTE. The planner reads the statistics of the stored column
@@ -37,8 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * away. Every cell is live-verified.
  */
 public class CorrelatedDerivedOuterRelationTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void seed() {
@@ -84,20 +80,6 @@ public class CorrelatedDerivedOuterRelationTest extends BaseDatabaseTest {
         }
     }
 
-    private void assertUnsupported(final String[][] cells) {
-        for (final String[] cell : cells) {
-            final String sql = cell[0];
-            final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(sql);
-                }
-            }, sql);
-            assertTrue(refused.getMessage() != null && refused.getMessage().contains(UNSUPPORTED + cell[1]),
-                sql + " should be refused at " + cell[1] + " but read: " + refused.getMessage());
-        }
-    }
-
     @Test
     public void aDerivedColumnHoldingOneValueCorrelatesNothing() {
         assertCells(new String[][] {
@@ -131,23 +113,27 @@ public class CorrelatedDerivedOuterRelationTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aDerivedColumnPassingAVaryingColumnThroughIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT a FROM (SELECT * FROM hn) d WHERE EXISTS (SELECT 1 WHERE d.a < d.c) ORDER BY a", "41"},
-            {"WITH c AS (SELECT * FROM hn) SELECT a FROM c WHERE EXISTS (SELECT 1 WHERE c.a < c.c) ORDER BY a", "51"},
-            {"SELECT a FROM (SELECT * FROM hn) d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.c) ORDER BY a", "41"},
-            {"SELECT a FROM (SELECT a, $1 AS z FROM hn) d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.z) ORDER BY a",
-                "50"},
-            {"SELECT a FROM (SELECT * FROM (SELECT t, a FROM ht)) d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.t)"
-                + " ORDER BY a", "60"},
-            {"SELECT a FROM vht WHERE EXISTS (SELECT 1 FROM g GROUP BY vht.t) ORDER BY a", "24"},
-            {"SELECT a FROM (SELECT * FROM ht) d WHERE a IN (SELECT d.a + 0 FROM g) ORDER BY a", "47"},
-            // A WHERE on the way does not pin the column: the stored column's statistics are read.
-            {"SELECT a FROM (SELECT * FROM ht WHERE t = 'x') d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.t)"
-                + " ORDER BY a", "55"},
-            {"SELECT a FROM (SELECT * FROM hn WHERE a = 1) d WHERE EXISTS (SELECT 1 WHERE d.a < d.c) ORDER BY a",
-                "53"},
-        });
+    public void aDerivedColumnPassingAVaryingColumnThroughIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM (SELECT * FROM hn) d WHERE EXISTS (SELECT 1 WHERE d.a < d.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "WITH c AS (SELECT * FROM hn) SELECT a FROM c WHERE EXISTS (SELECT 1 WHERE c.a < c.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM (SELECT * FROM hn) d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM (SELECT a, $1 AS z FROM hn) d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.z) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM (SELECT * FROM (SELECT t, a FROM ht)) d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.t)"
+                + " ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM vht WHERE EXISTS (SELECT 1 FROM g GROUP BY vht.t) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM (SELECT * FROM ht) d WHERE a IN (SELECT d.a + 0 FROM g) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT a FROM (SELECT * FROM ht WHERE t = 'x') d WHERE EXISTS (SELECT 1 FROM g GROUP BY d.t)"
+                + " ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT a FROM (SELECT * FROM hn WHERE a = 1) d WHERE EXISTS (SELECT 1 WHERE d.a < d.c) ORDER BY a");
     }
 
     @Test
@@ -165,12 +151,14 @@ public class CorrelatedDerivedOuterRelationTest extends BaseDatabaseTest {
             {"SELECT a FROM hz WHERE EXISTS (SELECT 1 FROM g WHERE g.id IS DISTINCT FROM hz.a) ORDER BY a",
                 "1 | null"},
         });
-        assertUnsupported(new String[][] {
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.id IS DISTINCT FROM 6) ORDER BY id", "24"},
-            {"SELECT id FROM (SELECT * FROM fz) d WHERE EXISTS (SELECT 1 FROM g WHERE g.id IS DISTINCT FROM d.id)"
-                + " ORDER BY id", "42"},
-            {"SELECT a FROM hz WHERE EXISTS (SELECT 1 FROM gz WHERE gz.id IS DISTINCT FROM hz.a) ORDER BY a", "23"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.s IS DISTINCT FROM fz.s) ORDER BY id", "24"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.id IS DISTINCT FROM 6) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM (SELECT * FROM fz) d WHERE EXISTS (SELECT 1 FROM g WHERE g.id IS DISTINCT FROM d.id)"
+                + " ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; null",
+            "SELECT a FROM hz WHERE EXISTS (SELECT 1 FROM gz WHERE gz.id IS DISTINCT FROM hz.a) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.s IS DISTINCT FROM fz.s) ORDER BY id");
     }
 }

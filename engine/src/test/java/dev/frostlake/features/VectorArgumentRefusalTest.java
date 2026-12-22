@@ -90,14 +90,14 @@ public class VectorArgumentRefusalTest extends BaseDatabaseTest {
         }
     }
 
-    /** A conversion refuses it as ITS OWN invalid type, quoting the call back. */
+    /** A conversion refuses it as ITS OWN invalid type, quoting the call back; the one to text converts it. */
     @Test
     public void aConversionRefusesItAsAnInvalidType() {
-        for (final String function : new String[] {"TO_CHAR", "TO_VARCHAR", "TO_NUMBER", "TO_BOOLEAN",
-            "TO_DATE"}) {
+        for (final String function : new String[] {"TO_NUMBER", "TO_BOOLEAN", "TO_DATE"}) {
             assertRefused("SELECT " + function + "(" + V + ")",
                 "invalid type [" + function + "(");
         }
+        assertEquals("[1,2,3]", cell("SELECT TO_VARCHAR([1,2,3]::VECTOR(INT,3))"));
     }
 
     /** A pattern match refuses it by the operator's name; a NOT spelling reports the plain one. */

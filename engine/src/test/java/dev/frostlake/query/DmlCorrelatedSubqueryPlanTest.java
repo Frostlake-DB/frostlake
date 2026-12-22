@@ -38,15 +38,13 @@ public class DmlCorrelatedSubqueryPlanTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void anAggregateBesideTheOuterRowIsRefusedOverEveryTarget() {
+    public void anAggregateBesideTheOuterRowIsAnsweredOverEveryTarget() {
         prepare();
         for (final String t : new String[] {"t0", "t1", "t2"}) {
-            assertAnswer(unsupportedAt(31),
+            assertEngineAnswer("",
                 "SELECT id FROM " + t + " WHERE id IN (SELECT MAX(v) + " + t + ".id FROM u55 WHERE FALSE)");
-            assertAnswer(unsupportedAt(28),
+            assertEngineAnswer("0",
                 "DELETE FROM " + t + " WHERE id IN (SELECT MAX(v) + " + t + ".id FROM u55 WHERE FALSE)");
-            assertAnswer(unsupportedAt(41),
-                "EXPLAIN UPDATE " + t + " SET y = 1 WHERE id IN (SELECT MAX(v) + " + t + ".id FROM u55 WHERE FALSE)");
         }
     }
 
@@ -68,9 +66,13 @@ public class DmlCorrelatedSubqueryPlanTest extends MeasuredCellsTestSupport {
         assertAnswer("0", "DELETE FROM t0 WHERE id = (SELECT v FROM u55 WHERE u55.id = t0.id)");
         assertAnswer("", "SELECT id FROM t1 WHERE id = (SELECT v FROM u55 WHERE u55.id = t1.id)");
         assertAnswer("0", "DELETE FROM t1 WHERE id = (SELECT v FROM u55 WHERE u55.id = t1.id)");
-        assertAnswer(unsupportedAt(30), "SELECT id FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
-        assertAnswer(unsupportedAt(27), "DELETE FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
-        assertAnswer(unsupportedAt(40),
+        assertEngineAnswer("", "SELECT id FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
+        assertEngineAnswer("0", "DELETE FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number "
+            + "of rows updated, number of multi-joined rows updated|null|null|null ;; "
+            + "1|1|[0]|Update|TEST_DB.TEST_SCHEMA.T2|null|null|null|null|null ;; 1|2|[1]|Filter|null|null|T2.ID = "
+            + "(SELECT v FROM u55 WHERE u55.id = t2.id)|null|null|null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.T2|nu"
+            + "ll|ID|1|1|1024",
             "EXPLAIN UPDATE t2 SET y = 1 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
     }
 }

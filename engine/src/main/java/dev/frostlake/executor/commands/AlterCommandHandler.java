@@ -45,6 +45,7 @@ import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.IntervalCasts;
 import dev.frostlake.executor.expressions.PolicyObjectTagCalls;
 import dev.frostlake.executor.expressions.StructuredCast;
+import dev.frostlake.executor.expressions.TaskConditionWalk;
 import dev.frostlake.executor.procedural.ProceduralException;
 import dev.frostlake.metastore.AccountDirectory;
 import dev.frostlake.metastore.Catalog;
@@ -1350,6 +1351,8 @@ public class AlterCommandHandler implements CommandHandler {
                                 check.constraintName(), check.booleanExpr(), checkColumns);
                             if (properties.kept()) {
                                 table.addCheckConstraint(added);
+                                // Listed after the constraints the table had, as a key added later is.
+                                table.markConstraintCreated(added.getName());
                             }
                             logger.trace("Added check constraint to table {}", tableName);
                         } else if (keyLeftOut(table, constraintCtx, constraintName)) {
@@ -1964,6 +1967,7 @@ public class AlterCommandHandler implements CommandHandler {
                     logger.trace("Modified task body: {}", taskName);
                 } else if (ctx.taskAction().MODIFY() != null && ctx.taskAction().WHEN() != null) {
                     // MODIFY WHEN <boolean> replaces the run condition.
+                    TaskConditionWalk.require(visitor.getOriginalText(ctx.taskAction().booleanExpr()).trim());
                     new TaskProperties(catalog, schema).requireSuspendedGraph(task);
                     task.setCondition(visitor.getOriginalText(ctx.taskAction().booleanExpr()).trim());
                     logger.trace("Modified task condition: {}", taskName);
@@ -3568,11 +3572,10 @@ public class AlterCommandHandler implements CommandHandler {
     /** Rename a constraint, refusing an unknown name in live's wording for a missing constraint. */
     private static void requireConstraintRenamed(final Table table, final String oldName,
             final String newName) {
-        // A name another constraint of the table carries is refused as ADD CONSTRAINT refuses it.
+        // A name another constraint of the table carries is refused as any object's taken name is.
         if (!oldName.equalsIgnoreCase(newName) && table.hasRenamableConstraint(oldName)
                 && table.hasConstraintNamed(newName)) {
-            throw ColumnDefinitionParser.constraintNameTaken(newName, table.isForeignKeyNamed(oldName),
-                table.getName());
+            throw ColumnDefinitionParser.constraintNameTaken(newName, true, table.getName());
         }
         if (!table.renameConstraint(oldName, newName)) {
             throw new RuntimeException(SqlCompilationError.of(

@@ -51,10 +51,10 @@ public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSearchedCasesFirstConditionIsJudged() {
-        assertAnswer(unsupportedAt(17), "SELECT CASE WHEN " + NULL_KEY + " THEN TRUE END FROM tm");
-        assertAnswer(unsupportedAt(28), "UPDATE tm SET b = CASE WHEN " + NULL_KEY + " THEN TRUE END");
-        assertAnswer(unsupportedAt(36), "UPDATE tm SET a = 1 WHERE CASE WHEN " + NULL_KEY + " THEN TRUE END");
-        assertAnswer(unsupportedAt(96), "MERGE INTO tm USING (SELECT 1 q) src ON tm.a = src.q WHEN MATCHED THEN "
+        assertEngineAnswer("null ;; true ;; null", "SELECT CASE WHEN " + NULL_KEY + " THEN TRUE END FROM tm");
+        assertEngineAnswer("3|0", "UPDATE tm SET b = CASE WHEN " + NULL_KEY + " THEN TRUE END");
+        assertEngineAnswer("1|0", "UPDATE tm SET a = 1 WHERE CASE WHEN " + NULL_KEY + " THEN TRUE END");
+        assertEngineAnswer("3", "MERGE INTO tm USING (SELECT 1 q) src ON tm.a = src.q WHEN MATCHED THEN "
             + "UPDATE SET b = CASE WHEN " + NULL_KEY + " THEN TRUE END");
         assertEquals("OK", answerOk("UPDATE tm SET a = 1 WHERE a = 1 OR " + NULL_KEY));
     }
@@ -64,12 +64,12 @@ public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
         engine.execute("UPDATE tm SET a = 2 WHERE k = 1");
         engine.execute("UPDATE tm SET a = 3 WHERE k IS NULL");
         engine.execute("UPDATE tm SET a = 5 WHERE k = 2");
-        assertAnswer(unsupportedAt(20), "SELECT a, CASE WHEN " + NULL_KEY + " THEN TRUE END FROM tm ORDER BY a");
-        assertAnswer(unsupportedAt(14), "SELECT a, IFF(" + NULL_KEY + ", 1, 0) FROM tm ORDER BY a");
-        assertAnswer(unsupportedAt(15), "SELECT a, CASE " + NULL_KEY + " WHEN TRUE THEN 1 END FROM tm ORDER BY a");
-        assertAnswer(unsupportedAt(38),
+        assertEngineAnswer("2|null ;; 3|true ;; 5|null", "SELECT a, CASE WHEN " + NULL_KEY + " THEN TRUE END FROM tm ORDER BY a");
+        assertEngineAnswer("2|0 ;; 3|1 ;; 5|0", "SELECT a, IFF(" + NULL_KEY + ", 1, 0) FROM tm ORDER BY a");
+        assertEngineAnswer("2|null ;; 3|1 ;; 5|null", "SELECT a, CASE " + NULL_KEY + " WHEN TRUE THEN 1 END FROM tm ORDER BY a");
+        assertEngineAnswer("2|null ;; 3|1 ;; 5|null",
             "SELECT a, CASE WHEN a > 9 THEN 0 WHEN " + NULL_KEY + " THEN 1 END FROM tm ORDER BY a");
-        assertAnswer(unsupportedAt(33),
+        assertEngineAnswer("3",
             "SELECT a FROM tm WHERE CASE WHEN " + NULL_KEY + " THEN TRUE END ORDER BY a");
         assertAnswer("2|null ;; 3|null ;; 5|null",
             "SELECT a, CASE WHEN a = 1 THEN " + NULL_KEY + " END FROM tm ORDER BY a");
@@ -80,24 +80,24 @@ public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
         engine.execute("UPDATE tm SET a = 2 WHERE k = 1");
         engine.execute("UPDATE tm SET a = 3 WHERE k IS NULL");
         engine.execute("UPDATE tm SET a = 5 WHERE k = 2");
-        assertAnswer(unsupportedAt(16), "SELECT a = 1 OR " + NULL_KEY + " FROM tm ORDER BY a");
+        assertEngineAnswer("false ;; true ;; false", "SELECT a = 1 OR " + NULL_KEY + " FROM tm ORDER BY a");
         assertAnswer("2|true ;; 3|true ;; 5|true", "SELECT a, a > 1 OR " + NULL_KEY + " FROM tm ORDER BY a");
         assertAnswer("false ;; false ;; false", "SELECT a = 1 AND " + NULL_KEY + " FROM tm ORDER BY a");
         assertAnswer("true ;; true ;; true", "SELECT TRUE OR " + NULL_KEY + " FROM tm ORDER BY a");
-        assertAnswer(unsupportedAt(16), "SELECT FALSE OR " + NULL_KEY + " FROM tm ORDER BY a");
+        assertEngineAnswer("false ;; true ;; false", "SELECT FALSE OR " + NULL_KEY + " FROM tm ORDER BY a");
     }
 
     @Test
-    public void aDerivedUnionCarryingTheOuterRowIsRefusedWhereFiltered() {
+    public void aDerivedUnionCarryingTheOuterRowIsAnsweredWhereFiltered() {
         engine.execute("CREATE OR REPLACE TABLE t (id VARCHAR, n INT)");
         engine.execute("INSERT INTO t SELECT 'p1', 2 UNION ALL SELECT 'p2', 3 UNION ALL SELECT 'p3', NULL");
-        assertAnswer(unsupportedAt(13),
+        assertEngineAnswer("p1|true ;; p2|true ;; p3|true",
             "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d WHERE d.v > 2) FROM t x ORDER BY 1");
-        assertAnswer(unsupportedAt(13),
+        assertEngineAnswer("p1|true ;; p2|true ;; p3|true",
             "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT 5 v UNION ALL SELECT x.n) d WHERE d.v > 2) FROM t x ORDER BY 1");
-        assertAnswer(unsupportedAt(17), "SELECT x.id, NOT EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d "
+        assertEngineAnswer("p1|false ;; p2|false ;; p3|false", "SELECT x.id, NOT EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d "
             + "WHERE d.v > 2) FROM t x ORDER BY 1");
-        assertAnswer(unsupportedAt(27), "SELECT x.id FROM t x WHERE EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL "
+        assertEngineAnswer("p1 ;; p2 ;; p3", "SELECT x.id FROM t x WHERE EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL "
             + "SELECT 5) d WHERE d.v > 2) ORDER BY 1");
         assertAnswer("p1|true ;; p2|true ;; p3|true",
             "SELECT x.id, EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d) FROM t x ORDER BY 1");

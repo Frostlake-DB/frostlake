@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -87,9 +88,11 @@ public class AliasedRelationOuterReferenceTest extends BaseDatabaseTest {
             refusal("SELECT id, (SELECT MAX(f2.id) - f2.id FROM fz f2) FROM fz ORDER BY id"));
         // An outer name beside the aggregates is answered only in the shapes live can plan.
         assertEquals(UNSUPPORTED, refusal("SELECT id, (SELECT MAX(fz.id) FROM fz f2) FROM fz ORDER BY id"));
-        assertEquals(UNSUPPORTED, refusal("SELECT id, (SELECT fz.id FROM fz f2 LIMIT 1) FROM fz ORDER BY id"));
-        assertEquals(UNSUPPORTED,
-            refusal("SELECT id, (SELECT MAX(f2.id) - fz.id FROM fz AS f2 WHERE f2.b) FROM fz ORDER BY id"));
-        assertEquals(UNSUPPORTED, refusal("SELECT id, (SELECT SUM(f2.id) + fz.id FROM fz f2) FROM fz ORDER BY id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
+            "SELECT id, (SELECT fz.id FROM fz f2 LIMIT 1) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|0 ;; 7|-2",
+            "SELECT id, (SELECT MAX(f2.id) - fz.id FROM fz AS f2 WHERE f2.b) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|17 ;; 7|19",
+            "SELECT id, (SELECT SUM(f2.id) + fz.id FROM fz f2) FROM fz ORDER BY id");
     }
 }

@@ -109,4 +109,22 @@ public class TaskGraphNameCaseTest extends BaseDatabaseTest {
         engine.execute("DROP TASK nc_kid");
         assertEquals("nc_kid,NC_FIN", dependents("test_db.test_schema.\"nc_kid\""));
     }
+
+    /** A root's graph lists both tasks, each under its own predecessors; a quoted predecessor keeps its quotes. */
+    @Test
+    public void aGraphListsBothTasksUnderTheirOwnPredecessors() {
+        engine.execute("CREATE TASK root SCHEDULE = '60 MINUTE' AS SELECT 1");
+        engine.execute("CREATE TASK \"kid\" AFTER root AS SELECT 1");
+        engine.execute("CREATE TASK KID AFTER root AS SELECT 1");
+        engine.execute("CREATE TASK gc AFTER \"kid\" AS SELECT 1");
+        final ResultSet rs = engine.executeQuery("SELECT NAME, PREDECESSORS FROM TABLE(INFORMATION_SCHEMA."
+            + "TASK_DEPENDENTS(TASK_NAME => 'TEST_DB.TEST_SCHEMA.ROOT', RECURSIVE => TRUE)) ORDER BY 1");
+        final StringBuilder rows = new StringBuilder();
+        while (rs.next()) {
+            rows.append('[').append(rs.getValue(0)).append(',')
+                .append(String.valueOf(rs.getValue(1)).replaceAll("\\s", "")).append(']');
+        }
+        assertEquals("[GC,[\"" + PREFIX + "\\\"kid\\\"\"]][KID,[\"" + PREFIX + "ROOT\"]][ROOT,[]][kid,[\""
+            + PREFIX + "ROOT\"]]", rows.toString());
+    }
 }

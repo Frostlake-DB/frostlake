@@ -37,6 +37,7 @@ import java.util.Set;
  *   TRY_TO_NUMBER('abc')  TRY_CAST('abc' AS INT)                        a conversion to a number that fails
  *   NVL(NULL, NULL)  COALESCE(NULL, NULL)  IFNULL(NULL, NULL)
  *   NULLIF(NULL, NULL)                                                  conditionals over NULLs alone
+ *   NULLIF(NULL, 'x')                                                   a NULL equals nothing
  *   IFF(TRUE, NULL, NULL)  IFF(NULL, 'a', 'b')  CASE WHEN NULL THEN 'a' END
  *   DECODE(NULL, NULL, NULL)  DECODE(1, 1, NULL, 'x')                   a conditional a literal settles
  *   CASE 1 WHEN 1 THEN 'a' ELSE 'b' END  DECODE(1, 1, 'a', 'b')         by its first match and a default
@@ -212,6 +213,10 @@ final class FoldedVariableName {
         if ("TRY_TO_NUMBER".equals(name)) {
             return args.size() == 1 && failsAsANumber(args.get(0)) ? nullLiteral() : null;
         }
+        if ("NULLIF".equals(name) && args.size() == 2 && isNull(foldedTo(args.get(0))) && isConstant(args.get(1))) {
+            // A NULL equals nothing, so it is what NULLIF answers whatever it is compared with.
+            return nullLiteral();
+        }
         if (NULL_OVER_NULLS.contains(name)) {
             if (args.isEmpty()) {
                 return null;
@@ -221,10 +226,6 @@ final class FoldedVariableName {
                     return null;
                 }
             }
-            return nullLiteral();
-        }
-        if ("NULLIF".equals(name) && args.size() == 2 && isNull(foldedTo(args.get(0))) && isConstant(args.get(1))) {
-            // A NULL equals nothing, so it is what NULLIF answers whatever it is compared with.
             return nullLiteral();
         }
         if (("IFF".equals(name) || "NVL2".equals(name)) && args.size() == 3 && isNull(foldedTo(args.get(1)))

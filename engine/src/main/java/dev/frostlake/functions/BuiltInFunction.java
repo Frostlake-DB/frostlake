@@ -321,6 +321,19 @@ public abstract class BuiltInFunction {
     }
 
     /**
+     * The refusal this position gives a VECTOR argument in a call of {@code argumentCount} arguments. One member's
+     * answer depends on the call's arity: the text conversion takes a vector alone and refuses one beside a format.
+     * Every other function answers the arity-blind question, which is what this consults by default.
+     *
+     * @param position the zero-based argument position being asked about
+     * @param argumentCount how many arguments the call carries
+     * @return the refusal this position gives a VECTOR value in a call of that arity
+     */
+    public SemiStructuredRejection vectorRejection(final int position, final int argumentCount) {
+        return vectorRejection(position);
+    }
+
+    /**
      * Whether this position holds a BINARY value to the width its argument's type declares, refusing a longer one
      * where the function reads it: HEX_ENCODE of a table function's BINARY(1) column holding two bytes is {@code
      * Binary value 'ABCD' is too long and would be truncated in 'HEX_ENCODE'} (live-verified). By default no position

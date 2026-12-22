@@ -56,8 +56,7 @@ public class CorrelatedRowComparisonTest extends MeasuredCellsTestSupport {
         assertAnswer("1|x ;; 2|x",
             "SELECT a, b FROM t WHERE (a, b) IN (SELECT u2.a, u2.b FROM u2 WHERE (u2.a, u2.b) = (t.a, t.b)) ORDER BY "
                 + "a, b");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 25",
+        assertEngineAnswer("1|x ;; 2|x",
             "SELECT a, b FROM t WHERE EXISTS (SELECT 1 FROM u2 WHERE (u2.a, u2.b) = (t.a + u2.a - u2.a, t.b)) ORDER "
                 + "BY a, b");
     }

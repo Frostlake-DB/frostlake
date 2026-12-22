@@ -17,17 +17,15 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A correlated EXISTS or IN whose select the statistics prove empty is pruned before its shape is judged: a WHERE
@@ -37,8 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * is live-verified.
  */
 public class CorrelatedMembershipPruningTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void seed() {
@@ -79,19 +75,6 @@ public class CorrelatedMembershipPruningTest extends BaseDatabaseTest {
         }
     }
 
-    private void assertUnsupported(final String[][] cells) {
-        for (final String[] cell : cells) {
-            final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(cell[0]);
-                }
-            }, cell[0]);
-            assertTrue(refused.getMessage() != null && refused.getMessage().contains(UNSUPPORTED + cell[1]),
-                cell[0] + " should be refused at " + cell[1] + " but read: " + refused.getMessage());
-        }
-    }
-
     @Test
     public void aTextFilterTheColumnsBoundsRuleOutPrunesTheSubquery() {
         assertCells(new String[][] {
@@ -115,15 +98,20 @@ public class CorrelatedMembershipPruningTest extends BaseDatabaseTest {
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.s = 'x' AND g.id + fz.id = 10 "
                 + "UNION ALL SELECT 1 FROM g WHERE g.id = fz.id) ORDER BY id", "5"},
         });
-        assertUnsupported(new String[][] {
-            {"SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s = 'a') ORDER BY a", "29"},
-            {"SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s = 'b') ORDER BY a", "29"},
-            {"SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s >= 'c') ORDER BY a", "29"},
-            {"SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s LIKE 'x%') ORDER BY a", "29"},
-            {"SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s = 'x' OR g.v = 50) ORDER BY a", "29"},
-            {"SELECT a FROM hd WHERE a IN (SELECT hd.a FROM g WHERE g.s < hd.t) ORDER BY a", "29"},
-            {"SELECT a FROM ht WHERE a IN (SELECT ht.a FROM g WHERE g.s < ht.t) ORDER BY a", "29"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s = 'a') ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s = 'b') ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s >= 'c') ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s LIKE 'x%') ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE a IN (SELECT hn.a FROM g WHERE g.s = 'x' OR g.v = 50) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hd WHERE a IN (SELECT hd.a FROM g WHERE g.s < hd.t) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM ht WHERE a IN (SELECT ht.a FROM g WHERE g.s < ht.t) ORDER BY a");
     }
 
     @Test
@@ -142,10 +130,9 @@ public class CorrelatedMembershipPruningTest extends BaseDatabaseTest {
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.v IS NULL AND g.id + fz.id = 10) ORDER BY id", ""},
         });
         // An outer join may extend its side with NULLs the column's rows do not hold.
-        assertUnsupported(new String[][] {
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g LEFT JOIN q ON FALSE WHERE q.v IS NULL "
-                + "AND g.id + fz.id = 10) ORDER BY id", "24"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g LEFT JOIN q ON FALSE WHERE q.v IS NULL "
+                + "AND g.id + fz.id = 10) ORDER BY id");
     }
 
     @Test
@@ -154,8 +141,7 @@ public class CorrelatedMembershipPruningTest extends BaseDatabaseTest {
             {"SELECT id FROM fz WHERE id + 100 IN (SELECT g.id FROM g WHERE fz.id = fz.id) ORDER BY id", ""},
             {"SELECT id FROM fz WHERE id + 100 NOT IN (SELECT g.id FROM g WHERE fz.id = fz.id) ORDER BY id", "5 | 7"},
         });
-        assertUnsupported(new String[][] {
-            {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE fz.id = fz.id) ORDER BY id", "31"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE fz.id = fz.id) ORDER BY id");
     }
 }

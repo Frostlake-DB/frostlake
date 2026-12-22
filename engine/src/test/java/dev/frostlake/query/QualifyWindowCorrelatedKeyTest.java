@@ -42,9 +42,11 @@ public class QualifyWindowCorrelatedKeyTest extends MeasuredCellsTestSupport {
             {"SELECT SUM((SELECT COUNT(*) FROM rr r2 WHERE r2.o <= r1.o)) OVER () FROM rr r1", "6 ;; 6 ;; 6"},
             {"SELECT ROW_NUMBER() OVER (ORDER BY (SELECT COUNT(*) FROM rr r2)) FROM rr r1 ORDER BY 1", "1 ;; 2 ;; 3"},
             {"SELECT SUM((SELECT MAX(v) FROM rr)) OVER () FROM rr r1 LIMIT 1", "12"},
-            {"SELECT o, RANK() OVER (ORDER BY (SELECT r2.v FROM rr r2 WHERE r2.o = r1.o)) FROM rr r1 ORDER BY o",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 33"},
+        });
+        assertEngineAnswer(
+            "1|1 ;; 2|2 ;; 3|3",
+            "SELECT o, RANK() OVER (ORDER BY (SELECT r2.v FROM rr r2 WHERE r2.o = r1.o)) FROM rr r1 ORDER BY o");
+        assertCells(new String[][] {
             {"SELECT o,\n  ROW_NUMBER() OVER (ORDER BY (SELECT COUNT(*) FROM rr r2 WHERE r2.o <= r1.o)) FROM rr r1",
                 "1|1 ;; 2|2 ;; 3|3"},
         });

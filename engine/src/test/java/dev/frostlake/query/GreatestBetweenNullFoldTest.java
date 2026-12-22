@@ -47,18 +47,20 @@ public class GreatestBetweenNullFoldTest extends MeasuredCellsTestSupport {
                 "5|null ;; 7|null"},
             {"SELECT id, NULL NOT BETWEEN 1 AND (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id",
                 "5|null ;; 7|null"},
-            {"SELECT id, 1 BETWEEN NULL AND (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) BETWEEN NULL AND 1 AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
-            {"SELECT id, GREATEST_IGNORE_NULLS(NULL, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
-            {"SELECT id, GREATEST(1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 24"},
+        });
+        assertEngineAnswer(
+            "5|null ;; 7|null",
+            "SELECT id, 1 BETWEEN NULL AND (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id");
+        assertEngineAnswer(
+            "5|false ;; 7|null",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) BETWEEN NULL AND 1 AS x FROM fz ORDER BY id");
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, GREATEST_IGNORE_NULLS(NULL, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id");
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, GREATEST(1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id");
+        assertCells(new String[][] {
             {"SELECT id, GREATEST(NULL::INT, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id",
                 "5|null ;; 7|null"},
             {"SELECT id, LEAST(CASE WHEN FALSE THEN 1 END, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz "

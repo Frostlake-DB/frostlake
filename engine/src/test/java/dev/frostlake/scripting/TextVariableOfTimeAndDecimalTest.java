@@ -106,5 +106,7 @@ public class TextVariableOfTimeAndDecimalTest extends MeasuredCellsTestSupport {
         assertEngineAnswer("-0.00000012", block("r VARCHAR;", "r := -0.00000012;"));
         assertEngineAnswer("0.0000001|0.0000001",
             "SELECT (0.0000001::VARIANT)::VARCHAR, TO_VARIANT(0.0000001)::VARCHAR");
+        assertAnswer("0.0000001|0.0000001",
+            "SELECT TO_VARIANT(0.0000001)::VARCHAR, TO_JSON(TO_VARIANT(0.0000001))");
     }
 }

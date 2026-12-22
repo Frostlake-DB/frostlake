@@ -1108,7 +1108,8 @@ final class HandlerErrorCode {
         if (message.contains("too many arguments for function")) {
             return new HandlerErrorCode(939, "22023");
         }
-        if (message.contains("Single-row subquery returns more than one row")) {
+        if (message.contains("Single-row subquery returns more than one row")
+                || message.contains("SUBQUERY EXECUTION ERROR: Produced more than one row")) {
             return new HandlerErrorCode(90150, "22000");
         }
         if (message.contains("is neither an aggregate nor in the group by clause")) {

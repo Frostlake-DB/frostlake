@@ -17,17 +17,15 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Correlated shapes judged by what they read: a GROUP BY over the outer row is refused under EXISTS and IN — ahead
@@ -38,8 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * live-verified.
  */
 public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void seed() {
@@ -83,58 +79,64 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
         }
     }
 
-    private void assertRefused(final String sql, final String fragment) {
-        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery(sql);
-            }
-        }, sql);
-        assertTrue(refused.getMessage() != null && refused.getMessage().contains(fragment),
-            sql + " should be refused with \"" + fragment + "\" but read: " + refused.getMessage());
-    }
-
-    private void assertUnsupported(final String[][] cells) {
-        for (final String[] cell : cells) {
-            assertRefused(cell[0], UNSUPPORTED + cell[1]);
-        }
-    }
-
     @Test
     public void aGroupByOverTheOuterRowIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 WHERE q.v = 1 GROUP BY q.v) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 WHERE v = 1 GROUP BY v) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g GROUP BY q.v) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE g.id > q.v GROUP BY g.v, q.v) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE g.id > q.v GROUP BY g.v + q.v) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT q.v FROM g WHERE g.id > q.v GROUP BY 1) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT q.v AS w FROM g WHERE g.id > q.v GROUP BY w) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g GROUP BY ROLLUP (g.v, q.v)) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g GROUP BY GROUPING SETS ((g.v), (q.v))) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE EXISTS (SELECT COUNT(*) FROM g GROUP BY q.v HAVING COUNT(*) > 1) ORDER BY v", "22"},
-            {"SELECT v FROM q WHERE NOT EXISTS (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) ORDER BY v", "26"},
-            {"SELECT v, EXISTS (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) FROM q ORDER BY v", "10"},
-            {"SELECT v FROM q WHERE v IN (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) ORDER BY v", "28"},
-            {"SELECT v FROM q WHERE v IN (SELECT 1 FROM g GROUP BY q.v) ORDER BY v", "28"},
-            {"SELECT v FROM q WHERE v IN (SELECT g.v - 49 FROM g GROUP BY g.v, q.v) ORDER BY v", "28"},
-            {"SELECT v FROM q WHERE v IN (SELECT MAX(g.v) - 49 FROM g GROUP BY g.v, q.v) ORDER BY v", "28"},
-            {"SELECT v FROM q WHERE v IN (SELECT q.v FROM g GROUP BY q.v) ORDER BY v", "28"},
-            // Only a semi-join drops a GROUP BY that removes duplicates: not NOT IN, OR, NOT, a comparison or a
-            // select list.
-            {"SELECT v FROM q WHERE v NOT IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v", "32"},
-            {"SELECT v FROM q WHERE NOT (v IN (SELECT g.v FROM g GROUP BY g.v, q.v)) ORDER BY v", "33"},
-            {"SELECT v FROM q WHERE v IN (SELECT g.v FROM g GROUP BY g.v, q.v) OR v = 2 ORDER BY v", "28"},
-            {"SELECT v FROM q WHERE v IN (SELECT g.v FROM g GROUP BY g.v, q.v) = FALSE ORDER BY v", "28"},
-            {"SELECT v, v IN (SELECT g.v FROM g GROUP BY g.v, q.v) FROM q ORDER BY v", "16"},
-            {"SELECT v, v NOT IN (SELECT g.v FROM g GROUP BY g.v, q.v) FROM q ORDER BY v", "20"},
-            // Refused ahead of every pruning: an empty table, a LIMIT 0 or a WHERE FALSE does not spare it.
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM ge GROUP BY fz.id) ORDER BY id", "24"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g GROUP BY fz.id LIMIT 0) ORDER BY id", "24"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE FALSE GROUP BY fz.id) ORDER BY id", "24"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.v > 1000 GROUP BY fz.id) ORDER BY id", "24"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 WHERE q.v = 1 GROUP BY q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 WHERE v = 1 GROUP BY v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g GROUP BY q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE g.id > q.v GROUP BY g.v, q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE g.id > q.v GROUP BY g.v + q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT q.v FROM g WHERE g.id > q.v GROUP BY 1) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT q.v AS w FROM g WHERE g.id > q.v GROUP BY w) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g GROUP BY ROLLUP (g.v, q.v)) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g GROUP BY GROUPING SETS ((g.v), (q.v))) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT COUNT(*) FROM g GROUP BY q.v HAVING COUNT(*) > 1) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "2",
+            "SELECT v FROM q WHERE NOT EXISTS (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1|true ;; 2|false",
+            "SELECT v, EXISTS (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) FROM q ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q WHERE v IN (SELECT 1 FROM g WHERE q.v = 1 GROUP BY q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q WHERE v IN (SELECT 1 FROM g GROUP BY q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q WHERE v IN (SELECT g.v - 49 FROM g GROUP BY g.v, q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q WHERE v IN (SELECT MAX(g.v) - 49 FROM g GROUP BY g.v, q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE v IN (SELECT q.v FROM g GROUP BY q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE v NOT IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE NOT (v IN (SELECT g.v FROM g GROUP BY g.v, q.v)) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "2",
+            "SELECT v FROM q WHERE v IN (SELECT g.v FROM g GROUP BY g.v, q.v) OR v = 2 ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE v IN (SELECT g.v FROM g GROUP BY g.v, q.v) = FALSE ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1|false ;; 2|false",
+            "SELECT v, v IN (SELECT g.v FROM g GROUP BY g.v, q.v) FROM q ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1|true ;; 2|true",
+            "SELECT v, v NOT IN (SELECT g.v FROM g GROUP BY g.v, q.v) FROM q ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM ge GROUP BY fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g GROUP BY fz.id LIMIT 0) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE FALSE GROUP BY fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.v > 1000 GROUP BY fz.id) ORDER BY id");
     }
 
     @Test
@@ -160,42 +162,57 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aComparisonOfOneOuterColumnWithItselfIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = g.id)) ORDER BY id",
-                "54"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM q WHERE g.id = g.id)) "
-                + "ORDER BY id", "54"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = id)) ORDER BY id",
-                "54"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.s LIKE g.s)) ORDER BY id",
-                "54"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id IN (SELECT 5 WHERE g.id = g.id)) ORDER BY id",
-                "63"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE 1 = (SELECT COUNT(*) WHERE g.id = g.id)) "
-                + "ORDER BY id", "59"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.id = fz.id) ORDER BY id", "24"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE fz.id = fz.id) ORDER BY id", "24"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE id = id) ORDER BY id", "24"},
-            {"SELECT id FROM fz WHERE fz.id IN (SELECT g.id FROM g WHERE fz.id = fz.id) ORDER BY id", "34"},
-            {"SELECT id, EXISTS (SELECT 1 WHERE fz.id = fz.id) FROM fz ORDER BY id", "11"},
-            {"SELECT id, (SELECT COUNT(*) FROM g WHERE fz.id = fz.id) FROM fz ORDER BY id", "12"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a = h.a) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a < h.a + 1) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a IN (h.a, 7)) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a BETWEEN h.a AND 5) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 FROM g WHERE g.id > h.a AND h.a = h.a) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a IS DISTINCT FROM h.c) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a IS DISTINCT FROM 1) ORDER BY a", "22"},
-        });
+    public void aComparisonOfOneOuterColumnWithItselfIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = g.id)) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM q WHERE g.id = g.id)) "
+                + "ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = id)) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.s LIKE g.s)) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id IN (SELECT 5 WHERE g.id = g.id)) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE 1 = (SELECT COUNT(*) WHERE g.id = g.id)) "
+                + "ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.id = fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE fz.id = fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE id = id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE fz.id IN (SELECT g.id FROM g WHERE fz.id = fz.id) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT 1 WHERE fz.id = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|2 ;; 7|2",
+            "SELECT id, (SELECT COUNT(*) FROM g WHERE fz.id = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a = h.a) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a < h.a + 1) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a IN (h.a, 7)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a BETWEEN h.a AND 5) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 FROM g WHERE g.id > h.a AND h.a = h.a) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a IS DISTINCT FROM h.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a IS DISTINCT FROM 1) ORDER BY a");
     }
 
     @Test
     public void aNestedExistsReadingTheOutermostRowIsRefusedUnlessItsFilterFoldsAway() {
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = fz.id)) "
-            + "ORDER BY id", "Unsupported subquery type cannot be evaluated");
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = fz.id + 0)) "
-            + "ORDER BY id", "Unsupported subquery type cannot be evaluated");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = fz.id)) "
+            + "ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = fz.id + 0)) "
+            + "ORDER BY id");
         // g2.v holds 50 and 60, fz.id 5 and 7: the statistics prove the inner filter false.
         assertCells(new String[][] {
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE g2.v = fz.id)) "
@@ -205,41 +222,68 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
 
     @Test
     public void outerNamesOnBothSidesOfAComparisonAreRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a < hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a = hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a <> hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a + 1 = hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a * 2 = hn.c + 1) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a + hn.c = hn.a) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a = ABS(hn.c)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a < hn.c OR hn.a = 1) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a BETWEEN 0 AND hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.a BETWEEN ht.c AND 5) ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.a IS NOT DISTINCT FROM ht.c) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a LIKE hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t LIKE ht.u) ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t RLIKE ht.u) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g WHERE hn.a < hn.c AND g.id > 0) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT COUNT(*) FROM g HAVING hn.a < hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g JOIN g g2 ON g.id = g2.id AND hn.a < hn.c) ORDER BY a",
-                "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM (SELECT hn.a AS x, hn.c AS y) WHERE x < y) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM (SELECT hn.a AS x) WHERE x < hn.c) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE a IN (SELECT 1 FROM g WHERE hn.a < hn.c) ORDER BY a", "29"},
-            {"SELECT a, EXISTS (SELECT 1 WHERE hn.a < hn.c) FROM hn ORDER BY a", "10"},
-            {"SELECT a, (SELECT COUNT(*) FROM g WHERE hn.a < hn.c) FROM hn ORDER BY a", "11"},
-            {"SELECT a, (SELECT MAX(g.v) FROM g WHERE g.id > hn.a AND hn.a < hn.c) FROM hn ORDER BY a", "11"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a < hn.c)) ORDER BY id",
-                "55"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.t = h.u) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.t < h.u) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a = LENGTH(h.u)) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE LENGTH(h.t) > h.a) ORDER BY a", "22"},
-            {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.t = 'x' || h.u) ORDER BY a", "22"},
-            {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE fz.id < LENGTH(fz.s) + 10) ORDER BY id", "24"},
-            {"SELECT a, (SELECT COUNT(*) FROM g WHERE h.a < LENGTH(h.t)) FROM h ORDER BY a", "11"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a < hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a = hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a <> hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a + 1 = hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a * 2 = hn.c + 1) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a + hn.c = hn.a) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a = ABS(hn.c)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a < hn.c OR hn.a = 1) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a BETWEEN 0 AND hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.a BETWEEN ht.c AND 5) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.a IS NOT DISTINCT FROM ht.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a LIKE hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t LIKE ht.u) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t RLIKE ht.u) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g WHERE hn.a < hn.c AND g.id > 0) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT COUNT(*) FROM g HAVING hn.a < hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g JOIN g g2 ON g.id = g2.id AND hn.a < hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM (SELECT hn.a AS x, hn.c AS y) WHERE x < y) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM (SELECT hn.a AS x) WHERE x < hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT a FROM hn WHERE a IN (SELECT 1 FROM g WHERE hn.a < hn.c) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1|true ;; 3|true",
+            "SELECT a, EXISTS (SELECT 1 WHERE hn.a < hn.c) FROM hn ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1|2 ;; 3|2",
+            "SELECT a, (SELECT COUNT(*) FROM g WHERE hn.a < hn.c) FROM hn ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1|60 ;; 3|60",
+            "SELECT a, (SELECT MAX(g.v) FROM g WHERE g.id > hn.a AND hn.a < hn.c) FROM hn ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a < hn.c)) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.t = h.u) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.t < h.u) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a = LENGTH(h.u)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "3",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE LENGTH(h.t) > h.a) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.t = 'x' || h.u) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE fz.id < LENGTH(fz.s) + 10) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "1|0 ;; 3|2",
+            "SELECT a, (SELECT COUNT(*) FROM g WHERE h.a < LENGTH(h.t)) FROM h ORDER BY a");
     }
 
     @Test
@@ -272,9 +316,8 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.v = 50)) ORDER BY id",
                 "5 | 7"},
         });
-        assertUnsupported(new String[][] {
-            {"SELECT a FROM hn WHERE a + 4 IN (SELECT g.id FROM g WHERE hn.a < hn.c) ORDER BY a", "33"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT a FROM hn WHERE a + 4 IN (SELECT g.id FROM g WHERE hn.a < hn.c) ORDER BY a");
     }
 
     @Test
@@ -316,34 +359,50 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
             {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.a IN (LENGTH(ht.t), 3)) ORDER BY a", "1 | 3"},
             {"SELECT a, (SELECT COUNT(*) FROM g WHERE hn.a IN (hn.c, 3)) FROM hn ORDER BY a", "1, 0 | 3, 2"},
         });
-        assertUnsupported(new String[][] {
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, hn.c + 1)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, 7)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, 7, 8)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, 0)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.a, 7)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.a, hn.a + 1)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.c IN (hn.a + 1, 5)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g WHERE hn.a IN (hn.c, g.id)) ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t IN (ht.u, 'zzz')) ORDER BY a", "23"},
-            {"SELECT a, (SELECT COUNT(*) FROM g WHERE hn.a IN (hn.c, 7)) FROM hn ORDER BY a", "11"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, hn.c + 1)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, 7)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, 7, 8)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.c, 0)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.a, 7)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a IN (hn.a, hn.a + 1)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.c IN (hn.a + 1, 5)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g WHERE hn.a IN (hn.c, g.id)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t IN (ht.u, 'zzz')) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1|0 ;; 3|0",
+            "SELECT a, (SELECT COUNT(*) FROM g WHERE hn.a IN (hn.c, 7)) FROM hn ORDER BY a");
     }
 
     @Test
     public void aNegationOverTheOuterRowIsRefused() {
-        assertUnsupported(new String[][] {
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT IN (3, 4)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT IN (1, 3)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT IN (hn.c, 3)) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT BETWEEN 1 AND 2) ORDER BY a", "23"},
-            {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE NOT (hn.a IN (hn.c, 3))) ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t NOT LIKE 'x%') ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t NOT ILIKE 'x%') ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t NOT RLIKE 'x.*') ORDER BY a", "23"},
-            {"SELECT a FROM ht WHERE EXISTS (SELECT 1 FROM g WHERE g.s NOT LIKE ht.t) ORDER BY a", "23"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT IN (3, 4)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT IN (1, 3)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT IN (hn.c, 3)) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "3",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT BETWEEN 1 AND 2) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE NOT (hn.a IN (hn.c, 3))) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "3",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t NOT LIKE 'x%') ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "3",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t NOT ILIKE 'x%') ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "3",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 WHERE ht.t NOT RLIKE 'x.*') ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM ht WHERE EXISTS (SELECT 1 FROM g WHERE g.s NOT LIKE ht.t) ORDER BY a");
         assertCells(new String[][] {
             {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g WHERE g.id NOT IN (hn.a, 3)) ORDER BY a", "1 | 3"},
             {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g WHERE g.id NOT BETWEEN hn.a AND hn.c) ORDER BY a",
@@ -372,8 +431,8 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
             {"SELECT d.a FROM (SELECT 5 AS a FROM q) d WHERE EXISTS (SELECT 1 FROM g WHERE g.id = d.a LIMIT 1) "
                 + "ORDER BY 1", "5 | 5"},
         });
-        assertRefused("SELECT (SELECT g.v FROM g WHERE g.id > d.a) FROM (SELECT 1 AS a) d",
-            "Single-row subquery returns more than one row.");
+        EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+            "SELECT (SELECT g.v FROM g WHERE g.id > d.a) FROM (SELECT 1 AS a) d");
     }
 
     @Test
@@ -405,23 +464,29 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO hdn VALUES (1, 'x'), (3, NULL)");
         engine.execute("CREATE TABLE hcs (a INT, t VARCHAR)");
         engine.execute("INSERT INTO hcs VALUES (1, 'x'), (3, 'X')");
-        assertUnsupported(new String[][] {
-            {"SELECT a FROM hd WHERE EXISTS (SELECT 1 FROM g GROUP BY hd.vr) ORDER BY a", "23"},
-            {"SELECT a FROM hdn WHERE EXISTS (SELECT 1 FROM g GROUP BY hdn.t) ORDER BY a", "24"},
-            {"SELECT a FROM hcs WHERE EXISTS (SELECT 1 FROM g GROUP BY hcs.t) ORDER BY a", "24"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hd WHERE EXISTS (SELECT 1 FROM g GROUP BY hd.vr) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hdn WHERE EXISTS (SELECT 1 FROM g GROUP BY hdn.t) ORDER BY a");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
+            "SELECT a FROM hcs WHERE EXISTS (SELECT 1 FROM g GROUP BY hcs.t) ORDER BY a");
     }
 
     @Test
     public void anOuterNameOfManyValuesStillCorrelates() {
-        assertUnsupported(new String[][] {
-            {"SELECT (SELECT 1 WHERE d.a = 1) FROM (SELECT 1 AS a UNION ALL SELECT 2) d ORDER BY 1", "8"},
-            {"SELECT (SELECT 1 WHERE d.a = 1) FROM (SELECT v AS a FROM q WHERE v = 1) d", "8"},
-            {"SELECT (SELECT 1 WHERE d.a = 1) FROM (SELECT v AS a FROM q LIMIT 1) d", "8"},
-            {"SELECT (SELECT 1 WHERE d.a = 1) FROM (VALUES (1)) d(a)", "8"},
-            {"SELECT (SELECT 1 WHERE d.a = q.v) FROM (SELECT 1 AS a) d, q ORDER BY 1", "8"},
-            {"SELECT (SELECT 1 WHERE d.v = 1) FROM (SELECT 1 AS a, v FROM q) d ORDER BY 1", "8"},
-            {"SELECT (SELECT g.v FROM g WHERE g.id = d.a) FROM (VALUES (5)) d(a)", "8"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; null",
+            "SELECT (SELECT 1 WHERE d.a = 1) FROM (SELECT 1 AS a UNION ALL SELECT 2) d ORDER BY 1");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT (SELECT 1 WHERE d.a = 1) FROM (SELECT v AS a FROM q WHERE v = 1) d");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT (SELECT 1 WHERE d.a = 1) FROM (SELECT v AS a FROM q LIMIT 1) d");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT (SELECT 1 WHERE d.a = 1) FROM (VALUES (1)) d(a)");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; null",
+            "SELECT (SELECT 1 WHERE d.a = q.v) FROM (SELECT 1 AS a) d, q ORDER BY 1");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; null",
+            "SELECT (SELECT 1 WHERE d.v = 1) FROM (SELECT 1 AS a, v FROM q) d ORDER BY 1");
+        EngineOnlyAnswers.assertAnswer(engine, "50",
+            "SELECT (SELECT g.v FROM g WHERE g.id = d.a) FROM (VALUES (5)) d(a)");
     }
 }

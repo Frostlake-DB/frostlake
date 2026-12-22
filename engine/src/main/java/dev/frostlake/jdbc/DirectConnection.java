@@ -309,19 +309,40 @@ public class DirectConnection extends AbstractFrostlakeConnection
      * other clients run under them, on its monitor otherwise, as a statement sent to the engine itself runs.
      */
     private ExecutionResult executeSharingSession(final String sql) {
-        final EngineAccess made = engine.accessIfMade();
+        EngineAccess made = engine.accessIfMade();
         if (made == null) {
-            synchronized (engine) {
-                return executeHeld(sql, false, null, null, null);
+            try {
+                synchronized (engine) {
+                    // Read again on the monitor: a client that asked for the engine's locks meanwhile waited for
+                    // the statements on the monitor, and every statement after them runs under the locks.
+                    made = engine.accessIfMade();
+                    if (made == null) {
+                        return executeHeld(sql, false, null, null, null);
+                    }
+                }
+            } finally {
+                if (made == null && !Thread.holdsLock(engine)) {
+                    engine.getSessionDirectory().endAborted();
+                }
             }
         }
+        final EngineAccess locks = made;
         final ExecutionResult[] result = new ExecutionResult[1];
-        made.runAlone(new Runnable() {
-            @Override
-            public void run() {
-                result[0] = executeHeld(sql, false, null, null, null);
+        try {
+            locks.runAlone(new Runnable() {
+                @Override
+                public void run() {
+                    result[0] = executeHeld(sql, false, null, null, null);
+                }
+            });
+        } finally {
+            // A session this statement aborted ends now that the statement holds nothing of the engine: ending it
+            // waits for that session's own request, which may be waiting for the engine. A statement sent from
+            // inside another leaves it to that one.
+            if (!locks.heldByCurrentThread()) {
+                engine.getSessionDirectory().endAborted();
             }
-        });
+        }
         return result[0];
     }
 
@@ -375,13 +396,9 @@ public class DirectConnection extends AbstractFrostlakeConnection
             ScriptedRequest.begin(scripted);
         }
         try {
-            ExecutionResult result = engine.execute(sql);
-            if (reading != null && !OptimisticRead.holds()) {
-                // A table was written while the answer was put together, after the query had its rows: the
-                // statement runs again, holding the data.
-                result = engine.execute(sql);
-            }
-            return result;
+            // A query that read without holding the data judged what it read as it had its rows, inside the
+            // statement (see OptimisticRead): a table written since leaves it the answer of that moment.
+            return engine.execute(sql);
         } finally {
             if (reading != null) {
                 OptimisticRead.end();
@@ -421,10 +438,6 @@ public class DirectConnection extends AbstractFrostlakeConnection
             }
             synchronized (lifecycle) {
                 runningOn = outer;
-            }
-            if (access == null) {
-                // A session this statement aborted ends now that the statement is over.
-                engine.getSessionDirectory().endAborted();
             }
         }
     }

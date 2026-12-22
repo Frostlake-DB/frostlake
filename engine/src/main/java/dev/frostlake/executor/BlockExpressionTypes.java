@@ -154,7 +154,7 @@ public final class BlockExpressionTypes {
         final FrostlakeParser.QualifiedNameContext bare = AnonymousCallBareNames.firstInCallsOf(expression);
         if (bare != null) {
             throw new BlockExpressionTypeError(placedInExpression(AnonymousCallBareNames.refusalAt(bare), expression,
-                types, counters, namesBound, true));
+                types, counters, namesBound, true, false));
         }
         // A call refused for its shape outranks every argument type and the conversion: ABS(ALL n) + TRUE is the
         // 'all' sentence (live-verified). The expression is left to its evaluation, which refuses the call itself.
@@ -188,9 +188,10 @@ public final class BlockExpressionTypes {
             // + TRUE = 1) at 18 (live-verified).
             final boolean bound = namesBound || (TOO_MANY.equals(echo) || NOT_ENOUGH.equals(echo))
                 && expression.getParent() instanceof FrostlakeParser.IfStatementContext;
-            throw new BlockExpressionTypeError(placedInExpression(echoed, expression, types, counters, bound,
-                compilesAsAQuery(expression, queryExecutor == null ? null
-                    : DeclarationTypes.scriptTyper(types, queryExecutor))));
+            final boolean query = compilesAsAQuery(expression, queryExecutor == null ? null
+                : DeclarationTypes.scriptTyper(types, queryExecutor));
+            throw new BlockExpressionTypeError(placedInExpression(echoed, expression, types, counters, bound, query,
+                namesBound && query));
         }
         final String antiJoin = antiJoinRefusal(expression, types, counters, queryExecutor);
         if (antiJoin != null) {
@@ -466,10 +467,16 @@ public final class BlockExpressionTypes {
         }
     }
 
-    /** A refusal placed in the block, moved into the expression as the account counts it. */
+    /**
+     * A refusal placed in the block, moved into the expression as the account counts it.
+     *
+     * @param widened whether each name ahead of the place is written out one column wider still: a block that binds
+     *                its every name, compiled as a query — {@code RETURN x + f(1)} in a stored procedure's body is
+     *                refused at 29 where a block's own is at 28
+     */
     private static String placedInExpression(final String refusal, final ParserRuleContext expression,
                                              final Map<String, DataType> types, final Set<String> counters,
-                                             final boolean namesBound, final boolean query) {
+                                             final boolean namesBound, final boolean query, final boolean widened) {
         final Matcher place = PLACE.matcher(refusal);
         if (!place.find()) {
             return refusal;
@@ -478,12 +485,33 @@ public final class BlockExpressionTypes {
         final int column = Integer.parseInt(place.group(2));
         final Token start = expression.getStart();
         int moved = column + writtenOutShift(expression, line, column, types, counters, query || namesBound,
-            false);
+            false) + (widened ? namesAhead(expression, line, column, types) : 0);
         if (line == start.getLine()) {
             moved += -start.getCharPositionInLine() + (query ? QUERY_LEAD : 0)
                 + (assignsAValue(expression) ? ASSIGNED_VALUE_LEAD : 0);
         }
         return placed(refusal, place, line - start.getLine() + 1, moved);
+    }
+
+    /** The typed names of an expression, outside its subqueries, written ahead of a place on its line. */
+    private static int namesAhead(final ParseTree node, final int line, final int column,
+                                  final Map<String, DataType> types) {
+        if (node instanceof FrostlakeParser.SelectStatementContext) {
+            return 0;
+        }
+        if (node instanceof FrostlakeParser.QualifiedNameExprContext) {
+            final FrostlakeParser.QualifiedNameContext name =
+                ((FrostlakeParser.QualifiedNameExprContext) node).qualifiedName();
+            final Token at = ((ParserRuleContext) node).getStart();
+            return name.nameStartPart() != null && name.namePart().isEmpty() && at.getLine() == line
+                && at.getCharPositionInLine() < column
+                && types.get(SqlIdentifiers.canonicalText(name.getText())) != null ? 1 : 0;
+        }
+        int names = 0;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            names += namesAhead(node.getChild(i), line, column, types);
+        }
+        return names;
     }
 
     /**

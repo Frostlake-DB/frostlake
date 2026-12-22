@@ -156,6 +156,10 @@ public final class ScriptedStatements {
         if (transactions.inAtomicSection()) {
             return ScriptedStep.ALONE;
         }
+        if (StatementsHoldingRows.waitsReleased(statement)) {
+            // Its wait gives the engine up, which a statement that shares it could not do.
+            return ScriptedStep.ALONE;
+        }
         // Inside an open transaction a statement that reads a stream holds it, and may wait for another session's:
         // a DML statement over a table's stream waits as it does for a table, any other runs alone.
         final boolean inTransaction = transactions.isLastingTransaction();

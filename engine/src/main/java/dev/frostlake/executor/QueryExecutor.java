@@ -27,6 +27,7 @@ import dev.frostlake.executor.commands.FailureCode;
 import dev.frostlake.executor.commands.NewDataReads;
 import dev.frostlake.executor.commands.UnknownTypeJudgement;
 import dev.frostlake.executor.copy.CopyCommandExecutor;
+import dev.frostlake.executor.expressions.AggregateOuterRow;
 import dev.frostlake.executor.expressions.AntlrExpressionParser;
 import dev.frostlake.executor.expressions.AstPrinterVisitor;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
@@ -3261,6 +3262,23 @@ public class QueryExecutor implements ImportLocalizer {
         return row;
     }
 
+    /**
+     * Lists a statement of a request of several statements in the query history while it runs: RUNNING, under its
+     * own text and kind and the query ID it ends with, newer than the request's own running row.
+     *
+     * @param row the row begun for it, or null when it is not recorded
+     */
+    private void listRunning(final QueryHistory row) {
+        if (row == null) {
+            return;
+        }
+        final ChildStatementStart start = childStarts.get().get(row);
+        if (start != null) {
+            row.setQueryId(start.reservedId());
+        }
+        queryHistoryTracker.begin(row);
+    }
+
     /** Begins the row of one stage of a chain whose stages are recorded, else none. */
     private QueryHistory beginStage(final boolean recorded, final FrostlakeParser.StatementContext stage) {
         return recorded ? beginChildStatement(visitor.getOriginalText(stage), stage) : null;
@@ -3807,6 +3825,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final String childText = ownsId
                     ? BlockStatementText.of(chainCtx, visitor.getOriginalText(chainCtx)) : null;
                 QueryHistory childRow = ownsId ? beginChildStatement(childText, stages.get(stages.size() - 1)) : null;
+                listRunning(childRow);
                 final Object result;
                 // The statement a failure names: the stage being run, so a flow chain names its own.
                 FrostlakeParser.StatementContext failingStage = stages.get(stages.size() - 1);
@@ -4180,6 +4199,7 @@ public class QueryExecutor implements ImportLocalizer {
                         break;
                     }
                     // Left by an Error, which no handler that completes a child statement catches.
+                    queryHistoryTracker.end(ended);
                     StatementHandlerStates.end(childHandlerStates.get().remove(ended));
                     final ChildStatementStart start = childStarts.get().remove(ended);
                     if (start != null) {
@@ -6236,15 +6256,18 @@ public class QueryExecutor implements ImportLocalizer {
 
     /**
      * Whether a set operator is {@code UNION [ALL] BY NAME}. Only UNION supports the BY NAME modifier;
-     * the identifier after BY must be {@code NAME} (case-insensitive) — anything else is an error.
+     * the identifier after BY must be {@code NAME} (case-insensitive) — any other word is a syntax error at
+     * that word.
      */
     private static boolean isUnionByName(final FrostlakeParser.SetOperatorContext op) {
         if (op.UNION() == null || op.BY() == null) {
             return false;
         }
-        final String modifier = op.identifier().getText();
-        if (!modifier.equalsIgnoreCase("NAME")) {
-            throw new RuntimeException("Unsupported UNION modifier 'BY " + modifier + "' (only BY NAME is supported)");
+        final Token modifier = op.identifier().getStart();
+        if (!modifier.getText().equalsIgnoreCase("NAME")) {
+            final int[] shown = LeadingCommentOffset.rebase(modifier.getLine(), modifier.getCharPositionInLine());
+            throw new RuntimeException(SqlCompilationError.of("syntax error line " + shown[0] + " at position "
+                + shown[1] + " unexpected '" + modifier.getText() + "'."));
         }
         return true;
     }
@@ -7237,11 +7260,6 @@ public class QueryExecutor implements ImportLocalizer {
                     plannedCorrelations = true;
                 }
             }
-            if (correlations == null && planTime && !hasPivotSource && !qualifiesWithoutWindow(ctx)) {
-                // A derived relation of a shape of its own is judged as the query it is (DerivedRelationJudgement).
-                subqueryRefusal = firstRefusal(subqueryRefusal,
-                    DerivedRelationJudgement.refusal(this, stmtCtx, ctx, lateralContext));
-            }
             if (correlations == null && planTime && !hasPivotSource && ctx.tableExpression() == null) {
                 rejectNullableAntiJoinsWithoutFrom(ctx, lateralContext);
             }
@@ -7814,7 +7832,8 @@ public class QueryExecutor implements ImportLocalizer {
                             orderByApplied = true;
                         } else {
                             plan.add(groupedOrderByStage(stmtCtx, ctx, table, aliasToTable, allTables,
-                                hasWindowFunctions, windowOrderKeyValues, windowOrderKeyIndex, orderRowToGroup));
+                                hasWindowFunctions, windowOrderKeyValues, windowOrderKeyIndex, orderRowToGroup,
+                                lateralContext));
                         }
                     } else {
                         if (comparesBeforeSort) {
@@ -8569,14 +8588,25 @@ public class QueryExecutor implements ImportLocalizer {
                                          final Map<String, Table> aliasToTable, final List<Table> allTables,
                                          final boolean windowed, final Map<Row, Object[]> windowKeyValues,
                                          final Map<String, Integer> windowKeyIndex,
-                                         final Map<Row, List<Row>> rowToGroup) {
+                                         final Map<Row, List<Row>> rowToGroup,
+                                         final Map<String, Object> lateralContext) {
         return new StageOperator("ORDER BY[" + (windowed ? "windowed" : "grouped") + "]") {
             @Override
             protected List<Row> apply(final List<Row> input) {
                 final GroupOrderKeyResolver resolver = windowed
                     ? newWindowOrderResolver(input, windowKeyValues, windowKeyIndex)
                     : newGroupOrderResolver(input, rowToGroup, table, aliasToTable, allTables, ctx);
-                return orderByAfterGroupBy(input, stmtCtx, resolver, table, aliasToTable);
+                // An aggregate an ordering key computes reads the row around this query in its argument, as one of
+                // the select list does (see AggregateOuterRow).
+                final Map<String, Object> displacedOuter =
+                    lateralContext == null ? null : AggregateOuterRow.begin(lateralContext);
+                try {
+                    return orderByAfterGroupBy(input, stmtCtx, resolver, table, aliasToTable);
+                } finally {
+                    if (lateralContext != null) {
+                        AggregateOuterRow.end(displacedOuter);
+                    }
+                }
             }
         };
     }
@@ -17197,8 +17227,14 @@ public class QueryExecutor implements ImportLocalizer {
             ExpressionEvaluator.parse(getOriginalText(joinCtx.asofMatchCondition().booleanExpr()));
         // Snowflake pins each operand to its own side of the join (live-verified: `MATCH_CONDITION
         // (r.t <= q.t)` is rejected even though it means the same thing), and allows only the four comparisons.
-        final RuntimeException shape = AsofJoinCompilation.shapeRefusal(this, condition, leftTable, leftAliases,
-            leftTables, rightAlias, rightTable);
+        RuntimeException shape = joinCtx.ON() == null || joinCtx.booleanExpr() == null ? null
+            : AsofJoinCompilation.onShapeRefusal(this,
+                ExpressionEvaluator.parse(getOriginalText(joinCtx.booleanExpr())), leftTable, leftAliases,
+                leftTables, rightAlias, rightTable);
+        if (shape == null) {
+            shape = AsofJoinCompilation.shapeRefusal(this, condition, leftTable, leftAliases, leftTables,
+                rightAlias, rightTable);
+        }
         if (shape != null) {
             if (onCompile == null) {
                 throw shape;
@@ -20814,6 +20850,10 @@ public class QueryExecutor implements ImportLocalizer {
         if (aliasToTable != null && allTables != null && !allTables.isEmpty()) {
             keyEval.setMultiTableContext(aliasToTable, allTables);
         }
+        if (lateralContext != null) {
+            // A grouping key of a subquery may read the row the subquery runs for.
+            keyEval.setOuterLateralContext(lateralContext);
+        }
         // The HAVING tree's aggregate calls and their canonical keys are per-STATEMENT facts —
         // collected once here, evaluated per group inside the filter below.
         final List<FrostlakeParser.ExpressionContext> allHavingAggCalls =
@@ -20951,9 +20991,16 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 final SourcePosition displaced = ExpressionSource.beginNested(havingOrigin);
                 final Map<Row, Long> displacedScan = scanPositions == null ? null : RowOrdinal.beginScan(scanPositions);
+                // An aggregate the HAVING computes reads the row around this query in its argument, as one of the
+                // select list does (see AggregateOuterRow).
+                final Map<String, Object> displacedOuter =
+                    lateralContext == null ? null : AggregateOuterRow.begin(lateralContext);
                 try {
                     return havingOp.execute(input, context);
                 } finally {
+                    if (lateralContext != null) {
+                        AggregateOuterRow.end(displacedOuter);
+                    }
                     if (scanPositions != null) {
                         RowOrdinal.endScan(displacedScan);
                     }
@@ -32324,9 +32371,10 @@ public class QueryExecutor implements ImportLocalizer {
         if (readPolicy != null) {
             rightTable = withProjectionPolicy(rightTable, readPolicy);
         }
-        // Only a LEFT join written WITH an ON clause null-extends a left row the lateral side leaves unpaired:
-        // live answers LEFT JOIN LATERAL without ON, and FULL or RIGHT JOIN LATERAL, as the inner join
-        // (live-verified), so an empty lateral side drops its left row there.
+        // A LEFT join null-extends a left row the lateral side leaves unpaired: by its ON, or, over a subquery
+        // written without one, whenever the subquery answers no row; a FULL join of such a subquery without an ON
+        // keeps that row too. RIGHT JOIN LATERAL, a FULL one with an ON and an outer joined table function answer
+        // as the inner join, so an empty lateral side drops its left row there.
         final FrostlakeParser.BooleanExprContext onCondition = joinCtx != null && joinCtx.ON() != null
             ? joinCtx.booleanExpr() : null;
         final boolean nullExtends = onCondition != null && joinCtx.joinType() != null
@@ -32343,6 +32391,7 @@ public class QueryExecutor implements ImportLocalizer {
                 || windowEvaluator.hasWindowFunctionInTree(onCondition));
         final Table lateralShape = rightTable;
         final String lateralAlias = rightAlias;
+        final boolean keepsUnpaired = outerLateralSubqueryWithoutOn(joinCtx);
         // A table function computed from the rows to its left numbers them as its input records; one that
         // reads none of their columns is computed alike for every row and numbers nothing.
         final boolean numbersInputRecords = isImplicitlyLateral(rightTableRef) && namesAColumn(rightTableRef);
@@ -32433,6 +32482,15 @@ public class QueryExecutor implements ImportLocalizer {
                     if (condition != null) {
                         final int rightWidth = rightData.table != null ? rightData.table.columnCount() : 0;
                         resultRows.addAll(condition.rowsFor(leftRow, rightData.rows, rightWidth, lateralContext));
+                        continue;
+                    }
+                    if (keepsUnpaired && rightData.rows.isEmpty()) {
+                        final List<Object> extended = new ArrayList<>(leftRow.getValues());
+                        final int rightWidth = rightData.table != null ? rightData.table.columnCount() : 0;
+                        for (int i = 0; i < rightWidth; i++) {
+                            extended.add(null);
+                        }
+                        resultRows.add(QueryMemory.charged(new Row(extended)));
                         continue;
                     }
                     // Combine left row with each right row
@@ -32847,12 +32905,26 @@ public class QueryExecutor implements ImportLocalizer {
 
     /** The join type a clause declares — INNER when it names none. */
     /**
-     * The kind a LATERAL join is EVALUATED as, which is not always the kind it is written as: only a
-     * LEFT JOIN LATERAL carrying an ON null-extends the left row when the lateral side is empty. Written
-     * without one — and written FULL or RIGHT either way — it drops that row, as an inner join does.
+     * The kind a LATERAL join is EVALUATED as, which is not always the kind it is written as: a LEFT JOIN LATERAL
+     * null-extends the left row when the lateral side is empty, over a table function only where it carries an ON,
+     * and a FULL JOIN of a lateral subquery written without an ON keeps that row as the LEFT one does. Written RIGHT,
+     * or FULL with an ON, it drops that row, as an inner join does.
      */
     private JoinType lateralJoinKind(final FrostlakeParser.JoinClauseContext joinCtx) {
-        return joinTypeOf(joinCtx) == JoinType.LEFT && joinCtx.ON() != null ? JoinType.LEFT : JoinType.INNER;
+        return (joinTypeOf(joinCtx) == JoinType.LEFT && joinCtx.ON() != null) || outerLateralSubqueryWithoutOn(joinCtx)
+            ? JoinType.LEFT : JoinType.INNER;
+    }
+
+    /**
+     * Whether a join is a LEFT or a FULL JOIN of a lateral subquery written with no condition of any kind: the row
+     * to its left is kept, null-extended, where the subquery answers none — whether its body reads a table or not.
+     */
+    private static boolean outerLateralSubqueryWithoutOn(final FrostlakeParser.JoinClauseContext joinCtx) {
+        return joinCtx != null && joinCtx.ON() == null && joinCtx.USING() == null && joinCtx.NATURAL() == null
+            && joinCtx.ASOF() == null && joinCtx.joinType() != null
+            && (joinCtx.joinType().LEFT() != null || joinCtx.joinType().FULL() != null)
+            && joinCtx.tableReference().tableSource() != null
+            && joinCtx.tableReference().tableSource().selectStatement() != null;
     }
 
     private JoinType joinTypeOf(final FrostlakeParser.JoinClauseContext joinCtx) {

@@ -117,6 +117,22 @@ public class CreateTableHandler implements CommandHandler {
         this.columnParser = columnParser;
     }
 
+    /**
+     * Refuses a secondary index, {@code INDEX <name> (<column>, …)}, written in the column list of a table that
+     * is not hybrid: only a hybrid table has indexes.
+     */
+    static void refuseIndexOutsideHybrid(final FrostlakeParser.CreateStatementContext ctx) {
+        if (ctx.HYBRID() != null || ctx.columnList() == null) {
+            return;
+        }
+        for (final FrostlakeParser.ColumnOrConstraintContext element : ctx.columnList().columnOrConstraint()) {
+            if (element.hybridIndex() != null) {
+                throw new RuntimeException(
+                    SqlCompilationError.of("Hybrid indexes are allowed only for Hybrid Tables"));
+            }
+        }
+    }
+
     @Override
     public Catalog getCatalog() {
         return catalog;
@@ -171,23 +187,16 @@ public class CreateTableHandler implements CommandHandler {
             final String tableName;
             final String databaseName;
 
+            schema = placeOf(parts, qualifiedName);
             if (parts.length == 1) {
-                schema = ddl.resolveCurrentSchema();
                 databaseName = catalog.getCurrentDatabase();
                 tableName = parts[0];
             } else if (parts.length == 2) {
-                if (catalog.getCurrentDatabase() == null) {
-                    throw NoCurrentDatabaseRefusal.forStatement();
-                }
                 databaseName = catalog.getCurrentDatabase();
-                schema = catalog.getDatabase(databaseName).getSchema(parts[0]);
                 tableName = parts[1];
-            } else if (parts.length == 3) {
-                databaseName = parts[0];
-                schema = catalog.getDatabase(databaseName).getSchema(parts[1]);
-                tableName = parts[2];
             } else {
-                throw new RuntimeException("Invalid table name: " + qualifiedName);
+                databaseName = parts[0];
+                tableName = parts[2];
             }
 
             // A name another kind of relation holds is refused before anything is asked of the session, with OR
@@ -270,6 +279,13 @@ public class CreateTableHandler implements CommandHandler {
                 tableName);
             ScriptedRequest.publish(sessionOnly,
                 queryExecutor.getEngineConfig().isWalEnabled() ? null : databaseName, databaseName);
+            // To take that it let go of what it shared, and a statement that waited for its database may have run
+            // first: where the schema is no longer the one the name places the table in, or the table of the name
+            // no longer the one judged above, nothing was created yet and the statement runs again, holding what it
+            // took.
+            if (!standsAsJudged(parts, qualifiedName, schema, tableName, isTemporary, sameName)) {
+                throw new StaleComputation();
+            }
 
             // CLONE and LIKE read their source before anything changes, so a temporary table that takes
             // its source's name copies the permanent table it is about to hide (live-verified).
@@ -731,6 +747,57 @@ public class CreateTableHandler implements CommandHandler {
             }
         }
         return null;
+    }
+
+    /**
+     * The schema a table's name places it in, as written: its own schema and database, the current database's
+     * schema of that name, or the current schema.
+     *
+     * @param parts         the name's parts
+     * @param qualifiedName the name as written
+     * @return the schema
+     */
+    private Schema placeOf(final String[] parts, final String qualifiedName) {
+        if (parts.length == 1) {
+            return ddl.resolveCurrentSchema();
+        }
+        if (parts.length == 2) {
+            if (catalog.getCurrentDatabase() == null) {
+                throw NoCurrentDatabaseRefusal.forStatement();
+            }
+            return catalog.getDatabase(catalog.getCurrentDatabase()).getSchema(parts[0]);
+        }
+        if (parts.length == 3) {
+            return catalog.getDatabase(parts[0]).getSchema(parts[1]);
+        }
+        throw new RuntimeException("Invalid table name: " + qualifiedName);
+    }
+
+    /**
+     * Whether what a CREATE TABLE judged before it took what it stores its table under still stands once it holds
+     * that: the name places the table in the same schema - not one made anew under the name, nor none at all - and,
+     * for a table every session reaches, the table that holds the name is the one the statement judged, or none
+     * as then.
+     *
+     * @param parts         the name's parts
+     * @param qualifiedName the name as written
+     * @param schema        the schema the statement resolved
+     * @param tableName     the table's own name
+     * @param isTemporary   whether the table is the session's own
+     * @param judged        the table that held the name when the statement judged it, or null
+     * @return true when the statement may go on with what it resolved
+     */
+    private boolean standsAsJudged(final String[] parts, final String qualifiedName, final Schema schema,
+                                   final String tableName, final boolean isTemporary, final Table judged) {
+        try {
+            if (placeOf(parts, qualifiedName) != schema) {
+                return false;
+            }
+        } catch (final RuntimeException gone) {
+            // The statement's run again answers for it.
+            return false;
+        }
+        return isTemporary || schema.tableExact(tableName) == judged;
     }
 
     /**

@@ -68,6 +68,7 @@ import dev.frostlake.types.UuidType;
 import dev.frostlake.types.VectorType;
 import dev.frostlake.values.ValueRange;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -502,9 +503,17 @@ public class SystemViews {
     /**
      * COLUMN_DEFAULT's text: the default as DESCRIBE, SHOW COLUMNS and GET_DDL tell it — a string quoted, a boolean in
      * capitals, a clock as the account prints it, an expression as it is told back — and null for an explicit
-     * {@code DEFAULT NULL}, which leaves the column with no default (all live-verified).
+     * {@code DEFAULT NULL}, which leaves the column with no default (all live-verified). A floating-point default
+     * is spelled as a plain decimal, without an exponent: {@code 1e37} in full and {@code 1E2} as {@code 100}; one
+     * too large for the type reads {@code Infinity}.
      */
     private static String columnDefault(final Object stored) {
+        if (stored instanceof Double || stored instanceof Float) {
+            final double value = ((Number) stored).doubleValue();
+            if (!Double.isNaN(value) && !Double.isInfinite(value)) {
+                return new BigDecimal(Double.toString(value)).stripTrailingZeros().toPlainString();
+            }
+        }
         return "NULL".equals(stored) ? null : ShowResultHelpers.renderDefaultExpression(stored);
     }
 

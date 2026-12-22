@@ -75,7 +75,7 @@ public final class ColumnChecks {
                 }
             }
             if (declared) {
-                throw new RuntimeException("Unsupported feature 'CREATE OR ALTER with CHECK constraints'.");
+                throw new RuntimeException("Unsupported feature 'CREATE OR ALTER TABLE with CHECK constraints'.");
             }
         }
     }

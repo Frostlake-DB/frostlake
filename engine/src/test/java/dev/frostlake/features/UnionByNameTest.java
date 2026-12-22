@@ -28,7 +28,6 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code UNION [ALL] BY NAME} — the set operator that aligns the two branches by column name instead of by
@@ -127,7 +126,14 @@ public class UnionByNameTest extends BaseDatabaseTest {
                 engine.executeQuery("SELECT 1 AS a UNION BY FOO SELECT 2 AS a");
             }
         }).getMessage();
-        assertTrue(refused.contains("FOO"), refused);
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 23 unexpected 'FOO'.", refused);
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 18 unexpected 'FOO'.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT 1 UNION BY FOO SELECT 2");
+                }
+            }).getMessage());
     }
 
     @Test

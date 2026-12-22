@@ -22,11 +22,14 @@ import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.ColumnReferenceExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionSource;
+import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.SubqueryExpression;
 import dev.frostlake.metastore.model.Table;
+import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.SqlSyntaxException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,6 +51,10 @@ import org.antlr.v4.runtime.misc.Interval;
  * (live-verified): the condition must be one of {@code >=, >, <=, <}, and each side may name columns of its own side
  * only, at least one of them — a column of a query around the join is neither side's.
  *
+ * <p>The ON's shape is judged with it: a conjunction of equalities, each comparing a value of the relations joined
+ * so far with a value of the joined relation, in either order. Anything else is refused with the first conjunct
+ * that is not one, spelled as the plan spells it.
+ *
  * <p>A MATCH_CONDITION belongs to an ASOF join alone: after any other join it is a syntax error at the keyword.
  */
 final class AsofJoinCompilation {
@@ -60,7 +67,102 @@ final class AsofJoinCompilation {
     static final String SIDES = "MATCH_CONDITION clause is invalid: The left side allows only column references "
         + "from the left side table, and the right side allows only column references from the right side table.";
 
+    /** The sentence for an ON that is not a conjunction of equalities between the two sides, before its echo. */
+    static final String EQUALITIES = "ON clause for ASOF JOIN must contain conjunctions of equality conditions only. "
+        + "Disjunctions are not allowed. Each side of an equality condition must only refer to either the left table "
+        + "or the right table. ";
+
     private AsofJoinCompilation() {
+    }
+
+    /**
+     * The ON's shape refusal, or null when its shape is sound: every conjunct must be an equality with one side
+     * reading the relations joined so far and the other the joined relation, each at least one column of its own.
+     * The refusal names the first conjunct that is not, as the plan spells it: {@code Q.K = 1},
+     * {@code (Q.K = R.K) OR (Q.K = 1)}, {@code NOT(Q.K <> R.K)}.
+     *
+     * @param executor    the executor planning the join
+     * @param condition   the ON as parsed
+     * @param leftTable   the relation joined so far
+     * @param leftAliases the relations joined so far, by name
+     * @param leftTables  the relations joined so far
+     * @param rightAlias  the name the joined relation answers to
+     * @param rightTable  the joined relation
+     * @return the refusal, or null
+     */
+    static RuntimeException onShapeRefusal(final QueryExecutor executor, final Expression condition,
+                                           final Table leftTable, final Map<String, Table> leftAliases,
+                                           final List<Table> leftTables, final String rightAlias,
+                                           final Table rightTable) {
+        final ExpressionEvaluator leftSide = new ExpressionEvaluator(leftTable, executor.getFunctionRegistry(),
+            executor.getCatalog(), executor);
+        leftSide.setMultiTableContext(leftAliases, leftTables);
+        final Map<String, Table> rightOnly = new LinkedHashMap<>();
+        rightOnly.put(rightAlias, rightTable);
+        final ExpressionEvaluator rightSide = new ExpressionEvaluator(rightTable, executor.getFunctionRegistry(),
+            executor.getCatalog(), executor);
+        rightSide.setMultiTableContext(rightOnly, Collections.singletonList(rightTable));
+        final List<Expression> conjuncts = new ArrayList<>();
+        conjunctsOf(condition, conjuncts);
+        for (final Expression conjunct : conjuncts) {
+            if (!joinsTheSides(conjunct, leftSide, rightSide)) {
+                final Map<String, Table> named = new LinkedHashMap<>(leftAliases);
+                named.put(rightAlias, rightTable);
+                return new RuntimeException(SqlCompilationError.of(EQUALITIES
+                    + planPrinter(executor, named).spell(conjunct) + " is invalid."));
+            }
+        }
+        return null;
+    }
+
+    private static void conjunctsOf(final Expression condition, final List<Expression> conjuncts) {
+        if (condition instanceof BinaryOperationExpression
+                && ((BinaryOperationExpression) condition).getOperator() == BinaryOperator.AND) {
+            conjunctsOf(((BinaryOperationExpression) condition).getLeft(), conjuncts);
+            conjunctsOf(((BinaryOperationExpression) condition).getRight(), conjuncts);
+            return;
+        }
+        conjuncts.add(condition);
+    }
+
+    /** Whether a conjunct is an equality of a value of one side with a value of the other, in either order. */
+    private static boolean joinsTheSides(final Expression conjunct, final ExpressionEvaluator leftSide,
+                                         final ExpressionEvaluator rightSide) {
+        if (!(conjunct instanceof BinaryOperationExpression)
+                || ((BinaryOperationExpression) conjunct).getOperator() != BinaryOperator.EQUAL) {
+            return false;
+        }
+        final Expression first = ((BinaryOperationExpression) conjunct).getLeft();
+        final Expression second = ((BinaryOperationExpression) conjunct).getRight();
+        return namesOnlyItsOwnSide(first, leftSide) && namesOnlyItsOwnSide(second, rightSide)
+            || namesOnlyItsOwnSide(first, rightSide) && namesOnlyItsOwnSide(second, leftSide);
+    }
+
+    /** Spells a conjunct as the plan does, each column named by the relation it is read from. */
+    private static PlanExpressionText planPrinter(final QueryExecutor executor, final Map<String, Table> named) {
+        final PlanScope scope = new PlanScope(null);
+        for (final Map.Entry<String, Table> relation : named.entrySet()) {
+            final List<PlanColumn> columns = new ArrayList<>();
+            for (final TableColumn own : relation.getValue().columnsView()) {
+                columns.add(new PlanColumn(own.getName(), SqlIdentifiers.spellCanonical(relation.getKey()) + "."
+                    + SqlIdentifiers.spellCanonical(own.getName()), own.getDataType(),
+                    Collections.<PlanRead>emptyList(), Collections.<String>emptyList(), false));
+            }
+            final PlanFromItem item = new PlanFromItem(relation.getKey());
+            item.bind(columns);
+            scope.add(item);
+        }
+        return new PlanExpressionText(scope, executor.getFunctionRegistry(), new IdentifierCallText() {
+            @Override
+            public String spell(final FunctionCallExpression call) {
+                return null;
+            }
+
+            @Override
+            public void requireArguments(final FunctionCallExpression call, final List<String> argumentTexts) {
+                // A call spelled as it is written has nothing to refuse.
+            }
+        }, null);
     }
 
     /**

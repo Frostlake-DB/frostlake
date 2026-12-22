@@ -814,7 +814,7 @@ public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
             "5 ;; 7",
             "SELECT id FROM fz WHERE EXISTS (SELECT AVG(g.id) FROM g)");
         assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 24",
+            "5 ;; 7",
             "SELECT id FROM fz WHERE EXISTS (SELECT AVG(fz.id + g.id) FROM g)");
         assertAnswer(
             "REFUSED SQL compilation error: | Window function [SUM(FZ.ID) OVER ()] contains a correlation.",

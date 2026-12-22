@@ -279,9 +279,9 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
             "Function B18 successfully created.",
             "CREATE OR REPLACE PROCEDURE b18() RETURNS INT LANGUAGE SQL AS $$\nBEGIN\n  LET x := 1;\n  RETURN x + "
                 + "f2(1);\nEND;\n$$");
-        assertEngineAnswer(
+        assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 4 at position 9 : SQL compilation error: "
-                + "error line 1 at position 28 | too many arguments for function [F2(1)] expected 0, got 1",
+                + "error line 1 at position 29 | too many arguments for function [F2(1)] expected 0, got 1",
             "CALL b18()");
     }
 
@@ -508,10 +508,18 @@ public class BlockCallCountPlaceTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Function C3 successfully created.",
             "CREATE OR REPLACE PROCEDURE c3(x INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN x + f2(1); END; $$");
+        assertAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 14 : SQL compilation error: "
+                + "error line 1 at position 29 | too many arguments for function [F2(1)] expected 0, got 1",
+            "CALL c3(1)");
+        assertAnswer(
+            "Function C3B successfully created.",
+            "CREATE OR REPLACE PROCEDURE c3b(x INT, y INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN x + y + f2(1); "
+                + "END; $$");
         assertEngineAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 14 : SQL compilation error: "
-                + "error line 1 at position 28 | too many arguments for function [F2(1)] expected 0, got 1",
-            "CALL c3(1)");
+                + "error line 1 at position 51 | too many arguments for function [F2(1)] expected 0, got 1",
+            "CALL c3b(1, 2)");
         assertAnswer(
             "Function C4 successfully created.",
             "CREATE OR REPLACE PROCEDURE c4(x VARCHAR) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN x || UPPER(1, "

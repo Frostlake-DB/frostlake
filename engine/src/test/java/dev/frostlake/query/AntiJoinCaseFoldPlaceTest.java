@@ -135,16 +135,19 @@ public class AntiJoinCaseFoldPlaceTest extends MeasuredCellsTestSupport {
         final String n = "EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)";
         final String ones = "1|1 ;; 1|1 ;; 1|1";
         assertCells(new String[][] {
-            {"SELECT a, IFF(" + n + ", 1, 1) FROM tm ORDER BY a", unsupportedAt(14)},
-            {"SELECT a, CASE WHEN " + n + " THEN TRUE ELSE TRUE END FROM tm ORDER BY a", unsupportedAt(20)},
-            {"SELECT a FROM tm WHERE IFF(" + n + ", TRUE, TRUE) ORDER BY a", unsupportedAt(27)},
-            {"SELECT a, NVL2(" + n + ", 1, 1) FROM tm ORDER BY a", unsupportedAt(15)},
+            {"SELECT a, IFF(" + n + ", 1, 1) FROM tm ORDER BY a", "1|1 ;; 1|1 ;; 1|1", ENGINE_ONLY},
+            {"SELECT a, CASE WHEN " + n + " THEN TRUE ELSE TRUE END FROM tm ORDER BY a",
+                "1|true ;; 1|true ;; 1|true", ENGINE_ONLY},
+            {"SELECT a FROM tm WHERE IFF(" + n + ", TRUE, TRUE) ORDER BY a", "1 ;; 1 ;; 1", ENGINE_ONLY},
+            {"SELECT a, NVL2(" + n + ", 1, 1) FROM tm ORDER BY a", "1|1 ;; 1|1 ;; 1|1", ENGINE_ONLY},
             {"SELECT a, IFF(EXISTS (SELECT 1 FROM i WHERE i.k = 5), 1, 1) FROM tm ORDER BY a", ones},
             {"SELECT a, CASE " + n + " WHEN TRUE THEN 1 ELSE 1 END FROM tm ORDER BY a", ones},
             {"SELECT a FROM tm WHERE CASE " + n + " WHEN TRUE THEN TRUE ELSE TRUE END ORDER BY a", "1 ;; 1 ;; 1"},
             {"SELECT a, CASE " + n + " WHEN FALSE THEN 1 WHEN TRUE THEN 1 ELSE 1 END FROM tm ORDER BY a", ones},
-            {"SELECT a, CASE " + n + " WHEN TRUE THEN 1 ELSE 2 END FROM tm ORDER BY a", unsupportedAt(15)},
-            {"SELECT a, CASE " + n + " WHEN TRUE THEN 1 END FROM tm ORDER BY a", unsupportedAt(15)},
+            {"SELECT a, CASE " + n + " WHEN TRUE THEN 1 ELSE 2 END FROM tm ORDER BY a",
+                "1|2 ;; 1|1 ;; 1|2", ENGINE_ONLY},
+            {"SELECT a, CASE " + n + " WHEN TRUE THEN 1 END FROM tm ORDER BY a", "1|null ;; 1|1 ;; "
+                + "1|null", ENGINE_ONLY},
             {"SELECT a, CASE a WHEN 1 THEN 1 WHEN (SELECT MAX(k) FROM i WHERE tm.k IS NULL) THEN 1 ELSE 1 END FROM tm"
                 + " ORDER BY a",
                 ones},

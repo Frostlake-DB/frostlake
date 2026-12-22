@@ -67,14 +67,14 @@ public class CorrelatedUnreachedOperandTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void anOperandARowMayReachKeepsTheRefusal() {
+    public void anOperandARowMayReachIsAnswered() {
         assertCells(new String[][] {
             {"SELECT id, (SELECT SUM(v) FROM g WHERE GREATEST(g.id, fz.id) = 5) FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|50 ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT SUM(v) FROM g WHERE COALESCE(fz.id, g.id) = 5) FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|110 ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT SUM(v) FROM gn WHERE COALESCE(gn.id, fz.id) = 5) FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|110 ;; 7|50", ENGINE_ONLY},
         });
     }
 }

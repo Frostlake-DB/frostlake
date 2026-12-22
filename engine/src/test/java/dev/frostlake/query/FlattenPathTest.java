@@ -28,6 +28,14 @@ import org.junit.jupiter.api.Test;
  */
 public class FlattenPathTest extends MeasuredCellsTestSupport {
 
+    /** A PATH named twice is taken as one. */
+    @Test
+    public void aPathNamedTwiceIsTaken() {
+        assertAnswer(
+            "1",
+            "SELECT f.value FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[1]}'), PATH => 'a', PATH => 'a')) f");
+    }
+
     @Test
     public void pathsThatSelect() {
         assertAnswer(

@@ -111,8 +111,9 @@ public interface TaskExecutor {
     /**
      * Run what the scheduler starts on a thread of its own - a task's scheduled run, an alert's scheduled evaluation,
      * a dynamic table's scheduled refresh - holding the engine as a session's statement holds it, so that no
-     * statement of a session runs meanwhile and the run's own checkpoint sees no session's work half done. This
-     * default just runs it.
+     * statement of a session runs meanwhile and the run's own checkpoint sees no session's work half done. A
+     * statement of the run that meets a table or a stream another session's open transaction holds waits for it as
+     * a session's statement does, the engine given up for that long. This default just runs it.
      *
      * @param work what the scheduler runs
      */

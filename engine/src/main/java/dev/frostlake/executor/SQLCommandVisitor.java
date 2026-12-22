@@ -302,6 +302,17 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     }
 
     private Object runStatement(final FrostlakeParser.StatementContext ctx, final boolean alone) {
+        // A wait inside the statement gives the engine up only where no running statement holds rows it read.
+        StatementsHoldingRows.enter(ctx);
+        try {
+            return runEntered(ctx, alone);
+        } finally {
+            StatementsHoldingRows.leave();
+        }
+    }
+
+    /** {@link #runStatement}, the statement known as one this thread runs. */
+    private Object runEntered(final FrostlakeParser.StatementContext ctx, final boolean alone) {
         // Every statement is named for the refusal a session with no current database gets.
         final String enclosingKind = NoCurrentDatabaseRefusal.enter(StatementKindText.of(ctx));
         // A current database the statement's roles neither see nor hold anything in is none to it (see

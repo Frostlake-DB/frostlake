@@ -339,7 +339,7 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "DECLARE x BOOLEAN DEFAULT TRUE; c CURSOR FOR SELECT id FROM fz WHERE b = ?; r INT DEFAULT 0; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         // The bound text is shifted as a text is, into a TIMESTAMP_NTZ, and the VARCHAR takes that one's text.
-        assertEngineAnswer(
+        assertAnswer(
             "2024-01-16 00:00:00.000",
             "DECLARE x DATE DEFAULT '2024-01-15'; c CURSOR FOR SELECT DATEADD(day, 1, ?) AS v; r VARCHAR; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");

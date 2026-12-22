@@ -36,19 +36,23 @@ public class DecidedBranchSubqueryJudgementTest extends MeasuredCellsTestSupport
 
     @Test
     public void aBranchAConstantOrTheStatisticsDecideIsJudged() {
+        assertEngineAnswer(
+            "",
+            "SELECT id, CASE WHEN id > 0 THEN (SELECT v FROM g WHERE g.id = fz.id) ELSE 1 END AS x FROM fz "
+                + "WHERE 1 = 0");
         assertCells(new String[][] {
-            {"SELECT id, CASE WHEN id > 0 THEN (SELECT v FROM g WHERE g.id = fz.id) ELSE 1 END AS x FROM fz "
-                + "WHERE 1 = 0",
-                unsupportedAt(34)},
             {"SELECT id, CASE WHEN id > 0 THEN 1 ELSE (SELECT v FROM g WHERE g.id = fz.id) END AS x FROM fz "
                 + "WHERE 1 = 0",
                 ""},
-            {"SELECT id, CASE 1 WHEN 1 THEN (SELECT v FROM g WHERE g.id = fz.id) END AS x FROM fz WHERE 1 = 0",
-                unsupportedAt(31)},
-            {"SELECT id, DECODE(1, 1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0",
-                unsupportedAt(25)},
-            {"SELECT id, ZEROIFNULL((SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0",
-                unsupportedAt(22)},
         });
+        assertEngineAnswer(
+            "",
+            "SELECT id, CASE 1 WHEN 1 THEN (SELECT v FROM g WHERE g.id = fz.id) END AS x FROM fz WHERE 1 = 0");
+        assertEngineAnswer(
+            "",
+            "SELECT id, DECODE(1, 1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0");
+        assertEngineAnswer(
+            "",
+            "SELECT id, ZEROIFNULL((SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0");
     }
 }

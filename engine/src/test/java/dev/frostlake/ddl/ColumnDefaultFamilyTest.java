@@ -278,8 +278,8 @@ public class ColumnDefaultFamilyTest extends MeasuredCellsTestSupport {
 
     /**
      * The DEFAULTs each family takes, each read back as INFORMATION_SCHEMA.COLUMNS spells the expression the column
-     * keeps. Three FLOAT-shaped constants over a whole-number column or past a double's range are only created: how
-     * their text is spelled is not settled.
+     * keeps. Two FLOAT-shaped constants over a whole-number column are only created: how their text is spelled is not
+     * settled.
      */
     @Test
     public void acceptedDefaults() {
@@ -317,7 +317,7 @@ public class ColumnDefaultFamilyTest extends MeasuredCellsTestSupport {
             {"CREATE OR REPLACE TABLE g1 (c DECFLOAT DEFAULT 2.5::DECFLOAT)", "CAST(2.5 AS DECFLOAT(38))"},
             {"CREATE OR REPLACE TABLE g4 (c DECFLOAT DEFAULT NULL)", "null"},
             {"CREATE OR REPLACE TABLE g6 (c INT DEFAULT 1e37)", null},
-            {"CREATE OR REPLACE TABLE g7 (c FLOAT DEFAULT 1e400)", null},
+            {"CREATE OR REPLACE TABLE g7 (c FLOAT DEFAULT 1e400)", "Infinity"},
             {"CREATE OR REPLACE TABLE g10 (c FLOAT DEFAULT 2.5::REAL)", "CAST(2.5 AS FLOAT)"},
             {"CREATE OR REPLACE TABLE g11 (c NUMBER(10,2) DEFAULT 2.5::NUMBER(5,1))", "CAST(2.5 AS NUMBER(5,1))"},
             {"CREATE OR REPLACE TABLE g12 (c INT DEFAULT 99999999999999999999999999999999999999)",
@@ -335,5 +335,17 @@ public class ColumnDefaultFamilyTest extends MeasuredCellsTestSupport {
                     + " = CURRENT_SCHEMA() AND TABLE_NAME = '" + table + "'");
             }
         }
+    }
+
+    /** A FLOAT column's default is spelled as a plain decimal, without an exponent; one past a double reads Infinity. */
+    @Test
+    public void aFloatDefaultIsSpelledWithoutAnExponent() {
+        engine.execute("CREATE OR REPLACE TABLE cd (a FLOAT DEFAULT 1e37, b FLOAT DEFAULT 1E2, c FLOAT DEFAULT 1.5e0, "
+            + "d NUMBER(10,2) DEFAULT 1.50)");
+        engine.execute("CREATE OR REPLACE TABLE cd2 (a FLOAT DEFAULT 1e400)");
+        assertAnswer("CD|A|10000000000000000000000000000000000000 ;; CD|B|100 ;; CD|C|1.5 ;; CD|D|1.5 ;; "
+            + "CD2|A|Infinity",
+            "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = "
+                + "CURRENT_SCHEMA() AND TABLE_NAME IN ('CD', 'CD2') ORDER BY 1, 2");
     }
 }

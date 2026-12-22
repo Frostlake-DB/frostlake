@@ -28,8 +28,9 @@ import java.util.Set;
  * a table nor waits for one, and an INSERT never waits.
  *
  * <p>Writers wait in the sessions the concurrent engine runs and in the in-process driver's connections, each request
- * with an {@link EngineLockRelease}: an engine its caller drives directly has nobody who could let a lock go, and
- * there a writer does not wait.
+ * with an {@link EngineLockRelease}, and so does what such an engine runs on a thread of its own, a scheduled task's
+ * run or an alert's evaluation: an engine its caller drives directly has nobody who could let a lock go, and there a
+ * writer does not wait.
  */
 public final class TableLockGate {
 

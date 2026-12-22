@@ -76,6 +76,52 @@ public class HistoryTableFunctionArgumentTest extends BaseDatabaseTest {
             messageOf("SELECT * FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY('2026-01-01'))"));
     }
 
+    /** ALERT_HISTORY's leading positional parameter is its range's start too. */
+    @Test
+    public void alertHistorysLeadingPositionalParameterIsATimeRangeBound() {
+        assertEquals("SQL compilation error:\n"
+            + "invalid type [NUMBER(1,0)] for parameter 'SCHEDULED_TIME_RANGE_START'",
+            messageOf("SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.ALERT_HISTORY(1))"));
+    }
+
+    /** CURRENT_TASK_GRAPHS' leading positional parameter is a number: its result limit. */
+    @Test
+    public void currentTaskGraphsTakesAPositionalNumber() {
+        assertEquals(1, engine.executeQuery(
+            "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(1))").getRowCount());
+    }
+
+    /** A name the function does not declare is refused at the call, by its place among the arguments. */
+    @Test
+    public void anUnknownArgumentNameIsRefused() {
+        for (final String function : new String[] {"TASK_HISTORY", "QUERY_HISTORY", "ALERT_HISTORY",
+            "COMPLETE_TASK_GRAPHS", "DYNAMIC_TABLE_REFRESH_HISTORY"}) {
+            assertEquals("SQL compilation error: error line 1 at position 27\n"
+                + "invalid argument for function [" + function + "] unexpected argument [BOGUS] at position 1,",
+                messageOf("SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA." + function + "(BOGUS => 1))"), function);
+        }
+    }
+
+    /** Every documented name is taken. */
+    @Test
+    public void theDeclaredArgumentNamesAreTaken() {
+        for (final String call : new String[] {
+            "TASK_HISTORY(SCHEDULED_TIME_RANGE_START => DATEADD('hour', -1, CURRENT_TIMESTAMP()), "
+                + "SCHEDULED_TIME_RANGE_END => CURRENT_TIMESTAMP(), RESULT_LIMIT => 5, TASK_NAME => 'T', "
+                + "ERROR_ONLY => TRUE)",
+            "QUERY_HISTORY(END_TIME_RANGE_START => DATEADD('hour', -1, CURRENT_TIMESTAMP()), "
+                + "END_TIME_RANGE_END => CURRENT_TIMESTAMP(), RESULT_LIMIT => 5)",
+            "ALERT_HISTORY(SCHEDULED_TIME_RANGE_START => DATEADD('hour', -1, CURRENT_TIMESTAMP()), "
+                + "SCHEDULED_TIME_RANGE_END => CURRENT_TIMESTAMP(), RESULT_LIMIT => 5, ALERT_NAME => 'A')",
+            "COMPLETE_TASK_GRAPHS(RESULT_LIMIT => 5, ROOT_TASK_NAME => 'T', ERROR_ONLY => TRUE)",
+            "DYNAMIC_TABLE_REFRESH_HISTORY(DATA_TIMESTAMP_START => DATEADD('hour', -1, CURRENT_TIMESTAMP()), "
+                + "DATA_TIMESTAMP_END => CURRENT_TIMESTAMP(), RESULT_LIMIT => 5, NAME_PREFIX => 'TEST_DB.', "
+                + "ERROR_ONLY => TRUE)"}) {
+            assertEquals(1, engine.executeQuery("SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA." + call + ")")
+                .getRowCount(), call);
+        }
+    }
+
     private String messageOf(final String sql) {
         final RuntimeException thrown = assertThrows(RuntimeException.class, new Executable() {
             @Override

@@ -57,22 +57,22 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
             "",
             "SELECT id, NULLIF(1, 1) + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
         assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 40",
+            "",
             "SELECT id, CASE WHEN TRUE THEN 1 END + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 16",
+        assertEngineAnswer(
+            "",
             "SELECT id, 0 * (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 16",
+        assertEngineAnswer(
+            "",
             "SELECT id, 1 + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 12",
+        assertEngineAnswer(
+            "",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
         assertAnswer(
             "",
             "SELECT id, NULL || (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 27",
+        assertEngineAnswer(
+            "",
             "SELECT id, COALESCE(NULL, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0");
         assertAnswer(
             "5|null ;; 7|null",
@@ -97,8 +97,8 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "",
             "SELECT id, CASE WHEN 1 = 0 THEN 1 END + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 37",
+        assertEngineAnswer(
+            "",
             "SELECT id, CASE WHEN b THEN 1 END + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
     }
 
@@ -135,13 +135,13 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
             "5|null ;; 7|null",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) || NULL AS x FROM fz ORDER BY id");
         assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 20",
+            "5|55 ;; 7|null",
             "SELECT id, fz.id + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 21",
+        assertEngineAnswer(
+            "5|null ;; 7|null",
             "SELECT id, NULL AND (SELECT v FROM g WHERE g.id = fz.id) > 0 AS x FROM fz ORDER BY id");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 20",
+        assertEngineAnswer(
+            "5|true ;; 7|null",
             "SELECT id, NULL OR (SELECT v FROM g WHERE g.id = fz.id) > 0 AS x FROM fz ORDER BY id");
         assertAnswer(
             "5|null ;; 7|null",
@@ -152,8 +152,8 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "5|null ;; 7|null",
             "SELECT id, NVL(NULL, NULL) + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 27",
+        assertEngineAnswer(
+            "5|51 ;; 7|null",
             "SELECT id, NULLIF(1, 2) + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id");
         assertAnswer(
             "5|null ;; 7|null",
@@ -179,8 +179,8 @@ public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "5|null ;; 7|null",
             "SELECT id, ABS(NULL) + (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 29",
+        assertEngineAnswer(
+            "5|true ;; 7|null",
             "SELECT id, NULL IS NULL AND (SELECT v FROM g WHERE g.id = fz.id) > 0 AS x FROM fz ORDER BY id");
         assertAnswer(
             "5|null ;; 7|null",

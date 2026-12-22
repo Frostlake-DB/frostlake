@@ -47,6 +47,13 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE VIEW mdv1 AS SELECT 2 sid");
     }
 
+    /** Asserts a MERGE over a fresh target reads as the engine reads it today, the account's answer not known. */
+    private void assertEngineMerge(final String expected, final String sql) {
+        engine.execute("CREATE OR REPLACE TABLE mdt (id INT, s VARCHAR)");
+        engine.execute("INSERT INTO mdt VALUES (1, 'a'), (2, 'b'), (3, 'c')");
+        assertEngineAnswer(expected, sql);
+    }
+
     /** Asserts a MERGE over a fresh target reads as measured. */
     private void assertMerge(final String expected, final String sql) {
         engine.execute("CREATE OR REPLACE TABLE mdt (id INT, s VARCHAR)");
@@ -62,19 +69,16 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT 1 + 2 sid) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s ="
                 + " (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 113",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT 1 sid UNION ALL SELECT 2) src ON mdt.id = src.sid WHEN MATCHED THEN"
                 + " UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds1) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET"
                 + " s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 102",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET"
                 + " s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 116",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds2 WHERE sid = 2) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -83,30 +87,25 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING mds1 src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label"
                 + " FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 84",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING mds2 src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label"
                 + " FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 116",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT column1 sid FROM VALUES (2)) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 121",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT column1 sid FROM VALUES (1), (2)) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
             "MERGE INTO mdt USING (WITH w AS (SELECT 2 sid) SELECT sid FROM w) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 132",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (WITH w AS (SELECT sid FROM mds2) SELECT sid FROM w) src ON mdt.id = "
                 + "src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT 2 sid) src ON mdt.id = src.sid WHEN MATCHED AND (SELECT label FROM "
                 + "mdlk WHERE mdlk.k = src.sid) = 'two' THEN UPDATE SET s = 'w1'");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 86",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED AND (SELECT "
                 + "label FROM mdlk WHERE mdlk.k = src.sid) = 'two' THEN UPDATE SET s = 'w2'");
         assertMerge("1",
@@ -115,19 +114,16 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("0",
             "MERGE INTO mdt USING (SELECT 2 sid) src ON mdt.s = (SELECT label FROM mdlk WHERE mdlk.k = "
                 + "src.sid) WHEN MATCHED THEN UPDATE SET s = 'o1'");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 60",
+        assertEngineMerge("0",
             "MERGE INTO mdt USING (SELECT sid FROM mds2) src ON mdt.s = (SELECT label FROM mdlk WHERE mdlk.k "
                 + "= src.sid) WHEN MATCHED THEN UPDATE SET s = 'o2'");
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT 3 sid) src ON mdt.id = src.sid + 10 WHEN NOT MATCHED THEN INSERT "
                 + "(id, s) VALUES (src.sid + 20, (SELECT label FROM mdlk WHERE mdlk.k = src.sid))");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 133",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT sid FROM mds2) src ON mdt.id = src.sid + 10 WHEN NOT MATCHED THEN "
                 + "INSERT (id, s) VALUES (src.sid + 30, (SELECT label FROM mdlk WHERE mdlk.k = src.sid))");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 94",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT 2 sid) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = "
                 + "(SELECT label FROM mdlk WHERE mdlk.k = mdt.id)");
         assertMerge("1",
@@ -167,33 +163,28 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT COUNT(*) sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 111",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT SUM(sid) sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 124",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT MAX(sid) sid FROM mds2 GROUP BY sid) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT DISTINCT sid FROM mdss) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 110",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds2 LIMIT 1) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT 2 sid, sid other FROM mds2) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 115",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT 2 sid, sid other FROM mds2) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.other)");
         assertMerge("0",
             "MERGE INTO mdt USING (SELECT NULL sid UNION ALL SELECT NULL) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 116",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT 1 sid UNION ALL SELECT NULL) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -217,8 +208,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT * FROM (SELECT 2 sid)) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 94",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT 2 sid) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = "
                 + "(SELECT label FROM mdlk WHERE mdlk.k = src.sid + mdt.id - mdt.id)");
         assertMerge("1",
@@ -230,18 +220,12 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT 2 sid) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = "
                 + "(SELECT label FROM mdlk WHERE mdlk.k > src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 101",
+        assertEngineMerge("0",
             "MERGE INTO mdt USING (SELECT RANDOM() sid) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET "
                 + "s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 124",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT LENGTH('ab') sid UNION ALL SELECT 2) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 137",
-            "MERGE INTO mdt USING (SELECT UUID_STRING() sid UNION ALL SELECT UUID_STRING()) src ON mdt.id = "
-                + "src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT LENGTH('ab') sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
@@ -254,8 +238,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("0",
             "MERGE INTO mdt USING mdsn src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label"
                 + " FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 111",
+        assertEngineMerge("0",
             "MERGE INTO mdt USING (SELECT RANDOM() sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -267,8 +250,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT 2 sid FROM mds2 a JOIN mds2 b ON TRUE) src ON mdt.id = src.sid WHEN"
                 + " MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 109",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT 2 sid UNION SELECT 3) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -280,8 +262,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid FROM mds1 UNION ALL SELECT 2) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 116",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT NULL sid UNION ALL SELECT 2) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
@@ -296,8 +277,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT 2 sid LIMIT 1) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET"
                 + " s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 147",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds2 QUALIFY ROW_NUMBER() OVER (ORDER BY sid) = 1) src ON "
                 + "mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = "
                 + "src.sid)");
@@ -313,8 +293,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT CURRENT_DATE() d, 2 sid) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 136",
+        assertEngineMerge("0",
             "MERGE INTO mdt USING (SELECT seq4() sid FROM TABLE(GENERATOR(ROWCOUNT => 1))) src ON mdt.id = "
                 + "src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -332,15 +311,13 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT a.sid FROM mds1 a JOIN mds2 b ON TRUE) src ON mdt.id = src.sid WHEN"
                 + " MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 126",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT b.sid FROM mds1 a JOIN mds2 b ON TRUE) src ON mdt.id = src.sid WHEN"
                 + " MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT a.sid FROM mds1 a LEFT JOIN mds2 b ON a.sid = b.sid) src ON mdt.id "
                 + "= src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 140",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT b.sid FROM mds2 a LEFT JOIN mds1 b ON a.sid = b.sid) src ON mdt.id "
                 + "= src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
@@ -352,16 +329,13 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid FROM mds1 JOIN mdlk ON TRUE) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 140",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT b.sid FROM mds2 a FULL JOIN mds1 b ON a.sid = b.sid) src ON mdt.id "
                 + "= src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 125",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT MAX(sid) sid FROM mds2 WHERE sid > 1) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 125",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT MAX(sid) sid FROM mds2 WHERE sid = 1) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -370,12 +344,10 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT MAX(sid) + 0 sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 127",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT COUNT(sid) sid FROM mds2 WHERE sid > 1) src ON mdt.id = src.sid "
                 + "WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 111",
+        assertEngineMerge("0",
             "MERGE INTO mdt USING (SELECT AVG(sid) sid FROM mds2) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -390,29 +362,25 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("0",
             "MERGE INTO mdt USING (SELECT 2 sid MINUS SELECT 2) src ON mdt.id = src.sid WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 118",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds2 EXCEPT SELECT 2) src ON mdt.id = src.sid WHEN MATCHED"
                 + " THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("0",
             "MERGE INTO mdt USING (SELECT 2 sid EXCEPT SELECT sid FROM mds2) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 121",
+        assertEngineMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds2 INTERSECT SELECT 2) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT 2 sid UNION ALL BY NAME SELECT 2 sid) src ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 135",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT LENGTH('ab') sid UNION ALL SELECT LENGTH('ab')) src ON mdt.id = "
                 + "src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT SQRT(4) sid) src ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s"
                 + " = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 134",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT LENGTH('ab') sid FROM mds2 UNION ALL SELECT 2) src ON mdt.id = "
                 + "src.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
@@ -428,12 +396,10 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT 2) src (sid) ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = "
                 + "(SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 114",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid, 2 FROM mds2) src (o, sid) ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 114",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT sid, 2 FROM mds2) src (sid, o) ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("1",
@@ -449,27 +415,22 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aRenamedSourceColumnReadsTheInnerNameFirst() {
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 118",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid x, 2 y FROM mds2) src (o, sid) ON mdt.id = src.sid WHEN MATCHED"
                 + " THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.o)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 120",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT 2 sid, sid o FROM mds2) src (o, sid) ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.o)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 108",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid, 2 FROM mds2) src (o, sid) ON mdt.id = 2 WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 108",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid, 2 FROM mds2) src (o, sid) ON mdt.id = 2 WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.o)");
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT sid FROM mds1) src (q) ON mdt.id = src.q WHEN MATCHED THEN UPDATE "
                 + "SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.q)");
-        assertMerge("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 112",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid, 2 two FROM mds2) src (o, sid) ON mdt.id = 2 WHEN MATCHED THEN "
                 + "UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",

@@ -146,7 +146,7 @@ final class InsertSourcePruning {
         final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
         final FrostlakeParser.WhereClauseContext where = ParseTreeText.getWhereClause(select);
         if (where != null) {
-            DerivedRelationJudgement.collectConjuncts(where.booleanExpr(), conjuncts);
+            WhereConjuncts.collect(where.booleanExpr(), conjuncts);
         }
         final Map<String, String> passed = passedThrough(select);
         final List<FrostlakeParser.BooleanExprContext> inherited = new ArrayList<>();
