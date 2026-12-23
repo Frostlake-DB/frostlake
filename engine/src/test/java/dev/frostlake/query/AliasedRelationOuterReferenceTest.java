@@ -26,9 +26,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * An alias hides its relation's own name, so inside {@code (SELECT MAX(f2.id) - fz.id FROM fz f2)} the
- * qualifier FZ reaches no relation of the subquery and reads the row around it. Frostlake took it for the
- * aliased relation's own column and refused the item as ungrouped (live-verified).
+ * An alias hides its relation's own name, so inside {@code (SELECT MAX(f2.id) - fz.id FROM fz f2)} the qualifier FZ
+ * reaches no relation of the subquery and reads the row around it; the aliased relation's own column, ungrouped beside
+ * an aggregate, is refused as no valid group by expression, and an aggregate over the outer name alone stays refused.
+ * The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class AliasedRelationOuterReferenceTest extends BaseDatabaseTest {
 
@@ -86,8 +87,12 @@ public class AliasedRelationOuterReferenceTest extends BaseDatabaseTest {
         // The aliased relation's own column, ungrouped, is still the grouped sentence.
         assertEquals("SQL compilation error:\n[F2.ID] is not a valid group by expression",
             refusal("SELECT id, (SELECT MAX(f2.id) - f2.id FROM fz f2) FROM fz ORDER BY id"));
-        // An outer name beside the aggregates is answered only in the shapes live can plan.
+        // An aggregate over the outer name alone is the outer query's, which no subquery computes.
         assertEquals(UNSUPPORTED, refusal("SELECT id, (SELECT MAX(fz.id) FROM fz f2) FROM fz ORDER BY id"));
+    }
+
+    @Test
+    public void anOuterNameBesideTheSubquerysOwnColumnsIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
             "SELECT id, (SELECT fz.id FROM fz f2 LIMIT 1) FROM fz ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5|0 ;; 7|-2",

@@ -19,10 +19,10 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A view over a correlated subquery the account cannot evaluate is judged where the reading statement reaches the
- * subquery's column (live-verified): a statement that reads the column is refused in the view's name, under a
- * constant-false WHERE or HAVING and a LIMIT 0 too, while a row the statement's own filter drops and a column it
- * does not read raise nothing. A view read through another view is named by the outer one.
+ * A view over a correlated subquery is computed for each row the reading statement keeps: a statement that reads the
+ * subquery's column, under a constant-false WHERE or HAVING and a LIMIT 0 too, one whose own filter drops rows, one
+ * that does not read the column, and a view read through another view. The cells asserted as the engine's answer are
+ * its own; every other cell is live-verified.
  */
 public class ViewSubqueryExpansionTest extends MeasuredCellsTestSupport {
 

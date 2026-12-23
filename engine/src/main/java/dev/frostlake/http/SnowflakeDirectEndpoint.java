@@ -97,22 +97,31 @@ public final class SnowflakeDirectEndpoint implements AutoCloseable {
      */
     public static SnowflakeDirectEndpoint direct(final String name) {
         final String key = name.trim();
-        synchronized (DIRECT) {
-            final DatabaseEngine engine = DatabaseDriver.findDirectEngine(key);
-            SnowflakeDirectEndpoint endpoint = DIRECT.get(key);
-            if (endpoint != null && endpoint.engine != engine) {
-                DIRECT.remove(key);
-                endpoint.sessions.shutdown();
-                endpoint = null;
+        SnowflakeDirectEndpoint replaced = null;
+        try {
+            synchronized (DIRECT) {
+                final DatabaseEngine engine = DatabaseDriver.findDirectEngine(key);
+                SnowflakeDirectEndpoint endpoint = DIRECT.get(key);
+                if (endpoint != null && endpoint.engine != engine) {
+                    DIRECT.remove(key);
+                    replaced = endpoint;
+                    endpoint = null;
+                }
+                if (engine == null) {
+                    return new SnowflakeDirectEndpoint(key);
+                }
+                if (endpoint == null) {
+                    endpoint = new SnowflakeDirectEndpoint(engine, key);
+                    DIRECT.put(key, endpoint);
+                }
+                return endpoint;
             }
-            if (engine == null) {
-                return new SnowflakeDirectEndpoint(key);
+        } finally {
+            if (replaced != null) {
+                // Ending its sessions waits for the requests they run: the other names' endpoints are found
+                // meanwhile.
+                replaced.sessions.shutdown();
             }
-            if (endpoint == null) {
-                endpoint = new SnowflakeDirectEndpoint(engine, key);
-                DIRECT.put(key, endpoint);
-            }
-            return endpoint;
         }
     }
 

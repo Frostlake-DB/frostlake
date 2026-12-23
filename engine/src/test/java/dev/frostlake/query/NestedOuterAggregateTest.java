@@ -19,12 +19,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A scalar subquery of the outer query that reads a table is refused at its own place, as the statement compiles,
- * where a select item of it evaluates, at any depth, a subquery opening with the outer query's aggregate: the inner
- * query's WHERE FALSE or empty table spares it no more than the outer's, a FROM-less level passes the judgement on, and
- * a branch the inner query's constants or statistics, or the outer table's, settle against the subquery spares it.
- * A window or an aggregate over the outer row in a place of its own is refused with its own sentence and code
- * (all live-verified).
+ * A scalar subquery of the outer query that reads a table is refused at its own place, as the statement compiles, where
+ * a select item of it evaluates, at any depth, a subquery opening with the outer query's aggregate: the inner query's
+ * WHERE FALSE or empty table spares it no more than the outer's, a FROM-less level passes the judgement on, and a
+ * branch the inner query's constants or statistics, or the outer table's, settle against the subquery spares it. A
+ * window or an aggregate over the outer row in a place of its own is refused with its own sentence and code. One cell
+ * is the engine's own answer; every other cell is live-verified.
  */
 public class NestedOuterAggregateTest extends MeasuredCellsTestSupport {
 

@@ -38,14 +38,19 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * ({@code concurrency.parallelWrites}). A statement of another session that drops the database, makes it anew or
  * creates a table of the name in that moment is met by the CREATE TABLE as a statement begun after it would meet
  * it: nothing is stored under a schema no name reaches any more, and the name is free once the database stands
- * again. The other session's statement runs here on a thread of its own, at the moment the CREATE TABLE takes its
- * holds.
+ * again. A DROP TABLE that judged its table the same way meets such a statement so too: it answered that the
+ * table's storage was missing where the database was dropped under a session's own table. The other session's
+ * statement runs here on a thread of its own, at the moment the statement takes its holds.
  */
 public class TableStoredWhereItsNameStandsTest {
 
     /** What a statement that names the database answers once it is dropped. */
     private static final String GONE = "REFUSED SQL compilation error:\nDatabase 'D' does not exist or not "
         + "authorized. Your primary role SYSADMIN must have USAGE or any other privilege granted on DATABASE D.";
+
+    /** What a DROP TABLE answers for a table that is not there, in a schema that is. */
+    private static final String NO_TABLE = "REFUSED SQL compilation error:\nTable '<T>' does not exist or not "
+        + "authorized. Your primary role SYSADMIN must have at least one privilege granted on TABLE <T>.";
 
     private DatabaseEngine engine;
 
@@ -374,5 +379,63 @@ public class TableStoredWhereItsNameStandsTest {
 
         assertEquals(2L, number("SELECT COUNT(*) FROM d.PUBLIC.c"));
         assertEquals(1, locals + alones, "it took what it stores its table under once");
+    }
+    @Test
+    public void aSessionsOwnTableDroppedInADatabaseDroppedMeanwhileIsMissedAsTheDatabaseIs() {
+        StatementSession.bind(Long.valueOf(7));
+        assertEquals("OK", outcome("CREATE TEMPORARY TABLE d.PUBLIC.tmp (k INT)"));
+        assertEquals(GONE, scripted("DROP TABLE d.PUBLIC.tmp", "DROP DATABASE d"));
+        StatementSession.unbind();
+
+        assertFalse(engine.getStorageEngine().hasTable("D.PUBLIC.TMP"));
+        assertEquals("OK", outcome("CREATE DATABASE d"));
+        StatementSession.bind(Long.valueOf(7));
+        assertEquals("OK", outcome("CREATE TEMPORARY TABLE d.PUBLIC.tmp (k INT)"));
+        // IF EXISTS forgives a table that is missing, not a database that is.
+        assertEquals(GONE, scripted("DROP TABLE IF EXISTS d.PUBLIC.tmp", "DROP DATABASE d"));
+        StatementSession.unbind();
+        assertFalse(engine.getStorageEngine().hasTable("D.PUBLIC.TMP"));
+    }
+
+    @Test
+    public void aSessionsOwnTableDroppedInADatabaseMadeAnewMeanwhileIsMissedAsATableIs() {
+        StatementSession.bind(Long.valueOf(7));
+        assertEquals("OK", outcome("CREATE TEMPORARY TABLE d.PUBLIC.tmp (k INT)"));
+        assertEquals(NO_TABLE.replace("<T>", "D.PUBLIC.TMP"),
+            scripted("DROP TABLE d.PUBLIC.tmp", "CREATE OR REPLACE DATABASE d"));
+        assertEquals("OK", scripted("DROP TABLE IF EXISTS d.PUBLIC.tmp", "CREATE OR REPLACE DATABASE d"));
+
+        assertEquals("OK", outcome("CREATE SCHEMA d.s"));
+        assertEquals("OK", outcome("CREATE TEMPORARY TABLE d.s.tmp (k INT)"));
+        assertEquals("REFUSED SQL compilation error:\nSchema 'D.S' does not exist or not authorized. Your primary "
+                + "role SYSADMIN must have USAGE or any other privilege granted on SCHEMA D.S.",
+            scripted("DROP TABLE d.s.tmp", "DROP SCHEMA d.s"));
+        StatementSession.unbind();
+        assertFalse(engine.getStorageEngine().hasTable("D.S.TMP"));
+    }
+
+    @Test
+    public void aTableDroppedOrMadeAnewMeanwhileIsMetAsByAStatementBegunAfterwards() {
+        assertEquals("OK", outcome("CREATE TABLE d.PUBLIC.c (k INT)"));
+        assertEquals(GONE, scripted("DROP TABLE d.PUBLIC.c", "DROP DATABASE d"));
+        assertEquals("OK", outcome("CREATE DATABASE d"));
+
+        assertEquals("OK", outcome("CREATE TABLE d.PUBLIC.c (k INT)"));
+        assertEquals(NO_TABLE.replace("<T>", "D.PUBLIC.C"),
+            scripted("DROP TABLE d.PUBLIC.c", "DROP TABLE d.PUBLIC.c"));
+
+        assertEquals("OK", outcome("CREATE TABLE d.PUBLIC.e (k INT)"));
+        assertEquals("OK", scripted("DROP TABLE d.PUBLIC.e", "CREATE OR REPLACE TABLE d.PUBLIC.e (other VARCHAR)"));
+        assertFalse(engine.getStorageEngine().hasTable("D.PUBLIC.E"), "the table made meanwhile is the one dropped");
+        assertEquals("OK", outcome("CREATE TABLE d.PUBLIC.e (k INT)"));
+        assertEquals(0L, number("SELECT COUNT(k) FROM d.PUBLIC.e"));
+    }
+
+    @Test
+    public void aTableWhosePlaceStoodIsDroppedOnce() {
+        StatementSession.bind(Long.valueOf(7));
+        assertEquals("OK", outcome("CREATE TEMPORARY TABLE d.PUBLIC.tmp (k INT)"));
+        assertEquals("OK", scripted("DROP TABLE d.PUBLIC.tmp", "CREATE TABLE src.PUBLIC.elsewhere (k INT)"));
+        assertEquals(NO_TABLE.replace("<T>", "D.PUBLIC.TMP"), outcome("DROP TABLE d.PUBLIC.tmp"));
     }
 }

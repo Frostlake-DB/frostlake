@@ -82,6 +82,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void aloneInDatabase(final String database) {
+        unpark();
         if (mode == ALONE || mode == LOCAL) {
             return;
         }
@@ -99,6 +100,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void aloneInDatabaseSharingData(final String database) {
+        unpark();
         if (mode == ALONE || mode == LOCAL) {
             return;
         }
@@ -171,6 +173,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void read() {
+        unpark();
         leaveLocal();
         published();
         switch (mode) {
@@ -230,6 +233,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void compute() {
+        unpark();
         leaveLocal();
         if (mode == APPLY) {
             // Straight from the data alone to none of it: a request that waits for the data goes first.
@@ -249,6 +253,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void apply() {
+        unpark();
         if (mode == LOCAL) {
             // It holds its database alone, and the data alone with it - or shares the data, and changes more than
             // its database's rows from here: it runs again holding all of the data.
@@ -282,6 +287,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void applyOver(final RowsToHold rows, final Set<RowsLocked> read) {
+        unpark();
         if (mode == LOCAL && sharingIn != null) {
             refused();
         }
@@ -311,6 +317,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void holdDataShared() {
+        unpark();
         dataLock.share();
     }
 
@@ -331,6 +338,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void publishInDatabase(final String database) {
+        unpark();
         if (!dataLock.byDatabase() || mode == ALONE || mode == APPLY || mode == LOCAL && !(sharesDataInDatabase() && sharingIn.equals(database))) {
             publish();
             return;
@@ -367,6 +375,13 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
         return true;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Every step that takes a hold begins here: a request that was parked holds nothing, and a step that went on
+     * from there as if it rested would let go of a lock the thread does not hold, take the data without the engine,
+     * or run believing it holds what it never took. Resting and reading rows take nothing for a parked request.
+     */
     @Override
     public void unpark() {
         if (mode != PARKED) {
@@ -392,6 +407,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
     }
 
     private void alone(final boolean changesCatalog) {
+        unpark();
         leaveLocal();
         published();
         // It waits for the engine sharing no database (see yieldToWaiting), and needs none once it holds it.
@@ -468,28 +484,31 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
 
     @Override
     public void release() {
-        leaveLocal();
-        published();
-        switch (mode) {
-            case READ:
+        // Each hold is let go whatever letting go of the one before it raised: the thread serves other requests
+        // after this one, and a hold of the engine left on it would keep every statement that runs alone waiting.
+        final int entered = mode;
+        try {
+            leaveLocal();
+            published();
+            if (mode == READ) {
                 dataLock.unshare();
-                engineLock.readLock().unlock();
-                break;
-            case COMPUTE:
-            case REST:
-                engineLock.readLock().unlock();
-                break;
-            case APPLY:
+            } else if (mode == APPLY) {
                 applied();
-                engineLock.readLock().unlock();
-                break;
-            case ALONE:
-                engineLock.writeLock().unlock();
-                break;
-            default:
-                break;
+            }
+        } finally {
+            try {
+                if (entered == ALONE) {
+                    engineLock.writeLock().unlock();
+                } else if (entered != PARKED && entered != RELEASED) {
+                    engineLock.readLock().unlock();
+                }
+            } finally {
+                try {
+                    databases.releaseAll();
+                } finally {
+                    mode = RELEASED;
+                }
+            }
         }
-        databases.releaseAll();
-        mode = RELEASED;
     }
 }

@@ -17,6 +17,7 @@ package dev.frostlake;
 
 import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.executor.DatabaseLocalStatements;
+import dev.frostlake.executor.DeferredWaits;
 import dev.frostlake.executor.ParallelDmlRequest;
 import dev.frostlake.executor.ParallelReadRequest;
 import dev.frostlake.executor.ReadOnlyBodies;
@@ -454,9 +455,15 @@ public final class EngineAccess {
                 }
                 throw unjudged;
             }
+            // A query that only shares the engine sleeps its waits at its end with what it shares given up.
+            final boolean shares = readOnly;
+            final EngineLockRelease enclosingWaits = shares ? DeferredWaits.offer(sharedRelease(databases)) : null;
             try {
                 return request.run(readOnly, computing, scripted, reading);
             } finally {
+                if (shares) {
+                    DeferredWaits.restore(enclosingWaits);
+                }
                 if (reading != null) {
                     if (reading.holdsData()) {
                         dataLock.unshare();
@@ -598,6 +605,14 @@ public final class EngineAccess {
             }
 
             @Override
+            public boolean sharesOnly() {
+                final EngineDatabaseHolds holds = databaseHolds.get();
+                // As release() goes: neither a database held alone sharing the data, nor the data, nor the engine.
+                return !(holds != null && holds.refusal() != null && holds.alone() != null) && !dataLock.holdsAll()
+                    && engineLock.getWriteHoldCount() == 0 && engineLock.getReadHoldCount() > 0;
+            }
+
+            @Override
             public void reacquire() {
                 if (refusal != null) {
                     engineLock.readLock().lock();
@@ -620,6 +635,52 @@ public final class EngineAccess {
                 }
                 for (int i = 0; i < held; i++) {
                     lockAlone();
+                }
+            }
+        };
+    }
+
+    /**
+     * How a request that only shares the engine gives up everything it shares - the data, each database it read,
+     * the engine - and shares the engine and the data again: for a query that has its rows and sleeps before it
+     * answers (see {@code DeferredWaits}). Nothing it read before is read again after.
+     *
+     * @param databases what the request shares of the databases, or null where requests share none
+     * @return the release
+     */
+    private EngineLockRelease sharedRelease(final EngineDatabaseHolds databases) {
+        return new EngineLockRelease() {
+            private int shared;
+            private int sharedData;
+
+            @Override
+            public void release() {
+                sharedData = dataLock.sharesHeld();
+                for (int i = 0; i < sharedData; i++) {
+                    dataLock.unshare();
+                }
+                if (databases != null) {
+                    databases.releaseAll();
+                }
+                shared = engineLock.getReadHoldCount();
+                for (int i = 0; i < shared; i++) {
+                    engineLock.readLock().unlock();
+                }
+            }
+
+            @Override
+            public void pause(final long millis) throws InterruptedException {
+                Thread.sleep(millis);
+            }
+
+            @Override
+            public void reacquire() {
+                // In the order a request that reads takes them.
+                for (int i = 0; i < shared; i++) {
+                    engineLock.readLock().lock();
+                }
+                for (int i = 0; i < sharedData; i++) {
+                    dataLock.share();
                 }
             }
         };

@@ -33,6 +33,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Direct Statement implementation for embedded DatabaseEngine
@@ -55,7 +56,8 @@ public class DirectStatement extends AbstractFrostlakeStatement {
     private final List<Long> generatedKeys = new ArrayList<>();
     private String lastQueryId;
     private boolean returnGeneratedKeys = false;
-    private static long keySequence = 0;
+    /** The last key handed out; statements of every connection draw from it, each on its own thread. */
+    private static final AtomicLong KEY_SEQUENCE = new AtomicLong();
 
     public DirectStatement(final Connection connection, final DatabaseEngine engine) {
         this.connection = connection;
@@ -181,7 +183,7 @@ public class DirectStatement extends AbstractFrostlakeStatement {
         // If this is an INSERT and generated keys are requested, create a synthetic key
         if (returnGeneratedKeys && sql.trim().toUpperCase(Locale.ROOT).startsWith("INSERT")) {
             // Generate a simple sequential key (in real implementation, would get from auto-increment column)
-            generatedKeys.add(++keySequence);
+            generatedKeys.add(KEY_SEQUENCE.incrementAndGet());
         }
         return Math.max(walk.updateCount(), 0);
     }
@@ -457,7 +459,7 @@ public class DirectStatement extends AbstractFrostlakeStatement {
 
         // If this is an INSERT and generated keys are requested, create a synthetic key
         if (returnGeneratedKeys && sql.trim().toUpperCase(Locale.ROOT).startsWith("INSERT")) {
-            generatedKeys.add(++keySequence);
+            generatedKeys.add(KEY_SEQUENCE.incrementAndGet());
         }
 
         return hasResultSet;

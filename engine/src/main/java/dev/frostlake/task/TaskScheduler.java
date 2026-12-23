@@ -39,6 +39,7 @@ import dev.frostlake.metastore.model.TaskExecution;
 import dev.frostlake.metastore.model.TaskExecutionState;
 import dev.frostlake.metastore.model.TaskState;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.transaction.EngineLockRelease;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,10 +55,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -106,6 +107,12 @@ public class TaskScheduler {
      * whose table took new rows.
      */
     private static final long SWEEP_SECONDS = 10L;
+    /** How many threads a pool fires its timers on while no run of its waits for a lock. */
+    private static final int POOL_THREADS = 4;
+    /** The pool whose thread the current one is, or null on a thread no pool of a scheduler started. */
+    private static final ThreadLocal<ScheduledThreadPoolExecutor> OWN_POOL = new ThreadLocal<>();
+    /** Held while a pool's size follows the runs that wait on its threads. */
+    private static final Object POOL_SIZING = new Object();
     /** The running scheduler's look for due dynamic tables and alerts on new data, or null while stopped. */
     private ScheduledFuture<?> sweep;
 
@@ -133,14 +140,81 @@ public class TaskScheduler {
      * permanently, so a later {@link #start()} needs a new one.
      */
     private static ScheduledExecutorService newSchedulerPool() {
-        return Executors.newScheduledThreadPool(4, new ThreadFactory() {
+        final ScheduledThreadPoolExecutor[] pool = new ScheduledThreadPoolExecutor[1];
+        pool[0] = new ScheduledThreadPoolExecutor(POOL_THREADS, new ThreadFactory() {
             @Override
             public Thread newThread(final Runnable r) {
-                final Thread t = new Thread(r, "frostlake-task-scheduler");
+                final Thread t = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        OWN_POOL.set(pool[0]);
+                        r.run();
+                    }
+                }, "frostlake-task-scheduler");
                 t.setDaemon(true);
                 return t;
             }
         });
+        return pool[0];
+    }
+
+    /**
+     * What a scheduled run gives up while it waits for a lock another session's transaction holds, with a thread
+     * more in the pool for as long as the wait lasts where the run is on one of the pool's threads: the wait may
+     * last as long as that transaction stays open, and as many waiting runs as the pool has threads would keep
+     * every other timer - the other tasks' and alerts', the dynamic tables' sweep - from firing meanwhile.
+     *
+     * @param release what the run gives up while it waits
+     * @return the same, sparing the pool the waiting thread
+     */
+    public EngineLockRelease sparingTimers(final EngineLockRelease release) {
+        final ScheduledThreadPoolExecutor pool = OWN_POOL.get();
+        if (pool == null) {
+            return release;
+        }
+        return new EngineLockRelease() {
+            private boolean waits;
+
+            @Override
+            public void release() {
+                // Before the engine is given up, and back only once it is held again: whoever sees the run wait
+                // sees the thread spared for it.
+                if (!waits) {
+                    waits = true;
+                    resize(pool, 1);
+                }
+                release.release();
+            }
+
+            @Override
+            public void pause(final long millis) throws InterruptedException {
+                release.pause(millis);
+            }
+
+            @Override
+            public void reacquire() {
+                try {
+                    release.reacquire();
+                } finally {
+                    if (waits) {
+                        waits = false;
+                        resize(pool, -1);
+                    }
+                }
+            }
+        };
+    }
+
+    /** One thread more or less for a pool's timers: a thread it no longer needs ends once it is idle. */
+    private static void resize(final ScheduledThreadPoolExecutor pool, final int by) {
+        synchronized (POOL_SIZING) {
+            pool.setCorePoolSize(Math.max(POOL_THREADS, pool.getCorePoolSize() + by));
+        }
+    }
+
+    /** How many threads the pool keeps for its timers now: more while runs wait for locks on some of them. */
+    int timerThreads() {
+        return scheduler instanceof ThreadPoolExecutor ? ((ThreadPoolExecutor) scheduler).getCorePoolSize() : 0;
     }
 
     /**
@@ -422,8 +496,10 @@ public class TaskScheduler {
             return;
         }
         reconcileAlerts();
-        final Map<Task, String> held = heldTasks();
         synchronized (armLock) {
+            // Read holding the timers: statements of different databases bring them in line beside each other, and a
+            // reading taken before another one dropped a task and cancelled its timer would arm that timer again.
+            final Map<Task, String> held = heldTasks();
             for (final Map.Entry<String, ArmedTask> armed : new ArrayList<>(armedTasks.entrySet())) {
                 final Task task = armed.getValue().getTask();
                 if (!armed.getKey().equals(held.get(task)) || task.getState() != TaskState.STARTED
@@ -443,8 +519,8 @@ public class TaskScheduler {
 
     /** The alert half of {@link #reconcile}. */
     private void reconcileAlerts() {
-        final Map<Alert, String> held = heldAlerts();
         synchronized (armLock) {
+            final Map<Alert, String> held = heldAlerts();
             for (final Map.Entry<String, Alert> armed : new ArrayList<>(armedAlerts.entrySet())) {
                 final Alert alert = armed.getValue();
                 if (!armed.getKey().equals(held.get(alert)) || alert.getState() != AlertState.STARTED) {
@@ -568,6 +644,16 @@ public class TaskScheduler {
      */
     void fallDue(final String key) {
         armedRuns.get(key).run();
+    }
+
+    /**
+     * Runs what the timer armed under a key runs when it falls due, now and on a thread of the pool, as the timer
+     * does.
+     *
+     * @param key the scheduler key of a task or an alert whose timer is armed
+     */
+    void fallDueOnPool(final String key) {
+        scheduler.execute(armedRuns.get(key));
     }
 
     /** Cancels every timer armed for this very alert, under whichever key it was armed. */

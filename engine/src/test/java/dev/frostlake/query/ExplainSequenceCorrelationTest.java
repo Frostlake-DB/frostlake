@@ -19,14 +19,14 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * EXPLAIN refuses a correlated subquery the account cannot evaluate beside a sequence's NEXTVAL, as a run refuses it
- * (live-verified): the plan reads the query's rows to judge the subquery and only looks at the value NEXTVAL would
- * draw, so the sequence does not move.
+ * EXPLAIN plans a correlated subquery beside a sequence's NEXTVAL as a run answers it: the plan only looks at the value
+ * NEXTVAL would draw, so the sequence does not move, and the run draws one value for each row. The plans and the run's
+ * answer are the engine's own; the value the sequence gives next is live-verified.
  */
 public class ExplainSequenceCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test
-    public void aNextvalDoesNotSpareTheSubquery() {
+    public void anExplainBesideANextvalLeavesTheSequenceWhereItWas() {
         engine.execute("CREATE OR REPLACE TABLE u53 (id INT, v INT)");
         engine.execute("INSERT INTO u53 VALUES (1, 10), (2, 20)");
         engine.execute("CREATE OR REPLACE SEQUENCE s53");

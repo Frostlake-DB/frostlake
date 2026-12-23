@@ -3021,6 +3021,15 @@ public class QueryExecutor implements ImportLocalizer {
      * @param waitingSince when this wait began ({@link System#nanoTime()})
      */
     public void awaitTableLock(final TableLockWait held, final long waitingSince) {
+        if (TableLockGate.sharesOnly() && ScriptedRequest.outermostLeaf()) {
+            // A statement of a request that runs beside others' and only shares the engine - one judged to reach no
+            // lock - would wait giving nothing up: the holder's COMMIT could not run until the timeout. It has
+            // changed nothing, and runs again from its start holding the engine alone, where it waits.
+            final Object running = StatementsHoldingRows.innermost();
+            if (running != null) {
+                throw EngineDemand.toWait(running);
+            }
+        }
         // The wait gives the engine up, and the statements other sessions run meanwhile share this executor: the
         // waiting request's block or procedure and its statement's start are set aside, so that those statements run
         // as their own and the request finds its own again when it holds the engine once more.
@@ -3037,6 +3046,37 @@ public class QueryExecutor implements ImportLocalizer {
             final QueryHistory waiting = runningRows.get().peek();
             if (waiting != null) {
                 waiting.addBlockedTime(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began));
+            }
+        }
+    }
+
+    /**
+     * Runs again a read a block makes outside a statement of its own - an expression's query, a cursor's as it opens
+     * - that met a stream another session's transaction holds: it waits for the holder and reads over what the
+     * holder left, as a query the block runs as a statement does (see TableLockGate#requireStreamFree), each holder
+     * it meets waited for LOCK_TIMEOUT on its own. A block that runs beside other sessions holds the engine alone
+     * from the wait to the answer, which the wait gives up: one that only shared it would keep the holder's COMMIT
+     * out for as long as it waited.
+     *
+     * @param first the holder the read met
+     * @param read  the read
+     * @return what it answers once nothing it reads is held
+     */
+    Object readOnceFree(final TableLockWait first, final ComputedStatement read) {
+        final ScriptedStep step = ScriptedRequest.carrying() ? ScriptedRequest.enter(ScriptedStep.ALONE) : null;
+        try {
+            TableLockWait held = first;
+            while (true) {
+                awaitTableLock(held, System.nanoTime());
+                try {
+                    return read.compute();
+                } catch (final TableLockWait again) {
+                    held = again;
+                }
+            }
+        } finally {
+            if (step != null) {
+                ScriptedRequest.leave(step, false);
             }
         }
     }
@@ -9915,9 +9955,10 @@ public class QueryExecutor implements ImportLocalizer {
     /**
      * Takes the time-travel snapshot of the tables the statement wrote. Where DML applies at once and the statement
      * runs in a transaction that outlives it, the rows it left are not committed: the snapshot waits for the
-     * transaction's end, so no point in time holds rows a ROLLBACK took back.
+     * transaction's end, so no point in time holds rows a ROLLBACK took back. A statement that failed settles what its
+     * undo left due the same way, so nothing waits on its thread for the statement the thread runs next.
      */
-    private void snapshotWrittenTables() {
+    public void snapshotWrittenTables() {
         if (!deferredApply && transactionManager.isLastingTransaction()) {
             transactionManager.getCurrentTransaction().holdSnapshots(storageEngine.takeDirtyTables());
         } else {

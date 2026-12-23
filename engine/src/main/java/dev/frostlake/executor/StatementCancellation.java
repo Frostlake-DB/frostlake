@@ -43,8 +43,13 @@ public final class StatementCancellation {
     /** One less than the calls of {@link #tick()} between two checks, a power of two. */
     private static final int TICK_MASK = 1023;
 
-    /** The calls of {@link #tick()} so far, counted without a lock. */
-    private static int ticks;
+    /** Each thread's calls of {@link #tick()} so far: a count of its own, which no other thread writes. */
+    private static final ThreadLocal<int[]> TICKS = new ThreadLocal<int[]>() {
+        @Override
+        protected int[] initialValue() {
+            return new int[1];
+        }
+    };
 
     private static final ThreadLocal<StatementCancellation> PINNED = new ThreadLocal<StatementCancellation>();
 
@@ -321,12 +326,13 @@ public final class StatementCancellation {
     }
 
     /**
-     * {@link #check()} once in every few thousand calls: what a loop over rows calls for each, at the cost of a
-     * count. The count is shared by every thread and kept without a lock, so a thread may check a little sooner or
-     * later than the interval; it never checks another thread's statement.
+     * {@link #check()} once in every thousand or so calls: what a loop over rows calls for each, at the cost of a
+     * count. Each thread counts its own calls, so the row loops of statements that run beside each other write
+     * nothing in common, and a statement is checked after that many rows of its own however many others run.
      */
     public static void tick() {
-        if ((++ticks & TICK_MASK) == 0) {
+        final int[] ticks = TICKS.get();
+        if ((++ticks[0] & TICK_MASK) == 0) {
             check();
         }
     }

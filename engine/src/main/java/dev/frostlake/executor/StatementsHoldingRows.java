@@ -32,7 +32,8 @@ import java.util.Deque;
  * given up in the middle of it - another session's committed change to those rows would be overwritten by what the
  * statement computed from them, or the statement would go on over storage that changed shape. A wait gives the
  * engine up only where no such statement runs (see {@link SystemWait}): in a query that reads no relation, a CALL,
- * and between the statements of a block or a procedure, whose statements are judged each for itself.
+ * and between the statements of a block or a procedure, whose statements are judged each for itself. A block's own
+ * expression - a condition's, a value's - holds rows where it reads a query.
  */
 public final class StatementsHoldingRows {
 
@@ -46,7 +47,28 @@ public final class StatementsHoldingRows {
             }
         };
 
+    /** How deep the thread is in a block's own expressions that read a query. */
+    private static final ThreadLocal<int[]> READING = new ThreadLocal<int[]>() {
+        @Override
+        protected int[] initialValue() {
+            return new int[1];
+        }
+    };
+
     private StatementsHoldingRows() {
+    }
+
+    /**
+     * A block's own expression that reads a query begins to be evaluated: it goes on over what the query read as a
+     * query goes on over its rows, so a wait in it holds the engine.
+     */
+    static void enterReading() {
+        READING.get()[0]++;
+    }
+
+    /** The expression {@link #enterReading} began has its value. */
+    static void leaveReading() {
+        READING.get()[0]--;
     }
 
     /** A statement begins to run on this thread. */
@@ -60,11 +82,34 @@ public final class StatementsHoldingRows {
     }
 
     /**
+     * Whether a statement is the only one running on this thread: one a request runs for itself, inside no other.
+     *
+     * @param statement the statement
+     * @return true for the outermost statement of the thread, while it runs
+     */
+    static boolean isOutermost(final FrostlakeParser.StatementContext statement) {
+        final Deque<FrostlakeParser.StatementContext> running = RUNNING.get();
+        return running.size() == 1 && running.peekLast() == statement;
+    }
+
+    /**
+     * The statement that last began on this thread and has not ended.
+     *
+     * @return the statement, or null where none runs
+     */
+    static FrostlakeParser.StatementContext innermost() {
+        return RUNNING.get().peekLast();
+    }
+
+    /**
      * Whether a statement running on this thread holds rows it has read, or may hold some.
      *
      * @return false where giving the engine up loses nothing a running statement goes on over
      */
     static boolean any() {
+        if (READING.get()[0] > 0) {
+            return true;
+        }
         for (final FrostlakeParser.StatementContext statement : RUNNING.get()) {
             if (holds(statement)) {
                 return true;
@@ -136,8 +181,9 @@ public final class StatementsHoldingRows {
 
     /**
      * Whether a statement goes on over rows it read. A query does when it reads a relation; a block's SELECT ... INTO
-     * the same way; a block, a CALL and the other statements of a block hold none themselves, nor does a statement
-     * that begins or ends a transaction or sets a session variable. Any other statement may.
+     * the same way, and its LET, assignment or RETURN of an expression that reads one; a block, a CALL and the other
+     * statements of a block hold none themselves, nor does a statement that begins or ends a transaction or sets a
+     * session variable. Any other statement may.
      */
     private static boolean holds(final FrostlakeParser.StatementContext statement) {
         if (statement.queryStatement() != null) {
@@ -145,10 +191,18 @@ public final class StatementsHoldingRows {
         }
         final FrostlakeParser.ProceduralStatementContext procedural = statement.proceduralStatement();
         if (procedural != null) {
-            return procedural.selectIntoStatement() != null && readsRelation(procedural);
+            return (procedural.selectIntoStatement() != null || givesAValue(procedural))
+                && readsRelation(procedural);
         }
         return statement.transactionStatement() == null && statement.sessionSetStatement() == null
             && statement.sessionUnsetStatement() == null;
+    }
+
+    /** A LET, an assignment or a RETURN of an expression's value: it works the expression out and runs no statement. */
+    private static boolean givesAValue(final FrostlakeParser.ProceduralStatementContext procedural) {
+        return procedural.letStatement() != null && procedural.letStatement().booleanExpr() != null
+            || procedural.assignmentStatement() != null && procedural.assignmentStatement().booleanExpr() != null
+            || procedural.returnStatement() != null && procedural.returnStatement().booleanExpr() != null;
     }
 
     /** Whether a query's tree reads a relation anywhere: a FROM clause's, a common table expression, TABLE name. */

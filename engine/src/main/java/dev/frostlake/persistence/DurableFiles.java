@@ -17,6 +17,8 @@
 package dev.frostlake.persistence;
 
 import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -27,6 +29,10 @@ import org.slf4j.LoggerFactory;
 /**
  * Forcing files and directories' entries onto the disk. A file created, or renamed into place, is durable only once the
  * directory naming it is: a crash before that may lose the name although the file's bytes were forced.
+ *
+ * <p>A thread whose interrupt flag is set forces them as any other does (see {@link InterruptHold}): a file through
+ * its descriptor, which an interrupt cannot close, and a directory, which only a channel opens, with the flag taken
+ * down and again when an interrupt arriving meanwhile closed the channel under it.
  */
 final class DurableFiles {
 
@@ -42,8 +48,8 @@ final class DurableFiles {
      * @throws IOException when the file cannot be opened or forced
      */
     static void syncFile(final Path file) throws IOException {
-        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
-            channel.force(true);
+        try (RandomAccessFile opened = new RandomAccessFile(file.toFile(), "rw")) {
+            opened.getFD().sync();
         }
     }
 
@@ -52,15 +58,29 @@ final class DurableFiles {
      * a rename durable by itself, so a failure to open one is passed over.
      *
      * @param dir the directory
+     * @return whether the entries were forced
      */
-    static void syncDirectory(final Path dir) {
+    static boolean syncDirectory(final Path dir) {
         if (dir == null) {
-            return;
+            return false;
         }
-        try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
-            channel.force(true);
-        } catch (final IOException cannotSync) {
-            logger.debug("Could not force directory {} to disk: {}", dir, cannotSync.getMessage());
+        boolean interrupted = InterruptHold.take();
+        try {
+            while (true) {
+                try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
+                    channel.force(true);
+                    return true;
+                } catch (final ClosedByInterruptException interruptedMeanwhile) {
+                    // The interrupt closed the channel, not the disk: it is kept for the caller, and the entries are
+                    // forced through a channel opened anew.
+                    interrupted |= InterruptHold.take();
+                } catch (final IOException cannotSync) {
+                    logger.debug("Could not force directory {} to disk: {}", dir, cannotSync.getMessage());
+                    return false;
+                }
+            }
+        } finally {
+            InterruptHold.giveBack(interrupted);
         }
     }
 }

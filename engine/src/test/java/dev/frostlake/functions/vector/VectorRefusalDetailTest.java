@@ -17,6 +17,7 @@
 package dev.frostlake.functions.vector;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * dimension; a vector cast to another vector type is refused at the cast, and a source with no conversion
  * to a vector is an unsupported data type, over an empty table too. A whole-day unit asked of a TIME, or a
  * word that is no unit, is refused on one line after the prefix. Each expected answer is the account's own, but
- * the refusal of a row read under a dimension of -1 (live answers an internal error here).
+ * the refusal of a row read under a dimension of -1 (live answers an internal error here) and the refusal of
+ * TO_VARCHAR beside a format, which is the engine's own.
  */
 public class VectorRefusalDetailTest extends BaseDatabaseTest {
 
@@ -278,8 +280,9 @@ public class VectorRefusalDetailTest extends BaseDatabaseTest {
     /** Beside a FROM clause, the refusal of TO_VARCHAR with a format comes before the cast's value is ever read. */
     @Test
     public void toVarcharIsRefusedBeforeTheCastsValueIsRead() {
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, NULL)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,2,NULL]::VECTOR(FLOAT,3), 'x') FROM vec_store"));
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, NULL)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([1,2,NULL]::VECTOR(FLOAT,3), 'x') FROM vec_store");
         assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function [UPPER(CAST(ARRAY_CONSTRUCT(1, 2, null) AS VECTOR(FLOAT, 3)), 1)] expected 1, got 2",
             answer("SELECT UPPER([1,2,NULL]::VECTOR(FLOAT,3), 1)"));
     }

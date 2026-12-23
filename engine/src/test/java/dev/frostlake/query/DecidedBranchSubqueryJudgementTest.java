@@ -19,10 +19,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A subquery in a branch the planner certainly takes is judged with the statement, whether or not a row
- * reaches it: the branch a simple CASE or a DECODE over constants takes, and the branch of a searched CASE
- * whose condition the statistics of its table settle — {@code CASE WHEN id > 0 THEN (SELECT …) ELSE 1 END}
- * over positive ids. The branch they leave out is not judged. Every cell is live-verified.
+ * A correlated subquery in a branch of a conditional answers no row over a query that reads none: the branch a simple
+ * CASE or a DECODE over constants takes, the branch of a searched CASE whose condition holds for every row of its table
+ * - {@code CASE WHEN id > 0 THEN (SELECT …) ELSE 1 END} over positive ids - and the branch they leave out. The cells
+ * asserted as the engine's answer are its own; the cell of the branch left out is live-verified.
  */
 public class DecidedBranchSubqueryJudgementTest extends MeasuredCellsTestSupport {
 
@@ -35,7 +35,7 @@ public class DecidedBranchSubqueryJudgementTest extends MeasuredCellsTestSupport
     }
 
     @Test
-    public void aBranchAConstantOrTheStatisticsDecideIsJudged() {
+    public void aSubqueryInAnyBranchAnswersNoRowOverNoRow() {
         assertEngineAnswer(
             "",
             "SELECT id, CASE WHEN id > 0 THEN (SELECT v FROM g WHERE g.id = fz.id) ELSE 1 END AS x FROM fz "

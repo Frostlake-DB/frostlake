@@ -471,6 +471,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * is what the engine composes for itself to evaluate an expression.
      */
     private void rejectWhileTransactionAborted(final FrostlakeParser.StatementContext ctx) {
+        // An abort another session carried out while this request held nothing of the engine - between two
+        // statements of its block, in a wait - is the session's from its next statement on.
+        queryExecutor.getTransactionManager().abortedWhileWaiting();
         if (queryExecutor.getTransactionManager().getAbortedTransaction() == null || queryExecutor.isUnrecorded()) {
             return;
         }
@@ -852,7 +855,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     @Override
     public Object visitDropStatement(final FrostlakeParser.DropStatementContext ctx) {
         try {
-            return ddlHandler.handleDropStatement(ctx);
+            while (true) {
+                try {
+                    return ddlHandler.handleDropStatement(ctx);
+                } catch (final StaleComputation stale) {
+                    // A DROP TABLE found, once it held what it drops the table under, that the name no longer
+                    // stood for the table it had judged: nothing was dropped yet, and it runs again holding that.
+                    logger.trace("A DROP TABLE runs again: its table moved before it was held");
+                }
+            }
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
             if (e instanceof ProceduralException) throw (ProceduralException) e;
@@ -1449,13 +1460,26 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // A query of an explicit transaction that meets a stream another session's transaction holds waits for it and
         // runs again (see TableLockGate#requireStreamFree).
         long waitingSince = 0L;
-        while (true) {
-            try {
-                return readHolding(ctx);
-            } catch (final TableLockWait held) {
-                // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
-                waitingSince = System.nanoTime();
-                queryExecutor.awaitTableLock(held, waitingSince);
+        // The one query of a request that only shares the engine sleeps its SYSTEM$WAIT calls once it has its rows,
+        // the engine given up meanwhile (see DeferredWaits).
+        final boolean gathersWaits = DeferredWaits.begin(ctx);
+        try {
+            while (true) {
+                try {
+                    final Object answer = readHolding(ctx);
+                    if (gathersWaits) {
+                        DeferredWaits.sleep();
+                    }
+                    return answer;
+                } catch (final TableLockWait held) {
+                    // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
+                    waitingSince = System.nanoTime();
+                    queryExecutor.awaitTableLock(held, waitingSince);
+                }
+            }
+        } finally {
+            if (gathersWaits) {
+                DeferredWaits.end();
             }
         }
     }
@@ -1482,6 +1506,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         } finally {
             OptimisticRead.leaveQuery();
         }
+        // What the first reading's waits gathered is not slept twice.
+        DeferredWaits.runsAgain();
         return queryHandler.handleQueryStatement(ctx);
     }
 
@@ -2263,7 +2289,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (query.forUpdateClause() != null) {
                 queryHandler.handleQueryStatement(query);
             }
-            resultSet = queryExecutor.executeSelectFromContext(query.selectStatement());
+            resultSet = openedOver(query);
         } catch (final RuntimeException refused) {
             // A bound value echoed as a predicate is named by its placeholder (see UsingBindEcho).
             final RuntimeException thrown = binds.isEmpty() ? refused
@@ -2276,6 +2302,23 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
         logger.trace("Opened cursor: {}", cursorName);
         return null;
+    }
+
+    /**
+     * The rows a cursor opens over. A query that meets a stream another session's transaction holds waits for the
+     * holder and runs again, as one the block runs as a statement does (see QueryExecutor#readOnceFree).
+     */
+    private ResultSet openedOver(final FrostlakeParser.QueryStatementContext query) {
+        try {
+            return queryExecutor.executeSelectFromContext(query.selectStatement());
+        } catch (final TableLockWait held) {
+            return (ResultSet) queryExecutor.readOnceFree(held, new ComputedStatement() {
+                @Override
+                public Object compute() {
+                    return queryExecutor.executeSelectFromContext(query.selectStatement());
+                }
+            });
+        }
     }
 
     @Override
@@ -2781,7 +2824,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         } catch (final RuntimeException failed) {
             failure = failed;
         } finally {
-            leftOpen = transactions.exitScope();
+            leftOpen = transactions.exitScope(level);
             if (security != null) {
                 security.getSessionContext().setExecutableOwner(callerOwner);
                 security.getSessionContext().setRestrictedCaller(callerRestricted);

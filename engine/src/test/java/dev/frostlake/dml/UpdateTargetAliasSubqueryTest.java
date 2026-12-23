@@ -26,8 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * An UPDATE whose target carries an alias: a subquery of a SET value reads the target's row by that alias, as
- * one of the WHERE does, and the table's own name names nothing once the alias replaced it. Every cell is
- * live-verified.
+ * one of the WHERE does, and the table's own name names nothing once the alias replaced it. The update through a
+ * subquery of plain rows is the engine's own answer; every other cell is live-verified.
  */
 public class UpdateTargetAliasSubqueryTest extends BaseDatabaseTest {
 

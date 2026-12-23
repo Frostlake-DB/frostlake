@@ -112,6 +112,18 @@ public final class TableLockGate {
     }
 
     /**
+     * Whether the request running on this thread may wait for a lock, yet only shares the engine as it stands: its
+     * wait would give nothing up (see {@link EngineLockRelease#sharesOnly}), so its statement first comes to hold
+     * the engine alone.
+     *
+     * @return true where a wait would keep the holder's own requests out
+     */
+    public static boolean sharesOnly() {
+        final EngineLockRelease release = RELEASES.get();
+        return release != null && release.sharesOnly();
+    }
+
+    /**
      * Sleeps a while with the engine's lock given up, as a wait for a lock does, where the request running on this
      * thread may give it up: another session's statements run meanwhile, one that lists or cancels this one among
      * them. Elsewhere the thread sleeps holding it.
@@ -147,6 +159,13 @@ public final class TableLockGate {
                 outer = outer.getOuter()) {
             if (outer.hasWritten(fullyQualifiedName)) {
                 throw new TableLockWait(outer, fullyQualifiedName, tableName);
+            }
+        }
+        // So does the session's transaction that a text of several statements runs beside: the statement commits on
+        // its own, and that transaction goes on only once the text has run.
+        for (final Transaction aside : transactions.setAsideOfOwnSession()) {
+            if (aside.hasWritten(fullyQualifiedName)) {
+                throw new TableLockWait(aside, fullyQualifiedName, tableName);
             }
         }
     }
@@ -218,6 +237,11 @@ public final class TableLockGate {
                 throw TableLockWait.onStream(outer, stream, resource, streamName);
             }
         }
+        for (final Transaction aside : transactions.setAsideOfOwnSession()) {
+            if (aside.holdsStreamLock(stream)) {
+                throw TableLockWait.onStream(aside, stream, resource, streamName);
+            }
+        }
         if (!meetsLocks() || ownSession == null) {
             return;
         }
@@ -244,6 +268,9 @@ public final class TableLockGate {
     public static void requireLoadFree(final TransactionManager transactions, final Transaction loader,
                                        final Long ownSession, final String fullyQualifiedName,
                                        final String tableName, final Set<Long> temporaryHolders) {
+        if (transactions.setAsideOfOwnSession().contains(loader)) {
+            throw new TableLockWait(loader, fullyQualifiedName, tableName);
+        }
         if (!meetsLocks() || ownSession == null || loader.getSessionNumber() == null
                 || ownSession.equals(loader.getSessionNumber())
                 || temporaryHolders.contains(loader.getSessionNumber())

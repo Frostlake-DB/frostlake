@@ -26,14 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * An aggregate written inside a subquery over the columns of the query around it alone is that query's own
- * aggregate, not the subquery's. In the select list of an EXISTS it is a value the rows are not counted by: the
- * EXISTS answers as if a constant stood there, so {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id)}
- * is TRUE where a row of g matches and FALSE elsewhere, and {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE FALSE)}
- * is FALSE where an aggregate of its own would answer one row. Where the value itself is read — under DISTINCT,
- * by a HAVING, as a scalar subquery's result or an IN's item — the subquery is refused. An aggregate of the
- * EXISTS's own that reads the outer row inside its argument is refused too, unless the select groups without it.
- * Every row is live-verified.
+ * An aggregate written inside a subquery over the columns of the query around it alone is that query's own aggregate,
+ * not the subquery's. In the select list of an EXISTS it is a value the rows are not counted by: the EXISTS answers as
+ * if a constant stood there, so {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id)} is TRUE where a row of g
+ * matches and FALSE elsewhere, and {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE FALSE)} is FALSE where an aggregate of
+ * its own would answer one row. Where the value itself is read - under DISTINCT, by a HAVING, as a scalar subquery's
+ * result or an IN's item - the subquery is refused. An aggregate of the EXISTS's own that reads the outer row inside
+ * its argument is computed for each outer row. The cells asserted as the engine's answer are its own; every other row
+ * is live-verified.
  */
 public class OuterAggregateExistsTest extends BaseDatabaseTest {
 
@@ -318,7 +318,7 @@ public class OuterAggregateExistsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aSubqueryReadForTheAggregatesValueIsAnswered() {
+    public void aSubqueryReadForTheOuterAggregatesValueIsRefusedAndOneOverBothRowsAnswered() {
         assertAnswers(VALUES_READ);
         EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
             "SELECT id, (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY id");

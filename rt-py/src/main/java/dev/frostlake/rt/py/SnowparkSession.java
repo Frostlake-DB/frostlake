@@ -103,36 +103,32 @@ public class SnowparkSession {
         }
     }
 
-    /** Begins a lent statement when the calling thread is not the session's own; answers whether it did. */
+    /**
+     * Begins a lent statement when the calling thread is not the session's own; answers whether it did. The engine
+     * admits it only while the handler runs: once it has returned, its statement no longer holds the engine. A
+     * session made outside a handler and outside a request has no statement that holds the engine, so another
+     * thread's statement is one of its own.
+     */
     private boolean lendIfForeign() {
-        final boolean lent = Thread.currentThread() != owner;
-        if (lent) {
-            if (call != null) {
-                // Only while the handler runs: once it has returned, its statement no longer holds the engine.
-                call.enterLent();
-            }
-            if (ownerRequest != null && !ownerRequest.holdsEngineAlone()) {
-                if (call != null) {
-                    call.leaveLent();
-                }
-                // The request went alone as the handler started its thread; a thread made some other way is not
-                // known to it, and its statement would run beside other sessions' with nothing held.
-                throw new IllegalStateException("A statement sent from a thread the procedure's handler did not"
-                    + " start through threading cannot run beside other sessions' statements");
-            }
-            engine.beginLentStatement(lentScope);
+        if (Thread.currentThread() == owner || call == null && ownerRequest == null) {
+            return false;
         }
-        return lent;
+        engine.beginLentStatement(lentScope);
+        if (ownerRequest != null && !ownerRequest.holdsEngineAlone()) {
+            engine.endLentStatement();
+            // The request went alone as the handler started its thread; a thread made some other way is not
+            // known to it, and its statement would run beside other sessions' with nothing held.
+            throw new IllegalStateException("A statement sent from a thread the procedure's handler did not"
+                + " start through threading cannot run beside other sessions' statements");
+        }
+        return true;
     }
 
     /** Ends what {@link #lendIfForeign} began. */
     private void endLent(final boolean lent) {
         if (lent) {
             engine.endLentStatement();
-            if (call != null) {
-                call.leaveLent();
-            }
-        } else {
+        } else if (Thread.currentThread() == owner) {
             // A USE or a BEGIN the statement ran is where the next lent statement stands.
             lentScope = engine.lendableScope();
         }
@@ -195,6 +191,9 @@ public class SnowparkSession {
      * failing probe query would.
      */
     public boolean tableExists(final String tableName) {
+        // On a thread the handler started the probe reads where the session stands, as a statement it sends does,
+        // and only while the handler runs: the refusal of a thread that outlived it is not an answer of "missing".
+        final boolean lent = lendIfForeign();
         final boolean parked = ScriptedRequest.resume();
         try {
             // The shim hands over the name the handler wrote — save_as_table('shim_target') — which is
@@ -206,6 +205,7 @@ public class SnowparkSession {
             return false;
         } finally {
             ScriptedRequest.parkAgain(parked);
+            endLent(lent);
         }
     }
 

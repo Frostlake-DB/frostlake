@@ -19,12 +19,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A filter the statistics rule out spares the subquery it stands in, although a column it reads holds a NULL: a NULL
- * satisfies no comparison, so the interval of the values the column holds besides its NULLs proves the filter keeps
- * no row, and the correlation beside it, or the item reading the outer row, is never planned. Over {@code i.n}
- * holding 1 to 5 and a NULL, {@code i.n = 99}, {@code i.n > 5}, {@code i.n BETWEEN 10 AND 20}, {@code i.n IN (98,
- * 99)}, {@code NOT (i.n <= 5)} and {@code i.n + 1 = 99} prune, where {@code i.n > 4}, {@code i.n IS NULL},
- * {@code i.n <> 99} and {@code COALESCE(i.n, 99) = 99} keep the refusal (live-verified).
+ * A filter over a column that holds a NULL beside its values, standing beside a correlation or an item reading the
+ * outer row: a NULL satisfies no comparison, so over {@code i.n} holding 1 to 5 and a NULL, {@code i.n = 99}, {@code
+ * i.n > 5}, {@code i.n BETWEEN 10 AND 20}, {@code i.n IN (98, 99)}, {@code NOT (i.n <= 5)} and {@code i.n + 1 = 99}
+ * keep no row, and {@code i.n > 4}, {@code i.n IS NULL}, {@code i.n <> 99} and {@code COALESCE(i.n, 99) = 99} keep
+ * some; the subquery is computed for each outer row under either. The cells asserted as the engine's answer are its
+ * own; every other cell is live-verified.
  */
 public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
 

@@ -45,9 +45,6 @@ import java.sql.Statement;
 import java.sql.Struct;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import java.util.Collections;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 
 /**
@@ -123,16 +120,6 @@ public class DirectConnection extends AbstractFrostlakeConnection
         }
     };
 
-    /**
-     * Every transaction a direct connection has opened, across all of them.
-     *
-     * <p>A connection with no transaction of its own must clear a binding left by ANOTHER connection,
-     * or it reads that connection's uncommitted rows — but it must NOT clear a binding left by plain
-     * engine use on the same thread, which the statement machinery carries between statements. Only a
-     * transaction in this set is known to belong to a connection, so only that one is cleared.
-     */
-    private static final Set<Long> CONNECTION_OWNED_TRANSACTIONS =
-        Collections.newSetFromMap(new ConcurrentHashMap<Long, Boolean>());
     /** The session's MULTI_STATEMENT_COUNT (1 = single statement only, 0 = any). */
     private int multiStatementCount = 1;
 
@@ -423,7 +410,8 @@ public class DirectConnection extends AbstractFrostlakeConnection
             sessionTransactionId = transactions.getCurrentTransactionId();
             sessionInTransaction = transactions.hasActiveTransaction() || transactions.getAbortedTransaction() != null;
             if (sessionTransactionId != null) {
-                CONNECTION_OWNED_TRANSACTIONS.add(sessionTransactionId);
+                // Known as a connection's from here on: see bindOwnTransaction.
+                transactions.boundIsHeldByConnection();
             }
             if (session.resultColumnsCaseInsensitive()) {
                 labelsIgnoreCase = true;
@@ -445,6 +433,12 @@ public class DirectConnection extends AbstractFrostlakeConnection
     /**
      * Bind this connection's transaction for the statement about to run.
      *
+     * <p>A connection with no transaction of its own must clear a binding left by ANOTHER connection,
+     * or it reads that connection's uncommitted rows — but it must NOT clear a binding left by plain
+     * engine use on the same thread, which the statement machinery carries between statements. Only a
+     * transaction a connection took as its session's is known to belong to one, so only that one is cleared;
+     * the transaction itself says so, since two engines number theirs alike.
+     *
      * @param transactions the engine's transaction manager
      */
     private void bindOwnTransaction(final TransactionManager transactions) {
@@ -452,8 +446,7 @@ public class DirectConnection extends AbstractFrostlakeConnection
             transactions.setCurrentTransaction(sessionTransactionId);
             return;
         }
-        final Long bound = transactions.getCurrentTransactionId();
-        if (bound != null && CONNECTION_OWNED_TRANSACTIONS.contains(bound)) {
+        if (transactions.isBoundHeldByConnection()) {
             transactions.setCurrentTransaction(null);
         }
     }
@@ -552,7 +545,6 @@ public class DirectConnection extends AbstractFrostlakeConnection
                 rollback.run();
             }
         }
-        CONNECTION_OWNED_TRANSACTIONS.remove(open);
         sessionTransactionId = null;
     }
 

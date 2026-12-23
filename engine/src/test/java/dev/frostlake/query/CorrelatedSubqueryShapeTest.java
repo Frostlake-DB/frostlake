@@ -28,13 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Live evaluates a correlated subquery only in the shapes its planner can turn into a join, and refuses the
- * rest as "Unsupported subquery type cannot be evaluated", positioned at the subquery's SELECT (an EXISTS at
- * its keyword), when a row first needs it. A value subquery must promise one row by its shape: an aggregate
- * with no GROUP BY or LIMIT, or a FROM-less select with no filter. Its filters, and an EXISTS or IN
- * subquery's, may read the outer row only through comparisons that keep each operand to one side. Live
- * answers from metadata first, so a subquery over an empty table, or over an outer table of one row, is
- * never refused. Every cell is live-verified.
+ * A correlated subquery is computed for each outer row, whatever its shape. A value subquery gives the one row it
+ * answers - an aggregate, plain rows under any filter, a GROUP BY, a LIMIT or a FROM-less select - and fails where it
+ * answers several for one outer row, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}; its filters, and an
+ * EXISTS or IN subquery's, read the outer row through any condition. An aggregate over the outer row alone stays
+ * refused, and a QUALIFY with no window function keeps its own refusal. The cells asserted as the engine's answer are
+ * its own; every other cell is live-verified.
  */
 public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
 
@@ -65,9 +64,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         assertTrue(String.valueOf(refused.getMessage()).contains(fragment), refused.getMessage());
     }
 
-    /** A correlated subquery read as a value: an aggregate with no GROUP BY or LIMIT, or a FROM-less select with no filter. */
+    /** A correlated subquery read as a value gives its one row, whatever its shape, and fails where it answers several. */
     @Test
-    public void aValueSubqueryMustPromiseOneRowByItsShape() {
+    public void aValueSubqueryGivesItsOneRowWhateverItsShape() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
@@ -168,9 +167,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         }
     }
 
-    /** A correlated EXISTS or IN subquery: any shape but a LIMIT or a set operation, its filters held to the same rule. */
+    /** A correlated EXISTS or IN subquery of any shape, a FROM-less one and one filtered by the outer row alone included. */
     @Test
-    public void existsAndInTakeAnyShapeButALimitOrASetOperation() {
+    public void existsAndInTakeAnyShape() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
@@ -198,9 +197,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         }
     }
 
-    /** A filter may read the outer row only through comparisons whose operands keep to one side; an empty outer query never meets the refusal. */
+    /** A filter reads the outer row through any condition, its operands mixing the two rows or not. */
     @Test
-    public void aFilterReadsTheOuterRowOnlyThroughOneSidedComparisons() {
+    public void aFilterReadsTheOuterRowThroughAnyCondition() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452B_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
@@ -340,9 +339,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         }
     }
 
-    /** The refusal where the subquery sits: a function argument, a WHERE, an UPDATE or DELETE, a LATERAL or a LIMITed query. */
+    /** A value subquery wherever it sits: a function argument, a WHERE, a DELETE, a LATERAL or a LIMITed query. */
     @Test
-    public void theRefusalReachesEveryPlacement() {
+    public void aValueSubqueryIsAnsweredInEveryPlacement() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452C_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR)");
@@ -368,9 +367,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         }
     }
 
-    /** Metadata first: a subquery over an empty table is pruned, and one over an outer table of one row is read row by row. */
+    /** A subquery over an empty table answers no row, and one over an outer table of one row is read as over any other. */
     @Test
-    public void liveAnswersFromMetadataBeforeTheShape() {
+    public void aSubqueryOverAnEmptyTableOrAnOuterTableOfOneRowIsAnswered() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452D_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");

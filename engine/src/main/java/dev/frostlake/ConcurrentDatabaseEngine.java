@@ -171,17 +171,23 @@ public class ConcurrentDatabaseEngine {
         // Refused before it is registered again: an aborted session that registered anew could be aborted anew.
         requireLiveSession(session);
         admit(session);
+        // A request sent from inside one this thread runs - a handler's - runs under what that one holds, and ends
+        // no session as it returns: ending one takes the engine alone, which the thread holds. The request around it
+        // ends them once it holds nothing, as a statement sent through a connection from inside another leaves it.
+        final boolean inside = access.heldByCurrentThread();
         try {
             return executeInSession(sql, session, clientAutoCommit, false);
         } finally {
             session.requestLeaves();
-            // A session this request aborted — its own included — ends now that the request holds no lock.
-            engine.getSessionDirectory().endAborted();
-            if (session.getSettings().isAborted()) {
-                // The request of a session another one aborted is answered once the session has ended: its
-                // transaction rolled back and its locks released, as live answers it. Another request may be ending
-                // the session as this one returns; this waits for it, or ends the session itself.
-                endSession(session);
+            if (!inside) {
+                // A session this request aborted — its own included — ends now that the request holds no lock.
+                engine.getSessionDirectory().endAborted();
+                if (session.getSettings().isAborted()) {
+                    // The request of a session another one aborted is answered once the session has ended: its
+                    // transaction rolled back and its locks released, as live answers it. Another request may be
+                    // ending the session as this one returns; this waits for it, or ends the session itself.
+                    endSession(session);
+                }
             }
         }
     }

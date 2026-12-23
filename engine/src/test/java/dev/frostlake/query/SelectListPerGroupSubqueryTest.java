@@ -19,12 +19,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A grouped select list's MAX, MIN, SUM, COUNT or ANY_VALUE over a subquery that reads the group's keys, standing
- * under a comparison or an IS NULL, is computed once for the group over its keys, as a HAVING computes it: NOT,
- * AND, OR, CASE, IFF and COALESCE over the test keep three-valued logic, a group of two rows counts the subquery's
- * row once, a subquery reading a column the select does not group by is refused at the column, one with an
- * aggregate of its own is refused as nested aggregates, and the aggregate standing bare or under arithmetic stays
- * refused (all live-verified).
+ * A grouped select list's MAX, MIN, SUM, COUNT or ANY_VALUE over a subquery that reads the group's keys is computed
+ * once for the group over its keys, as a HAVING computes it, standing bare, under arithmetic, under a comparison or an
+ * IS NULL: NOT, AND, OR, CASE, IFF and COALESCE over a test of it keep three-valued logic, a group of two rows counts
+ * the subquery's row once, a subquery reading a column the select does not group by is refused at the column, and one
+ * with an aggregate of its own is refused as nested aggregates. The cells of the aggregate standing bare or under
+ * arithmetic are the engine's own answer; every other cell is live-verified.
  */
 public class SelectListPerGroupSubqueryTest extends MeasuredCellsTestSupport {
 

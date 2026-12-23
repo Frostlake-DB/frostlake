@@ -19,9 +19,10 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A VALUES list in a subquery's FROM carries its own columns - its alias's column list, or COLUMN1 onwards - so a
- * name it does not carry reads the outer row, and a grouped query's subquery that aggregates the outer row over
- * the list is refused as an unsupported subquery (all live-verified).
+ * A VALUES list in a subquery's FROM carries its own columns - its alias's column list, or COLUMN1 onwards - so a name
+ * it does not carry reads the outer row, and a grouped query's subquery that aggregates the outer row over the list is
+ * refused as an unsupported subquery. One cell, the outer row read as plain rows over the list, is the engine's own
+ * answer; every other cell is live-verified.
  */
 public class ValuesScopeCorrelationTest extends MeasuredCellsTestSupport {
 

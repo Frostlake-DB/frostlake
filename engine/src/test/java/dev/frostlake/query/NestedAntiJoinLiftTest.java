@@ -19,12 +19,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * An anti-join nested in a correlated subquery that reads the outer row alone — a NOT IN or a comparison with ALL of
- * the outer row's bare columns over a select of its own correlated with the outer row — is lifted out of the
- * subquery, so the subquery is answered in a select list, a WHERE's scalar, a HAVING and as an UPDATE's or a
- * MERGE's SET value; inside an EXISTS or an IN of a WHERE, a DELETE's and an UPDATE's too, it is refused at the
- * anti-join's own query. A nested membership or EXISTS the statistics prove FALSE is folded away, and an UPDATE's or
- * a MERGE's SET value is refused for a keyed anti-join over a query that may answer NULL (live-verified).
+ * An anti-join nested in a correlated subquery that reads the outer row - a NOT IN or a comparison with ALL of the
+ * outer row's bare columns over a select of its own correlated with the outer row - is computed with the subquery, in a
+ * select list, a WHERE's scalar, a HAVING, an EXISTS or an IN of a WHERE, a DELETE's and an UPDATE's too, and as an
+ * UPDATE's or a MERGE's SET value. A nested membership or EXISTS that never holds answers no row, and an UPDATE's or a
+ * MERGE's SET value, as an UPDATE's WHERE, is refused for a keyed anti-join of its own over a query that may answer
+ * NULL. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
 

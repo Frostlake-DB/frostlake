@@ -25,9 +25,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A subquery whose FROM joins a lateral query to another relation: {@code (SELECT MAX(l.v) FROM u y, LATERAL
- * (SELECT y.k v) l)}. The lateral query's columns are in scope there as in a statement's own FROM, and the
- * subquery is planned only where it is run once or stands as a join of the query around it. Every cell is
+ * A subquery whose FROM joins a lateral query to another relation: {@code (SELECT MAX(l.v) FROM u y, LATERAL (SELECT
+ * y.k v) l)}. The lateral query's columns are in scope there as in a statement's own FROM, and the subquery is planned
+ * only where it is run once or stands as a join of the query around it. A derived table reading the outer row with no
+ * LATERAL written is computed for each outer row; its two cells are the engine's own answer, and every other cell is
  * live-verified.
  */
 public class LateralQuerySubqueryTest extends BaseDatabaseTest {

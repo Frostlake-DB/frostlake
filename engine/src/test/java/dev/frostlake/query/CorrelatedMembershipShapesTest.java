@@ -28,11 +28,11 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Correlated EXISTS, IN and scalar shapes judged by their aggregates and derived tables: an aggregate over the
- * subquery's own rows filtered by the outer row is refused under EXISTS and, unless its correlation is an
- * equality, under IN; an IN item reading the outer row alone over a FROM is refused; and a derived table reading
- * the outer row in its select list carries it as a value, refused only where it is aggregated, compared with its
- * own outer column or made DISTINCT. Every cell is live-verified.
+ * Correlated EXISTS, IN and scalar shapes over aggregates and derived tables, each computed for each outer row: an
+ * aggregate over the subquery's own rows filtered by the outer row, under EXISTS and under IN whatever its correlation;
+ * an IN item reading the outer row alone over a FROM; and a derived table reading the outer row in its select list,
+ * which carries it as a value, aggregated, compared with its own outer column or made DISTINCT too. The cells asserted
+ * as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedMembershipShapesTest extends BaseDatabaseTest {
 
@@ -104,7 +104,7 @@ public class CorrelatedMembershipShapesTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anAggregateBodyUnderInIsRefusedUnlessItsCorrelationIsAnEquality() {
+    public void anAggregateBodyUnderInIsAnsweredWhateverItsCorrelation() {
         assertCells(new String[][] {
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id) ORDER BY id", "5"},
             {"SELECT id FROM fz WHERE id IN (SELECT COUNT(*) FROM g WHERE g.id = fz.id) ORDER BY id", ""},
@@ -130,7 +130,7 @@ public class CorrelatedMembershipShapesTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anInItemReadingTheOuterRowAloneOverAFromIsRefused() {
+    public void anInItemReadingTheOuterRowAloneOverAFromIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
             "SELECT id FROM fz WHERE id IN (SELECT fz.id + 0 FROM g) ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",

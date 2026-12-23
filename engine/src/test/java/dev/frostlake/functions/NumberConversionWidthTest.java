@@ -39,6 +39,12 @@ public class NumberConversionWidthTest extends MeasuredCellsTestSupport {
             {"SELECT TO_NUMBER('12', NULL::FLOAT)", notConstant(2, "TO_NUMBER", "SYSTEM$NULL_TO_REAL(null)")},
             {"SELECT TO_NUMBER('12', NULL::VARIANT)", notConstant(2, "TO_NUMBER", "SYSTEM$NULL_TO_VARIANT(null)")},
             {"SELECT TO_DECIMAL('12', NULL::NUMBER(3,1))", notConstant(2, "TO_DECIMAL", "SYSTEM$NULL_TO_FIXED(null)")},
+            {"SELECT TO_NUMBER('12', NULL::INT, 0)", notConstant(2, "TO_NUMBER", "SYSTEM$NULL_TO_FIXED(null)")},
+            {"SELECT TRY_TO_NUMBER('12', NULL::INT)", notConstant(2, "TO_NUMBER", "SYSTEM$NULL_TO_FIXED(null)")},
+            {"SELECT TO_NUMBER('12', NULL::VARCHAR), TO_NUMBER('12.5', 5, NULL::INT)",
+                notConstant(3, "TO_NUMBER", "SYSTEM$NULL_TO_FIXED(null)")},
+            {"SELECT TO_NUMBER('12', NULLIF(5,5))", notConstant(2, "TO_NUMBER", "NULLIF(5, 5)")},
+            {"SELECT TO_NUMBER('12', 1+1)", notConstant(2, "TO_NUMBER", "1 + 1")},
             {"SELECT TO_NUMERIC('12', 1+1)", notConstant(2, "TO_NUMERIC", "1 + 1")},
             {"SELECT TRY_TO_DECIMAL('12', 1+1, 0)", notConstant(2, "TO_DECIMAL", "1 + 1")},
             {"SELECT TO_NUMBER('12', '99', 5, 1 + 1)", notConstant(4, "TO_NUMBER", "1 + 1")},
@@ -70,6 +76,17 @@ public class NumberConversionWidthTest extends MeasuredCellsTestSupport {
             {"SELECT TO_NUMBER('12', 0) FROM f", ""},
             {"SELECT TO_NUMBER('12', 5.0), TO_NUMBER('12', (5)), TO_NUMBER('12', $p)", "12|12|12"},
         });
+    }
+
+    @Test
+    public void aDoubleFormatIsAText() {
+        engine.execute("CREATE TABLE f (s VARCHAR, n INT)");
+        final String refused = "REFUSED SQL compilation error: | Format argument for function 'TO_DOUBLE' needs to be a "
+            + "string";
+        assertAnswer(refused, "SELECT TO_DOUBLE('12', NULL::INT)");
+        assertAnswer(refused, "SELECT TO_DOUBLE('12', 1 + 1)");
+        assertAnswer(refused, "SELECT TRY_TO_DOUBLE('12', 5)");
+        assertAnswer(refused, "SELECT TO_DOUBLE(s, n) FROM f");
     }
 
     @Test

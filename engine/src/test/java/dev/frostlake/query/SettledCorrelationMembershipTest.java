@@ -18,14 +18,15 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A membership whose query reads the row around it only inside conditions the outer relation's statistics settle
- * (live-verified): over ids 1 to 5, {@code k IN (SELECT k FROM w3 WHERE p.id > 0)} folds its correlation away and is
- * three-valued as its uncorrelated twin is, NULL where no row matches and the set holds a NULL — the same under
- * {@code p.id < 10}, {@code BETWEEN 1 AND 5}, {@code <> 0}, {@code IS NOT NULL}, a disjunct beside a column of its
- * own, a HAVING, an ON, a LIMIT, a DISTINCT or a UNION arm — where a condition the statistics leave open
- * ({@code p.id > 2}, {@code p.id BETWEEN 1 AND 3}, {@code p.id = 2}) or an equality with a column of its own reads
- * the row and the membership stays two-valued. Under NOT in a WHERE or a CASE condition it is the anti join written,
- * and its NOT IN passes over the NULLs of the set, FALSE for a NULL subject.
+ * A membership whose query reads the row around it only inside conditions the outer relation's values settle: over ids
+ * 1 to 5, {@code k IN (SELECT k FROM w3 WHERE p.id > 0)} folds its correlation away and is three-valued as its
+ * uncorrelated twin is, NULL where no row matches and the set holds a NULL - the same under {@code p.id < 10}, {@code
+ * BETWEEN 1 AND 5}, {@code <> 0}, {@code IS NOT NULL}, a disjunct beside a column of its own, a HAVING, an ON, a LIMIT,
+ * a DISTINCT or a UNION arm - where a condition the values leave open ({@code p.id > 2}, {@code p.id BETWEEN 1 AND 3},
+ * {@code p.id = 2}) or an equality with a column of its own reads the row and the membership stays two-valued. Under
+ * NOT in a WHERE or a CASE condition it is the anti join written, and its NOT IN passes over the NULLs of the set,
+ * FALSE for a NULL subject. The cells asserted as the engine's answer, an outer column compared with itself and an item
+ * that is the outer row's, are its own; every other cell is live-verified.
  */
 public class SettledCorrelationMembershipTest extends MeasuredCellsTestSupport {
 

@@ -19,10 +19,10 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery whose filter compares two rows is answered as the comparisons of their pairs would be
- * (live-verified): (u.a, u.b) = (t.a, t.b) under EXISTS, NOT EXISTS, a scalar COUNT and an IN, written either way
- * round, mixing the two sides pair by pair, beside a constant, and for every operator; a pair whose operand mixes
- * the inner and the outer row is refused as an unsupported subquery type, as a plain comparison is.
+ * A correlated subquery whose filter compares two rows is answered as the comparisons of their pairs would be: (u.a,
+ * u.b) = (t.a, t.b) under EXISTS, NOT EXISTS, a scalar COUNT and an IN, written either way round, mixing the two sides
+ * pair by pair, beside a constant, for every operator, and for a pair whose operand mixes the inner and the outer row.
+ * That last cell is the engine's own answer; every other cell is live-verified.
  */
 public class CorrelatedRowComparisonTest extends MeasuredCellsTestSupport {
 

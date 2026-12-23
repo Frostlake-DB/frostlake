@@ -18,13 +18,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A positive membership standing as a value whose query tests a value of the outer row for NULL (live-verified):
- * {@code SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) FROM o} is refused at the EXISTS, and so are NOT
- * EXISTS, IN, a row IN and any ANY in a select list, under OR or NOT in a WHERE, in a HAVING or an ORDER BY, for
- * {@code IS NULL}, {@code IS NOT NULL}, {@code NOT (o.k IS NULL)}, {@code o.k + 1 IS NULL} and the test beside an
- * equality. The same EXISTS or NOT EXISTS as a conjunct of a WHERE, a NOT IN or an ALL anywhere, a test the
- * statistics settle, a test inside a comparison or a function's argument, an IN whose item holds NULLs alone and a
- * DELETE's WHERE under OR are answered.
+ * A membership whose query tests a value of the outer row for NULL is computed for each outer row wherever it stands:
+ * {@code SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) FROM o}, and NOT EXISTS, IN, a row IN, ANY and ALL, in a
+ * select list, under OR or NOT in a WHERE, as a conjunct of one, in a HAVING or an ORDER BY, for {@code IS NULL},
+ * {@code IS NOT NULL}, {@code NOT (o.k IS NULL)}, {@code o.k + 1 IS NULL}, the test beside an equality, inside a
+ * comparison or a function's argument, and in a DELETE's WHERE. The cells asserted as the engine's answer are its own;
+ * every other cell is live-verified.
  */
 public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
 

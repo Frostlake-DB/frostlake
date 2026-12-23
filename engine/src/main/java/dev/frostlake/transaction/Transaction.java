@@ -89,6 +89,8 @@ public class Transaction {
     private boolean explicit;   // started by an explicit BEGIN → suspends statement-end autocommit
     /** Whether a statement of an autocommit session began the transaction, to end with that statement. */
     private boolean statementScoped;
+    /** Whether an in-process connection holds the transaction as its session's; see {@link #isHeldByConnection}. */
+    private volatile boolean heldByConnection;
     private boolean leftByFailure;
     /** The user whose SYSTEM$ABORT_TRANSACTION ended the transaction, or null while nobody has. */
     private volatile String abortedBy;
@@ -610,6 +612,22 @@ public class Transaction {
 
     public void setStatementScoped(final boolean statementScoped) {
         this.statementScoped = statementScoped;
+    }
+
+    /**
+     * Whether an in-process connection holds the transaction as its session's: the connection binds it to whichever
+     * thread runs its next statement, so a thread it was left bound to does not go on with it for anyone else. It
+     * stays so once the transaction has ended, a thread may still be bound to it then.
+     *
+     * @return whether a connection holds it, or held it
+     */
+    public boolean isHeldByConnection() {
+        return heldByConnection;
+    }
+
+    /** Notes that an in-process connection holds the transaction as its session's. */
+    public void setHeldByConnection() {
+        this.heldByConnection = true;
     }
 
     /** The user whose SYSTEM$ABORT_TRANSACTION ended the transaction, or null while nobody has. */

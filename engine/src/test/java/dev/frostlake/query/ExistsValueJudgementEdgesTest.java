@@ -21,10 +21,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A correlated EXISTS standing as a value is judged where it is certainly evaluated: in the first condition of a
- * searched CASE, in a select list, a SET value and a DML WHERE alike. An OR the statistics settle TRUE leaves its
- * EXISTS unjudged, and a derived set operation carrying the outer row is refused where the EXISTS filters by it.
- * Every answer is live-verified.
+ * A correlated EXISTS standing as a value is computed for each outer row wherever it stands: in the first condition of
+ * a searched CASE, in a conditional's other places, under an OR or an AND, in a select list, a SET value and a DML
+ * WHERE alike, and over a derived set operation carrying the outer row. The cells asserted as the engine's answer are
+ * its own; every other cell is live-verified.
  */
 public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
 

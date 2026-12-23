@@ -628,6 +628,8 @@ public class TableStorage implements RowsLocked {
         }
         rebuildPrimaryKeyIndex();
         written();
+        // The rows are the ones the last snapshot holds: none is due for what the commit wrote and took back.
+        engine.forgetDirty(this);
     }
 
     /** What the rows are of. */

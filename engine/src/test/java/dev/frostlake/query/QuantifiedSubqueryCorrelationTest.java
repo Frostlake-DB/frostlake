@@ -20,10 +20,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A quantified comparison's query is judged as an IN's is (live-verified): where the account refuses the IN — an
- * aggregate of the outer row, a LIMIT beside a correlation, a WHERE that reads the outer row alone, a set operation
- * over one — it refuses the quantified comparison too, under every operator, at its quantifier; where it answers
- * the IN, it answers the quantified comparison. A DELETE's WHERE is no query's: nothing is refused there.
+ * A quantified comparison's query answers as an IN's does: over an aggregate of the outer row both are refused, under
+ * every operator, at the quantifier; over a LIMIT beside a correlation, a WHERE that reads the outer row alone and a
+ * set operation over one both are computed for each outer row, as over every other correlation. A DELETE's WHERE is no
+ * query's: nothing is refused there. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
 public class QuantifiedSubqueryCorrelationTest extends MeasuredCellsTestSupport {
 
@@ -40,7 +41,7 @@ public class QuantifiedSubqueryCorrelationTest extends MeasuredCellsTestSupport 
     }
 
     @Test
-    public void aQueryTheAccountCannotRunIsRefusedAtTheQuantifier() {
+    public void anAggregateOfTheOuterRowIsRefusedAtTheQuantifierAndAnyOtherCorrelationAnswered() {
         assertCells(new String[][] {
             {"SELECT id, id = ANY (SELECT MAX(fz.id) FROM g) FROM fz ORDER BY id",
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
@@ -137,7 +138,7 @@ public class QuantifiedSubqueryCorrelationTest extends MeasuredCellsTestSupport 
     }
 
     @Test
-    public void aGroupedOrLimitedQueryIsJudgedAsInIs() {
+    public void aGroupedOrLimitedQueryAnswersAsInDoes() {
         assertCells(new String[][] {
             {"SELECT id FROM fz WHERE id = ANY (SELECT g.id FROM g WHERE g.v > fz.id GROUP BY g.id) ORDER BY id", "5"},
             {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.v > fz.id GROUP BY g.id) ORDER BY id", "5"},

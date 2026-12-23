@@ -167,8 +167,8 @@ public final class CopyCommandExecutor {
     private final Map<Transaction, Set<Table>> pendingResets = new IdentityHashMap<>();
 
     // The ALTER PIPE … REFRESH whose COPY the thread runs, or null: the COPY loads in a session of its own inside the
-    // refreshing statement and so does not wait for another session's transaction, and it loads only the files the
-    // refresh names (see executeCopyRefresh). Each thread's own: the other sessions' COPYs are no refresh.
+    // refreshing statement, and it loads only the files the refresh names (see executeCopyRefresh). Each thread's
+    // own: the other sessions' COPYs are no refresh.
     private final ThreadLocal<PipeRefresh> refreshing = new EngineThreadLocal<PipeRefresh>();
 
     /** How a load key names a file under the engine's internal stage root, which a copy of the engine moves. */
@@ -887,11 +887,13 @@ public final class CopyCommandExecutor {
                     continue;
                 }
                 final Transaction loader = force ? null : otherLoaderOf(running, table, fileKey);
-                if (loader != null && refreshing.get() == null) {
+                if (loader != null) {
                     // Another session's open transaction loaded the file: the COPY waits for it, as a writer waits
                     // for a table's holder, and runs again over what it left (see TableLockGate). Raised before
-                    // anything is read or kept. Where the statement may not wait it loads the file itself, since the
-                    // other load is not done until it commits.
+                    // anything is read or kept. A pipe's refresh waits too: loading the file beside that
+                    // transaction, it left the file's rows in the table twice once the transaction committed. Where
+                    // the statement may not wait it loads the file itself, since the other load is not done until it
+                    // commits.
                     executor.requireLoadUnheld(loader, fullyQualifiedTableName, table.getName());
                 }
                 final List<Row> fileRows = new ArrayList<>();

@@ -69,10 +69,12 @@ public class DatabaseDriver implements Driver {
     // snapshot-only persistence (autosave + save-on-close; a hard kill can lose the last interval). ?venv=
     // (URL-encoded path) pins python.venv for the rt-py runtime, replacing an ambient frostlake.properties.
     private static final String FILE_PREFIX = "jdbc:frostlake:file:";
-    private static final Map<String, DatabaseEngine> FILE_ENGINES = new HashMap<>();
-    private static final Map<String, Thread> FILE_SHUTDOWN_HOOKS = new HashMap<>();
-    /** The OS lock held on each open data directory, released when its engine closes. */
-    private static final Map<String, DataDirectoryLock> FILE_LOCKS = new HashMap<>();
+    /**
+     * The data directories open in this JVM, by canonical path. The map's monitor guards the map alone: a directory's
+     * engine is opened and closed holding its own place's monitor (see {@link FileEngineSlot}), taken while the
+     * map's is not held, and the map's is taken inside it only to forget a place that is used up.
+     */
+    private static final Map<String, FileEngineSlot> FILE_ENGINES = new HashMap<>();
 
     // Register driver with DriverManager
     static {
@@ -300,15 +302,8 @@ public class DatabaseDriver implements Driver {
             final String rawVenv = parseParameter(url, "venv");
             final String venv = rawVenv == null ? null : URLDecoder.decode(rawVenv, StandardCharsets.UTF_8);
 
-            DatabaseEngine engine;
-            synchronized (FILE_ENGINES) {
-                engine = FILE_ENGINES.get(key);
-                if (engine == null) {
-                    engine = openFileEngine(key, "false".equalsIgnoreCase(parseParameter(url, "wal")),
-                        venv, identityOverrides(url));
-                    FILE_ENGINES.put(key, engine);
-                }
-            }
+            final DatabaseEngine engine = fileEngine(key, "false".equalsIgnoreCase(parseParameter(url, "wal")),
+                venv, identityOverrides(url));
 
             final DirectConnection connection = new DirectConnection(engine);
 
@@ -338,13 +333,59 @@ public class DatabaseDriver implements Driver {
     }
 
     /**
+     * The engine behind a data directory, opened when the directory has none: connections asked for while it opens
+     * wait for it and share it, and one asked for while the directory's engine closes waits for the close and opens
+     * the directory anew. Other directories open and close meanwhile.
+     */
+    private static DatabaseEngine fileEngine(final String canonicalDir, final boolean snapshotOnly,
+                                             final String venv, final Properties identity) throws IOException {
+        while (true) {
+            final FileEngineSlot slot;
+            synchronized (FILE_ENGINES) {
+                FileEngineSlot held = FILE_ENGINES.get(canonicalDir);
+                if (held == null) {
+                    held = new FileEngineSlot();
+                    FILE_ENGINES.put(canonicalDir, held);
+                }
+                slot = held;
+            }
+            synchronized (slot) {
+                if (slot.isClosed()) {
+                    // Closed, or not opened, while this connection waited for it: the directory's next place.
+                    continue;
+                }
+                if (slot.engine() == null) {
+                    try {
+                        openFileEngine(slot, canonicalDir, snapshotOnly, venv, identity);
+                    } finally {
+                        if (slot.engine() == null) {
+                            forget(canonicalDir, slot);
+                        }
+                    }
+                }
+                return slot.engine();
+            }
+        }
+    }
+
+    /** A place is used up: the directory's next connection takes a new one. Callers hold the place's monitor. */
+    private static void forget(final String canonicalDir, final FileEngineSlot slot) {
+        slot.close();
+        synchronized (FILE_ENGINES) {
+            if (FILE_ENGINES.get(canonicalDir) == slot) {
+                FILE_ENGINES.remove(canonicalDir);
+            }
+        }
+    }
+
+    /**
      * Create the engine behind a data directory: take the directory lock, pin persistence to the directory
      * (WAL by default, snapshot-only when {@code snapshotOnly}), and register a JVM shutdown hook so an
      * abandoned engine still persists its final state and releases the lock at exit. Callers hold the
-     * {@code FILE_ENGINES} monitor.
+     * place's monitor.
      */
-    private static DatabaseEngine openFileEngine(final String canonicalDir, final boolean snapshotOnly,
-                                                 final String venv, final Properties identity)
+    private static void openFileEngine(final FileEngineSlot slot, final String canonicalDir,
+                                       final boolean snapshotOnly, final String venv, final Properties identity)
             throws IOException {
         final Path dir = Path.of(canonicalDir);
         Files.createDirectories(dir);
@@ -385,9 +426,7 @@ public class DatabaseDriver implements Driver {
             }
         }, "frostlake-file-engine-shutdown");
         Runtime.getRuntime().addShutdownHook(hook);
-        FILE_SHUTDOWN_HOOKS.put(canonicalDir, hook);
-        FILE_LOCKS.put(canonicalDir, directoryLock);
-        return engine;
+        slot.opened(engine, directoryLock, hook);
     }
 
     /**
@@ -395,29 +434,38 @@ public class DatabaseDriver implements Driver {
      * the directory lock and forget the engine, so a later connection re-opens the directory (restoring the
      * state) fresh. Returns the closed engine, or null if the directory has no open engine. This is the
      * in-JVM equivalent of the exit-time shutdown hook, for embedders that want to release a data directory
-     * without exiting.
+     * without exiting. A connection asked for while the engine closes waits until the directory is free; a
+     * statement a connection of the closed engine sends is refused.
      */
     public static DatabaseEngine closeFileEngine(final String dataDir) throws IOException {
         final String key = new File(dataDir).getCanonicalPath();
-        final DatabaseEngine engine;
-        final Thread hook;
-        final DataDirectoryLock directoryLock;
+        final FileEngineSlot slot;
         synchronized (FILE_ENGINES) {
-            engine = FILE_ENGINES.remove(key);
-            hook = FILE_SHUTDOWN_HOOKS.remove(key);
-            directoryLock = FILE_LOCKS.remove(key);
+            slot = FILE_ENGINES.get(key);
         }
-        if (engine == null) {
+        if (slot == null) {
             return null;
         }
-        if (hook != null) {
-            Runtime.getRuntime().removeShutdownHook(hook);
+        synchronized (slot) {
+            final DatabaseEngine engine = slot.engine();
+            if (slot.isClosed() || engine == null) {
+                return null;
+            }
+            if (slot.shutdownHook() != null) {
+                Runtime.getRuntime().removeShutdownHook(slot.shutdownHook());
+            }
+            try {
+                engine.shutdown();
+            } finally {
+                // Whatever the shutdown met, the directory is free and its next connection opens it anew.
+                try {
+                    slot.directoryLock().release();
+                } finally {
+                    forget(key, slot);
+                }
+            }
+            return engine;
         }
-        engine.shutdown();
-        if (directoryLock != null) {
-            directoryLock.release();
-        }
-        return engine;
     }
 
     @Override

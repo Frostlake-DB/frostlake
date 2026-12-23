@@ -20,9 +20,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A correlated scalar subquery whose select item reads the outer row through a derived table or a common table
- * expression of its own is typed from the item, as live types it (live-verified): (SELECT c + o.k FROM (SELECT 1 AS
- * c)) and its CTE form declare NUMBER(38,0), a decimal operand NUMBER(38,1), where they declared the text
- * placeholder VARCHAR(16777216); a FROM-less item, an aliased derived table and a text item keep their types.
+ * expression of its own is typed from the item: (SELECT c + o.k FROM (SELECT 1 AS c)) and its CTE form declare
+ * NUMBER(38,0), a decimal operand NUMBER(38,1); a FROM-less item, an aliased derived table and a text item keep their
+ * types. The value of the one item of plain rows is the engine's own answer; every other cell is live-verified.
  */
 public class CorrelatedDerivedItemTypeTest extends MeasuredCellsTestSupport {
 

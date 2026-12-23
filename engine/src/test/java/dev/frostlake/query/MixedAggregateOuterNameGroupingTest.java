@@ -25,11 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * An aggregate inside a grouped query's subquery that reads the subquery's own columns beside the enclosing query's
- * is the subquery's aggregate, so the enclosing names it reads are held to the enclosing query's grouping: in the
- * select list "'FZ.ID' in select clause is neither an aggregate nor in the group by clause." at the name, in HAVING
- * and under an implicit grouping "[FZ.ID] is not a valid group by expression". An aggregate over the enclosing names
- * alone stays the enclosing query's value, and a grouped name passes to the correlation rules (all live-verified).
+ * An aggregate inside a grouped query's subquery that reads the subquery's own columns beside the enclosing query's is
+ * the subquery's aggregate, so the enclosing names it reads are held to the enclosing query's grouping: in the select
+ * list "'FZ.ID' in select clause is neither an aggregate nor in the group by clause." at the name, in HAVING and under
+ * an implicit grouping "[FZ.ID] is not a valid group by expression". An aggregate over the enclosing names alone stays
+ * the enclosing query's value, refused beside the subquery's own, and over a grouped name the subquery is computed for
+ * each group. That last cell is the engine's own answer; every other cell is live-verified.
  */
 public class MixedAggregateOuterNameGroupingTest extends BaseDatabaseTest {
 

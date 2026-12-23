@@ -19,12 +19,13 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery over a derived relation of a shape of its own is refused before any row whatever shape its
- * correlation takes - two conditions, a non-equality, an OR - whether it stands in the select list, the HAVING or
- * the ORDER BY, and whatever join brings the relation in, an outer one included; a relation over a table function
- * is refused even under the statement's WHERE 1 = 0. A WHERE's subquery is answered, as is one in a lateral table
- * function's argument under the statement's WHERE 1 = 0, and MIN or MAX of an outer VARIANT inside a subquery is
- * refused (all live-verified).
+ * A correlated subquery over a derived relation of a shape of its own is computed for each of the relation's rows
+ * whatever shape its correlation takes - two conditions, a non-equality, an OR - whether it stands in the select list,
+ * the HAVING, the ORDER BY or the WHERE, and whatever join brings the relation in, an outer one or a table function
+ * included; under the statement's WHERE 1 = 0 it answers no row, in a lateral table function's argument too. MIN or MAX
+ * of an outer VARIANT inside a subquery, an aggregate over the outer row alone, stays refused, and over an outer ARRAY
+ * or OBJECT it is refused for its argument's type. The cells asserted as the engine's answer are its own; every other
+ * cell is live-verified.
  */
 public class DerivedCorrelationShapesTest extends MeasuredCellsTestSupport {
 

@@ -280,9 +280,11 @@ public class QueryHistoryTracker {
     public void forgetSession(final long sessionId) {
         final Iterator<QueryHistory> queries = queryHistory.iterator();
         while (queries.hasNext()) {
-            final Long ran = queries.next().getSessionId();
-            if (ran != null && ran.longValue() == sessionId) {
-                queries.remove();
+            final QueryHistory query = queries.next();
+            final Long ran = query.getSessionId();
+            // Counted out only where this call took the row out: a statement that ends meanwhile may have dropped
+            // it as the oldest, and counted it out itself.
+            if (ran != null && ran.longValue() == sessionId && queryHistory.remove(query)) {
                 held.decrementAndGet();
             }
         }

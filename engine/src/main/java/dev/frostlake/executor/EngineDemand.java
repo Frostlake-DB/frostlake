@@ -144,6 +144,18 @@ public final class EngineDemand {
     }
 
     /**
+     * A statement that only shares the engine met a lock another session's transaction holds, before it changed
+     * anything: it is run again from its start holding the engine alone, which its wait then gives up.
+     *
+     * @param statement the statement, watched or not
+     * @return what to throw to end its run
+     */
+    static RuntimeException toWait(final Object statement) {
+        STATE.get()[1] = statement;
+        return new RuntimeException("The statement needs the engine alone.");
+    }
+
+    /**
      * Whether a statement that failed did so because a text it ran asked for the engine; asked once, the answer
      * is forgotten.
      *

@@ -360,6 +360,81 @@ public class EngineDatabaseLocksTest {
     }
 
     @Test
+    public void aRequestThatSharesTheDataWaitsForAStatementThatHoldsItsDatabaseWhileItRuns()
+            throws InterruptedException {
+        waitsForAStatementThatHoldsItsDatabaseWhileItRuns(false);
+    }
+
+    @Test
+    public void anInterruptedRequestWaitsForADatabaseTheSameWayAndKeepsItsInterrupt() throws InterruptedException {
+        waitsForAStatementThatHoldsItsDatabaseWhileItRuns(true);
+    }
+
+    /**
+     * A statement holds a database alone, sharing the data, for as long as it runs; a request that shares the data
+     * and reads the database waits for it parked between its tries, and shares the database once the statement ends.
+     */
+    private void waitsForAStatementThatHoldsItsDatabaseWhileItRuns(final boolean interrupted)
+            throws InterruptedException {
+        final EngineDatabaseHolds other = new EngineDatabaseHolds(engineLock, new EngineDataLock(dataLock, false),
+            databaseLocks);
+        final CountDownLatch held = new CountDownLatch(1);
+        final CountDownLatch done = new CountDownLatch(1);
+        final Thread statement = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                engineLock.readLock().lock();
+                other.takeSharingData("d1");
+                held.countDown();
+                try {
+                    done.await(10, TimeUnit.SECONDS);
+                } catch (final InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                dataLock.readLock().unlock();
+                other.releaseAll();
+                engineLock.readLock().unlock();
+            }
+        });
+        statement.start();
+        assertTrue(held.await(10, TimeUnit.SECONDS), "the statement never held its database");
+        final CountDownLatch goneOn = new CountDownLatch(1);
+        final boolean[] flagKept = new boolean[1];
+        final int[] sharedAfter = new int[1];
+        final Thread reading = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final EngineDataLock data = new EngineDataLock(dataLock, false);
+                final EngineDatabaseHolds mine = new EngineDatabaseHolds(engineLock, data, databaseLocks);
+                engineLock.readLock().lock();
+                data.share();
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                mine.reading("d1");
+                goneOn.countDown();
+                flagKept[0] = Thread.interrupted();
+                sharedAfter[0] = lockOf("D1").getReadHoldCount();
+                mine.releaseAll();
+                data.unshare();
+                engineLock.readLock().unlock();
+            }
+        });
+        reading.setDaemon(true);
+        reading.start();
+        awaitParked(reading, goneOn, "the request went on while the statement held the database");
+        assertTrue(lockOf("D1").isWriteLocked(), "the statement holds its database");
+        done.countDown();
+        statement.join(10_000);
+        reading.join(10_000);
+        assertFalse(reading.isAlive(), "the request shares the database once the statement ends");
+        assertEquals(1, sharedAfter[0], "the database, shared by the request");
+        assertEquals(interrupted, flagKept[0], "the request's interrupt, as it was before the wait");
+        assertFalse(lockOf("D1").isWriteLocked());
+        assertEquals(0, lockOf("D1").getReadLockCount());
+    }
+
+    @Test
     public void aParkedRequestSharesNoDatabase() {
         locks.rest();
         databases.reading("d1");

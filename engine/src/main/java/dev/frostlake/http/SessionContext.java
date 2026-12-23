@@ -57,6 +57,9 @@ public class SessionContext implements RequestSession {
     // and which of them runs, the others waiting for the session, or null when none does. Guarded by the list.
     private final List<StatementCancellation> requests = new ArrayList<StatementCancellation>();
     private StatementCancellation running;
+    // The name the client gave each of those requests, beside its token, or null for one it gave none: what a
+    // cancel that names its request finds it by. Guarded by the list of tokens.
+    private final List<String> requestNames = new ArrayList<String>();
     // What the session's requests run one at a time on. It lives as long as the session's context does, so a request
     // that kept the context past the session's end still meets the session's end on it.
     private final SessionState state = new SessionState();
@@ -301,8 +304,20 @@ public class SessionContext implements RequestSession {
      * @param token its token
      */
     public void requestCame(final StatementCancellation token) {
+        requestCame(token, null);
+    }
+
+    /**
+     * {@link #requestCame(StatementCancellation)} for a request its client named: a cancel that names it reaches it
+     * and no other of the session's (see {@link #cancelRequest}).
+     *
+     * @param token its token
+     * @param name  the id the client gave the request, or null where it gave none
+     */
+    public void requestCame(final StatementCancellation token, final String name) {
         synchronized (requests) {
             requests.add(token);
+            requestNames.add(name);
         }
     }
 
@@ -329,6 +344,7 @@ public class SessionContext implements RequestSession {
             for (int i = 0; i < requests.size(); i++) {
                 if (requests.get(i) == token) {
                     requests.remove(i);
+                    requestNames.remove(i);
                     break;
                 }
             }
@@ -347,6 +363,28 @@ public class SessionContext implements RequestSession {
         if (token != null) {
             token.cancel();
         }
+    }
+
+    /**
+     * Cancels the request of the session's the client named, running or waiting to run, and no other: a cancel that
+     * reaches the server once its statement is answered cancels nothing, whatever the session runs by then.
+     *
+     * @param name the id the client gave the request it cancels
+     * @return whether a request of that name was there to cancel
+     */
+    public boolean cancelRequest(final String name) {
+        final List<StatementCancellation> named = new ArrayList<StatementCancellation>();
+        synchronized (requests) {
+            for (int i = 0; i < requests.size(); i++) {
+                if (name.equals(requestNames.get(i))) {
+                    named.add(requests.get(i));
+                }
+            }
+        }
+        for (final StatementCancellation token : named) {
+            token.cancel();
+        }
+        return !named.isEmpty();
     }
 
     private boolean holds(final StatementCancellation token) {

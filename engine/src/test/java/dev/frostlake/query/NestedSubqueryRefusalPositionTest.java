@@ -19,9 +19,10 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * Where two refusals are placed (live-verified): the refusal of a subquery whose own non-aggregated scalar subquery,
- * written in its filter, reads the outer row points at that nested subquery; and an invalid identifier inside a
- * subquery of a multi-table INSERT's WHEN condition points at the reference, counted from the statement's start.
+ * A subquery whose own non-aggregated scalar subquery, written in its filter, reads the outer row is computed for each
+ * outer row; and an invalid identifier inside a subquery of a multi-table INSERT's WHEN condition points at the
+ * reference, counted from the statement's start. The answers of the nested subqueries are the engine's own; the
+ * identifier refusals are live-verified.
  */
 public class NestedSubqueryRefusalPositionTest extends MeasuredCellsTestSupport {
 

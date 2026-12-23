@@ -709,7 +709,7 @@ public class SessionContext {
     }
 
     public Map<String, Object> getAllSessionParameters() {
-        return new HashMap<>(settings().parameters());
+        return settings().setParameters();
     }
 
     /** Every session variable SET defined, in creation order — what SHOW VARIABLES lists. */
@@ -781,13 +781,16 @@ public class SessionContext {
 
     private static void restore(final Map<String, Object> held, final Map<String, Object> logged,
                                 final Set<String> unkept) {
-        final Iterator<String> names = held.keySet().iterator();
-        while (names.hasNext()) {
-            final String name = names.next();
-            if (!logged.containsKey(name) && !unkept.contains(name)) {
-                names.remove();
+        // The walk holds the map's own lock, which a read of the session's parameters beside it takes too.
+        synchronized (held) {
+            final Iterator<String> names = held.keySet().iterator();
+            while (names.hasNext()) {
+                final String name = names.next();
+                if (!logged.containsKey(name) && !unkept.contains(name)) {
+                    names.remove();
+                }
             }
+            held.putAll(logged);
         }
-        held.putAll(logged);
     }
 }

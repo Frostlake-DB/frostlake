@@ -26,11 +26,11 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The correlated subquery shapes live refuses as an unsupported subquery type, and their neighbours it answers:
- * an outer name beside the aggregates of a select list is answered only beside COUNT, or MIN and MAX over a
- * value that is not text, over one plain relation with no filter; an EXISTS whose body reads the outer row is
- * refused inside a subquery's filter; a window call or a windowed QUALIFY is refused in a correlated scalar
- * subquery. A window inside any subquery is that subquery's own. Every cell is live-verified.
+ * A correlated scalar subquery whose select list reads the outer row beside its aggregates is computed for each outer
+ * row, whatever the aggregates, the relations, the filter or the limit; so are an EXISTS reading the outer row inside a
+ * subquery's filter and a window call or a windowed QUALIFY in a correlated scalar subquery. A window inside any
+ * subquery is that subquery's own. Beside a table function the outer name stays refused. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedAggregateShapeTest extends BaseDatabaseTest {
 
@@ -94,13 +94,13 @@ public class CorrelatedAggregateShapeTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anyOtherShapeBesideTheOuterNameIsRefused() {
-        final String[] refused = {
-            "(SELECT COUNT(*) + fz.id FROM TABLE(FLATTEN(input => [1,2])))",
-        };
-        for (final String subquery : refused) {
-            assertEquals(UNSUPPORTED + "12", perRow(subquery), subquery);
-        }
+    public void anOuterNameBesideAnAggregateOverATableFunctionIsRefused() {
+        final String subquery = "(SELECT COUNT(*) + fz.id FROM TABLE(FLATTEN(input => [1,2])))";
+        assertEquals(UNSUPPORTED + "12", perRow(subquery), subquery);
+    }
+
+    @Test
+    public void anOuterNameBesideAnyOtherAggregateIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5|115 ;; 7|117",
             "SELECT id, (SELECT SUM(v) + fz.id FROM g) FROM fz ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5|60.000000 ;; 7|62.000000",

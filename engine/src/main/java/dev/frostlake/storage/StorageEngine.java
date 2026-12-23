@@ -234,6 +234,16 @@ public class StorageEngine {
         }
     }
 
+    /**
+     * A table this thread wrote stands again as it stood before: the rows a commit applied were taken back, so the
+     * table is due no snapshot, on this thread or the statement it serves next.
+     *
+     * @param table the table
+     */
+    void forgetDirty(final TableStorage table) {
+        dirtyTables.get().remove(table);
+    }
+
     /** Take one time-travel snapshot of every table this thread mutated since its last call, then reset. */
     public void snapshotDirtyTables() {
         final Set<TableStorage> dirty = dirtyTables.get();

@@ -20,13 +20,13 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A scalar subquery under a MAX, MIN, SUM, COUNT or ANY_VALUE of a HAVING clause, DISTINCT or not, that reads the
- * grouped relation is answered group by group where it has no aggregate of its own and reads the outer row only in
- * WHERE conditions comparing its columns with outer columns, the aggregate standing under comparisons, arithmetic,
- * AND, OR or a COALESCE; one with an aggregate of its own is refused, {@code Aggregate functions cannot be nested},
- * naming the inner call nested in the outer one as the account prints them, and a shape no decorrelation takes is
- * refused as an unsupported subquery, where the plain join of one equality is answered under every aggregate. An
- * aggregate under an OR whose other side is a constant TRUE is never planned, the condition settled for every group
- * (all live-verified).
+ * grouped relation is computed group by group where it has no aggregate of its own, whatever its filter reads of the
+ * outer row, the aggregate standing under comparisons, arithmetic, AND, OR or a COALESCE; one with an aggregate of its
+ * own is refused, {@code Aggregate functions cannot be nested}, naming the inner call nested in the outer one as the
+ * account prints them, and one answering several rows for a group fails, {@code SUBQUERY EXECUTION ERROR: Produced more
+ * than one row}. An aggregate over the outer row alone written outside a HAVING's aggregate is refused as an
+ * unsupported subquery. An aggregate under an OR whose other side is a constant TRUE is never computed, the condition
+ * settled for every group. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
 

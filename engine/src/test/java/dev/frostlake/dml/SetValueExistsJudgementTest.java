@@ -23,10 +23,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * An EXISTS in an UPDATE's or a MERGE's SET value is judged as a select item of a query over the target is: one
- * whose subquery reads the target only through a test of a column holding NULLs beside other values is refused at
- * the EXISTS, where an equality or a range correlation is answered, and the same filter in the WHERE is answered
- * (live-verified).
+ * An EXISTS in an UPDATE's or a MERGE's SET value is computed for each row of the target, whatever its subquery reads
+ * of the target: a test of a column holding NULLs beside other values, an equality, a range, or the same filter in the
+ * WHERE. The answers of the NULL tests are the engine's own; the rest is live-verified.
  */
 public class SetValueExistsJudgementTest extends MeasuredCellsTestSupport {
 
@@ -42,7 +41,7 @@ public class SetValueExistsJudgementTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aNullTestOfTheTargetIsAnsweredAtTheExists() {
+    public void aNullTestOfTheTargetIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "3|0",
             "UPDATE tm SET b = EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)");
         EngineOnlyAnswers.assertAnswer(engine, "3|0",

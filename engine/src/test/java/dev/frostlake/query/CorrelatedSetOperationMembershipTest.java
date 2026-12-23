@@ -28,11 +28,10 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A correlated set operation under EXISTS or IN is judged operand by operand: a UNION of operands that read the
- * outer row alike is answered, one whose operands read it differently — another outer column, another comparison,
- * sides swapped, another relation of the outer row, no outer name at all — is refused, an operand the statistics
- * prove empty drops out, INTERSECT, EXCEPT and MINUS keep their first operand's correlation only, a second operand
- * the statistics prove empty aside, and a LIMIT is refused. Every cell is live-verified.
+ * A correlated set operation under EXISTS or IN is computed for each outer row, operand by operand: a UNION whose
+ * operands read the outer row alike or differently - another outer column, another comparison, sides swapped, another
+ * relation of the outer row, no outer name at all - an operand that answers no row, INTERSECT, EXCEPT and MINUS, and
+ * one under a LIMIT. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
 
@@ -185,7 +184,7 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anOperandTheSingleSelectRuleAnswersIsAnswered() {
+    public void anOperandOfAnyOtherShapeIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
             exists("SELECT 1 WHERE b UNION ALL SELECT 1 WHERE id = 7"));
         EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
@@ -259,8 +258,7 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
                 + "FROM fz ORDER BY id", "5, true | 7, false"},
             {exists("SELECT 1 FROM g WHERE g.id = fz.id EXCEPT SELECT 1 FROM g EXCEPT SELECT 2 FROM g"), ""},
         });
-        // The first operand is judged still, a first operand proven empty spares nothing, and a UNION reading the
-        // outer row is not planned beneath an EXCEPT.
+        // A first operand that answers no row, and a UNION reading the outer row beneath an EXCEPT.
         EngineOnlyAnswers.assertAnswer(engine, "",
             exists("SELECT 1 WHERE fz.b INTERSECT SELECT 1 FROM g WHERE g.v = fz.id"));
         EngineOnlyAnswers.assertAnswer(engine, "5",
@@ -286,7 +284,7 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
             {"SELECT id FROM fz WHERE id + 100 IN (SELECT g.id FROM g WHERE fz.id = fz.id "
                 + "UNION ALL SELECT g.id FROM g WHERE g.id = fz.id) ORDER BY id", ""},
         });
-        // A GROUP BY over the outer row is judged ahead of the pruning, in an operand as in a select.
+        // A GROUP BY over the outer row, in an operand as in a select.
         EngineOnlyAnswers.assertAnswer(engine, "5",
             exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.v > 1000 GROUP BY fz.id"));
         EngineOnlyAnswers.assertAnswer(engine, "5",

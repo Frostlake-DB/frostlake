@@ -26,12 +26,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What a membership over a query answers where nothing matches. A query that reads the row around it is matched
- * row against row, as a join is: its {@code IN} and its {@code = ANY} are TRUE for a match and FALSE for
- * everything else, a NULL probe and a NULL in the set included, while its {@code NOT IN} and its {@code ALL}
- * keep the three values. A query that reads no outer row keeps them throughout. An empty set holds nothing —
- * FALSE for IN, TRUE for NOT IN — whatever the probe read from a row; a NULL probe that reads no column is
- * folded with its membership and is UNKNOWN whatever the set. Every row is live-verified.
+ * What a membership over a query answers where nothing matches. A query that reads the row around it is matched row
+ * against row, as a join is: its {@code IN} and its {@code = ANY} are TRUE for a match and FALSE for everything else, a
+ * NULL probe and a NULL in the set included, while its {@code NOT IN} and its {@code ALL} keep the three values. A
+ * query that reads no outer row keeps them throughout. An empty set holds nothing - FALSE for IN, TRUE for NOT IN -
+ * whatever the probe read from a row; a NULL probe that reads no column is folded with its membership and is UNKNOWN
+ * whatever the set. The cells asserted as the engine's answer are its own; every other row is live-verified.
  */
 public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
 

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * The functions or the procedures a schema holds, by name and signature. A routine is held under its canonical
@@ -136,7 +137,10 @@ public final class OverloadStore<R extends SqlObject & Routine> {
         // registered by another thread.
         List<R> overloads = held().get(name);
         if (overloads == null) {
-            overloads = new ArrayList<>();
+            // Read whole beside a write: a statement that changes one database's routines holds that database
+            // alone, and a walk over every schema's routines - one that judges what a request reaches - shares
+            // none.
+            overloads = new CopyOnWriteArrayList<>();
             final List<R> raced = holding().putIfAbsent(name, overloads);
             if (raced != null) {
                 overloads = raced;

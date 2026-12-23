@@ -824,13 +824,16 @@ public final class StreamSources {
                 for (final Stream stream : schema.getStreams()) {
                     final Table bound = stream.getSourceTable();
                     final Schema holder = bound == null ? null : holderOf(catalog, bound);
-                    if (holder != null) {
-                        stream.setSourceTableName(spelled(schema, holder, bound.getName()));
-                    }
+                    String now = holder == null ? null : spelled(schema, holder, bound.getName());
                     final View view = stream.getSourceView();
                     final Schema viewHolder = view == null ? null : viewHolderOf(catalog, view);
                     if (viewHolder != null) {
-                        stream.setSourceTableName(spelled(schema, viewHolder, view.getName()));
+                        now = spelled(schema, viewHolder, view.getName());
+                    }
+                    // Only a stream whose source moved is written: the statement may hold one database alone, and
+                    // the streams of the others, which name nothing of it, are read beside it.
+                    if (now != null && !now.equals(stream.getSourceTableName())) {
+                        stream.setSourceTableName(now);
                     }
                 }
             }

@@ -19,14 +19,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * IN, NOT IN, ANY and ALL whose subquery's select item reads the outer row (live-verified). An IN or an ANY is
- * refused whatever else the item reads, and over an empty table too unless its item or its WHERE reads a column of
- * its own. A NOT IN or an ALL over an item reading the outer row alone is answered; over one also reading a varying
- * column of the subquery's own, {@code = ALL}, {@code > ALL} and the other ALL comparisons but {@code <> ALL} are
- * refused, and NOT IN and {@code <> ALL} are too outside a WHERE's conjuncts. A term of outer names the statistics
- * pin to one value, {@code 0 * o.id} over an id holding no NULL, reads nothing of the outer row; an aggregating item
- * is held to the aggregate rules; a LIMIT changes nothing. An IN whose item holds a window beside the outer row is
- * refused ahead of every pruning.
+ * IN, NOT IN, ANY and ALL whose subquery's select item reads the outer row are computed for each outer row: whatever
+ * else the item reads - the outer row alone, a varying column of the subquery's own beside it, a term of outer names of
+ * one value, an aggregate, a window - under every comparison, in a select list and in a WHERE, over an empty table too,
+ * and with a LIMIT. A NOT IN standing as a value over a query that reads nothing of the outer row and may answer NULL
+ * stays refused. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
 
@@ -1803,7 +1800,7 @@ public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aWindowItemBesideTheOuterRowIsAnsweredBeforePruning() {
+    public void aWindowItemBesideTheOuterRowIsAnswered() {
         engine.execute("CREATE OR REPLACE TABLE o (id INT, k INT, n NUMBER(10,2), f FLOAT, s VARCHAR, d DATE, ts "
             + "TIMESTAMP_NTZ, b BOOLEAN, v VARIANT, a ARRAY, ob OBJECT)");
         engine.execute("INSERT INTO o SELECT 1, 1, 1.50, 1.5, 'a', '2020-01-01'::DATE, '2020-01-01 "

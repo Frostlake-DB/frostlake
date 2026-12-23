@@ -26,11 +26,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The limits a correlated subquery may carry: an OFFSET of 0 or NULL keeps the one row of an aggregate or a
- * FROM-less select; a LIMIT, FETCH or TOP of 0 folds a subquery over a FROM away — answered whatever its shape —
- * unless its select list is an aggregate without a GROUP BY or reads the outer row; and BOOLAND_AGG or BOOLOR_AGG
- * over a condition the statistics settle is folded like a constant beside an outer name. Every cell is
- * live-verified.
+ * The limits a correlated subquery may carry: an OFFSET of 0 or NULL keeps the one row of an aggregate or a FROM-less
+ * select; a LIMIT, FETCH or TOP of 0 leaves a subquery over a FROM no row, an aggregate without a GROUP BY and a select
+ * list reading the outer row included; and BOOLAND_AGG or BOOLOR_AGG over a condition beside an outer name is computed
+ * for each outer row. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedSubqueryLimitShapeTest extends BaseDatabaseTest {
 

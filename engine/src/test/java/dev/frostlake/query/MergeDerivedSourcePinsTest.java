@@ -20,13 +20,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A MERGE's correlated subquery reading a name of a derived source - a subquery's or a view's column - is evaluable
- * where what computes the column pins it to one value, as a stored source's column holding one value is: a literal,
- * a NULL, an expression over pinned columns, MAX, MIN or COUNT over a whole table, a UNION of one value, the first
- * branch of an EXCEPT or an INTERSECT, and the item of a join that the join does not make NULL. RANDOM, a column
- * varying over its rows, SUM, a GROUP BY of several groups and an aggregate under a WHERE that drops rows leave it
- * varying, and the subquery is refused in the ON condition, a WHEN condition, a SET value and an INSERT value alike
- * (all live-verified).
+ * A MERGE's correlated subquery reading a name of a derived source - a subquery's or a view's column - is computed for
+ * each pair, in the ON condition, a WHEN condition, a SET value and an INSERT value alike, whether what computes the
+ * column pins it to one value - a literal, a NULL, an expression over pinned columns, MAX, MIN or COUNT over a whole
+ * table, a UNION of one value, the first branch of an EXCEPT or an INTERSECT, the item of a join that the join does not
+ * make NULL - or leaves it varying: RANDOM, a column varying over its rows, SUM, a GROUP BY of several groups, an
+ * aggregate under a WHERE that drops rows. The cells over a varying column are the engine's own answer; every other
+ * cell is live-verified.
  */
 public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
 

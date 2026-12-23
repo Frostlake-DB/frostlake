@@ -17,7 +17,11 @@
 package dev.frostlake.functions;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -29,6 +33,15 @@ public class SiblingFunctionAgreementTest extends BaseDatabaseTest {
         return engine.executeQuery(sql).getRows().get(0).getValues().toString();
     }
 
+    /** Every row's cells, each row as its own text. */
+    private String rows(final String sql) {
+        final List<String> out = new ArrayList<>();
+        for (final Row row : engine.executeQuery(sql).getRows()) {
+            out.add(row.getValues().toString());
+        }
+        return out.toString();
+    }
+
     @Test
     public void anAnchorMatchesWhereTheSearchBegins() {
         assertEquals("[aXc, b, 1, 2]", row("""
@@ -38,6 +51,29 @@ public class SiblingFunctionAgreementTest extends BaseDatabaseTest {
             SELECT REGEXP_REPLACE('abc', '\\\\bb', 'X', 2), REGEXP_COUNT('abc', '\\\\bb', 2), REGEXP_INSTR('abc', '\\\\bb', 2),
                    REGEXP_SUBSTR('abc', '\\\\bb', 2), REGEXP_COUNT('ab ab', '\\\\Bb', 2)"""));
         assertEquals("[Xbc]", row("SELECT REGEXP_REPLACE('abc', '^a', 'X', 1)"));
+    }
+
+    @Test
+    public void anAnchorMatchesOnceHoweverManyPlacesFollowIt() {
+        assertEquals("[1, 1, aXab]", row("""
+            SELECT REGEXP_COUNT('abab', '^b', 2), REGEXP_COUNT('abab', '\\\\bb', 2),
+                   REGEXP_REPLACE('abab', '\\\\bb', 'X', 2)"""));
+        assertEquals("[null, 1, Xaab, null, 0]", row("""
+            SELECT REGEXP_SUBSTR('aab', '^a', 1, 2), REGEXP_COUNT('aaab', '^a'), REGEXP_REPLACE('aaab', '^a', 'X'),
+                   REGEXP_SUBSTR('aaab', '^a', 2, 2), REGEXP_INSTR('aaab', '^a', 1, 2)"""));
+    }
+
+    @Test
+    public void aWordBoundaryLaterInTheSubjectIsStillFound() {
+        assertEquals("[ab X, ab, 4, 1]", row("""
+            SELECT REGEXP_REPLACE('ab ab', '\\\\bab', 'X', 2), REGEXP_SUBSTR('ab ab', '\\\\bab', 2),
+                   REGEXP_INSTR('ab ab', '\\\\bab', 2), REGEXP_COUNT('ab ab', '\\\\Bb', 2)"""));
+    }
+
+    @Test
+    public void aLineAnchorMatchesWhereTheSearchBeginsUnderTheMultiLineParameter() {
+        assertEquals("[a\nX, b]", row("""
+            SELECT REGEXP_REPLACE('a\\nb', '^b', 'X', 3, 0, 'm'), REGEXP_SUBSTR('a\\nb', '^b', 2, 1, 'm')"""));
     }
 
     @Test
@@ -64,6 +100,15 @@ public class SiblingFunctionAgreementTest extends BaseDatabaseTest {
         assertEquals("[1, 1.0, 1.0, 1]", row("""
             SELECT TO_NUMBER('1', s), TO_DECIMAL('1', s, 5, 1), TO_DOUBLE('1', s), TO_DECFLOAT('1', s)
             FROM f WHERE id = 2"""));
+    }
+
+    @Test
+    public void aFormatWrittenAsATypedNullAnswersNull() {
+        assertEquals("[null, null, null, null]", row("""
+            SELECT TO_NUMBER('12', NULL::VARCHAR), TO_DOUBLE('12', NULL::VARCHAR), TRY_TO_NUMBER('12', NULL::VARCHAR),
+                   TO_DECFLOAT('12', NULL::VARCHAR)"""));
+        assertEquals("[[null], [13]]", rows("""
+            SELECT TO_NUMBER(s, f) FROM (SELECT '12' s, NULL::VARCHAR f UNION ALL SELECT '13', '99') ORDER BY s"""));
     }
 
     @Test

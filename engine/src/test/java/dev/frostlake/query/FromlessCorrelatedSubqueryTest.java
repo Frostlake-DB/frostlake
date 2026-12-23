@@ -32,10 +32,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A FROM-less subquery reads the outer row by a bare name in its WHERE, as it does in its items: under EXISTS, NOT
- * EXISTS or IN, beside a qualified name, through an OR or a nested subquery, over a table, a derived table, a CTE or
- * a subquery's own relation, and in an UPDATE or DELETE. The names its own items publish still come first, the items
- * of a FROM-less query around it are still no outer row, a name nothing answers is still an invalid identifier, and
- * a shape the account cannot plan is still refused as an unsupported subquery. Every cell is live-verified.
+ * EXISTS or IN, beside a qualified name, through an OR or a nested subquery, over a table, a derived table, a CTE or a
+ * subquery's own relation, and in an UPDATE or DELETE. The names its own items publish still come first, the items of a
+ * FROM-less query around it are still no outer row, and a name nothing answers is still an invalid identifier. The
+ * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class FromlessCorrelatedSubqueryTest extends BaseDatabaseTest {
 
@@ -139,7 +139,7 @@ public class FromlessCorrelatedSubqueryTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aShapeTheAccountCannotPlanIsAnswered() {
+    public void anyOtherFromlessShapeIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5",
             "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE b) ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5",

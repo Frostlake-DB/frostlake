@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The {@code /api/v2} surface: Snowflake's REST APIs for resource management, served as translations into the
@@ -71,7 +72,12 @@ public final class RestApiHandler implements HttpHandler {
     private final RestContext context;
     private final RestRouter router;
     /** The session kept for each Authorization value, by session id. */
-    private final Map<String, String> tokenSessions = new HashMap<>();
+    private final Map<String, String> tokenSessions = new ConcurrentHashMap<>();
+    /**
+     * What the calls of one Authorization value take in turn while its session is looked up, judged and started: for
+     * each value that has a call there, how many calls. The map's own monitor is held for a look alone.
+     */
+    private final Map<String, int[]> tokenTurns = new HashMap<>();
 
     /**
      * @param engine the engine the statements run on
@@ -202,23 +208,40 @@ public final class RestApiHandler implements HttpHandler {
         if (token == null || token.isBlank()) {
             return null;
         }
-        synchronized (tokenSessions) {
-            final String id = tokenSessions.get(token);
-            SessionContext session = id == null ? null : engine.getSession(id);
-            if (session != null && !engine.credentialsHold(session)) {
-                // The user's password or login name has changed since: the value is judged anew.
-                engine.endSession(session);
-                session = null;
+        // Ending a session waits for the request it runs, and a sign-in for the engine: only the calls of this very
+        // value wait meanwhile, so that it starts one session, and every other value's calls go on.
+        final int[] turn;
+        synchronized (tokenTurns) {
+            final int[] taken = tokenTurns.get(token);
+            turn = taken != null ? taken : new int[1];
+            turn[0]++;
+            tokenTurns.put(token, turn);
+        }
+        try {
+            synchronized (turn) {
+                final String id = tokenSessions.get(token);
+                SessionContext session = id == null ? null : engine.getSession(id);
+                if (session != null && !engine.credentialsHold(session)) {
+                    // The user's password or login name has changed since: the value is judged anew.
+                    engine.endSession(session);
+                    session = null;
+                }
+                if (session == null) {
+                    session = SessionAdmission.open(engine, token, null);
+                    if (session != null) {
+                        tokenSessions.put(token, session.getSessionId());
+                    } else {
+                        tokenSessions.remove(token);
+                    }
+                }
+                return session;
             }
-            if (session == null) {
-                session = SessionAdmission.open(engine, token, null);
-                if (session != null) {
-                    tokenSessions.put(token, session.getSessionId());
-                } else {
-                    tokenSessions.remove(token);
+        } finally {
+            synchronized (tokenTurns) {
+                if (--turn[0] == 0) {
+                    tokenTurns.remove(token);
                 }
             }
-            return session;
         }
     }
 

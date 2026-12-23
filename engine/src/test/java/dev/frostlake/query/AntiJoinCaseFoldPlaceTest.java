@@ -19,10 +19,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * An anti-join the account cannot evaluate inside a CASE is placed at the last anti-join the CASE holds, though that
- * one alone is answered; and a CASE or a conditional call whose every result settles to one value folds away before its
- * uncorrelated NOT IN condition is judged, wherever it stands. A subquery reading the outer row is judged still, but
- * for one a simple CASE holds, which folds whole. Every cell is live-verified.
+ * A NOT IN the account cannot evaluate as a value inside a CASE is placed at the last anti-join the CASE holds, though
+ * that one alone is answered; and a CASE or a conditional call whose every result settles to one value folds away
+ * before its uncorrelated NOT IN condition is judged, wherever it stands. An EXISTS reading the outer row in such a
+ * conditional is computed for each row. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
 public class AntiJoinCaseFoldPlaceTest extends MeasuredCellsTestSupport {
 
@@ -126,7 +127,7 @@ public class AntiJoinCaseFoldPlaceTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aSettledConditionalStillJudgesWhatReadsTheOuterRow() {
+    public void aSettledConditionalOverAnExistsReadingTheOuterRowIsAnswered() {
         tables();
         engine.execute("CREATE OR REPLACE TABLE i (k INT, v INT)");
         engine.execute("INSERT INTO i VALUES (1, 10), (NULL, 20)");

@@ -21,8 +21,9 @@ import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * Where a correlated query two levels deep is refused when an ORDER BY's stands beside a select list's, and an
- * EXISTS or a NOT EXISTS written as an operand of a value operator (all live-verified).
+ * A correlated query two levels deep in a select list, a WHERE and an ORDER BY is computed for each outer row, and an
+ * EXISTS or a NOT EXISTS written as an operand of a value operator is a syntax error. The answers of the correlated
+ * queries are the engine's own; the syntax errors are live-verified.
  */
 public class CorrelationOrderExistsLinesTest extends MeasuredCellsTestSupport {
 

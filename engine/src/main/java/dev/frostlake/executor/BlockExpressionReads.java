@@ -40,6 +40,8 @@ final class BlockExpressionReads {
     private BlockExpressionReads() {
     }
 
+    private static final String WAIT = "SYSTEM$WAIT";
+
     /** Where the built-in functions that work on their arguments alone live. */
     private static final String SCALARS = "dev.frostlake.functions.scalar.";
 
@@ -103,6 +105,37 @@ final class BlockExpressionReads {
             return false;
         }
         return !reaches[0];
+    }
+
+    /**
+     * Whether an expression calls SYSTEM$WAIT itself, outside any query it reads: a block that runs beside other
+     * sessions evaluates such an expression holding the engine alone, which the wait gives up, where one that
+     * shared the engine would keep it for the wait.
+     *
+     * @param expression the expression
+     * @return true when a wait of the expression gives the engine up
+     */
+    static boolean waits(final Expression expression) {
+        final boolean[] waits = {false};
+        try {
+            expression.accept(new AstPrinterVisitor() {
+                @Override
+                public String visitFunctionCall(final FunctionCallExpression expr) {
+                    if (WAIT.equalsIgnoreCase(expr.getFunctionName())) {
+                        waits[0] = true;
+                    }
+                    return super.visitFunctionCall(expr);
+                }
+
+                @Override
+                public String visitSubquery(final SubqueryExpression expr) {
+                    return "";
+                }
+            });
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
+        return waits[0];
     }
 
     /** Whether a call names, bare, a built-in function of a family that works on its arguments alone. */

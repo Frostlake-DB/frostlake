@@ -54,6 +54,7 @@ import dev.frostlake.storage.Row;
 import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.stream.StreamManager;
 import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.StaleComputation;
 import dev.frostlake.types.DataType;
 
 import org.antlr.v4.runtime.Token;
@@ -173,6 +174,27 @@ public class DropCommandHandler implements CommandHandler {
                 throw e;
             }
             ConditionalDdlOutcome.dropSkipped();
+        }
+    }
+
+    /**
+     * Whether a DROP TABLE's name still stands for the table the statement judged, in the schema it found it in,
+     * once the statement holds what it drops the table under.
+     *
+     * @param parts  the name's parts
+     * @param schema the schema the statement resolved
+     * @param table  the table it resolved
+     * @return true when the statement may go on with what it resolved
+     */
+    private boolean standsAsJudged(final String[] parts, final Schema schema, final Table table) {
+        try {
+            final Schema placed = parts.length == 1 ? ddl.resolveCurrentSchema()
+                : catalog.getDatabase(parts.length == 3 ? parts[0] : catalog.getCurrentDatabase())
+                    .getSchema(parts[parts.length - 2]);
+            return placed == schema && catalog.resolveTable(QualifiedName.of(parts)) == table;
+        } catch (final RuntimeException gone) {
+            // The statement's run again answers for it.
+            return false;
         }
     }
 
@@ -758,6 +780,12 @@ public class DropCommandHandler implements CommandHandler {
                     // on, or its data alone where the table is the session's own (see ScriptedRequest).
                     ScriptedRequest.publish(SessionOnlyDrop.holds(ctx, catalog, databaseName, schema, table), null,
                         databaseName);
+                    // To take that it let go of what it shared, and a statement that waited for its database may
+                    // have run first: where the name no longer stands for the table judged above, nothing was
+                    // dropped yet and the statement runs again, holding what it took.
+                    if (ScriptedRequest.active() && !standsAsJudged(parts, schema, table)) {
+                        throw new StaleComputation();
+                    }
 
                     // A table another table's foreign key references stays under RESTRICT; otherwise the drop
                     // takes those foreign keys with it.
@@ -816,7 +844,8 @@ public class DropCommandHandler implements CommandHandler {
                     // IF EXISTS forgives absence, never an access-control refusal, never a name
                     // another kind holds and never a dependency RESTRICT stops at.
                     if (!forgiven(ifExists, e) || SqlCompilationError.isWrongObjectType(e.getMessage())
-                            || e instanceof DropDependencyRefusal || EngineDemand.pending()) {
+                            || e instanceof DropDependencyRefusal || e instanceof StaleComputation
+                            || EngineDemand.pending()) {
                         throw e;
                     }
                     ConditionalDdlOutcome.dropSkipped();

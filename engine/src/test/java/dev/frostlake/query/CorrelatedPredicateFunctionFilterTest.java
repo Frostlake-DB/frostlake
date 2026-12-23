@@ -19,12 +19,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated filter reading the outer row through a predicate function (live-verified): EQUAL_NULL, CONTAINS,
- * STARTSWITH, ENDSWITH, LIKE of two or three arguments, ILIKE, RLIKE and REGEXP_LIKE of two, ARRAY_CONTAINS and
- * ARRAYS_OVERLAP are answered as their operator forms are, each argument kept to one side and the outer row read in one
- * of them at most, over a table, a VALUES list or constant UNION ALL rows, beside equality keys or alone. A call mixing
- * the sides in one argument, reading the outer row in two, any other call over the outer row (a call of one argument,
- * IFNULL, IFF, BOOLAND) and REGEXP_LIKE, RLIKE or ILIKE with a further argument stay refused.
+ * A correlated filter reading the outer row through a predicate function is computed for each outer row: EQUAL_NULL,
+ * CONTAINS, STARTSWITH, ENDSWITH, LIKE of two or three arguments, ILIKE, RLIKE and REGEXP_LIKE, ARRAY_CONTAINS and
+ * ARRAYS_OVERLAP answer as their operator forms do, over a table, a VALUES list or constant UNION ALL rows, beside
+ * equality keys or alone, and so do a call mixing the sides in one argument, one reading the outer row in two, and any
+ * other call over the outer row (a call of one argument, IFNULL, IFF, BOOLAND). The cells asserted as the engine's
+ * answer are its own; every other cell is live-verified.
  */
 public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupport {
 

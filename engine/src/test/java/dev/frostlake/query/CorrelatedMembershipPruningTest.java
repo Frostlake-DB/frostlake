@@ -28,11 +28,11 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A correlated EXISTS or IN whose select the statistics prove empty is pruned before its shape is judged: a WHERE
- * or an inner join's ON its columns' least and greatest values rule out — text compared by its code points, a
- * number by its interval, IS NULL over a column holding none — or an IN subject the statistics prove never equal
- * to the item. Over g.s holding 'a' and 'c', {@code g.s = 'x'} prunes and {@code g.s = 'b'} does not. Every cell
- * is live-verified.
+ * A correlated EXISTS or IN is computed for each outer row, and answers no row where its select is empty: a WHERE or an
+ * inner join's ON its columns' least and greatest values rule out - text compared by its code points, a number by its
+ * interval, IS NULL over a column holding none - or an IN subject never equal to the item. Over g.s holding 'a' and
+ * 'c', neither {@code g.s = 'x'} nor {@code g.s = 'b'} keeps a row. The cells asserted as the engine's answer are its
+ * own; every other cell is live-verified.
  */
 public class CorrelatedMembershipPruningTest extends BaseDatabaseTest {
 

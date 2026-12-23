@@ -19,11 +19,10 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery in a DELETE's or an UPDATE's WHERE is judged as the statement compiles, before any row is
- * read, as a query's is: over a target of no row, of one and of two. A membership selecting its own aggregate beside
- * the outer row over a pruned scan is refused over each; a scalar subquery filtered by the outer row is read row by row
- * over a target of one row at most and refused over two; a membership the plan answers stays answered. An EXPLAIN of
- * the statement is refused alike, at the subquery's place after the EXPLAIN's words. Every answer is live-verified.
+ * A correlated subquery in a DELETE's or an UPDATE's WHERE is computed for each row of the target, over a target of no
+ * row, of one and of two: a membership selecting its own aggregate beside the outer row, a scalar subquery filtered by
+ * the outer row, and a keyed membership. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
 public class DmlCorrelatedSubqueryPlanTest extends MeasuredCellsTestSupport {
 

@@ -20,9 +20,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +38,10 @@ import java.util.concurrent.TimeUnit;
  * <p>A session that sits idle longer than the timeout is ended, as Snowflake ends one after four hours without
  * activity: every request that names it, a client's heartbeat included, counts as activity. A timeout of 0 keeps
  * every session until it is released.
+ *
+ * <p>The sweep's thread only judges: a session it finds idle is ended for its clients at once, and what the session
+ * left - its open transaction, what it created TEMPORARY - is rolled back and dropped on a thread of its own, which
+ * may wait for the engine behind another session's statement without keeping the sweep from the sessions after it.
  */
 public class SessionManager {
     private static final Logger logger = LoggerFactory.getLogger(SessionManager.class);
@@ -42,6 +50,12 @@ public class SessionManager {
     private final long sessionTimeoutMs;
     private volatile ExpiredSessionListener expiredSessionListener;
     private final ScheduledExecutorService cleanupExecutor;
+    /** Ends the sessions the sweep found idle (see {@link #sweepIdle}). */
+    private final ExecutorService endExecutor;
+    /** The sessions the sweep found idle whose end is still owed. */
+    private final Queue<SessionContext> owedEnds = new ConcurrentLinkedQueue<SessionContext>();
+    /** Held while owed ends are made, so that whoever needs them all made can wait for the one under way. */
+    private final Object endingOwed = new Object();
     private final String defaultDatabase;
     private final String defaultSchema;
 
@@ -74,6 +88,14 @@ public class SessionManager {
             @Override
             public Thread newThread(final Runnable r) {
                 final Thread t = new Thread(r, "SessionCleanup");
+                t.setDaemon(true);
+                return t;
+            }
+        });
+        this.endExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+            @Override
+            public Thread newThread(final Runnable r) {
+                final Thread t = new Thread(r, "SessionEnd");
                 t.setDaemon(true);
                 return t;
             }
@@ -189,7 +211,68 @@ public class SessionManager {
      * Clean up expired sessions
      */
     private void cleanupExpiredSessions() {
-        expireSessionsIdleFor(sessionTimeoutMs);
+        sweepIdle(sessionTimeoutMs);
+    }
+
+    /**
+     * One round of the idle sweep: every session idle for longer than {@code idleMs} is ended for its clients - no
+     * request of it runs any more, and the server holds no session under its id - and handed to a thread of its
+     * own for the rest of its end, which {@link #expireSessionsIdleFor} does at once. That end needs the engine,
+     * and waits for it behind a statement of another session; the sweep does not, and goes on to the next session.
+     *
+     * @param idleMs how long a session may sit idle before it is ended
+     * @return how many sessions were found idle
+     */
+    int sweepIdle(final long idleMs) {
+        int found = 0;
+        for (final Map.Entry<String, SessionContext> entry : sessions.entrySet()) {
+            if (entry.getValue().endIfIdle(idleMs) && sessions.remove(entry.getKey(), entry.getValue())) {
+                found++;
+                owedEnds.add(entry.getValue());
+            }
+        }
+        if (found > 0) {
+            try {
+                endExecutor.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        endOwed();
+                    }
+                });
+            } catch (final RejectedExecutionException stopping) {
+                // The manager shuts down under a last round: the round ends what it found itself.
+                endOwed();
+            }
+        }
+        return found;
+    }
+
+    /** Makes the ends the sweep left owed, one session after the other. */
+    private void endOwed() {
+        synchronized (endingOwed) {
+            int ended = 0;
+            for (SessionContext session = owedEnds.poll(); session != null; session = owedEnds.poll()) {
+                end(session);
+                ended++;
+            }
+            if (ended > 0) {
+                logger.info("Cleaned up {} expired sessions", ended);
+            }
+        }
+    }
+
+    /** Tells the listener that a session ended. */
+    private void end(final SessionContext session) {
+        logger.debug("Cleaned up expired session: {}", session.getSessionId());
+        final ExpiredSessionListener listener = expiredSessionListener;
+        if (listener != null) {
+            try {
+                listener.expired(session);
+            } catch (final RuntimeException failed) {
+                // One session's cleanup must not stop the sweep from ending the rest.
+                logger.warn("Ending expired session {} failed: {}", session.getSessionId(), failed.getMessage());
+            }
+        }
     }
 
     /**
@@ -210,12 +293,14 @@ public class SessionManager {
 
     /**
      * Ends every session, as {@link #expireSessionsIdleFor} ends an idle one; a session whose request still runs
-     * ends once that request is over.
+     * ends once that request is over. The sessions the sweep found idle have ended too by the time this returns.
      *
      * @return how many sessions were ended
      */
     public int endAllSessions() {
-        return endSessions(-1L, true);
+        final int ended = endSessions(-1L, true);
+        endOwed();
+        return ended;
     }
 
     private int endSessions(final long idleMs, final boolean all) {
@@ -223,16 +308,7 @@ public class SessionManager {
         for (final Map.Entry<String, SessionContext> entry : sessions.entrySet()) {
             if ((all || entry.getValue().endIfIdle(idleMs)) && sessions.remove(entry.getKey(), entry.getValue())) {
                 removed++;
-                logger.debug("Cleaned up expired session: {}", entry.getKey());
-                final ExpiredSessionListener listener = expiredSessionListener;
-                if (listener != null) {
-                    try {
-                        listener.expired(entry.getValue());
-                    } catch (final RuntimeException failed) {
-                        // One session's cleanup must not stop the sweep from ending the rest.
-                        logger.warn("Ending expired session {} failed: {}", entry.getKey(), failed.getMessage());
-                    }
-                }
+                end(entry.getValue());
             }
         }
         if (removed > 0) {
@@ -263,12 +339,18 @@ public class SessionManager {
     public void shutdown() {
         logger.info("Shutting down session manager");
         cleanupExecutor.shutdown();
+        endExecutor.shutdown();
         try {
+            final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             if (!cleanupExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
                 cleanupExecutor.shutdownNow();
             }
+            if (!endExecutor.awaitTermination(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                endExecutor.shutdownNow();
+            }
         } catch (final InterruptedException e) {
             cleanupExecutor.shutdownNow();
+            endExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         }
         sessions.clear();

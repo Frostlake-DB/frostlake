@@ -29,6 +29,7 @@ import dev.frostlake.executor.StatementBoundaries;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StatementNesting;
 import dev.frostlake.executor.commands.NewDataReads;
+import dev.frostlake.executor.udf.HandlerCall;
 import dev.frostlake.executor.udf.RunningEngine;
 import dev.frostlake.executor.udf.UdfLanguageRuntime;
 import dev.frostlake.executor.udf.UdfRuntimes;
@@ -111,7 +112,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Main Database SQL Engine
@@ -130,6 +133,9 @@ public class DatabaseEngine {
     private static final String LOG_BEHIND_REFUSAL = "The write-ahead log could not record work already applied, and"
         + " no checkpoint could be written since; no statement that writes runs until one is";
 
+    /** The refusal of a statement that reaches the engine once it has shut down. */
+    public static final String SHUT_DOWN_REFUSAL = "The engine has shut down: the statement was not run";
+
     private final EngineConfig config;
     private final Catalog catalog;
     private final StorageEngine storageEngine;
@@ -144,6 +150,46 @@ public class DatabaseEngine {
     /** The locks its clients serve their requests under, once one asked (see {@link #access}). */
     private volatile EngineAccess access;
     private final Object accessMaking = new Object();
+    /**
+     * What work the engine does on a thread of its own holds from before it asks for the monitor until it is done,
+     * while the engine has no lock, and what the locks are made holding: such work has ended, or has not read
+     * whether there is a lock, by the time there is one (see {@link #enterExclusive}). Taken before the monitor, and
+     * by no thread that holds the monitor.
+     */
+    private final ReentrantLock monitorWork = new ReentrantLock();
+    /** What {@link #enterExclusive} answers for work that runs on the monitor: giving it back ends the work. */
+    private final ExclusiveEngineLock onMonitor = new ExclusiveEngineLock() {
+        @Override
+        public boolean acquire() {
+            monitorWork.lock();
+            return true;
+        }
+
+        @Override
+        public void release() {
+            monitorWork.unlock();
+        }
+
+        @Override
+        public boolean acquireShared() {
+            return false;
+        }
+
+        @Override
+        public void releaseShared() {
+            // Never shared: the work holds the monitor.
+        }
+
+        @Override
+        public boolean keepsStill() {
+            return Thread.holdsLock(DatabaseEngine.this);
+        }
+
+        @Override
+        public boolean guardsCallers() {
+            return false;
+        }
+    };
     private final SessionContext sessionContext;
     private final SecurityManager securityManager;
     private final PersistenceManager persistenceManager;
@@ -153,7 +199,8 @@ public class DatabaseEngine {
     private boolean replaying = false;    // true while replaying the WAL on startup (suppresses re-logging)
     /** The logged transactions recovery could not re-apply at startup; see {@link #getWalReplayFailures()}. */
     private final List<WalReplayFailure> walReplayFailures = new ArrayList<>();
-    private int txnsSinceCheckpoint = 0;  // committed transactions appended since the last WAL checkpoint
+    /** Committed transactions appended since the last WAL checkpoint, by whichever threads commit. */
+    private final AtomicInteger txnsSinceCheckpoint = new AtomicInteger();
     /** How many transaction records this engine appended to the WAL: what places a logged statement on replay. */
     private final AtomicLong walAppends = new AtomicLong();
     private long checkpointSeq = 0;       // monotonic sequence for naming checkpoint snapshot directories
@@ -314,12 +361,15 @@ public class DatabaseEngine {
                 // A statement of the run that meets a table or a stream another session's open transaction holds
                 // waits for it as a session's statement does, the engine and the monitor given up meanwhile so
                 // that the holder's own statements can end its transaction (see TableLockGate).
-                final EngineAccess locks = held == null ? null : access;
-                final EngineLockRelease displaced =
-                    locks == null ? null : TableLockGate.register(locks.scheduledRunRelease());
+                final EngineAccess locks = held == null || held == onMonitor ? null : access;
+                final EngineLockRelease displaced = locks == null ? null
+                    : TableLockGate.register(taskScheduler.sparingTimers(locks.scheduledRunRelease()));
                 try {
                     synchronized (DatabaseEngine.this) {
-                        work.run();
+                        // A timer that waited for the engine while it shut down runs nothing.
+                        if (!stopped) {
+                            work.run();
+                        }
                     }
                 } finally {
                     if (locks != null) {
@@ -337,9 +387,15 @@ public class DatabaseEngine {
                 }
                 final ExclusiveEngineLock lock = exclusiveLock;
                 if (lock == null) {
-                    // No wrapper serves requests beside this thread: the engine's monitor, as a run takes it.
-                    synchronized (DatabaseEngine.this) {
-                        look.run();
+                    // No wrapper serves requests beside this thread: the engine's monitor, as a run takes it, and
+                    // with it what keeps the locks from being made before the look has the monitor.
+                    final ExclusiveEngineLock alone = enterExclusive();
+                    try {
+                        synchronized (DatabaseEngine.this) {
+                            look.run();
+                        }
+                    } finally {
+                        leaveExclusive(alone);
                     }
                     return;
                 }
@@ -514,7 +570,7 @@ public class DatabaseEngine {
                     }
                 }
             }
-            txnsSinceCheckpoint++;
+            txnsSinceCheckpoint.incrementAndGet();
         } catch (final Exception e) {
             throw new RuntimeException("WAL append failed: " + e.getMessage(), e);
         }
@@ -957,8 +1013,18 @@ public class DatabaseEngine {
         }
     };
 
+    /**
+     * Set once the engine has shut down, holding the engine: a statement or a scheduled run that waited for the engine
+     * while it shut down finds it set when its turn comes, and does not run on an engine whose log is closed and whose
+     * last save is written.
+     */
+    private volatile boolean stopped;
+
     /** Set while the calling thread runs lent statements in the lender's session, which it unbinds as they end. */
     private final ThreadLocal<Boolean> lentBound = new ThreadLocal<Boolean>();
+
+    /** The handler's run the calling thread's lent statements were admitted into, which it leaves as they end. */
+    private final ThreadLocal<HandlerCall> lentInto = new ThreadLocal<HandlerCall>();
 
     /** How many task, alert or pipe runs the calling thread has open, a graph's child inside its parent. */
     private final ThreadLocal<Integer> ownSessionDepth = new ThreadLocal<Integer>() {
@@ -1190,7 +1256,7 @@ public class DatabaseEngine {
             }
         }
         if (checkpointOwed.get() && !transactionManager.isLastingTransaction()) {
-            checkpoint();
+            checkpoint(true);
         }
     }
 
@@ -1415,6 +1481,17 @@ public class DatabaseEngine {
      * explicitly; also driven by {@code durability.checkpointInterval}.
      */
     public void checkpoint() {
+        checkpoint(false);
+    }
+
+    /**
+     * {@link #checkpoint()}, or where only a checkpoint that is due was asked for - one owed, or the interval's -
+     * that checkpoint unless another thread has written it by the time this one holds the engine: several
+     * statements that end at once and each find one due write it once between them.
+     *
+     * @param whileDue whether to write the checkpoint only while one is still due
+     */
+    private void checkpoint(final boolean whileDue) {
         if (wal == null) {
             return;
         }
@@ -1437,11 +1514,19 @@ public class DatabaseEngine {
         }
         try {
             synchronized (this) {
-                checkpointAlone();
+                if (!whileDue || checkpointOwed.get() || checkpointIntervalReached()) {
+                    checkpointAlone();
+                }
             }
         } finally {
             leaveExclusive(held);
         }
+    }
+
+    /** Whether as many transactions were logged since the last checkpoint as the configured interval holds. */
+    private boolean checkpointIntervalReached() {
+        final int interval = config.getWalCheckpointInterval();
+        return interval > 0 && txnsSinceCheckpoint.get() >= interval;
     }
 
     /**
@@ -1464,10 +1549,28 @@ public class DatabaseEngine {
         return lentDepth.get().intValue() > 0;
     }
 
-    /** Takes the wrapper's lock for the calling thread where one is set: the lock taken, or null. */
+    /**
+     * Takes the wrapper's lock for the calling thread where one is set: the lock taken, or null. Where none is set
+     * the caller's work runs on the monitor, and the thread holds from here what the locks are made holding (see
+     * {@link #access}): they are made once the work has ended, not while the thread waits for the monitor, where it
+     * would go on to run holding the monitor alone beside the requests that hold the locks. A thread on the monitor
+     * already holds what the locks wait for.
+     */
     private ExclusiveEngineLock enterExclusive() {
-        final ExclusiveEngineLock lock = exclusiveLock;
-        return lock != null && lock.acquire() ? lock : null;
+        ExclusiveEngineLock lock = exclusiveLock;
+        if (lock == null) {
+            if (Thread.holdsLock(this)) {
+                return null;
+            }
+            monitorWork.lock();
+            lock = exclusiveLock;
+            if (lock == null) {
+                return onMonitor;
+            }
+            // The locks were made meanwhile: the work runs under them.
+            monitorWork.unlock();
+        }
+        return lock.acquire() ? lock : null;
     }
 
     /** Gives back what {@link #enterExclusive} took. */
@@ -1506,7 +1609,7 @@ public class DatabaseEngine {
             deleteSupersededCheckpoints(ref);
             // The snapshot holds the loads whose files a purge took before it.
             purgedFileHold.release(checkpointSeq);
-            txnsSinceCheckpoint = 0;
+            txnsSinceCheckpoint.set(0);
             logBehind.set(false);
             logger.info("WAL checkpoint {} written; log truncated", ref);
         } catch (final Exception e) {
@@ -1525,11 +1628,10 @@ public class DatabaseEngine {
         if (wal == null || replaying) {
             return;
         }
-        final int interval = config.getWalCheckpointInterval();
         // Held while any session's transaction has logged statements, and tried again after the next statement.
-        if (interval > 0 && txnsSinceCheckpoint >= interval && !transactionManager.isLastingTransaction()
+        if (checkpointIntervalReached() && !transactionManager.isLastingTransaction()
                 && !transactionManager.holdsLoggedStatements()) {
-            checkpoint();
+            checkpoint(true);
         }
     }
 
@@ -1803,14 +1905,26 @@ public class DatabaseEngine {
         EngineAccess held = access;
         if (held == null) {
             // On the engine's monitor: the statements that still run on it end first, so none of them runs beside
-            // the first statement that runs under the locks.
-            synchronized (this) {
-                synchronized (accessMaking) {
-                    held = access;
-                    if (held == null) {
-                        held = new EngineAccess(this, true);
-                        access = held;
+            // the first statement that runs under the locks. And after the work the engine does on threads of its
+            // own that found no lock (see #enterExclusive); a thread on the monitor cannot wait for that work, which
+            // waits for the monitor.
+            final boolean afterOwnWork = !Thread.holdsLock(this);
+            if (afterOwnWork) {
+                monitorWork.lock();
+            }
+            try {
+                synchronized (this) {
+                    synchronized (accessMaking) {
+                        held = access;
+                        if (held == null) {
+                            held = new EngineAccess(this, true);
+                            access = held;
+                        }
                     }
+                }
+            } finally {
+                if (afterOwnWork) {
+                    monitorWork.unlock();
                 }
             }
         }
@@ -1828,22 +1942,21 @@ public class DatabaseEngine {
 
     /** The locks of a wrapper that made this engine for itself: its requests alone reach the engine. */
     EngineAccess ownAccess() {
-        synchronized (accessMaking) {
-            if (access == null) {
-                access = new EngineAccess(this, false);
+        // After what the engine does on threads of its own that found no lock, as #access makes them: a save or a
+        // run a restored engine has started by now ends on the monitor first.
+        monitorWork.lock();
+        try {
+            synchronized (this) {
+                synchronized (accessMaking) {
+                    if (access == null) {
+                        access = new EngineAccess(this, false);
+                    }
+                    return access;
+                }
             }
-            return access;
+        } finally {
+            monitorWork.unlock();
         }
-    }
-
-    /**
-     * The statements the calling thread sends until {@link #endLentStatement} run on behalf of a statement another
-     * thread runs, and holds the engine for, while it waits for them: a stored procedure's handler that hands its
-     * session to a worker thread and waits for the worker's query. They run under what that statement holds rather
-     * than wait for it, which would wait for good.
-     */
-    public void beginLentStatement() {
-        beginLentStatement(null);
     }
 
     /**
@@ -1856,30 +1969,56 @@ public class DatabaseEngine {
     public LentScope lendableScope() {
         return new LentScope(catalog.currentSessionScope(), transactionManager.isAutoCommit(),
             getQueryResultCache().boundSessionScope(), securityManager.getSessionContext().getBoundSettings(),
-            transactionManager.getCurrentTransactionId(), TableLockGate.meetsLocks());
+            transactionManager.getCurrentTransactionId(), TableLockGate.meetsLocks(), HandlerCall.current());
     }
 
     /**
-     * {@link #beginLentStatement()} in the lender's session: the calling thread reads names where the lender's
-     * session stands, sees its temporary objects and variables, and runs in its transaction, until
-     * {@link #endLentStatement}. Without this a lent statement ran outside the session: an unqualified name
-     * resolved nowhere.
+     * The statements the calling thread sends until {@link #endLentStatement} run on behalf of a statement another
+     * thread runs, and holds the engine for, while it waits for them: a stored procedure's handler that hands its
+     * session to a worker thread and waits for the worker's query. They run under what that statement holds rather
+     * than wait for it, which would wait for good, and in the lender's session: the calling thread reads names
+     * where that session stands, sees its temporary objects and variables, and runs in its transaction.
      *
-     * @param scope what the lender had bound, from {@link #lendableScope}, or null to bind nothing
+     * <p>Nothing but a handler's run that is under way lends (see {@link HandlerCall}): the engine enters the run
+     * the scope names here and leaves it in {@link #endLentStatement}, so the lender's statement does not go on
+     * beside a lent one, and a thread whose scope names no run, or one that has ended, is refused instead of
+     * running with nothing held.
+     *
+     * @param scope what the lender had bound, from {@link #lendableScope}
+     * @throws IllegalStateException when the scope was taken outside a handler's run
+     * @throws UnsupportedOperationException when the handler has returned
      */
     public void beginLentStatement(final LentScope scope) {
         final int depth = lentDepth.get().intValue();
-        lentDepth.set(Integer.valueOf(depth + 1));
-        if (depth == 0 && scope != null && scope.waitsForLocks()) {
-            TableLockGate.refuseHeld(true);
+        if (depth == 0) {
+            final HandlerCall lender = scope == null ? null : scope.lender();
+            if (lender == null) {
+                throw new IllegalStateException("A statement runs under what another thread's statement holds only"
+                    + " while a stored procedure's handler runs on that thread");
+            }
+            lender.enterLent();
+            lentInto.set(lender);
         }
-        if (depth == 0 && scope != null && scope.ofSession()) {
-            catalog.restoreSessionScope(scope.catalogScope());
-            transactionManager.beginSessionAutoCommit(scope.autoCommit());
-            getQueryResultCache().beginSessionScope(scope.historySession());
-            securityManager.getSessionContext().bindSettings(scope.settings());
-            transactionManager.setCurrentTransaction(scope.transactionId());
-            lentBound.set(Boolean.TRUE);
+        lentDepth.set(Integer.valueOf(depth + 1));
+        if (depth != 0) {
+            return;
+        }
+        try {
+            if (scope.waitsForLocks()) {
+                TableLockGate.refuseHeld(true);
+            }
+            if (scope.ofSession()) {
+                lentBound.set(Boolean.TRUE);
+                catalog.restoreSessionScope(scope.catalogScope());
+                transactionManager.beginSessionAutoCommit(scope.autoCommit());
+                getQueryResultCache().beginSessionScope(scope.historySession());
+                securityManager.getSessionContext().bindSettings(scope.settings());
+                transactionManager.setCurrentTransaction(scope.transactionId());
+            }
+        } catch (final RuntimeException | Error notBound) {
+            // Nothing was begun: the run is left again, or its end would wait for this statement for good.
+            endLentStatement();
+            throw notBound;
         }
     }
 
@@ -1887,16 +2026,26 @@ public class DatabaseEngine {
     public void endLentStatement() {
         final int depth = lentDepth.get().intValue() - 1;
         lentDepth.set(Integer.valueOf(depth));
-        if (depth == 0) {
-            TableLockGate.refuseHeld(false);
+        if (depth != 0) {
+            return;
         }
-        if (depth == 0 && lentBound.get() != null) {
-            lentBound.remove();
-            catalog.clearSessionScope();
-            transactionManager.clearSessionAutoCommit();
-            getQueryResultCache().clearSessionScope();
-            securityManager.getSessionContext().unbindSettings();
-            transactionManager.setCurrentTransaction(null);
+        try {
+            TableLockGate.refuseHeld(false);
+            if (lentBound.get() != null) {
+                lentBound.remove();
+                catalog.clearSessionScope();
+                transactionManager.clearSessionAutoCommit();
+                getQueryResultCache().clearSessionScope();
+                securityManager.getSessionContext().unbindSettings();
+                transactionManager.setCurrentTransaction(null);
+            }
+        } finally {
+            // Last: the lender's thread goes on in the engine once its run holds no lent statement.
+            final HandlerCall lender = lentInto.get();
+            lentInto.remove();
+            if (lender != null) {
+                lender.leaveLent();
+            }
         }
     }
 
@@ -1905,6 +2054,9 @@ public class DatabaseEngine {
         // A statement a handler issues from inside a procedure arrives here too: one issued past the depth bodies
         // run to ends its body (see CallDepth). A statement the session sends runs in no body.
         CallDepth.requireMayIssue(transactionManager.scopeDepth());
+        if (stopped) {
+            throw new IllegalStateException(SHUT_DOWN_REFUSAL);
+        }
         refuseWritesWhileLogBehind(sql);
         sessionContext.setCurrentStatement(sql);
         if (logger.isDebugEnabled()) {
@@ -2190,6 +2342,24 @@ public class DatabaseEngine {
      * whole transaction, which for an autocommit statement is exactly that one statement.
      */
     private void rollbackFailedStatement(final WriteSetSavepoint stmtSavepoint, final Exception cause) {
+        try {
+            undoFailedStatement(stmtSavepoint, cause);
+        } finally {
+            if (statementDepth.get().intValue() == 1) {
+                // Where DML applies at once the undo leaves the statement's tables due a time-travel snapshot: it is
+                // settled here, under what the statement holds, as a statement that ends well settles its own,
+                // rather than left on the thread for whichever statement it runs next.
+                try {
+                    queryExecutor.snapshotWrittenTables();
+                } catch (final RuntimeException notSettled) {
+                    logger.error("Error settling the snapshots of a failed statement's tables", notSettled);
+                }
+            }
+        }
+    }
+
+    /** {@link #rollbackFailedStatement}'s undo. */
+    private void undoFailedStatement(final WriteSetSavepoint stmtSavepoint, final Exception cause) {
         if (stmtSavepoint != null && transactionManager.isLastingTransaction()) {
             transactionManager.getCurrentTransaction().rollbackToSavepoint(stmtSavepoint);
         } else if (transactionManager.isLastingTransaction()
@@ -2692,6 +2862,7 @@ public class DatabaseEngine {
     /**
      * Shuts the engine down and releases its resources. Statements other threads still run may end for a few seconds
      * and are canceled then; the rest is done holding the engine alone, so that what is saved is no statement's half.
+     * A statement that reaches the engine afterwards, one that waited for it meanwhile included, is refused.
      */
     public void shutdown() {
         logger.info("Shutting down Frostlake SQL Engine");
@@ -2711,13 +2882,19 @@ public class DatabaseEngine {
             // Nothing can be read whole beside it. The log holds every commit, and a snapshot directory its last save.
             logger.error("A statement did not end: the engine stops without {}",
                 saves ? "saving what changed since the last save" : "a last checkpoint");
+            stopped = true;
             closeLogs();
             return;
         }
         final ExclusiveEngineLock held = enterExclusive();
         try {
             synchronized (this) {
-                shutDownAlone(saves);
+                try {
+                    shutDownAlone(saves);
+                } finally {
+                    // Set holding the engine: whatever waited for it meanwhile is refused when its turn comes.
+                    stopped = true;
+                }
             }
         } finally {
             leaveExclusive(held);

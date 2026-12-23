@@ -28,14 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Where a correlated membership stands decides how it is judged. A HAVING holding no aggregate, EXISTS or scalar
- * subquery of its own is moved to the WHERE, so a positive IN conjunct of it is a semi-join that drops a GROUP BY
- * removing duplicates, as in a WHERE. And a QUALIFY with no window function is reported ahead of any correlated
- * subquery live cannot evaluate, whichever clause holds that. Every cell is live-verified.
+ * A correlated membership in a HAVING is computed for each group, whether the HAVING holds an aggregate, an EXISTS or a
+ * scalar subquery of its own or none: a positive IN over a subquery grouping by the outer row keeps the rows whose
+ * value the subquery answers. A QUALIFY with no window function is reported ahead of any correlated subquery, whichever
+ * clause holds that. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedHavingQualifyPlacementTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     private static final String NO_WINDOW = "found QUALIFY clause but no window function.";
 
@@ -78,12 +76,7 @@ public class CorrelatedHavingQualifyPlacementTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aHavingLeftInPlaceRefusesTheGroupingOverTheOuterRow() {
-        final String[][] cells = {
-        };
-        for (final String[] cell : cells) {
-            assertRefused(cell[0], UNSUPPORTED + cell[1]);
-        }
+    public void aHavingLeftInPlaceAnswersTheGroupingOverTheOuterRow() {
         EngineOnlyAnswers.assertAnswer(engine, "",
             "SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v) AND COUNT(*) > 0"
                 + " ORDER BY v");
@@ -115,7 +108,7 @@ public class CorrelatedHavingQualifyPlacementTest extends BaseDatabaseTest {
         // The position is the QUALIFY keyword's.
         assertRefused("SELECT v FROM q QUALIFY v IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v",
             "error line 1 at position 16");
-        // A name inside the subquery still speaks first, and with a window present the correlation does.
+        // A name inside the subquery still speaks first, and with a window present the subquery is computed.
         assertRefused("SELECT v FROM q WHERE EXISTS (SELECT nope FROM g) QUALIFY v > 0 ORDER BY v",
             "invalid identifier 'NOPE'");
         EngineOnlyAnswers.assertAnswer(engine, "",

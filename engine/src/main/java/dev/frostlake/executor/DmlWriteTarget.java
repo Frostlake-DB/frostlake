@@ -58,6 +58,10 @@ public final class DmlWriteTarget {
             // row it stops (live-verified).
             return false;
         }
+        if (failure instanceof StatementCanceledException) {
+            // A cancel or a timeout ends the statement; it is no failure of the value being computed.
+            return false;
+        }
         final String message = failure.getMessage();
         return message != null && !message.startsWith("SQL compilation error");
     }

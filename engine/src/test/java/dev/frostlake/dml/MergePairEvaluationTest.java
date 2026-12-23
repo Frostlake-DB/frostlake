@@ -20,11 +20,11 @@ import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * How a MERGE evaluates each target/source pair, measured on a live account: a bare name in the ON condition or a WHEN
- * condition reads the relation that has the column (the source alone in a WHEN NOT MATCHED condition), a correlated
- * scalar subquery the account cannot evaluate is refused as the statement compiles, a fault an ON or WHEN condition
- * raises fails the statement, and a target row that one source row updates while another updates or deletes it is
- * refused as nondeterministic unless ERROR_ON_NONDETERMINISTIC_MERGE is FALSE.
+ * How a MERGE evaluates each target/source pair: a bare name in the ON condition or a WHEN condition reads the relation
+ * that has the column (the source alone in a WHEN NOT MATCHED condition), a correlated scalar subquery is computed for
+ * each pair, a fault an ON or WHEN condition raises fails the statement, and a target row that one source row updates
+ * while another updates or deletes it is refused as nondeterministic unless ERROR_ON_NONDETERMINISTIC_MERGE is FALSE.
+ * The cells asserted as the engine's answer, the correlated subqueries, are its own; every other cell is live-verified.
  */
 public class MergePairEvaluationTest extends MeasuredCellsTestSupport {
 

@@ -19,11 +19,13 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * Window functions in a correlated subquery or a LATERAL body (live-verified): a window over rows a filter picks by the
- * outer row is refused as "Unsupported subquery type cannot be evaluated" where something reads its values — a
- * QUALIFY, an IN's or a scalar subquery's item, a LATERAL body's ORDER BY or a column the query reads — while an
- * EXISTS item, an unread derived or lateral column and a filter reading no outer name leave it answered. A QUALIFY
- * and a window item read the outer row as the WHERE does, and a nested query's ORDER BY may hold a window.
+ * Window functions in a correlated subquery or a LATERAL body: a window over rows a filter picks by the outer row is
+ * computed for each outer row in a subquery - under a QUALIFY, as an IN's or a scalar subquery's item, under EXISTS -
+ * and refused as {@code Unsupported subquery type cannot be evaluated} in a LATERAL body whose window values something
+ * reads; a window whose own PARTITION BY or ORDER BY reads the outer row is refused as containing a correlation. An
+ * unread derived or lateral column and a filter reading no outer name leave a LATERAL body answered, a QUALIFY and a
+ * window item read the outer row as the WHERE does, and a nested query's ORDER BY may hold a window. The cells asserted
+ * as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
 

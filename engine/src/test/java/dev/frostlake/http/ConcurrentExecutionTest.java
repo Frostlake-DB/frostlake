@@ -31,7 +31,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -44,13 +43,15 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Tests for concurrent SQL execution
  */
 public class ConcurrentExecutionTest {
     private static final Logger logger = LoggerFactory.getLogger(ConcurrentExecutionTest.class);
+
+    private static volatile CountDownLatch heldEntered = new CountDownLatch(1);
+    private static volatile CountDownLatch heldMayEnd = new CountDownLatch(1);
 
     private ConcurrentDatabaseEngine engine;
 
@@ -278,30 +279,40 @@ public class ConcurrentExecutionTest {
 
     /**
      * A query holds the engine's shared lock for as long as it runs, and other sessions' queries run to their end
-     * meanwhile, inside the engine, while a writer waits for it. The held query waits in SYSTEM$WAIT, which a query
-     * does with the shared lock held, until another session cancels it.
+     * meanwhile, inside the engine, while a statement that changes the catalog waits for it. The held query calls a
+     * function that returns when the test lets it: a wait in SYSTEM$WAIT would not do, since a query sleeps that
+     * with the lock given up.
      */
     @Test
     public void testReadWriteLocking() throws Exception {
+        heldEntered = new CountDownLatch(1);
+        heldMayEnd = new CountDownLatch(1);
         final SessionContext setupSession = engine.createSession();
         engine.execute("CREATE DATABASE test_db", setupSession);
         engine.execute("USE DATABASE test_db", setupSession);
         engine.execute("CREATE TABLE test (id INT)", setupSession);
         engine.execute("INSERT INTO test VALUES (1), (2), (3)", setupSession);
+        engine.execute("""
+            CREATE FUNCTION held_until_let(n INT) RETURNS INT LANGUAGE JAVA HANDLER = 'Held.until' AS $$
+            class Held {
+                public static int until(int n) throws Exception {
+                    return dev.frostlake.http.ConcurrentExecutionTest.heldUntilLet(n);
+                }
+            }
+            $$""", setupSession);
 
         final SessionContext holder = engine.createSession();
         engine.execute("USE DATABASE test_db", holder);
-        engine.execute("ALTER SESSION SET QUERY_TAG = 'held_read'", holder);
 
         final ExecutorService executor = Executors.newFixedThreadPool(6);
         try {
-            final Future<ExecutionResult> held = executor.submit(new Callable<ExecutionResult>() {
+            final Future<ResultSet> held = executor.submit(new Callable<ResultSet>() {
                 @Override
-                public ExecutionResult call() {
-                    return engine.execute("SELECT SYSTEM$WAIT(30) AS w, COUNT(*) AS n FROM test", holder);
+                public ResultSet call() {
+                    return engine.executeQuery("SELECT held_until_let(COUNT(*)::INT) AS n FROM test", holder);
                 }
             });
-            final String heldId = runningQuery(setupSession, "held_read");
+            assertTrue(heldEntered.await(20, TimeUnit.SECONDS), "the held query never called its function");
 
             // Each reader runs to its end while the held query still holds the shared lock.
             final List<Future<String>> readers = new ArrayList<>();
@@ -322,13 +333,13 @@ public class ConcurrentExecutionTest {
             }
             assertFalse(held.isDone(), "the held query ended before the readers did");
 
-            // A writer waits for the held query: the lock the readers shared is no writer's meanwhile.
+            // A writer of the catalog waits for the held query: the lock the readers shared is no writer's meanwhile.
             final Future<ExecutionResult> writer = executor.submit(new Callable<ExecutionResult>() {
                 @Override
                 public ExecutionResult call() {
                     final SessionContext session = engine.createSession();
                     engine.execute("USE DATABASE test_db", session);
-                    return engine.execute("INSERT INTO test VALUES (4)", session);
+                    return engine.execute("ALTER TABLE test ADD COLUMN note VARCHAR", session);
                 }
             });
             assertThrows(TimeoutException.class, new Executable() {
@@ -337,41 +348,33 @@ public class ConcurrentExecutionTest {
                     writer.get(500, TimeUnit.MILLISECONDS);
                 }
             }, "a writer ran beside the held query");
-            assertFalse(held.isDone(), "the held query ended before it was canceled");
+            assertFalse(held.isDone(), "the held query ended before it was let");
 
-            final ResultSet canceled = engine.executeQuery("SELECT SYSTEM$CANCEL_QUERY('" + heldId + "')",
-                setupSession);
-            canceled.next();
-            assertEquals("query [" + heldId + "] terminated.", String.valueOf(canceled.getValue(0)));
-            final ExecutionException heldEnd = assertThrows(ExecutionException.class, new Executable() {
-                @Override
-                public void execute() throws Throwable {
-                    held.get(20, TimeUnit.SECONDS);
-                }
-            }, "the held query was not canceled");
-            assertEquals("SQL execution canceled", heldEnd.getCause().getMessage());
+            heldMayEnd.countDown();
+            final ResultSet heldRows = held.get(20, TimeUnit.SECONDS);
+            assertTrue(heldRows.next());
+            assertEquals("3", String.valueOf(heldRows.getValue(0)));
 
             final ExecutionResult written = writer.get(20, TimeUnit.SECONDS);
             assertTrue(written.isSuccess(), written.getErrorMessage());
-            assertEquals(4, engine.executeQuery("SELECT * FROM test", setupSession).getRowCount());
+            assertEquals(2, engine.executeQuery("SELECT * FROM test", setupSession).getColumnCount());
         } finally {
+            heldMayEnd.countDown();
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS), "a statement of the test kept running");
         }
     }
 
-    /** The query ID of the statement tagged so that QUERY_HISTORY lists RUNNING, polled for up to 20 seconds. */
-    private String runningQuery(final SessionContext watcher, final String tag) throws InterruptedException {
-        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (System.nanoTime() < deadline) {
-            final ResultSet rows = engine.executeQuery("""
-                SELECT query_id FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
-                WHERE execution_status = 'RUNNING' AND query_tag = '""" + tag + "'", watcher);
-            if (rows.next()) {
-                return String.valueOf(rows.getValue(0));
-            }
-            Thread.sleep(20);
-        }
-        return fail("the statement tagged " + tag + " was never listed RUNNING");
+    /**
+     * What the held query's function does: says that the query runs, and returns once the test lets it.
+     *
+     * @param n its argument
+     * @return the argument
+     * @throws InterruptedException when the thread is interrupted
+     */
+    public static int heldUntilLet(final int n) throws InterruptedException {
+        heldEntered.countDown();
+        heldMayEnd.await(60, TimeUnit.SECONDS);
+        return n;
     }
 }

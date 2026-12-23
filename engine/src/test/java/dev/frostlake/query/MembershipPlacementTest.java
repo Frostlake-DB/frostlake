@@ -21,12 +21,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Where a membership over a query may stand, and what it answers (live-verified): a NOT IN over a query that reads
- * nothing of the outer row is refused outside the WHERE — in the select list, a CASE there, the HAVING and the
- * ORDER BY — where the query's one column may hold NULL; a correlated IN over an aggregate is refused in a select
- * list for a filter only a WHERE's semi-join takes — an OR, an inequality, an outer name alone — and for an item
- * turning the aggregate's NULL into a value; a probe that is NULL whatever row is read, a derived relation's NULL
- * constant among them, makes a membership UNKNOWN whatever the query answers.
+ * Where a membership over a query may stand, and what it answers: a NOT IN over a query that reads nothing of the outer
+ * row is refused outside the WHERE - in the select list, a CASE there, the HAVING and the ORDER BY - where the query's
+ * one column may hold NULL; a correlated IN over an aggregate is computed for each outer row in a select list as in a
+ * WHERE, whatever its filter - an OR, an inequality, an outer name alone - and its item; a probe that is NULL whatever
+ * row is read, a derived relation's NULL constant among them, makes a membership UNKNOWN whatever the query answers.
+ * The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class MembershipPlacementTest extends MeasuredCellsTestSupport {
 
@@ -108,7 +108,7 @@ public class MembershipPlacementTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aCorrelatedInOverAnAggregateIsAnsweredForAFilterOnlyAWhereTakes() {
+    public void aCorrelatedInOverAnAggregateIsAnsweredInASelectListWhateverItsFilter() {
         assertCells(new String[][] {
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id OR g.s = fz.s) FROM fz ORDER BY id",
                 "5|true ;; 7|false", ENGINE_ONLY},

@@ -19,10 +19,10 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * SYSTEM$TYPEOF types a correlated scalar subquery that is no aggregate, which the statement could not run:
- * its one item's declared type and storage, under arithmetic, in a WHERE and over a UNION ALL, and a subquery two
- * or three levels down whose aggregate select list reads the outermost query; the subquery run as a value, and one
- * of several columns, are refused (all live-verified).
+ * SYSTEM$TYPEOF types a correlated scalar subquery: its one item's declared type and storage, under arithmetic, in a
+ * WHERE and over a UNION ALL, and a subquery two or three levels down whose aggregate select list reads the outermost
+ * query; the subquery run as a value is computed for each outer row, and one of several columns is refused. The cells
+ * asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedSubqueryTypeOfTest extends MeasuredCellsTestSupport {
 

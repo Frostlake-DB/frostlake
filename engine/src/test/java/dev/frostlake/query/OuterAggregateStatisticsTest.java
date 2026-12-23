@@ -19,12 +19,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * In a scalar subquery of a select list or a HAVING, MIN or MAX of one bare column of a table the outer
- * query reads is that table's own least or greatest value — whatever the outer WHERE keeps and whichever group
- * the row is in — and COUNT of such a column counts the subquery's rows. The subquery reads one stored table
- * with no filter, join or grouping and writes an aggregate of its own first. SUM, AVG, DISTINCT, LISTAGG, an
- * expression argument, a view or a derived table as the outer relation, an outer aggregate standing alone and
- * a subquery in a WHERE are refused. Every cell is live-verified.
+ * In a scalar subquery of a select list or a HAVING, MIN or MAX of one bare column of a table the outer query reads is
+ * that table's own least or greatest value - whatever the outer WHERE keeps and whichever group the row is in - and
+ * COUNT of such a column counts the subquery's rows. The subquery reads one stored table with no filter, join or
+ * grouping and writes an aggregate of its own first. SUM, AVG, DISTINCT, LISTAGG, an expression argument, a view or a
+ * derived table as the outer relation, an outer aggregate standing alone and a subquery in a WHERE are refused; an
+ * aggregate over both the subquery's row and the outer one is the subquery's own, computed for each outer row. The
+ * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class OuterAggregateStatisticsTest extends MeasuredCellsTestSupport {
 

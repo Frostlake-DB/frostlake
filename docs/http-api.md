@@ -248,7 +248,9 @@ default, Snowflake's four hours (a session policy's `SESSION_IDLE_TIMEOUT_MINS` 
 every session until it is released. Any request that names the session counts as activity, a heartbeat included,
 and a session is not idle while a request of it runs or waits to run: it idles from the end of its last request.
 The idle sweep runs a quarter of the timeout apart, at least a second and at most five minutes, so a session ends
-within that much of reaching its timeout. Ending one rolls back a transaction it left open. A request that came
+within that much of reaching its timeout. Ending one rolls back a transaction it left open; while another
+session's statement keeps the engine, the idle session is ended for its clients at once and its transaction is
+rolled back as soon as the engine is free. A request that came
 before its session ended and reaches its turn only afterwards does not run: it is answered as a failed statement
 (200, `success: false`) with `Session no longer exists.  New login required to access the service.`.
 

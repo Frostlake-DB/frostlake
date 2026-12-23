@@ -19,13 +19,14 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * Memberships and quantified comparisons over a query whose own SELECT filters by a QUALIFY, beyond the plain shapes:
- * a correlated ALL is answered though its window runs over rows its filter picks by the outer row, where an ANY is
- * refused; every select of a statement — a subquery's, a derived table's, a common table expression's — is judged as
- * a statement of its own over a FROM of more than one row, a subquery's refusing a positive IN standing as a value
- * too, and one reading the row around it refused at its own SELECT; and a ROW NOT IN planned as an anti-join aware of
- * NULLs — a place reading a column that holds a NULL, an uncorrelated query — over a query whose items carry one name
- * twice is {@code duplicate column name}, wherever it stands. Every answer is live-verified.
+ * Memberships and quantified comparisons over a query whose own SELECT filters by a QUALIFY, beyond the plain shapes: a
+ * correlated ALL is answered though its window runs over rows its filter picks by the outer row; every select of a
+ * statement - a subquery's, a derived table's, a common table expression's - is judged as a statement of its own over a
+ * FROM of more than one row, a subquery's refusing a positive IN standing as a value too, and one reading the row
+ * around it refused at its own SELECT; and a ROW NOT IN planned as an anti-join aware of NULLs - a place reading a
+ * column that holds a NULL, an uncorrelated query - over a query whose items carry one name twice is {@code duplicate
+ * column name}, wherever it stands. One cell, a correlated ANY, is the engine's own answer; every other cell is
+ * live-verified.
  */
 public class QualifiedQuantifiedLeftoverTest extends MeasuredCellsTestSupport {
 

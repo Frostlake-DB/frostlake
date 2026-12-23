@@ -18,6 +18,7 @@ package dev.frostlake.security;
 
 import dev.frostlake.metastore.model.User;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -45,7 +46,12 @@ public final class SessionSettings {
     private static final AtomicLong NEXT_SESSION_NUMBER = new AtomicLong(
         ThreadLocalRandom.current().nextLong(SMALLEST_SESSION_NUMBER, LARGEST_FIRST_SESSION_NUMBER));
 
-    private final Map<String, Object> parameters = new HashMap<String, Object>();
+    /**
+     * The parameters ALTER SESSION set. The session's own statements read and write them one request at a time; what
+     * renders a request's answer reads them after the request, beside the session's next one, so every read and
+     * write goes through the map's own lock and a walk over it holds that lock (see {@link #setParameters}).
+     */
+    private final Map<String, Object> parameters = Collections.synchronizedMap(new HashMap<String, Object>());
     private final Map<String, Object> variables = new LinkedHashMap<String, Object>();
     /**
      * The variables a SET gave a DECFLOAT, by upper-case name. Their values are decimals, which carry no type of
@@ -200,7 +206,10 @@ public final class SessionSettings {
         this.lastTransactionId = lastTransactionId;
     }
 
-    /** The parameters ALTER SESSION set, by upper-case name. */
+    /**
+     * The parameters ALTER SESSION set, by upper-case name: each read and write is whole beside another thread's; a
+     * walk over them is, too, only while it holds the map's own lock.
+     */
     Map<String, Object> parameters() {
         return parameters;
     }
@@ -211,7 +220,9 @@ public final class SessionSettings {
      * @return the parameters
      */
     public Map<String, Object> setParameters() {
-        return new HashMap<String, Object>(parameters);
+        synchronized (parameters) {
+            return new HashMap<String, Object>(parameters);
+        }
     }
 
     /**
@@ -263,8 +274,10 @@ public final class SessionSettings {
 
     /** Back to a new session's settings. */
     void reset() {
-        parameters.clear();
-        parameters.put("MULTI_STATEMENT_COUNT", 1);
+        synchronized (parameters) {
+            parameters.clear();
+            parameters.put("MULTI_STATEMENT_COUNT", 1);
+        }
         variables.clear();
         decfloatVariables.clear();
         variablePrecisions.clear();

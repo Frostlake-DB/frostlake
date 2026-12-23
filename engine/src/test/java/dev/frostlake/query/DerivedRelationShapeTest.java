@@ -18,14 +18,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery over a derived relation of a shape of its own, judged before any row (live-verified): the
- * plain join of one equality is answered over a relation of any shape, and any other subquery over one
- * that computes over, groups, unites or joins its table, or stands beside another relation, is refused unless the
- * column it reads is a constant, the statistics of what the column computes settle the correlation, or something
- * prunes the relation - its own FALSE or a condition its statistics rule out, its own constant WHERE over a derived
- * relation, or the statement's constant WHERE over one that does not group. Inside an aggregate's argument an IN
- * list's element the subject never equals and a COALESCE's argument after one that holds no NULL correlate nothing,
- * in a value's subquery and an IN's alike.
+ * A correlated subquery over a derived relation of a shape of its own - one that computes over, groups, unites or joins
+ * its table, or stands beside another relation - is computed for each of the relation's rows, whether the column it
+ * reads is a constant or varies and whatever prunes the relation. Inside an aggregate's argument an IN list and a
+ * COALESCE read the outer row as anywhere else, in a value's subquery and an IN's alike. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
 public class DerivedRelationShapeTest extends MeasuredCellsTestSupport {
 

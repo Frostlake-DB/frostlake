@@ -19,11 +19,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A query that reads no row of its FROM - a WHERE whose constant conjunct is FALSE or NULL, a LIMIT 0, an inner
- * join on such a constant - calls none of its lateral table functions, so an argument that would fault or be
- * refused for a row answers no row, though the names it reads are still judged; a WHERE that a row could still
- * pass calls the function for each row. A function whose arguments cannot be read with NULL inputs keeps its
- * columns, and its argument's correlated subquery is refused at the first row (all live-verified).
+ * A query that reads no row of its FROM - a WHERE whose constant conjunct is FALSE or NULL, a LIMIT 0, an inner join on
+ * such a constant - calls none of its lateral table functions, so an argument that would fault for a row answers no
+ * row, though the names it reads are still judged; a WHERE that a row could still pass calls the function for each row.
+ * A function whose arguments cannot be read with NULL inputs keeps its columns, and a correlated subquery among its
+ * arguments is computed for each row. The two cells of that subquery are the engine's own answer; every other cell is
+ * live-verified.
  */
 public class LateralFunctionUnreadTest extends MeasuredCellsTestSupport {
 

@@ -19,8 +19,8 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * Which of several correlated subqueries a statement is refused for: a WHERE's subquery whose own subquery reads
- * the outer row, given no place alone, is placed beside any other subquery of the statement (all live-verified).
+ * A statement holding several correlated subqueries, a WHERE's subquery whose own subquery reads the outer row beside
+ * others in the select list and the ORDER BY, computes each for each outer row. The answers are the engine's own.
  */
 public class DepthTwoSubqueryPlaceTest extends MeasuredCellsTestSupport {
 

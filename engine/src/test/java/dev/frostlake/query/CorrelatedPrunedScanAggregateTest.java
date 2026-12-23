@@ -19,12 +19,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A scan its own filter prunes folds a correlated subquery away only while the outer row is read nowhere
- * else. A scalar subquery reading it in the select list is refused as it is with no filter; an IN selecting
- * an aggregate of its own beside the outer row is refused over a scan pruned by FALSE, NULL or a column's
- * statistics — not by {@code 1 = 0}, which reads no column, a filter reading the outer row, a HAVING or an
- * empty table — and an EXISTS over such an aggregate under any filter that never holds. Every cell is
- * live-verified.
+ * A correlated subquery over a scan its own filter empties is computed for each outer row as over any other: a scalar
+ * subquery reading the outer row in its select list, an IN selecting an aggregate of its own beside the outer row -
+ * over a scan emptied by FALSE, NULL, a column's values, {@code 1 = 0}, a filter reading the outer row, a HAVING or an
+ * empty table - and an EXISTS over such an aggregate under a filter that never holds. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedPrunedScanAggregateTest extends MeasuredCellsTestSupport {
 

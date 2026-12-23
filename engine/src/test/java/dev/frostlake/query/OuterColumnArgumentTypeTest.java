@@ -25,12 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * A column of the query around a subquery carries its declared type while the subquery compiles, so an operator
- * or a call over it is refused for its argument types as one over the subquery's own columns is, at its place in
- * the statement, and ahead of the enclosing query's own types. That holds however deep the subquery is nested,
- * and through a subquery with no FROM of its own; and a query with no FROM ranks its subqueries' type refusals
- * ahead of its own items' as any query does. A name is still refused first, and a subquery's placement refusal
- * last (all live-verified).
+ * A column of the query around a subquery carries its declared type while the subquery compiles, so an operator or a
+ * call over it is refused for its argument types as one over the subquery's own columns is, at its place in the
+ * statement, and ahead of the enclosing query's own types. That holds however deep the subquery is nested, and through
+ * a subquery with no FROM of its own; and a query with no FROM ranks its subqueries' type refusals ahead of its own
+ * items' as any query does. A name is still refused first. One cell, a correlated subquery of plain rows under a
+ * FROM-less one, is the engine's own answer; every other cell is live-verified.
  */
 public class OuterColumnArgumentTypeTest extends BaseDatabaseTest {
 
@@ -114,8 +114,8 @@ public class OuterColumnArgumentTypeTest extends BaseDatabaseTest {
     }
 
     /**
-     * A subquery nested in one with no FROM is compiled with it, so its argument type is refused before the
-     * shape of its correlation is judged, and ahead of what the FROM-less subquery around it computes.
+     * A subquery nested in one with no FROM is compiled with it, so its argument type is refused before any row
+     * is read, and ahead of what the FROM-less subquery around it computes.
      */
     @Test
     public void aSubqueryInsideAFromlessOneIsRefusedForItsTypesFirst() {
@@ -175,7 +175,7 @@ public class OuterColumnArgumentTypeTest extends BaseDatabaseTest {
         assertEquals(at(11, VARCHAR_PLUS_BOOLEAN), refusal("SELECT 'o' + TRUE, (SELECT v FROM g GROUP BY id)"));
         assertEquals(plain("Invalid aggregate function in where clause [MAX(G.V)]"),
             refusal("SELECT 1/0, (SELECT 1 FROM g WHERE MAX(v) > 0)"));
-        // The FROM-less subquery's own type comes before the shape of the correlated one it holds.
+        // The FROM-less subquery's own type is refused; without it the correlated subquery it holds is answered.
         assertEquals(at(65, VARCHAR_PLUS_BOOLEAN),
             refusal("SELECT id, (SELECT (SELECT g.v FROM g WHERE g.id = fz.id) + ('o' + TRUE)) FROM fz"));
         EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",

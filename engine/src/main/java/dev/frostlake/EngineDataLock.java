@@ -272,8 +272,15 @@ final class EngineDataLock implements RowReader {
             return true;
         }
         // It waits for one of them holding none, and takes the others where they are free: where one is not, it
-        // lets all go and waits for that one.
+        // lets all go and waits for that one. Every statement begins with the same one of the tables it shares with
+        // another, so two that meet in several wait for one table in turn rather than each take one and let it go
+        // for the other's, time and again.
         int awaited = 0;
+        for (int i = 1; i < count; i++) {
+            if (System.identityHashCode(tables.get(i)) < System.identityHashCode(tables.get(awaited))) {
+                awaited = i;
+            }
+        }
         while (true) {
             if (awaited < alone) {
                 tables.get(awaited).rowsLock().writeLock().lock();

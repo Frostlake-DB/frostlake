@@ -29,12 +29,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * A grouped query's ORDER BY key may not hold a subquery of its own, but a subquery an aggregate call takes as
- * its argument is computed with the aggregate: an uncorrelated one is answered, and a correlated one is judged by
- * the correlation rules, refused as an unsupported subquery where they refuse it. A subquery outside every
- * aggregate keeps the not-a-valid-order-by refusal, which also outranks an aggregated one beside it. A subquery
- * that is a call's whole argument list is placed at its opening parenthesis, anywhere else at its SELECT (all
- * live-verified).
+ * A grouped query's ORDER BY key may not hold a subquery of its own, but a subquery an aggregate call takes as its
+ * argument is computed with the aggregate, an uncorrelated one and a correlated one alike, however the argument is
+ * written. A subquery outside every aggregate keeps the not-a-valid-order-by refusal, which also outranks an aggregated
+ * one beside it. Outside ORDER BY a correlated subquery that is a call's argument is computed for each row. The cells
+ * asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
 
@@ -92,7 +91,7 @@ public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aCorrelatedSubqueryAnAggregateTakesIsJudgedByTheCorrelationRules() {
+    public void aCorrelatedSubqueryAnAggregateTakesIsComputedWithTheAggregate() {
         EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
             "SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + ")");
         EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
@@ -114,7 +113,7 @@ public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void theRefusalIsPlacedWhereTheSubqueryArgumentBegins() {
+    public void aCorrelatedSubqueryArgumentIsAnsweredHoweverItIsWritten() {
         EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
             "SELECT b FROM fz GROUP BY b ORDER BY MAX(fz.id + " + CORRELATED + ")");
         EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
@@ -179,9 +178,9 @@ public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
             refusal("SELECT DISTINCT b FROM fz ORDER BY MAX((SELECT MAX(g.v) FROM g))"));
     }
 
-    /** Outside ORDER BY too: a subquery that is a call's whole argument list is placed at its parenthesis. */
+    /** Outside ORDER BY too: a correlated subquery that is a call's whole argument list is computed for each row. */
     @Test
-    public void aCallsWholeSubqueryArgumentIsPlacedAtItsParenthesis() {
+    public void aCallsWholeSubqueryArgumentIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
             "SELECT ABS(" + CORRELATED + ") FROM fz");
         EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
@@ -206,9 +205,9 @@ public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
             "SELECT ABS(" + CORRELATED + ") FROM fz WHERE 1 = 0");
     }
 
-    /** Beside another argument, as an operand, under CAST or unparenthesised, it is placed at its SELECT. */
+    /** Beside another argument, as an operand, under CAST or unparenthesised, it is computed for each row too. */
     @Test
-    public void anyOtherSubqueryIsPlacedAtItsSelect() {
+    public void aSubqueryWrittenAnyOtherWayIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
             "SELECT ABS(SELECT MAX(fz.id + g.v) FROM g) FROM fz");
         EngineOnlyAnswers.assertAnswer(engine, "",

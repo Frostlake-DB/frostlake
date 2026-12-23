@@ -19,15 +19,16 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated scalar subquery over a derived table or a CTE whose set operation carries the outer row in an
- * operand's items is refused where the subquery reads that column — under MIN, MAX or COUNT of it, its operand first
- * or second, a column list naming it, inside a SQL function called over a column too — {@code Unsupported subquery
- * type cannot be evaluated}, and answered under COUNT(*), which reads no column (live-verified).
+ * A correlated scalar subquery over a derived table or a CTE whose set operation carries the outer row in an operand's
+ * items is computed for each outer row, under MIN, MAX or COUNT of that column, its operand first or second, a column
+ * list naming it, and under COUNT(*), which reads no column. Inside a SQL function called over a column the same
+ * subquery is refused under the function's name, {@code Unsupported subquery type cannot be evaluated inside Function
+ * object}. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class SetOperationOuterRowTest extends MeasuredCellsTestSupport {
 
     @Test
-    public void aColumnCarryingTheOuterRowIsRefusedWhereRead() {
+    public void aColumnCarryingTheOuterRowIsAnsweredWhereReadAndRefusedInsideASqlFunction() {
         engine.execute("CREATE OR REPLACE TABLE ca (id VARCHAR)");
         engine.execute("INSERT INTO ca VALUES ('a1'), ('a2')");
         engine.execute("CREATE OR REPLACE TABLE g (id VARCHAR, v INT)");

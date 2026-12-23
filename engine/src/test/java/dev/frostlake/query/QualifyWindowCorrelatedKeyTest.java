@@ -20,8 +20,9 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A subquery reading the outer row as the ordering key of a window the QUALIFY reads is refused, at the subquery's
- * SELECT, as {@code Unsupported subquery type cannot be evaluated} (live-verified), while the same key in a select
- * list's window, an uncorrelated key and a window's argument are answered.
+ * SELECT, as {@code Unsupported subquery type cannot be evaluated}, while the same key in a select list's window, an
+ * uncorrelated key and a window's argument are answered. The cell of the select list's window is the engine's own
+ * answer; every other cell is live-verified.
  */
 public class QualifyWindowCorrelatedKeyTest extends MeasuredCellsTestSupport {
 

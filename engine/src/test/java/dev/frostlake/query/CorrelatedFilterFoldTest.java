@@ -24,10 +24,10 @@ import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated filter whose operand mixes the inner and the outer row is answered where the relations'
- * statistics settle it — true on every row, or false on every row — and refused where they leave it open, so
- * the same shape turns on the data: over these tables {@code g.id + fz.id > 0} answers and {@code > 10} is
- * refused. Frostlake refused every mixed operand, whatever the statistics said (live-verified).
+ * A correlated filter whose operand mixes the inner and the outer row, {@code g.id + fz.id > 10}, is computed for each
+ * outer row, whether the relations' statistics settle it - true on every row, or false on every row - or leave it open:
+ * under a comparison, an IN list, a function, a negation, a join's ON, a HAVING and an EXISTS. The answers of the
+ * filters the statistics leave open are the engine's own; every other cell is live-verified.
  */
 public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
 
@@ -98,7 +98,7 @@ public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anOpenFilterIsRefused() {
+    public void anOpenFilterIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
             "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10) FROM fz ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5|100 ;; 7|null",
@@ -131,7 +131,7 @@ public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
             "SELECT id, (SELECT SUM(v) FROM g HAVING SUM(g.id + fz.id) = 10) FROM fz ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
             "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10 GROUP BY g.id) FROM fz ORDER BY id");
-        // A bare outer boolean and a derived table's outer filter are open whatever the statistics say.
+        // A bare outer boolean and a derived table's outer filter.
         EngineOnlyAnswers.assertAnswer(engine, "5|220 ;; 7|null",
             "SELECT id, (SELECT SUM(v) FROM g JOIN h ON fz.b) FROM fz ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
@@ -145,8 +145,8 @@ public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void theSameShapeTurnsOnTheStatistics() {
-        // g.id + fz.id lies in [10, 13]: a bound outside it settles the filter, one inside leaves it open.
+    public void aBoundInsideOrOutsideTheOperandsRangeIsAnswered() {
+        // g.id + fz.id lies in [10, 13]: a bound outside it keeps every row or none, one inside some.
         assertEquals("5, 110 | 7, 110", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id > 0)"));
         assertEquals("5, 110 | 7, 110", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id >= 10)"));
         assertEquals("5, null | 7, null", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id < 10)"));

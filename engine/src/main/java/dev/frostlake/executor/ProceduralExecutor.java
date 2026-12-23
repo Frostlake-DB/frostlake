@@ -244,6 +244,14 @@ public class ProceduralExecutor {
      */
     private final Map<Expression, Boolean> valueExpressions = new IdentityHashMap<Expression, Boolean>();
     /**
+     * Whether each SQL part of a block expression calls SYSTEM$WAIT in an expression that reads no query, where the
+     * block runs beside other sessions (see {@link BlockExpressionReads#waits}). Cleared when an outermost block
+     * starts.
+     */
+    private final Map<Expression, Boolean> waitingExpressions = new IdentityHashMap<Expression, Boolean>();
+    /** Whether each of a block's own expressions reads a query in any part. Cleared when an outermost block starts. */
+    private final Map<BaseExpression, Boolean> queryReadingRoots = new IdentityHashMap<BaseExpression, Boolean>();
+    /**
      * The own static type of an untyped declaration's initialiser, by name, until the name is assigned again.
      * A bare RETURN of the name reports it rather than the declared type: {@code LET x := 1; RETURN x} is a
      * NUMBER(1,0) where the declaration and every other use of x is a NUMBER(38,0), and after {@code x := 2} the
@@ -2615,12 +2623,40 @@ public class ProceduralExecutor {
             expressionRoot = expr;
             expressionConverted = target != null;
         }
+        // An expression that reads a query goes on over what the query read, each of its parts evaluated in turn:
+        // a wait anywhere in it holds the engine, where one in an expression of values gives it up.
+        final boolean reads = enclosingRoot == null && readsQuery(expr);
+        if (reads) {
+            StatementsHoldingRows.enterReading();
+        }
         try {
             return evaluateExpressionPart(expr, target);
         } finally {
+            if (reads) {
+                StatementsHoldingRows.leaveReading();
+            }
             expressionRoot = enclosingRoot;
             expressionConverted = enclosingConverted;
         }
+    }
+
+    /** Whether any SQL part of a block's own expression reads a query. */
+    private boolean readsQuery(final BaseExpression root) {
+        if (root == null || queryExecutor == null) {
+            return false;
+        }
+        Boolean reads = queryReadingRoots.get(root);
+        if (reads == null) {
+            reads = Boolean.FALSE;
+            for (final SqlScalarExpression part : BlockExpressionSubqueries.sqlPartsOf(root)) {
+                if (BlockExpressionSubqueries.readsQuery(part.getExpression())) {
+                    reads = Boolean.TRUE;
+                    break;
+                }
+            }
+            queryReadingRoots.put(root, reads);
+        }
+        return reads.booleanValue();
     }
 
     private Object evaluateExpressionPart(final BaseExpression expr, final DataType target) {
@@ -3126,6 +3162,18 @@ public class ProceduralExecutor {
                 && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
             throw new RuntimeException(TransactionAbortedMessages.IGNORED);
         }
+        try {
+            return evaluatedAsJudged(expr);
+        } catch (final TableLockWait held) {
+            if (queryExecutor == null) {
+                throw held;
+            }
+            return evaluatedOnceFree(expr, held);
+        }
+    }
+
+    /** Evaluate a block's own expression holding what it is judged to need of the engine. */
+    private Object evaluatedAsJudged(final SqlScalarExpression expr) {
         if (queryExecutor != null && ScriptedRequest.carrying()
                 && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
             String judged = besideJudgedTexts.get(expr.getExpression());
@@ -3138,9 +3186,50 @@ public class ProceduralExecutor {
             }
         }
         if (queryExecutor != null && ScriptedRequest.carrying() && !worksOnValues(expr.getExpression())) {
-            return evaluatedHolding(expr);
+            return waitsAlone(expr.getExpression()) ? evaluatedAlone(expr) : evaluatedHolding(expr);
         }
         return evaluatedOnce(expr);
+    }
+
+    /**
+     * Whether a part of a block expression calls SYSTEM$WAIT where no part of the expression reads a query: its
+     * wait gives the engine up, which an expression that shares the engine could not do.
+     */
+    private boolean waitsAlone(final Expression expression) {
+        Boolean waits = waitingExpressions.get(expression);
+        if (waits == null) {
+            waits = Boolean.valueOf(BlockExpressionReads.waits(expression) && !readsQuery(expressionRoot));
+            waitingExpressions.put(expression, waits);
+        }
+        return waits.booleanValue();
+    }
+
+    /**
+     * Evaluate a block's own expression that waits and reads no query holding the engine alone, as a CALL of the
+     * wait between two of the block's statements holds it: the wait gives it up, and another session's statements
+     * run meanwhile.
+     */
+    private Object evaluatedAlone(final SqlScalarExpression expr) {
+        final ScriptedStep step = ScriptedRequest.enter(ScriptedStep.ALONE);
+        try {
+            return evaluatedOnce(expr);
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    /**
+     * Evaluate a block's own expression whose query met a stream another session's transaction holds: it waits for
+     * the holder and is evaluated again over what the holder left, as a query the block runs as a statement is
+     * (see QueryExecutor#readOnceFree).
+     */
+    private Object evaluatedOnceFree(final SqlScalarExpression expr, final TableLockWait first) {
+        return queryExecutor.readOnceFree(first, new ComputedStatement() {
+            @Override
+            public Object compute() {
+                return evaluatedOnce(expr);
+            }
+        });
     }
 
     /** Whether a SQL part of a block expression works on values alone (see {@link BlockExpressionReads}). */
@@ -4152,6 +4241,8 @@ public class ProceduralExecutor {
             compiledSubqueryHolders.clear();
             besideJudgedTexts.clear();
             valueExpressions.clear();
+            waitingExpressions.clear();
+            queryReadingRoots.clear();
         }
     }
 
@@ -4184,6 +4275,19 @@ public class ProceduralExecutor {
         }
         if (blockDepth == 0) {
             blockThread = null;
+        }
+    }
+
+    /**
+     * Leaves the block that was entered over a number of running blocks, as {@link #exitBlock()} does, and with it
+     * every block inside it that an Error kept from being left - the stack ran out while it unwound - so that the
+     * depth is the enclosing block's again. Nothing is left where the block was never entered.
+     *
+     * @param enclosing how many blocks were running before the block was entered
+     */
+    public void exitBlockTo(final int enclosing) {
+        while (blockDepth > enclosing) {
+            exitBlock();
         }
     }
 

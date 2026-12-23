@@ -18,19 +18,18 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery the account cannot evaluate is refused under EXPLAIN as the statement itself is refused, at its
- * place in the EXPLAIN (live-verified): under each EXPLAIN form, after a line break, inside a CTE, a derived table, a
- * CREATE TABLE AS and an INSERT, and for a membership as for a scalar subquery. The query is judged by the rows it
- * reads, so it is planned where a run reads no row the subquery is asked for or its outer relation holds one stored row
- * at most. A view whose body holds such a subquery is refused under the view's name, the outer view's where one view
- * reads another, whether the statement reads it or explains reading it. A value's subquery that is the plain join of
- * one equality is answered, so it is planned and explained in every one of these places.
+ * A correlated subquery under EXPLAIN is planned as the statement itself is answered: under each EXPLAIN form, after a
+ * line break, inside a CTE, a derived table, a CREATE TABLE AS and an INSERT, for a membership as for a scalar
+ * subquery, over an outer relation of several rows, of one and of none, and through a view whose body holds the
+ * subquery, read or explained. A SQL function whose body holds such a subquery is refused under the function's name,
+ * run or explained. The plans and the cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
 public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
 
     /** A scalar subquery correlated to a table of two rows, under each EXPLAIN form and nesting. */
     @Test
-    public void aQueryTheAccountAnswersIsAnsweredUnderEveryExplain() {
+    public void aCorrelatedScalarSubqueryIsAnsweredUnderEveryExplain() {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
         assertCells(new String[][] {
             {"CREATE OR REPLACE TABLE u48 (id INT, v INT)",
@@ -135,7 +134,7 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
             "EXPLAIN SELECT u48.id, (SELECT v FROM u48 x WHERE x.id = u48.id) y FROM u48 LIMIT 0");
     }
 
-    /** The subquery over a derived relation: refused where a row reaches it, planned where none does. */
+    /** The subquery over a derived relation, where a row reaches it and where none does. */
     @Test
     public void aDerivedOuterIsJudgedByTheRowsItReads() {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
@@ -181,9 +180,9 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
         });
     }
 
-    /** An IN, an EXISTS and an ANY whose subquery the account cannot evaluate. */
+    /** An IN, an EXISTS and an ANY over a correlated subquery, run and explained. */
     @Test
-    public void aMembershipTheAccountRefusesIsRefusedUnderExplain() {
+    public void aCorrelatedMembershipIsAnsweredAndExplained() {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
         assertCells(new String[][] {
             {"CREATE OR REPLACE TABLE fz50 (id INT, b BOOLEAN)",
@@ -232,9 +231,9 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
         });
     }
 
-    /** Views over the refused subquery, read and explained, and INSERTs that write from them. */
+    /** Views over the subquery, read and explained, INSERTs that write from them, and a SQL function holding it. */
     @Test
-    public void aViewHoldingSuchASubqueryIsRefusedUnderItsName() {
+    public void aViewHoldingSuchASubqueryIsAnsweredAndASqlFunctionRefusedUnderItsName() {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
         assertCells(new String[][] {
             {"CREATE OR REPLACE TABLE u51 (id INT, v INT)",
@@ -415,7 +414,7 @@ public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
 
     /** The derived form and its EXPLAIN, as text and over a plain derived relation. */
     @Test
-    public void theDerivedFormIsRefusedUnderExplain() {
+    public void theDerivedFormIsAnsweredAndExplained() {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
         assertCells(new String[][] {
             {"CREATE OR REPLACE TABLE u42 (id INT, v INT)",

@@ -19,13 +19,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A query nested in a correlated subquery that is, for each outer row, one value of that row — one aggregate row of
- * MIN, MAX or COUNT over a single relation of its own with no filter or grouping, reading the outer row only beside
- * its aggregates — counts its read of the outer row at the level of the subquery around it, so
- * {@code (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one))} is answered in a select list, a
- * WHERE, a HAVING, an IN's query and a DELETE's or an UPDATE's WHERE, where a filter of its own, a join, SUM, AVG, a
- * DISTINCT call, an outer name inside the aggregate or a name of the query between leave it a read from two levels in
- * (live-verified).
+ * A query nested in a correlated subquery that reads the row two levels out is computed for each outer row: {@code
+ * (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one))} is answered in a select list, a WHERE, a
+ * HAVING, an IN's query and a DELETE's or an UPDATE's WHERE, and so is one with a filter of its own, a join, SUM, AVG,
+ * a DISTINCT call, an outer name inside the aggregate or a name of the query between. A NOT IN over a query that may
+ * answer NULL stays refused as a value. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
 public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
 

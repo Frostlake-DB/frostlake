@@ -19,10 +19,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A bare USING or NATURAL key read by a correlated subquery is the merged key, the first of its copies that is
- * not NULL, in the select list, WHERE, IN, under GROUP BY and past a later join; a LATERAL derived table reads
- * the relations to its left one by one and refuses the bare key as ambiguous, while a LATERAL table function's
- * argument reads the merged key and refuses a name an ON join shares (all live-verified).
+ * A bare USING or NATURAL key read by a correlated subquery is the merged key, the first of its copies that is not
+ * NULL, in the select list, WHERE, IN, under GROUP BY and past a later join; a LATERAL derived table reads the
+ * relations to its left one by one and refuses the bare key as ambiguous, while a LATERAL table function's argument
+ * reads the merged key and refuses a name an ON join shares. One cell, a subquery two levels down, is the engine's own
+ * answer; every other cell is live-verified.
  */
 public class MergedKeyCorrelationTest extends MeasuredCellsTestSupport {
 

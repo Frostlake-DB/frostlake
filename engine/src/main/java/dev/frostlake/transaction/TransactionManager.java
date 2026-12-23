@@ -34,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -212,24 +213,50 @@ public class TransactionManager {
      */
     public boolean exitScope() {
         final int depth = scopeDepth.get().intValue();
-        final Transaction txn = currentTransaction.get();
-        boolean leftOpen = false;
-        if (depth > 0 && txn != null && (txn.isExplicit() || !txn.isStatementScoped()) && txn.getScope() >= depth) {
-            leftOpen = true;
-            try {
-                rollback();
-            } catch (final RuntimeException rollbackFailure) {
-                logger.warn("Could not roll back a transaction a scope left open: {}", rollbackFailure.getMessage());
+        // The scope is left whatever ending its transaction raises, an Error too: a depth that stayed raised would
+        // count against every later body of the thread.
+        try {
+            final Transaction txn = currentTransaction.get();
+            boolean leftOpen = false;
+            if (depth > 0 && txn != null && (txn.isExplicit() || !txn.isStatementScoped())
+                    && txn.getScope() >= depth) {
+                leftOpen = true;
+                try {
+                    rollback();
+                } catch (final RuntimeException rollbackFailure) {
+                    logger.warn("Could not roll back a transaction a scope left open: {}",
+                        rollbackFailure.getMessage());
+                }
             }
+            final Transaction aborted = txn == null ? abortedCurrent.get() : null;
+            if (depth > 0 && aborted != null && aborted.getOuter() != null && aborted.getScope() >= depth) {
+                // The scope's own transaction, begun beside an enclosing scope's, was aborted and never
+                // acknowledged: it ends with its scope, and the enclosing one is the session's again.
+                acknowledgeAborted();
+            }
+            return leftOpen;
+        } finally {
+            scopeDepth.set(Integer.valueOf(Math.max(0, depth - 1)));
         }
-        final Transaction aborted = txn == null ? abortedCurrent.get() : null;
-        if (depth > 0 && aborted != null && aborted.getOuter() != null && aborted.getScope() >= depth) {
-            // The scope's own transaction, begun beside an enclosing scope's, was aborted and never acknowledged:
-            // it ends with its scope, and the enclosing one is the session's again.
-            acknowledgeAborted();
+    }
+
+    /**
+     * Leaves the scope {@link #enterScope} entered at a level, as {@link #exitScope()} does, and with it every scope
+     * inside it that an Error kept from being left - the stack ran out while it unwound - so that the thread's
+     * depth is the enclosing scope's again. Nothing is left where the scope was never entered.
+     *
+     * @param level the depth {@link #scopeDepth} answered once the scope was entered
+     * @return whether the scope left a transaction of its own open
+     */
+    public boolean exitScope(final int level) {
+        final int depth = scopeDepth.get().intValue();
+        if (depth < level) {
+            return false;
         }
-        scopeDepth.set(Integer.valueOf(Math.max(0, depth - 1)));
-        return leftOpen;
+        if (depth > level) {
+            scopeDepth.set(Integer.valueOf(level));
+        }
+        return exitScope();
     }
 
     /**
@@ -569,8 +596,9 @@ public class TransactionManager {
     }
 
     /**
-     * The transaction this thread's statement runs in, when SYSTEM$ABORT_TRANSACTION ended it while the statement
-     * waited for another session's lock: the thread then holds it as aborted, as the session's next statement does.
+     * The transaction this thread's statement runs in, when SYSTEM$ABORT_TRANSACTION ended it while the request held
+     * nothing of the engine - it waited for another session's lock, or stood between two statements of a block: the
+     * thread then holds it as aborted, as the session's next request does.
      *
      * @return the aborted transaction, or null while it is open or the statement runs in none
      */
@@ -608,6 +636,8 @@ public class TransactionManager {
     }
 
     public void commit() {
+        // One that another session aborted while this request held nothing of the engine is the aborted one.
+        abortedWhileWaiting();
         final Transaction txn = currentTransaction.get();
         if (txn == null) {
             final Transaction aborted = acknowledgeAborted();
@@ -706,6 +736,7 @@ public class TransactionManager {
     }
 
     public void rollback() {
+        abortedWhileWaiting();
         final Transaction txn = currentTransaction.get();
         if (txn == null && acknowledgeAborted() != null) {
             return;
@@ -908,6 +939,30 @@ public class TransactionManager {
     }
 
     /**
+     * The open transactions of the running statement's own session among those {@link #setAsideTransaction} set
+     * aside on this thread: a transaction a text of several statements runs beside, whose statements commit on their
+     * own. A lock of such a transaction is never let go while the statement runs, and the statement meets it although
+     * its session holds it.
+     *
+     * @return the transactions, the outermost first
+     */
+    List<Transaction> setAsideOfOwnSession() {
+        final List<Transaction> here = asideHere.get();
+        if (here == null) {
+            return Collections.<Transaction>emptyList();
+        }
+        final Long session = sessionContext == null ? null : Long.valueOf(sessionContext.getSessionNumber());
+        final List<Transaction> own = new ArrayList<Transaction>();
+        for (final Transaction aside : here) {
+            if (aside.isLasting() && Objects.equals(session, aside.getSessionNumber())
+                    && activeTransactions.containsKey(Long.valueOf(aside.getId()))) {
+                own.add(aside);
+            }
+        }
+        return own;
+    }
+
+    /**
      * Puts back what {@link #setAsideTransaction} set aside. A transaction the work left open, because a statement
      * failed before its end or the work opened one and never committed it, is rolled back first, as the end of a
      * session rolls back what it left open.
@@ -1088,8 +1143,37 @@ public class TransactionManager {
      * front end keeps the id with the session and hands it back to {@link #setCurrentTransaction}.
      */
     public Long getCurrentTransactionId() {
-        final Transaction txn = currentTransaction.get() != null ? currentTransaction.get() : abortedCurrent.get();
+        final Transaction txn = bound();
         return txn != null ? txn.getId() : null;
+    }
+
+    /** The transaction bound to this thread, an aborted one not yet acknowledged included, or null. */
+    private Transaction bound() {
+        final Transaction txn = currentTransaction.get();
+        return txn != null ? txn : abortedCurrent.get();
+    }
+
+    /**
+     * Notes that the transaction bound to this thread is an in-process connection's: the connection keeps it with
+     * its session between two statements and binds it again for the next, on whichever thread that runs.
+     */
+    public void boundIsHeldByConnection() {
+        final Transaction txn = bound();
+        if (txn != null) {
+            txn.setHeldByConnection();
+        }
+    }
+
+    /**
+     * Whether the transaction bound to this thread is one an in-process connection holds or held, left bound here by
+     * that connection's last statement on the thread: another connection's statement must not run in it. A
+     * transaction of this engine's alone is told so, whatever its number: every engine numbers its own from one.
+     *
+     * @return true where the thread is bound to a connection's transaction
+     */
+    public boolean isBoundHeldByConnection() {
+        final Transaction txn = bound();
+        return txn != null && txn.isHeldByConnection();
     }
 
 }

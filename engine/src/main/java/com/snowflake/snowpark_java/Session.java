@@ -106,12 +106,13 @@ public class Session {
             throw SnowparkStatementFailure.raise(refused);
         }
         beginQuery();
-        // A worker the handler hands the session to while it waits: the handler's statement holds the engine.
-        final boolean lent = Thread.currentThread() != owner;
+        // A worker the handler hands the session to while it waits: the handler's statement holds the engine. A
+        // session made outside a handler has no statement that holds it, so another thread's statement is one of
+        // its own.
+        final boolean owned = Thread.currentThread() == owner;
+        final boolean lent = !owned && call != null;
         if (lent) {
-            // Only while the handler runs: once it has returned, its statement no longer holds the engine for this.
-            admitLent();
-            engine.beginLentStatement(lentScope);
+            beginLent();
         }
         try {
             return engine.executeQuery(sqlText);
@@ -120,10 +121,7 @@ public class Session {
         } finally {
             if (lent) {
                 engine.endLentStatement();
-                if (call != null) {
-                    call.leaveLent();
-                }
-            } else {
+            } else if (owned) {
                 // A USE or a BEGIN the statement ran is where the next lent statement stands.
                 lentScope = engine.lendableScope();
             }
@@ -131,13 +129,14 @@ public class Session {
         }
     }
 
-    /** Admits a statement of another thread to the handler's run, giving the query permit back when it is over. */
-    private void admitLent() {
-        if (call == null) {
-            return;
-        }
+    /**
+     * Begins a statement of another thread under the handler's run, which the engine admits it to only while the
+     * handler runs: once it has returned, its statement no longer holds the engine for this. A statement refused
+     * gives the query permit back.
+     */
+    private void beginLent() {
         try {
-            call.enterLent();
+            engine.beginLentStatement(lentScope);
         } catch (final RuntimeException over) {
             queryInFlight.set(false);
             throw over;

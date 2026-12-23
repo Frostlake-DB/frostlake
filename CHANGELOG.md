@@ -177,12 +177,6 @@ for exactly that reason.
   takes no frame for (`'MEDIAN(y) OVER (ORDER BY y)'`) is 90203 at position 11. Both were created.
 - **CREATE SCHEMA refuses a comma after its last clause** (live-verified): after the tag clause at the comma, as is a
   comma before WITH MANAGED ACCESS, at the WITH and again at the ACCESS.
-- **A correlated EXISTS read first by a CASE or an IFF is judged as the EXISTS alone** (live-verified): `SELECT CASE
-  WHEN EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL) THEN TRUE END FROM tm` is refused with 2031 at the EXISTS, was
-  answered; also a simple CASE subject, IFF's condition, a SET value, and a query's or an UPDATE's WHERE.
-- **An EXISTS filtering by a derived set operation's column carried from the outer row is refused** (live-verified):
-  `EXISTS (SELECT 1 FROM (SELECT x.n v UNION ALL SELECT 5) d WHERE d.v > 2)` is refused with 2031 at the EXISTS, was
-  answered.
 - **REPEAT in VALUES is refused, as the account refuses it** (live-verified): `VALUES (REPEAT('a', 2))` is `Invalid
   expression [LPAD('', CAST(2 * (CAST(LENGTH('a') AS NUMBER(18,0))) AS NUMBER(19,0)), 'a')] in VALUES clause` (2014),
   was 'aa'.
@@ -225,10 +219,6 @@ for exactly that reason.
   stage; it was accepted.
 - **A block's flow arrow with no statement after it is a syntax error** (live-verified): `BEGIN SELECT 1 ->> ; END;` is
   refused at the `;`, `->> END` at the END and `->> ->>` at the second arrow; it was read as an empty statement.
-- **An EXISTS in an UPDATE or MERGE SET value is judged as the same select item over the target** (live-verified):
-  `UPDATE t SET b = EXISTS (SELECT 1 FROM i WHERE t.k IS NULL)` is `Unsupported subquery type cannot be evaluated`
-  (2031) at the subquery, where it was answered; an EXISTS the select list answers, one correlated by equality among
-  them, is still answered.
 - **A VARIANT, ARRAY or OBJECT bound of GENERATOR is no constant** (live-verified): `GENERATOR(ROWCOUNT => 3::VARIANT)`
   is `argument 1 to function GENERATOR needs to be constant, found 'CAST(3 AS VARIANT)'` (1015), where it returned 3
   rows, and `NULL::VARIANT` is `invalid type [VARIANT] for parameter 'ROWCOUNT'`, where it returned none; a number
@@ -596,6 +586,78 @@ for exactly that reason.
 
 ### Fixed
 
+- **A Snowflake driver's cancel ends the statement it names**: the cancel a driver sends
+  (`/queries/v1/abort-request`) carries the id of the request it cancels, and the server canceled whichever
+  statement the session ran when the cancel arrived - after a `Statement.cancel()` or a query timeout that crossed
+  its statement's answer, the session's next statement ended with `SQL execution canceled`. The statement of the
+  named request is canceled, running or still waiting for the session, and a cancel whose statement was answered
+  meanwhile cancels nothing. A cancel that names no request ends the running statement, as before.
+- **A session's parameters are read whole beside the session's next request**: the zone, the JSON width and the
+  column-case flag an answer is rendered with are read once the statement is over, and a client that sends the
+  same session's next request from another thread could have that answer rendered without a parameter the session
+  had set (`TIMEZONE` read as unset while an `ALTER SESSION SET` ran).
+- **A connection to one engine leaves another engine's transaction alone**: with two engines in one process, a
+  thread's transaction begun on one engine itself (`engine.execute("BEGIN")`) was unbound by an in-process
+  connection to that engine as soon as a connection to the other engine had held a transaction of the same number -
+  its later statements committed one by one and the transaction stayed open. The numbers of every transaction a
+  connection ever held are no longer kept for the life of the process either.
+- **Generated keys are not handed out twice**: two in-process statements that asked for generated keys on two
+  threads could be given the same key.
+- **A request waiting for a database a block's DML holds does not spin**: with parallel writes on, a request that
+  read a database while another session's block statement held it for the length of that statement tried again
+  some tens of thousands of times a second; it now waits up to a millisecond between two tries.
+- **Routines are listed whole beside a CREATE or DROP FUNCTION**: with parallel writes on, a request judged while
+  another database's `CREATE FUNCTION` or `DROP PROCEDURE` ran could read a name's overloads half changed, and
+  then ran holding the engine alone where it could have run beside the others.
+- **A request sent from inside a request ends no session**: a handler that sent a statement through a session of
+  the sessions' engine on its request's own thread, and aborted a session with it, waited for the engine that its
+  own thread held. The aborted session ends once the request around it is over.
+- **The query history keeps to its bound**: a row dropped as the oldest while the rows of a replayed session were
+  forgotten was counted out twice, and the history then held one row more than its bound for the engine's life.
+- **A text of several statements no longer loses its transaction's update**: the statements of an `EXECUTE IMMEDIATE`
+  text of several statements commit each on its own, beside the transaction the session has open. An `UPDATE`,
+  `DELETE`, `MERGE` or `TRUNCATE` among them of a table that transaction had written committed, and the transaction's
+  `COMMIT` then replaced it; a consuming read of a stream the transaction held read the same rows again, and a `COPY`
+  loaded a file the transaction had loaded a second time. Such a statement is refused at once, `Your statement '…'
+  was aborted because a deadlock with this lock was detected.`, and the transaction goes on as it was.
+- **A thread that ran out of stack inside nested blocks or procedure bodies serves later statements as before**: a
+  block or a body whose end was cut short left the thread counting it as still running, so the thread's later
+  statements took no clock, time zone or cancel of their own, and once sixteen such bodies had been left every
+  statement of the thread was `Stored procedure execution error: Stored procedure exceeds the maximum allowed number
+  of recursive calls.` The block or body around them now leaves them too, and a transaction's rollback that fails
+  with an error at the end of a body no longer keeps the body counted.
+- **With parallel writes, a `USE` or an `ALTER SESSION` beside a `DROP` of another database's task no longer arms the
+  dropped task's timer again**: the timer ran nothing, and stayed armed until it next fell due.
+- **REST calls of other users are answered while one user's session is being ended or started**: a call whose
+  `Authorization` value had to sign in, or whose session had to end because the password had changed, held up every
+  other call that carried an `Authorization` header until it was through, for as long as the engine or that session's
+  running request made it wait. So did a look-up of any `jdbc:snowflake` direct endpoint while a replaced endpoint's
+  sessions ended.
+- **`GET …/services/{name}/roles` on a session its client keeps lists the path's schema**: two calls of one kept
+  session made beside each other could list each other's schema, and leave the session in it.
+- **A Scala handler goes on working after more than 256 other Scala bodies were compiled**: the classes of the oldest
+  body were deleted from disk while a handler of it could still load them, which failed with `NoClassDefFoundError`.
+  A compiled body is now held in memory, and its directory under the temporary folder goes as soon as it is compiled.
+- **A pipe's refresh waits for the open transaction that loaded its file**: `ALTER PIPE … REFRESH` beside another
+  session's `BEGIN; COPY INTO t FROM @st` loaded the file again, and the file's rows were in the table twice once
+  that transaction committed. The refresh waits for the transaction as a session's COPY does, the engine given up
+  meanwhile, then passes the file over where the load committed and loads it where it was rolled back. A refresh
+  that a task runs inside the very transaction that loaded the file fails with the deadlock refusal, as the task's
+  own COPY does.
+- **Scheduled runs that wait for a lock do not hold up the other timers**: a run waiting for a table another
+  session's transaction holds kept one of the scheduler's four threads until that transaction ended or the task's
+  `LOCK_TIMEOUT` passed (twelve hours unless set), and four such runs stopped every other task, every alert and
+  the dynamic tables' refreshes for as long. The scheduler has a thread more for as long as a run waits.
+- **The idle sweep does not wait for the engine**: rolling back an idle session's transaction needs the engine, and
+  the sweep's one thread waited for it behind another session's statement, ending no other session meanwhile. The
+  sweep ends an idle session for its clients at once - its requests are refused, the server holds no session under
+  its id - and what the session left is rolled back and dropped on a thread of its own as soon as the engine is
+  free. A server that shares its engine and stops ends those sessions first.
+- **What the engine runs on a thread of its own waits out the first in-process connection too**: a task's scheduled
+  run, an alert's evaluation, a dynamic table's refresh, a checkpoint or a save that had found no lock and waited
+  for a statement on the engine's monitor went on holding the monitor alone after the first connection had made the
+  engine's locks, beside the statements that hold only those; such a run's statements wrote through the table locks
+  of open transactions. The locks are made once that work has ended, and work that comes meanwhile runs under them.
 - **A scheduled run waits for the table and stream locks of open transactions**: a task's run, an alert's action
   or any other statement the scheduler starts on a thread of its own wrote a table, read a stream or loaded a file
   another session's open transaction held, and that transaction's COMMIT then overwrote what the run had written -
@@ -629,6 +691,49 @@ for exactly that reason.
   slept, so once one statement asked for the engine alone every session queued behind it for the wait. The query, a
   `CALL SYSTEM$WAIT(30)` and a wait between the statements of a block give the engine up, with
   `concurrency.parallelWrites` on too.
+- **A query over rows sleeps its `SYSTEM$WAIT` with the engine given up**: `SELECT id, SYSTEM$WAIT(30) FROM t`, sent
+  as a request of its own, kept sharing the engine while it slept - a wait for each row - so once one statement asked
+  for the engine alone every session queued behind it. The query now reads its rows first, each call answering at
+  once, and sleeps what its waits add up to once it has them, with the engine given up: other sessions' DDL and DML
+  run meanwhile and list and cancel the query, and its rows are those of the moment it read them, none read after
+  the wait. A wait a view's body holds is slept the same way. A query a block or a procedure runs, and one of a
+  request of several statements, still waits where it stands.
+- **A wait in a block's condition gives the engine up with `concurrency.parallelWrites` on**: `IF (SYSTEM$WAIT(30) IS
+  NOT NULL) …` and a WHILE's condition kept sharing the engine for the wait there, where a `CALL SYSTEM$WAIT(30)`
+  between two statements gave it up.
+- **A block's expression that reads a query holds the engine for a wait in it**: `LET n := (SELECT COUNT(*) FROM t)
+  || SYSTEM$WAIT(1) || (SELECT COUNT(*) FROM t)`, an assignment, a RETURN or a condition written so gave the engine
+  up in the middle, and read the table before and after another session's change. Where sessions run one at a time
+  the engine is kept for the wait, as inside a query over rows.
+- **An interrupted `SYSTEM$WAIT` ends its statement**: a thread interrupted while it waited answered `waited 30
+  seconds` and its statement ran on - an UPDATE wrote its rows, a block went on to its next statement. The statement
+  ends with `SQL execution canceled`, as one interrupted while it waits for a table lock does.
+- **A cancel or a timeout inside an UPDATE's SET value is the statement's**: it was reported as a failure of the
+  column, `DML operation to table T failed on column NOTE with error: SQL execution canceled`, without the cancel's
+  code; it is `SQL execution canceled`, or the timeout's own sentence.
+- **An abort of a transaction is met as soon as its request holds the engine again**: a statement that had waited
+  for another session's lock and was taking the engine back when `SYSTEM$ABORT_TRANSACTION` ended its transaction
+  ran again into the transaction that was over, answered its count and lost the change; it ends with `Transaction
+  '…', id '…', was aborted by user '…'. SQL   execution canceled.`, as one aborted while it waited. A block that had
+  given the engine up in a wait between two statements ran its next statements the same way: they are refused with
+  `Your transaction was aborted. All statements will be ignored until you issue a COMMIT or a ROLLBACK.`, and a
+  COMMIT in it fails with `COMMIT failed. Your transaction '…', id '…', was already aborted.` where it answered
+  `Transaction is not active`.
+- **A block's own read of a held stream waits as a query does**: inside an explicit transaction a subquery of a
+  LET, an assignment, a RETURN or a condition, and the query of a cursor at its OPEN, that met a stream another
+  session's transaction holds answered `stream S is locked by transaction N` at once - a `WHEN OTHER` handler took
+  it for a failure of the block. It waits for the holder and reads on, and is refused in the lock's own sentence
+  once `LOCK_TIMEOUT` passes or under `LOCK_TIMEOUT = 0`.
+- **A wait for a held stream no longer keeps the holder's COMMIT out** (`concurrency.parallelWrites`): a statement of
+  a block's own transaction that reads a stream it names through a variable (`SELECT … INTO :n FROM
+  IDENTIFIER(:name)`) waited for the holder still sharing the engine, so the holder's COMMIT waited in turn until
+  the statement's `LOCK_TIMEOUT` had passed. The statement runs again holding the engine alone, which its wait gives
+  up; a request that would wait sharing the engine in any other place is refused at once with `… waiting for this
+  lock is currently not allowed.`
+- **DROP TABLE beside a DROP DATABASE answers as a statement begun after it** (`concurrency.parallelWrites`): a
+  session dropping its own temporary table while another session dropped or replaced the table's database answered
+  `Table storage 'D.PUBLIC.TMP' does not exist or not authorized.`; it now answers that the database, the schema or
+  the table does not exist, as it would have had it begun a moment later.
 - **A deadlock through a procedure's own transaction is found**: a procedure called inside its caller's transaction
   that begins a transaction of its own and waits for a lock, whose holder then waits for a lock of the caller's
   transaction, left both sessions waiting LOCK_TIMEOUT (twelve hours by default). The caller's transaction waits with
@@ -648,6 +753,38 @@ for exactly that reason.
   stored procedure cannot be used once the procedure's handler has returned: a query was submitted from a thread that
   outlived it` (the sentence is the engine's own), and a statement such a thread has under way when the handler returns
   is finished before the CALL goes on. A thread the handler waits for sends its statements as before.
+- **An interrupted thread saves, opens and forces what the engine keeps on disk beside the log**: on a thread whose
+  interrupt flag was set, a snapshot-only engine (`persistence.enabled` without the write-ahead log,
+  `jdbc:frostlake:file:<dir>?wal=false`) lost its save - the shutdown's last save included, so everything since the
+  save before was gone at the next start; an engine with the log started without its time-travel points beside the
+  log; and the forcing of a directory's entries after a file was renamed into place was skipped without a word. A file
+  is now forced through its descriptor, which an interrupt cannot close, and a directory with the flag taken down and
+  again when an interrupt arriving meanwhile closed the channel; the flag is still set for the caller.
+- **A statement lent to another thread runs only inside a handler's run, and reads where the session stands**: the
+  engine itself now admits a statement that runs under what another thread's statement holds only while a stored
+  procedure's handler runs on that thread, where it took the caller's word (`DatabaseEngine.beginLentStatement()`
+  without a scope is gone). A `Session` made outside a handler sends another thread's statement as a statement of its
+  own, which waits for the engine as any does. A Python handler's worker thread that saves a frame under an
+  unqualified name (`save_as_table`) looks for the table where the session stands: it looked where the engine's
+  default database stands, and the save failed with `Table ... does not exist` when a table of that name was there.
+- **A failed commit or statement leaves no table due a time-travel snapshot on its thread**: the tables a commit
+  wrote and took back when it failed stayed due on the thread, and the next statement the thread ran - another
+  session's on a server's request thread, a query among them - took a snapshot of them, a point in time no
+  statement left. A commit that is taken back takes its tables off the list, and a failed statement where DML applies
+  at once (`transaction.deferredApply=false`) settles its own before it ends.
+- **One overdue checkpoint is written once**: several statements that ended at once and each found the checkpoint
+  interval reached, or a checkpoint owed, each wrote a full checkpoint in turn. The one that gets the engine second
+  now finds it written. The count of commits since the last checkpoint is kept exactly when commits are logged beside
+  each other (`concurrency.parallelWrites`).
+- **Closing a `jdbc:frostlake:file:` engine and connecting to its directory exclude each other**: a connection asked
+  for while `DatabaseDriver.closeFileEngine` shut the engine down failed with `Data directory ... is already open in
+  this process`; it now waits for the close and opens the directory anew. Opening one directory, its log's replay
+  included, no longer holds up connections to other directories.
+- **Nothing runs on an engine that has shut down**: a statement that waited for the engine while it shut down - a
+  session's request, an in-process connection's statement - ran afterwards against a closed log (`WAL append failed`)
+  or, without a log, in memory with its changes never saved, and a task or alert timer that waited ran its statements
+  the same way. Such a statement, and any sent later through a connection of the closed engine, is refused with `The
+  engine has shut down: the statement was not run` (the sentence is the engine's own); the timer runs nothing.
 - **A query that reads beside other sessions' writes is one statement** (`concurrency.parallelWrites`): where another
   session wrote a table the query had read after the query had its rows, the whole request was run a second time.
   It left two rows in `QUERY_HISTORY` and two query IDs, so `LAST_QUERY_ID(-2)` named the dropped first run and
@@ -703,20 +840,19 @@ for exactly that reason.
   (SELECT 1 AS z WHERE f.a > 2) l`) and a FULL JOIN LATERAL written without ON keep such a row alike; RIGHT JOIN
   LATERAL, a FULL one with an ON and a joined table function answer as before.
 - **A correlated subquery is computed for each outer row, whatever its shape**: `Unsupported subquery type cannot be
-  evaluated` no longer refuses a correlated subquery for the shape it takes. `(SELECT v FROM g WHERE g.id > fz.id)`,
-  an item computed from the row (`SELECT v + 1`, `MAX(fz.id + g.v)`, `MAX(CASE WHEN fz.b …)`), a second filter, a
-  LIMIT, `ORDER BY … LIMIT 1`, DISTINCT, GROUP BY, a HAVING reading the outer row, a UNION ALL, a window, LISTAGG,
-  ARRAY_AGG and a subquery of its own reading the outer row are answered, and so are IN, NOT IN, ANY, ALL and EXISTS
-  over such a query, in a select list, a WHERE (under OR too), a join's ON, a GROUP BY, an ORDER BY, a CASE, under an
-  aggregate, over a derived relation, and in an UPDATE's SET, a DELETE's WHERE and a MERGE. A value's subquery over
-  no row is NULL, and one that yields more than one row for a row is `SUBQUERY EXECUTION ERROR: Produced more than
-  one row` as that row is read; an uncorrelated one keeps `Single-row subquery returns more than one row.`. Still
-  judged by shape, and refused as before where the earlier rules refused them: a subquery holding a table function
-  or a relation written LATERAL, one holding an aggregate over the outer row alone (`(SELECT MAX(fz.id) FROM g)`), a
-  subquery of a SQL function's body, a membership in an outer join's ON, a NOT IN whose members may be NULL read as a
-  value, and a subquery that is the key of a window a QUALIFY reads. A derived table of the outer FROM that reads the
-  row beside it stays `invalid identifier`. Entries of this release that name `Unsupported subquery type cannot be
-  evaluated` for a correlated subquery of another kind than those describe what this entry replaces.
+  evaluated` no longer refuses a correlated subquery for the shape it takes. `(SELECT v FROM g WHERE g.id > fz.id)`, an
+  item computed from the row (`SELECT v + 1`, `MAX(fz.id + g.v)`, `MAX(CASE WHEN fz.b …)`), a second filter, a filter
+  reading the outer row alone (`WHERE fz.id IS NULL`), a LIMIT, `ORDER BY … LIMIT 1`, DISTINCT, GROUP BY, a HAVING
+  reading the outer row, a UNION ALL, a window, LISTAGG, ARRAY_AGG and a subquery of its own reading the outer row are
+  answered, and so are IN, NOT IN, ANY, ALL and EXISTS over such a query, in a select list, a WHERE (under OR too), a
+  join's ON, a GROUP BY, an ORDER BY, a CASE or an IFF, under an aggregate, over a derived relation, and in an UPDATE's
+  SET, a DELETE's WHERE and a MERGE. A value's subquery over no row is NULL, and one that yields more than one row for a
+  row is `SUBQUERY EXECUTION ERROR: Produced more than one row` as that row is read; an uncorrelated one keeps
+  `Single-row subquery returns more than one row.`. Still refused as `Unsupported subquery type cannot be evaluated`: a
+  subquery holding a table function or a relation written LATERAL, one holding an aggregate over the outer row alone
+  (`(SELECT MAX(fz.id) FROM g)`), a subquery of a SQL function's body, a membership in an outer join's ON, a NOT IN
+  whose members may be NULL read as a value, and a subquery that is the key of a window a QUALIFY reads. A derived table
+  of the outer FROM that reads the row beside it stays `invalid identifier`.
 - **A subquery nested in an aggregate over no row reads the outer row**: `(SELECT (SELECT MAX(w) FROM h WHERE h.id =
   fz.id) + MIN(v) FROM g WHERE g.id >= fz.id)` answers NULL for a row no `g` row matches; it failed with an index
   error.
@@ -1066,9 +1202,6 @@ for exactly that reason.
   EXISTS (SELECT 1 WHERE x.n > 2 OR FALSE) FROM t x` over a NULL n is NULL, was FALSE; `x.n > 2 OR x.n > 5` stays FALSE.
 - **An EXISTS comparing an outer column the comparison casts stays two-valued** (live-verified): `EXISTS (SELECT 1
   WHERE x.n > 2.5)` over a NULL INT n is FALSE, was NULL; `x.n > 2.0` and `x.n > '2'` stay NULL.
-- **An OR settled TRUE, or an AND settled FALSE, by the table's statistics no longer refuses the correlated EXISTS
-  beside it** (live-verified): `SELECT a = 1 OR EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL) FROM tm` with every a = 1
-  answers TRUE, was refused with 2031; also as an UPDATE or MERGE SET value.
 - **A moving FLOAT frame no longer turns an infinity into NaN once it leaves** (live-verified): `SUM(f) OVER (ORDER BY
   i ROWS 1 PRECEDING)` over 1, inf, 2, 3 is 1, inf, inf, 5, was NaN from the fourth row on; AVG and the
   VARIANCE/STDDEV family likewise.

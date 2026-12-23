@@ -25,9 +25,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A window call inside a subquery names the subquery's own relations: {@code (SELECT SUM(y.n) OVER () FROM t y)}
- * reads {@code y}, as a value, under IN, NOT IN, ANY and EXISTS, and a qualifier or a column its FROM does not
- * hold is refused where it is written. Every cell is live-verified.
+ * A window call inside a subquery names the subquery's own relations: {@code (SELECT SUM(y.n) OVER () FROM t y)} reads
+ * {@code y}, as a value, under IN, NOT IN, ANY and EXISTS, and a qualifier or a column its FROM does not hold is
+ * refused where it is written, as a window whose argument reads the outer row is for its correlation. One cell, a
+ * window over rows a filter picks by the outer row, is the engine's own answer; every other cell is live-verified.
  */
 public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
 
@@ -37,7 +38,7 @@ public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t SELECT 'p1', ARRAY_CONSTRUCT(1,2,3), 2 UNION ALL SELECT 'p2', ARRAY_CONSTRUCT(3), 3");
     }
 
-    /** Every row's cells joined as the probe prints them, "(0 rows)" for none, or the refusal on one line. */
+    /** Every row's cells joined on one line, "(0 rows)" for none, or the refusal on one line. */
     private String answer(final String sql) {
         try {
             final ResultSet rs = engine.executeQuery(sql);
@@ -98,9 +99,9 @@ public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
         }
     }
 
-    /** A qualifier or a column the subquery's FROM does not hold, a correlation inside the window and the shapes the plan cannot evaluate are refused. */
+    /** A qualifier or a column the subquery's FROM does not hold and a correlation inside the window are refused. */
     @Test
-    public void aNameTheSubquerysFromDoesNotHoldIsAnswered() {
+    public void aNameTheSubquerysFromDoesNotHoldIsRefused() {
         final String[][] cells = {
             {"SELECT id, n IN (SELECT SUM(y.n + x.n) OVER () FROM t y) FROM t x ORDER BY 1",
                 "SQL compilation error:|Window function [SUM(Y.N + X.N) OVER ()] contains a correlation."},

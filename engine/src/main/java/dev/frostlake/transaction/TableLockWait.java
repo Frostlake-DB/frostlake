@@ -105,11 +105,15 @@ public final class TableLockWait extends RuntimeException {
         if (aside.contains(holder) || enclosesOwn(transactions.getCurrentTransaction())) {
             throw deadlock(waitingQueryId);
         }
-        if (TableLockGate.release() == null) {
-            // Sent for a statement another thread runs and holds the engine for (see TableLockGate#refuseHeld).
+        if (TableLockGate.release() == null || TableLockGate.sharesOnly()) {
+            // Sent for a statement another thread runs and holds the engine for (see TableLockGate#refuseHeld), or
+            // by one that only shares the engine where it stands: waiting, it would give nothing up and keep out
+            // the request that ends the holder until the timeout.
             throw refusal("is currently not allowed.", waitingQueryId);
         }
-        final long deadline = waitingSince + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        // Counted as time passed since the wait began, never as a point of the clock: a timeout longer than the clock
+        // counts - the conversion stops at its largest value - is one that never passes.
+        final long timeoutNanos = TimeUnit.SECONDS.toNanos(timeoutSeconds);
         // The waiting statement's lock shows as WAITING in SHOW LOCKS for as long as it waits.
         final Transaction waiter = transactions.getCurrentTransaction();
         final long began = System.nanoTime();
@@ -127,18 +131,20 @@ public final class TableLockWait extends RuntimeException {
         for (final Transaction outer : waitingWith) {
             outer.waitOn(holder, began);
         }
-        final long deadlockAfter = began + TimeUnit.SECONDS.toNanos(Math.max(0L, deadlockSeconds));
+        final long deadlockNanos = TimeUnit.SECONDS.toNanos(Math.max(0L, deadlockSeconds));
         final EngineLockRelease release = TableLockGate.release();
         release.release();
         boolean interrupted = false;
         try {
-            while (stillHeld(transactions) && System.nanoTime() < deadline) {
+            long left = timeoutNanos - (System.nanoTime() - waitingSince);
+            while (stillHeld(transactions) && left > 0L) {
                 stop.check();
-                if (waiter != null && System.nanoTime() >= deadlockAfter && isDeadlockVictim(waiter, waitingWith)) {
+                if (waiter != null && System.nanoTime() - began >= deadlockNanos
+                        && isDeadlockVictim(waiter, waitingWith)) {
                     throw deadlock(waitingQueryId);
                 }
-                release.pause(Math.max(1L, Math.min(POLL_MILLIS,
-                    TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()))));
+                release.pause(Math.max(1L, Math.min(POLL_MILLIS, TimeUnit.NANOSECONDS.toMillis(left))));
+                left = timeoutNanos - (System.nanoTime() - waitingSince);
             }
             // What came while the statement waited ends it although the lock is free by now: an abort of its session
             // that the holder's end overtook ends it as one that came first does.
@@ -161,6 +167,10 @@ public final class TableLockWait extends RuntimeException {
         if (interrupted) {
             throw stop.interrupted();
         }
+        // What came while the statement stood in line for the engine ends it as what came while it waited: an abort
+        // of its transaction that another session carried out then would leave it running again into a transaction
+        // that is over. It holds the engine by now, and nothing more can come before it runs.
+        stop.check();
         if (stillHeld(transactions)) {
             throw refusal("is limited to " + timeoutSeconds + " seconds.", waitingQueryId);
         }

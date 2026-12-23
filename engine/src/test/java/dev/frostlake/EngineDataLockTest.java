@@ -146,6 +146,57 @@ public class EngineDataLockTest {
     }
 
     @Test
+    public void twoStatementsThatMeetInTwoTablesWaitForTheSameOneFirst() throws InterruptedException {
+        // A statement holds both tables' rows; two more come, each changing one table and reading the other.
+        assertTrue(data.take(telling(tables(first, second)), tables()));
+        final AtomicReference<Throwable> failed = new AtomicReference<Throwable>();
+        final Thread changesFirst = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    data.take(telling(tables(first)), tables(second));
+                    data.release();
+                } catch (final Throwable e) {
+                    failed.set(e);
+                }
+            }
+        });
+        final Thread changesSecond = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    data.take(telling(tables(second)), tables(first));
+                    data.release();
+                } catch (final Throwable e) {
+                    failed.set(e);
+                }
+            }
+        });
+        changesFirst.start();
+        changesSecond.start();
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(PATIENCE_SECONDS);
+        while (first.rowsLock().getQueueLength() + second.rowsLock().getQueueLength() < 2) {
+            assertTrue(System.nanoTime() < deadline && failed.get() == null,
+                "the two statements never came to wait for the tables: " + failed.get());
+            Thread.sleep(1L);
+        }
+        // Both wait for one table: had each waited for the table it changes, each would take that one once it is
+        // free and find the other's held.
+        final int forFirst = first.rowsLock().getQueueLength();
+        final int forSecond = second.rowsLock().getQueueLength();
+        assertTrue(forFirst == 2 && forSecond == 0 || forFirst == 0 && forSecond == 2,
+            "waiting for the first table: " + forFirst + ", for the second: " + forSecond);
+
+        data.release();
+        changesFirst.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));
+        changesSecond.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));
+        assertFalse(changesFirst.isAlive() || changesSecond.isAlive(), "a statement never got its tables");
+        assertNull(failed.get(), String.valueOf(failed.get()));
+        assertFalse(first.rowsLock().isWriteLocked() || second.rowsLock().isWriteLocked());
+        assertEquals(0, all.getReadLockCount());
+    }
+
+    @Test
     public void aStatementThatReachesMoreThanRowsTakesAllOfTheData() {
         assertFalse(data.take(telling(null), tables(second)));
         assertTrue(data.holdsAll());

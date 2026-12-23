@@ -28,11 +28,10 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Outer names read through a derived table, a view or a CTE. The planner reads the statistics of the stored column
- * such a column passes through, whatever a WHERE on the way keeps, so a column holding one value — or a literal, or
- * a value computed from such — correlates nothing, and the GROUP BY, aggregate-body, IN-item and comparison rules
- * refuse only a column the statistics show varying. An IS DISTINCT FROM whose operands' intervals never meet folds
- * away. Every cell is live-verified.
+ * Outer names read through a derived table, a view or a CTE: a subquery reading such a column is computed for each
+ * outer row, whether the column holds one value, a literal or a value computed from such, or passes a varying column
+ * through, under a GROUP BY, an aggregate, an IN item and a comparison alike, and an IS DISTINCT FROM is answered row
+ * by row. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedDerivedOuterRelationTest extends BaseDatabaseTest {
 

@@ -19,12 +19,13 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * Correlated shapes the account refuses as "Unsupported subquery type cannot be evaluated" beside their answered
- * neighbours: a membership in an outer join's ON reading both sides of the join (any correlated one under FULL), a
- * scalar aggregate with a HAVING over a filter that is no equality with the outer row, a scalar aggregate testing an
- * outer value for NULL, and a NOT IN of an UPDATE's or a DELETE's WHERE keyed by equalities alone over a query that
- * may answer NULL. Each cell is the live-verified answer; the cells where the account's answer is defective — an outer
- * join dropping its preserved rows, a HAVING-filtered COUNT answering 0 — are left out.
+ * Correlated shapes beside their neighbours, in outer joins, scalar aggregates and DML: a membership in an outer join's
+ * ON that reads the outer side of the join, and any correlated one under FULL, is refused as {@code Unsupported
+ * subquery type cannot be evaluated}, and so is a NOT IN or a {@code <> ALL} of an UPDATE's, a DELETE's or a MERGE's
+ * condition over a query that may answer NULL; a scalar aggregate with a HAVING over a filter that is no equality with
+ * the outer row and a scalar aggregate testing an outer value for NULL are computed for each outer row. The cells
+ * asserted as the engine's answer are its own; every other cell is live-verified, and the cells where the account's
+ * answer is defective - an outer join dropping its preserved rows, a HAVING-filtered COUNT answering 0 - are left out.
  */
 public class CorrelatedShapeRefusalsTest extends MeasuredCellsTestSupport {
 

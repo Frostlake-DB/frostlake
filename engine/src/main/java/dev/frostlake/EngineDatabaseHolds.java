@@ -37,14 +37,18 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  *
  * <p>No statement holds a database alone while it waits for anything else (see
  * {@link EngineScriptedLocks#aloneInDatabase}): a request that shares the data and meets a database held alone waits
- * only for a statement on its way in, which lets the database go again when it finds the data shared.
+ * for a statement on its way in, which lets the database go again when it finds the data shared, or for one that
+ * holds the database sharing the data while it runs, which refuses what another request holds rather than wait.
  *
  * <p>One thread uses it, the request's own.
  */
 final class EngineDatabaseHolds implements DatabaseReader {
 
-    /** How long a request that shares a database past those queued for it waits between two tries. */
+    /** How long a request that shares a database past those queued for it waits between its first two tries. */
     private static final long PAST_WAIT_NANOS = 20_000L;
+
+    /** The longest it waits between two tries, where a statement holds the database alone for as long as it runs. */
+    private static final long LONGEST_PAST_WAIT_NANOS = 1_000_000L;
 
     private final ReentrantReadWriteLock engineLock;
     private final EngineDataLock dataLock;
@@ -135,15 +139,34 @@ final class EngineDatabaseHolds implements DatabaseReader {
     /**
      * Shares a database past the statements queued to take it alone, for a request that holds something already: a
      * database, or the data. It never queues behind such a statement - one queued there waits for this request's
-     * database or data, and this request would wait for it - and waits only while one holds the database on its way
+     * database or data, and this request would wait for it - and waits only while one holds the database: on its way
      * in, which lets it go at once when the data or a database is shared (see
-     * {@link EngineScriptedLocks#aloneInDatabase}).
+     * {@link EngineScriptedLocks#aloneInDatabase}), or sharing the data for as long as its statement runs (see
+     * {@link EngineScriptedLocks#aloneInDatabaseSharingData}), which waits for nothing meanwhile.
+     *
+     * <p>It tries again after a wait that doubles from try to try up to a millisecond: the first is over in a few
+     * tries, and the thread does not spin for as long as the second runs. An interrupt does not end the wait, nor
+     * make it a spin: the flag is taken down for the wait and set again after it.
      *
      * @param lock the database's lock
      */
     private static void sharePast(final ReentrantReadWriteLock lock) {
-        while (!lock.readLock().tryLock()) {
-            LockSupport.parkNanos(PAST_WAIT_NANOS);
+        if (lock.readLock().tryLock()) {
+            return;
+        }
+        long wait = PAST_WAIT_NANOS;
+        boolean interrupted = false;
+        try {
+            do {
+                LockSupport.parkNanos(wait);
+                // A thread whose flag is set does not park at all.
+                interrupted = Thread.interrupted() || interrupted;
+                wait = Math.min(wait << 1, LONGEST_PAST_WAIT_NANOS);
+            } while (!lock.readLock().tryLock());
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -309,7 +332,10 @@ final class EngineDatabaseHolds implements DatabaseReader {
 
     /** Lets go of everything, as the request ends. */
     void releaseAll() {
-        releaseAlone();
-        releaseShared();
+        try {
+            releaseAlone();
+        } finally {
+            releaseShared();
+        }
     }
 }

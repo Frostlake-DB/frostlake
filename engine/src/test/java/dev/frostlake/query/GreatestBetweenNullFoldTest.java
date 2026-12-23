@@ -19,10 +19,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A GREATEST or a LEAST one of whose arguments is a constant that folds to NULL — NULL, a cast of it, a CASE with no
- * branch taken — is NULL, and so is a BETWEEN or a NOT BETWEEN whose subject is: the plan folds them, and a correlated
- * subquery among the other operands is neither judged nor run. A NULL bound, GREATEST_IGNORE_NULLS and a GREATEST
- * over values leave the subquery to be refused (all live-verified).
+ * A GREATEST or a LEAST one of whose arguments is a constant that folds to NULL - NULL, a cast of it, a CASE with no
+ * branch taken - is NULL, and so is a BETWEEN or a NOT BETWEEN whose subject is, whatever a correlated subquery among
+ * the other operands answers. Beside a NULL bound, under GREATEST_IGNORE_NULLS and in a GREATEST over values the
+ * subquery is computed for each outer row. Those four cells are the engine's own answer; every other cell is
+ * live-verified.
  */
 public class GreatestBetweenNullFoldTest extends MeasuredCellsTestSupport {
 

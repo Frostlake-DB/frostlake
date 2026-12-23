@@ -18,10 +18,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * Which of several correlated subqueries the plan cannot evaluate a statement is refused for. One refused for
- * its own aggregate over the outer row and its columns outranks every other shape wherever it stands, and of
- * several such the last is reported; of the other shapes — a LIMIT, a query inside reading the outer row, an
- * aggregate of the outer row alone — the first, the WHERE's before the select list's (live-verified).
+ * A statement holding several correlated subqueries computes each for each outer row: one aggregating over the outer
+ * row and its own columns, one under a LIMIT, one whose own subquery reads the outer row, in the select list and in the
+ * WHERE, two of one shape or three of different ones. Beside an aggregate of the outer row alone the statement is
+ * refused, at that subquery wherever it stands. The cells asserted as the engine's answer are its own; every other cell
+ * is live-verified.
  */
 public class SeveralRefusedSubqueriesTest extends MeasuredCellsTestSupport {
 

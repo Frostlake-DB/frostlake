@@ -18,11 +18,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated scalar subquery the account cannot evaluate, written among the arguments of a SQL function: the
- * refusal names the innermost such function, as it is stored, and gives no place - under a built-in call, a
- * CASE, a cast or an operator too, in every clause, in DML and in a table function's arguments - where the
- * same subquery under a built-in alone is placed. Of several refused subqueries the one written last in the
- * select list is reported, and with none there the last of the first other clause. Every answer is
+ * A correlated scalar subquery written among the arguments of a SQL function is computed for each outer row and passed
+ * to the function - under a built-in call, a CASE, a cast or an operator too, in every clause, in DML and in a table
+ * function's arguments, one subquery or several. An aggregate of the outer row alone among the arguments stays refused,
+ * the refusal naming the function as it is stored and giving no place, and a subquery in the ordering key of a window a
+ * QUALIFY reads stays refused at its place. The cells asserted as the engine's answer are its own; every other cell is
  * live-verified.
  */
 public class SqlFunctionArgumentSubqueryTest extends MeasuredCellsTestSupport {

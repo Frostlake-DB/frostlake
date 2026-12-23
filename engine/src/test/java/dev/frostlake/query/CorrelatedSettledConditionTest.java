@@ -19,12 +19,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A condition the relations' statistics settle is folded to its answer wherever it stands, so the outer name
- * inside it correlates nothing: a disjunct that never holds, a conjunct that always does, the element of an
- * IN list the subject never equals, the condition of an IFF or a CASE, a comparison in the select list. Over
- * tt.id holding 1 and 2 and fz.id holding 5 and 7, {@code tt.id = fz.id OR tt.id = 1} reads tt alone. A
- * condition the statistics leave open, or the outer row read beside it, keeps the refusal. Every cell is
- * live-verified.
+ * A correlated subquery is computed for each outer row whether or not the relations' values settle the condition that
+ * reads the outer name: a disjunct that never holds, a conjunct that always does, the element of an IN list the subject
+ * never equals, the condition of an IFF or a CASE, a comparison in the select list. Over tt.id holding 1 and 2 and
+ * fz.id holding 5 and 7, {@code tt.id = fz.id OR tt.id = 1} keeps the row of tt.id 1 for every outer row. A value's
+ * subquery answering several rows for one fails, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}. The
+ * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedSettledConditionTest extends MeasuredCellsTestSupport {
 

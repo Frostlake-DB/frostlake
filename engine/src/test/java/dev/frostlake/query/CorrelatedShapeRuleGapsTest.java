@@ -28,12 +28,12 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Correlated shapes judged by what they read: a GROUP BY over the outer row is refused under EXISTS and IN — ahead
- * of any pruning, and kept by a positive IN in a WHERE only where it removes duplicates — a comparison with outer
- * names on both sides is refused, as is a negation over the outer row, an IN list is judged by the elements the
- * statistics leave of it, and an outer name the statistics pin to one value — a derived table's literal, a one-row
- * relation's column, a column holding one value of any scalar family — correlates nothing. Every cell is
- * live-verified.
+ * Correlated shapes by what they read, each computed for each outer row: a GROUP BY over the outer row under EXISTS and
+ * IN, a comparison with outer names on both sides or on one, a negation over the outer row, an IN list, a nested EXISTS
+ * reading the outermost row, and an outer name of one value - a derived table's literal, a one-row relation's column, a
+ * column holding one value of any scalar family - or of many. A value's subquery answering several rows for one outer
+ * row fails, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}. The cells asserted as the engine's answer
+ * are its own; every other cell is live-verified.
  */
 public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
 
@@ -80,7 +80,7 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aGroupByOverTheOuterRowIsRefused() {
+    public void aGroupByOverTheOuterRowIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "1",
             "SELECT v FROM q WHERE EXISTS (SELECT 1 WHERE q.v = 1 GROUP BY q.v) ORDER BY v");
         EngineOnlyAnswers.assertAnswer(engine, "1",
@@ -206,14 +206,14 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aNestedExistsReadingTheOutermostRowIsRefusedUnlessItsFilterFoldsAway() {
+    public void aNestedExistsReadingTheOutermostRowIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5",
             "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = fz.id)) "
             + "ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5",
             "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id = fz.id + 0)) "
             + "ORDER BY id");
-        // g2.v holds 50 and 60, fz.id 5 and 7: the statistics prove the inner filter false.
+        // g2.v holds 50 and 60, fz.id 5 and 7: the inner filter keeps no row.
         assertCells(new String[][] {
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE g2.v = fz.id)) "
                 + "ORDER BY id", ""},
@@ -221,7 +221,7 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void outerNamesOnBothSidesOfAComparisonAreRefused() {
+    public void outerNamesOnBothSidesOfAComparisonAreAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "1 ;; 3",
             "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a < hn.c) ORDER BY a");
         EngineOnlyAnswers.assertAnswer(engine, "",
@@ -308,7 +308,7 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
             {"SELECT a FROM hn WHERE EXISTS (SELECT 1 FROM g WHERE g.id > hn.a AND hn.a + g.v < hn.c + 100) ORDER BY a",
                 "1 | 3"},
             {"SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a BETWEEN hn.c - 100 AND 5) ORDER BY a", "1 | 3"},
-            // The statistics prove the membership's own equality false: a lies in 1..3, g.id in 5..6.
+            // The membership's own equality never holds: a lies in 1..3, g.id in 5..6.
             {"SELECT a FROM hn WHERE a IN (SELECT g.id FROM g WHERE hn.a < hn.c) ORDER BY a", ""},
             {"SELECT a, a IN (SELECT g.id FROM g WHERE hn.a < hn.c) FROM hn ORDER BY a", "1, false | 3, false"},
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 WHERE g.id < g.v)) ORDER BY id",
@@ -322,7 +322,7 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
 
     @Test
     public void aComparisonWithAnOuterColumnOfOneValueIsAnswered() {
-        // h.c holds 2 on every row, so it reads as the constant 2 and each comparison keeps to one side.
+        // h.c holds 2 on every row.
         assertCells(new String[][] {
             {"SELECT a FROM h WHERE EXISTS (SELECT 1 WHERE h.a < h.c) ORDER BY a", "1"},
             {"SELECT a FROM h WHERE EXISTS (SELECT 1 FROM g WHERE h.a < h.c) ORDER BY a", "1"},
@@ -384,7 +384,7 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aNegationOverTheOuterRowIsRefused() {
+    public void aNegationOverTheOuterRowIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "1",
             "SELECT a FROM hn WHERE EXISTS (SELECT 1 WHERE hn.a NOT IN (3, 4)) ORDER BY a");
         EngineOnlyAnswers.assertAnswer(engine, "",
@@ -459,7 +459,7 @@ public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
                 "1 | 3"},
             {"SELECT a FROM hd WHERE EXISTS (SELECT 1 WHERE hd.a < hd.f) ORDER BY a", "1"},
         });
-        // A VARIANT holds no statistic, and a column holding a second value or a NULL is no constant.
+        // A VARIANT, and a column holding a second value or a NULL.
         engine.execute("CREATE TABLE hdn (a INT, t VARCHAR)");
         engine.execute("INSERT INTO hdn VALUES (1, 'x'), (3, NULL)");
         engine.execute("CREATE TABLE hcs (a INT, t VARCHAR)");

@@ -19,11 +19,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A subquery whose own subquery reads the row of the query around both is refused, whatever its shape: no
- * query nested two levels down is turned into a join. A plain query's row and a grouped query's key or
- * aggregate are refused alike, at the first-level subquery in a select list or a HAVING and with no place in a
- * WHERE; read from three levels down the refusal is placed again. One level down the shape rules decide.
- * Every cell is live-verified.
+ * A subquery whose own subquery reads the row of the query around both is computed for each outer row: a plain query's
+ * row and a grouped query's key, from two levels down and from three. A grouped query's aggregate read from two levels
+ * down or more stays refused, at the first-level subquery in a select list or a HAVING. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
 public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
 
@@ -60,7 +59,7 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aGroupedQuerysRowReadTwoLevelsDownIsRefused() {
+    public void aGroupedQuerysKeyReadTwoLevelsDownIsAnsweredAndItsAggregateRefused() {
         assertCells(new String[][] {
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 "
                 + "WHERE fz.b)) > 0 ORDER BY b",
@@ -99,7 +98,7 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void oneLevelDownTheShapeRulesDecide() {
+    public void oneLevelDownAKeyOrAnAggregateOfTheGroupIsAnswered() {
         assertCells(new String[][] {
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT COUNT(*) FROM g WHERE g.id = MAX(fz.id)) > 0 ORDER BY b",
                 "true"},

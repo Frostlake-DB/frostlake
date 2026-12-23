@@ -25,9 +25,11 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Where live answers or refuses a correlated subquery by what its plan can prune: a correlated filter the
- * relations' statistics settle, a membership limited to no row, an IN whose LIMIT stands beside a correlation
- * in the select list alone, and a table function reading the outer row. Every cell is live-verified.
+ * Correlated subqueries at the edges of what a plan prunes: a correlated filter the key ranges settle, a membership
+ * limited to no row and an IN whose LIMIT stands beside a correlation are computed for each outer row, a value's
+ * subquery answering several rows for one fails, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}, and a
+ * table function reading the outer row is refused. The cells asserted as the engine's answer are its own; every other
+ * cell is live-verified.
  */
 public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
 
@@ -47,7 +49,7 @@ public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO ev SELECT 1, ARRAY_CONSTRUCT(1, 2) UNION ALL SELECT 2, ARRAY_CONSTRUCT(3)");
     }
 
-    /** Every row's cells joined as the probe prints them, "(0 rows)" for none, or the refusal on one line. */
+    /** Every row's cells joined on one line, "(0 rows)" for none, or the refusal on one line. */
     private String answer(final String sql) {
         try {
             final ResultSet rs = engine.executeQuery(sql);
@@ -64,7 +66,7 @@ public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
         }
     }
 
-    /** A scalar subquery whose correlated filter the key ranges settle: FALSE reads no row, TRUE runs uncorrelated. */
+    /** A scalar subquery whose correlated filter the key ranges settle: FALSE reads no row, TRUE reads every row. */
     @Test
     public void aCorrelationTheStatisticsSettleLeavesNothingToPlan() {
         final String[][] cells = {
@@ -102,7 +104,7 @@ public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
             "SELECT id, (SELECT v FROM g WHERE g.id >= fz.id) AS x FROM fz ORDER BY id");
     }
 
-    /** LIMIT 0 folds a membership away; under IN a LIMIT refuses only beside a correlated filter. */
+    /** LIMIT 0 folds a membership away; under IN a LIMIT is answered beside a correlated filter too. */
     @Test
     public void anInSubqueryKeepsItsLimitApartFromItsCorrelation() {
         final String[][] cells = {

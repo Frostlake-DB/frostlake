@@ -22,8 +22,10 @@ import org.junit.jupiter.api.Test;
 /**
  * A value's subquery joined by one equality - one column of one table, read where another of its columns equals a
  * column of the outer row - is the matching row's value and NULL where none matches: in a select list, inside an
- * expression, under an aggregate of a HAVING or an ORDER BY, over a join or a derived relation, in a WHERE and in
- * DML. An aggregate's argument may read the outer row, and so may the query of an EXISTS or an IN.
+ * expression, under an aggregate of a HAVING or an ORDER BY, over a join or a derived relation, in a WHERE and in DML.
+ * Several matching rows for an outer row that is read fail, {@code SUBQUERY EXECUTION ERROR: Produced more than one
+ * row}. An aggregate's argument may read the outer row, and so may the query of an EXISTS or an IN. The cells asserted
+ * as the engine's answer are its own; every other cell is live-verified.
  */
 public class OneEqualityJoinedSubqueryTest extends MeasuredCellsTestSupport {
 

@@ -139,4 +139,49 @@ public class PythonWorkerThreadSessionTest {
             engine.shutdown();
         }
     }
+
+    /**
+     * A frame a worker thread saves under an unqualified name asks whether the table is there where the session
+     * stands, as the statements that write it do: a table of that name where the engine itself stands is another.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void aWorkersSaveLooksForItsTableWhereTheSessionStands(final boolean beside) {
+        final Properties properties = new Properties();
+        properties.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(beside));
+        // Where a new session stands, and where a thread that is in no session reads an unqualified name.
+        properties.setProperty(EngineConfig.PROP_DATABASE_DEFAULT, "landing");
+        final ConcurrentDatabaseEngine engine = new ConcurrentDatabaseEngine(new EngineConfig(properties));
+        try {
+            final SessionContext session = engine.createSession();
+            engine.execute("CREATE TABLE landing.PUBLIC.saved (k INT)", session);
+            engine.execute("CREATE DATABASE d", session);
+            engine.execute("CREATE SCHEMA d.other", session);
+            engine.execute("USE d.PUBLIC", session);
+            engine.execute("""
+                CREATE PROCEDURE saving() RETURNS VARCHAR LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+                PACKAGES = ('snowflake-snowpark-python') HANDLER = 'run' EXECUTE AS CALLER AS $$
+                import threading
+                def run(session):
+                    session.sql('USE SCHEMA d.other').collect()
+                    out = []
+                    def work():
+                        try:
+                            session.create_dataframe([[5]], schema=['k']).write.save_as_table('saved')
+                            out.append(str(session.sql('SELECT SUM(k) FROM d.other.saved').collect()[0][0]))
+                        except BaseException as failed:
+                            out.append('failed: ' + str(failed))
+                    worker = threading.Thread(target=work)
+                    worker.start()
+                    worker.join(60)
+                    return ','.join(out)
+                $$
+                """, session);
+            assertEquals("5", String.valueOf(engine.executeQuery("CALL saving()", session).getRows().get(0)
+                .getValue(0)));
+            assertEquals(0L, engine.executeQuery("SELECT * FROM landing.PUBLIC.saved", session).getRowCount());
+        } finally {
+            engine.shutdown();
+        }
+    }
 }

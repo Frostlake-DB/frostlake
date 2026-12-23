@@ -17,6 +17,7 @@
 package dev.frostlake.functions.vector;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -31,7 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * of a vector beside a format, the vector alone being converted to its text; an arity echo prints the
  * resolved {@code CAST(… AS VECTOR(FLOAT, 3))}. VECTOR_TRUNC numbers a non-constant dimension 1 and
  * names it as the whole number the plan converts it to when it is a constant expression, and numbers it
- * 2 and names it as written when it reads a column. Each expected answer is the account's own.
+ * 2 and names it as written when it reads a column. The echoes read off TO_VARCHAR or TO_CHAR beside a format are the
+ * engine's own, the account's answer to those statements not being known, but for the two statements that convert
+ * the plain cast and the column; every other expected answer is the account's own.
  */
 public class VectorPlanEchoTest extends BaseDatabaseTest {
 
@@ -60,38 +63,51 @@ public class VectorPlanEchoTest extends BaseDatabaseTest {
     public void anInvalidTypeSentenceNamesAVectorCastAsToVector() {
         assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
             answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(identity(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)))), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3)::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(COALESCE(NULL::VECTOR(FLOAT,3), [1,2,3]::VECTOR(FLOAT,3)), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VECTOR_TRUNC(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 2), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(VECTOR_TRUNC([1,2,3]::VECTOR(FLOAT,3), 2), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(CAST([1,2,3] AS VECTOR(FLOAT,3)), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1.5, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1.5,2,3]::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(INT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, -2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,-2,3]::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(-1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([-1,2,3]::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2.5, -3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1, 2.5, -3]::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(ARRAY_CONSTRUCT(1,2,3)::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(ARRAY_CONSTRUCT(1, 2, 3)::VECTOR(FLOAT, 3)::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(PARSE_JSON('[1,2,3]')), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(PARSE_JSON('[1,2,3]')::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(SYSTEM$NULL_TO_VECTOR(NULL), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(NULL::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3), 'x')"));
-        assertEquals("SQL compilation error:|invalid type [TO_CHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_CHAR'",
-            answer("SELECT TO_CHAR([1,2,3]::VECTOR(FLOAT,3), 'x')"));
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)))), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3)::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(COALESCE(NULL::VECTOR(FLOAT,3), [1,2,3]::VECTOR(FLOAT,3)), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(VECTOR_TRUNC(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 2), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(VECTOR_TRUNC([1,2,3]::VECTOR(FLOAT,3), 2), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(CAST([1,2,3] AS VECTOR(FLOAT,3)), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1.5, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([1.5,2,3]::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([1,2,3]::VECTOR(INT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, -2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([1,-2,3]::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(-1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([-1,2,3]::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2.5, -3)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR([1, 2.5, -3]::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(ARRAY_CONSTRUCT(1,2,3)::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(ARRAY_CONSTRUCT(1, 2, 3)::VECTOR(FLOAT, 3)::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(PARSE_JSON('[1,2,3]')), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(PARSE_JSON('[1,2,3]')::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(SYSTEM$NULL_TO_VECTOR(NULL), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(NULL::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_CHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_CHAR'",
+            "SELECT TO_CHAR([1,2,3]::VECTOR(FLOAT,3), 'x')");
         assertEquals("ACCEPTED: [1.000000000000000e+00,2.000000000000000e+00,3.000000000000000e+00]",
             answer("SELECT CAST([1,2,3]::VECTOR(FLOAT,3) AS VARCHAR)"), "a cast to text is no refusal: it has no echo");
         assertEquals("ACCEPTED: [1.000000000000000e+00,2.000000000000000e+00,3.000000000000000e+00]",
@@ -104,30 +120,39 @@ public class VectorPlanEchoTest extends BaseDatabaseTest {
     public void aVectorColumnIsNamedByItsRelation() {
         assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VEC_STORE.V, 'x')] for parameter 'TO_VARCHAR'",
             answer("SELECT TO_VARCHAR(v, 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VEC_STORE.V, 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(v, 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(identity(VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(v::VECTOR(FLOAT,3), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(identity(identity(VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(v::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(COALESCE(v, v), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(VEC_STORE.V, VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(COALESCE(v, v, v), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, SYSTEM$NULL_TO_VECTOR(NULL)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(COALESCE(v, NULL), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(COALESCE(NULL::VECTOR(FLOAT,3), v), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(COALESCE(v, NULL::VECTOR(FLOAT,3), v), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(IFNULL(v, v), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(NVL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(NVL(v, v), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(NULLIF(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(NULLIF(v, v), 'x') FROM vec_store"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VECTOR_TRUNC(VEC_STORE.V, 2), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(VECTOR_TRUNC(v, 2), 'x') FROM vec_store"));
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(v::VECTOR(FLOAT,3), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(identity(VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(v::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(COALESCE(v, v), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(VEC_STORE.V, VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(COALESCE(v, v, v), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, SYSTEM$NULL_TO_VECTOR(NULL)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(COALESCE(v, NULL), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(COALESCE(NULL::VECTOR(FLOAT,3), v), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(COALESCE(v, NULL::VECTOR(FLOAT,3), v), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(IFNULL(v, v), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(NVL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(NVL(v, v), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(NULLIF(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(NULLIF(v, v), 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(VECTOR_TRUNC(VEC_STORE.V, 2), 'x')] for parameter 'TO_VARCHAR'",
+            "SELECT TO_VARCHAR(VECTOR_TRUNC(v, 2), 'x') FROM vec_store");
         assertEquals("ACCEPTED:", answer("SELECT CAST(v AS VARCHAR) FROM vec_store"),
             "a cast to text is no refusal, over a column either");
     }

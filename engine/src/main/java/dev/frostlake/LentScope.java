@@ -15,6 +15,7 @@
  */
 package dev.frostlake;
 
+import dev.frostlake.executor.udf.HandlerCall;
 import dev.frostlake.security.SessionSettings;
 
 /**
@@ -22,7 +23,8 @@ import dev.frostlake.security.SessionSettings;
  * warehouse, its autocommit mode, its settings and with them its own temporary objects, its place in the query
  * history, its transaction - taken on that thread so that a thread it lends a statement to runs it in the same
  * session (see {@link DatabaseEngine#beginLentStatement(LentScope)}). An engine used with no session binds nothing,
- * and its scope is empty.
+ * and its scope is empty. It names the run of the stored procedure's handler the thread was in, which is what lends:
+ * a scope taken outside one lends nothing.
  */
 public final class LentScope {
 
@@ -32,15 +34,18 @@ public final class LentScope {
     private final SessionSettings settings;
     private final Long transactionId;
     private final boolean waitsForLocks;
+    private final HandlerCall lender;
 
     LentScope(final String[] catalogScope, final boolean autoCommit, final String historySession,
-              final SessionSettings settings, final Long transactionId, final boolean waitsForLocks) {
+              final SessionSettings settings, final Long transactionId, final boolean waitsForLocks,
+              final HandlerCall lender) {
         this.catalogScope = catalogScope == null ? null : catalogScope.clone();
         this.autoCommit = autoCommit;
         this.historySession = historySession;
         this.settings = settings;
         this.transactionId = transactionId;
         this.waitsForLocks = waitsForLocks;
+        this.lender = lender;
     }
 
     /** Whether the lending thread ran in a session: an engine used on its own binds none. */
@@ -71,5 +76,10 @@ public final class LentScope {
     /** Whether the lending thread's own statements wait for a lock another session's transaction holds. */
     boolean waitsForLocks() {
         return waitsForLocks;
+    }
+
+    /** The handler's run the lending thread was in, or null for a thread that ran none. */
+    HandlerCall lender() {
+        return lender;
     }
 }

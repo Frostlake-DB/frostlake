@@ -26,11 +26,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A correlated subquery reads the outer row in the ON of its joins and in the body of a derived table of its
- * FROM, and a subquery in HAVING reads the group's own row. Live refuses the shapes it cannot turn into a join:
- * an outer join whose ON reads the outer row, and a derived table that reads it beyond a plain filter. A
- * subquery's reference to a column its grouped query neither groups nor aggregates is refused as the query's
- * own reference would be. Every cell is live-verified.
+ * A correlated subquery reads the outer row in the ON of its joins, an outer join's too, and in the body of a derived
+ * table of its FROM, in a filter or anywhere else in it, and a subquery in HAVING reads the group's own row. A
+ * subquery's reference to a column its grouped query neither groups nor aggregates is refused as the query's own
+ * reference would be. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class CorrelatedSubqueryOuterRowTest extends BaseDatabaseTest {
 
@@ -125,7 +124,7 @@ public class CorrelatedSubqueryOuterRowTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aDerivedTableReadingTheOuterRowBeyondAPlainFilterIsRefused() {
+    public void aDerivedTableReadingTheOuterRowBeyondAPlainFilterIsAnswered() {
         EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
             "SELECT id, (SELECT MAX(x) FROM (SELECT v + fz.id AS x FROM g)) FROM fz ORDER BY id");
         EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",

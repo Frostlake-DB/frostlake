@@ -26,7 +26,6 @@ import scala.tools.nsc.Settings;
 import scala.tools.nsc.reporters.StoreReporter;
 
 import java.io.File;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -47,6 +46,9 @@ final class ScalaCompiler {
 
     private static final int MAX_CACHED = 256;
 
+    /** How many compiled bodies the cache holds: {@link #MAX_CACHED}, but for a test that fills it. */
+    private static volatile int cacheLimit = MAX_CACHED;
+
     /** The name a compile error and a handler's frame place the body in. */
     static final String SOURCE_NAME = "ScalaUDF";
 
@@ -59,23 +61,37 @@ final class ScalaCompiler {
      */
     static final int JAVA_LEVEL = 11;
 
-    // key -> kept-alive temp dir (the URLClassLoader resolves classes from it); only touched under CACHE's lock.
-    private static final Map<String, Path> CACHE_DIRS = new HashMap<>();
+    // key -> the classes its body compiled to, by class name; only touched under CACHE's lock. The classes are
+    // held as bytes, not as the files the compiler wrote: a handler loads the classes its body holds as it first
+    // reaches them, which may be long after the cache has let the body go, and from a file that would be gone.
+    private static final Map<String, Map<String, byte[]>> CACHE_CLASSES = new HashMap<>();
 
     // Compiled handler classes keyed by class name + source text, so a Scala UDF/procedure compiles ONCE
     // instead of on every per-row invocation (per-row recompiles made Scala UDFs unusable in queries — see
-    // UdfQueryPerformanceTest). Bounded access-order LRU; an evicted entry's temp dir is deleted.
+    // UdfQueryPerformanceTest). Bounded access-order LRU; a loader made over an evicted entry's classes keeps them.
     private static final Map<String, Class<?>> CACHE = Collections.synchronizedMap(
         new LinkedHashMap<String, Class<?>>(MAX_CACHED + 1, 0.75f, true) {
             @Override
             protected boolean removeEldestEntry(final Map.Entry<String, Class<?>> eldest) {
-                if (size() > MAX_CACHED) {
-                    deleteRecursively(CACHE_DIRS.remove(eldest.getKey()));
+                if (size() > cacheLimit) {
+                    CACHE_CLASSES.remove(eldest.getKey());
                     return true;
                 }
                 return false;
             }
         });
+
+    /**
+     * Bounds the cache of compiled bodies, for a test that fills it.
+     *
+     * @param limit how many bodies it holds from now on
+     * @return how many it held
+     */
+    static int limitCacheTo(final int limit) {
+        final int before = cacheLimit;
+        cacheLimit = limit;
+        return before;
+    }
 
     /**
      * The frame a handler's report shows after the handler's own: an {@code object}'s method is reached through
@@ -107,14 +123,14 @@ final class ScalaCompiler {
     static Class<?> statementClass(final Object routine, final String sourceCode, final String className,
                                    final String where) throws Exception {
         final Class<?> shared = compileCached(sourceCode, className, where);
-        final Path dir = compiledDir(sourceCode, className);
-        if (dir == null) {
+        final Map<String, byte[]> classes = compiledClasses(sourceCode, className);
+        if (classes == null) {
             return shared;
         }
         final AutoCloseable kept = StatementHandlerStates.state(routine, STATEMENT_CLASS, new HandlerStateFactory() {
             @Override
             public AutoCloseable create() {
-                return new JavaHandlerClass(loadFrom(dir, className));
+                return new JavaHandlerClass(loadFrom(classes, className));
             }
         });
         return kept != null ? ((JavaHandlerClass) kept).handled() : shared;
@@ -133,23 +149,23 @@ final class ScalaCompiler {
     static Class<?> callClass(final String sourceCode, final String className, final String where)
             throws Exception {
         final Class<?> shared = compileCached(sourceCode, className, where);
-        final Path dir = compiledDir(sourceCode, className);
-        return dir == null ? shared : loadFrom(dir, className);
+        final Map<String, byte[]> classes = compiledClasses(sourceCode, className);
+        return classes == null ? shared : loadFrom(classes, className);
     }
 
-    /** Where a body's classes were compiled to, or null when the cache no longer holds them. */
-    private static Path compiledDir(final String sourceCode, final String className) {
+    /** The classes a body compiled to, or null when the cache no longer holds them. */
+    private static Map<String, byte[]> compiledClasses(final String sourceCode, final String className) {
         synchronized (CACHE) {
-            return CACHE_DIRS.get(className + ":" + sourceCode);
+            return CACHE_CLASSES.get(className + ":" + sourceCode);
         }
     }
 
-    /** The handler's class, loaded from a compile's directory by a loader of its own. */
-    private static Class<?> loadFrom(final Path dir, final String className) {
+    /** The handler's class, loaded from a compile's classes by a loader of its own. */
+    private static Class<?> loadFrom(final Map<String, byte[]> classes, final String className) {
         try {
-            return load(new URLClassLoader(new URL[]{ dir.toUri().toURL() },
-                Thread.currentThread().getContextClassLoader()), className);
-        } catch (final ClassNotFoundException | MalformedURLException unloadable) {
+            return load(new CompiledScalaClasses(classes, Thread.currentThread().getContextClassLoader()),
+                className);
+        } catch (final ClassNotFoundException unloadable) {
             throw new IllegalStateException("The compiled handler class " + className + " cannot be loaded",
                 unloadable);
         }
@@ -179,28 +195,51 @@ final class ScalaCompiler {
                 return hit;
             }
         }
+        // The compiler writes files; the classes are read back and the files go at once, so no directory outlives
+        // its compile, whichever body the cache lets go later and whoever still runs a handler of it.
         final Path dir = Files.createTempDirectory("scala_udf_");
-        final Class<?> compiled;
+        final Map<String, byte[]> classes;
         try {
-            compiled = compile(sourceCode, className, dir);
+            compileTo(sourceCode, className, dir);
+            classes = CompiledScalaClasses.read(dir);
         } catch (final ScalaCompileFailure failure) {
-            deleteRecursively(dir);
             // The compiler's report is the refusal, as an account's is (live-verified).
             throw new RuntimeException(failure.getMessage() + "\n" + where, failure);
+        } finally {
+            deleteRecursively(dir);
         }
+        final Class<?> compiled = load(
+            new CompiledScalaClasses(classes, Thread.currentThread().getContextClassLoader()), className);
         synchronized (CACHE) {
             final Class<?> raced = CACHE.get(key);
             if (raced != null) {
-                deleteRecursively(dir);   // another thread compiled it first
-                return raced;
+                return raced;   // another thread compiled it first
             }
-            CACHE_DIRS.put(key, dir);
-            CACHE.put(key, compiled);     // may evict (and delete) the eldest entry's dir
+            CACHE_CLASSES.put(key, classes);
+            CACHE.put(key, compiled);     // may evict the eldest entry
         }
         return compiled;
     }
 
+    /**
+     * Compiles a body into a directory and loads its handler class from there: for a caller that keeps the
+     * directory, and the class files in it, for as long as it uses the class.
+     *
+     * @param sourceCode the body
+     * @param className  the handler's class
+     * @param tempDir    where the source and the classes are written
+     * @return the handler's class
+     * @throws Exception when the body does not compile or holds no such class
+     */
     static Class<?> compile(final String sourceCode, final String className, final Path tempDir) throws Exception {
+        compileTo(sourceCode, className, tempDir);
+        return load(new URLClassLoader(new URL[]{ tempDir.toUri().toURL() },
+            Thread.currentThread().getContextClassLoader()), className);
+    }
+
+    /** Compiles a body into a directory: its source file and the class files of everything it defines. */
+    private static void compileTo(final String sourceCode, final String className, final Path tempDir)
+            throws Exception {
         final String simpleName = className.contains(".")
             ? className.substring(className.lastIndexOf('.') + 1) : className;
         final Path sourceFile = tempDir.resolve(simpleName + ".scala");
@@ -218,9 +257,6 @@ final class ScalaCompiler {
         if (reporter.hasErrors()) {
             throw new ScalaCompileFailure(describe(reporter));
         }
-
-        return load(new URLClassLoader(new URL[]{ tempDir.toUri().toURL() },
-            Thread.currentThread().getContextClassLoader()), className);
     }
 
     /**

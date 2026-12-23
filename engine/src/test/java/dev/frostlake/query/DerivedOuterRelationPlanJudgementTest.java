@@ -19,14 +19,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A derived relation — a subquery, a common table expression or a view — that passes the columns of one
- * table through is planned as the query over that table, so a correlated subquery over it is judged before
- * any row exists: over {@code … FROM (SELECT * FROM fz WHERE 1 = 0) fz} and {@code … FROM (SELECT * FROM fz LIMIT
- * 0) fz} a subquery the account cannot evaluate is refused, where the plain join of one equality is answered as it
- * is over the table. The relation's own WHERE prunes as a statement's does — FALSE and a filter the
- * statistics rule out, not {@code 1 = 0} — and over the relation the statement's {@code WHERE 1 = 0} and
- * {@code LIMIT 0} prune too, the latter while the relation has no limit of its own. A relation over a table
- * of one row at most is read row by row.
+ * A correlated subquery over a derived relation - a subquery, a common table expression or a view - that passes the
+ * columns of one table through is computed for each row the relation gives, as over the table itself: none over {@code
+ * … FROM (SELECT * FROM fz WHERE 1 = 0) fz} and {@code … FROM (SELECT * FROM fz LIMIT 0) fz}, under the relation's own
+ * WHERE or the statement's, over a relation of one row at most and of several, and beside columns of the relation's
+ * own. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
 public class DerivedOuterRelationPlanJudgementTest extends MeasuredCellsTestSupport {
 

@@ -19,11 +19,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * An aggregate a subquery writes over its own row and the outer one is the subquery's, so the outer name it
- * reads is held to the enclosing query's grouping, and in the subquery's WHERE it is refused with the outer
- * name echoed as a correlation: {@code MAX(CORRELATION(FZ.ID) + G.V)}. That refusal is the subquery's own,
- * reported ahead of a name an aggregate of its select list reads; a QUALIFY with no window function and an
- * operand of the wrong type are reported ahead of both. Every cell is live-verified.
+ * An aggregate a subquery writes over its own row and the outer one is the subquery's, so the outer name it reads is
+ * held to the enclosing query's grouping, and in the subquery's WHERE it is refused with the outer name echoed as a
+ * correlation: {@code MAX(CORRELATION(FZ.ID) + G.V)}. That refusal is the subquery's own, reported ahead of a name an
+ * aggregate of its select list reads; a QUALIFY with no window function and an operand of the wrong type are reported
+ * ahead of both. Over a name the enclosing query groups by, or over a query that does not group, the aggregate is
+ * computed for each outer row. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
 public class CorrelatedAggregateEchoTest extends MeasuredCellsTestSupport {
 

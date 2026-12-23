@@ -19,12 +19,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A subquery compares a column under the column's collation wherever the column is (live-verified): a correlated
- * EXISTS, NOT EXISTS or scalar subquery reads an outer column's collation, through an alias, a bare name and a
- * join, as the comparison beside the subquery does; a row-value IN, NOT IN, = ANY and <> ALL against a subquery or
- * a list of rows compare each place under the collation of its two sides; and two collations that differ are
- * refused as incompatible. A LATERAL derived table reads the collation of a column to its left as a correlated
- * subquery does.
+ * A subquery compares a column under the column's collation wherever the column is: a correlated EXISTS, NOT EXISTS or
+ * scalar subquery reads an outer column's collation, through an alias, a bare name and a join, as the comparison beside
+ * the subquery does; a row-value IN, NOT IN, = ANY and <> ALL against a subquery or a list of rows compare each place
+ * under the collation of its two sides; and two collations that differ are refused as incompatible. A LATERAL derived
+ * table reads the collation of a column to its left as a correlated subquery does. One cell, an EXISTS two levels down,
+ * is the engine's own answer; every other cell is live-verified.
  */
 public class SubqueryCollationTest extends MeasuredCellsTestSupport {
 

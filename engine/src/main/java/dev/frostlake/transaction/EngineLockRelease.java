@@ -36,4 +36,14 @@ public interface EngineLockRelease {
 
     /** Takes the engine's lock back and puts the request's session in force again. */
     void reacquire();
+
+    /**
+     * Whether the calling thread only shares the engine with other requests as it stands: {@link #release} would
+     * give nothing up, and a wait would keep out the very request that ends what is waited for.
+     *
+     * @return true where the thread may not wait holding what it holds
+     */
+    default boolean sharesOnly() {
+        return false;
+    }
 }

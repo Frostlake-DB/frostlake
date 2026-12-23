@@ -47,7 +47,13 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
 
     /** The canonical text, rendered at once but for a value made {@link #ofNodeLazily lazily}. */
     private String text;
-    private transient JsonNode node;
+    /**
+     * The tree, parsed on first use where the value was made from its text. Queries that read one stored value beside
+     * each other may each be the first: the reference is published whole, so a reader never follows it into a tree
+     * another thread is still building. The text and the comparison key need no such care, a string is whole however
+     * it is published.
+     */
+    private transient volatile JsonNode node;
     private transient String comparisonKey;
 
     /**
@@ -171,12 +177,14 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
 
     /** The parsed tree (parsed on first access; re-parsed after deserialization). */
     public JsonNode node() {
-        if (node == null) {
+        JsonNode tree = node;
+        if (tree == null) {
             // The canonical text of an array holding a SQL NULL element carries Snowflake's bare
             // `undefined` token ([1,undefined,2]), which no JSON parser accepts on its own.
-            node = read(text);
+            tree = read(text);
+            node = tree;
         }
-        return node;
+        return tree;
     }
 
     public boolean isJsonObject() {

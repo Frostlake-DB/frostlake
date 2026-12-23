@@ -20,11 +20,13 @@ import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * A row access policy's body reads its parameters as the row it judges (live-verified): a subquery of the body reads a
- * parameter as its outer row, ahead of a column of the parameter's name, so {@code EXISTS (SELECT 1 FROM m WHERE m.v =
- * val)} keeps the rows whose value m holds, and a table or an alias of the parameter's name stays what it is. A
- * subquery the account cannot evaluate — an aggregate of the parameter, a correlated GROUP BY or LIMIT — is refused as
- * the policy's: {@code Unsupported subquery type cannot be evaluated inside ROW ACCESS POLICY}.
+ * A row access policy's body reads its parameters as the row it judges: a subquery of the body reads a parameter as its
+ * outer row, ahead of a column of the parameter's name, so {@code EXISTS (SELECT 1 FROM m WHERE m.v = val)} keeps the
+ * rows whose value m holds, and a table or an alias of the parameter's name stays what it is. An aggregate over the
+ * parameter beside the subquery's own column, and a GROUP BY or a LIMIT beside a correlation, are computed for each
+ * row; an aggregate of the parameter alone is refused as the policy's: {@code Unsupported subquery type cannot be
+ * evaluated inside ROW ACCESS POLICY}. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
 public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
 
@@ -122,7 +124,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aCorrelatedSubqueryTheAccountCannotEvaluateIsThePolicysRefusal() {
+    public void aCorrelatedSubqueryOfAnyOtherShapeIsComputedForTheJudgedRow() {
         engine.execute("CREATE OR REPLACE TABLE rm901 (v VARCHAR)");
         engine.execute("INSERT INTO rm901 VALUES ('a'), ('c')");
         engine.execute("CREATE OR REPLACE TABLE rt901 (v VARCHAR)");

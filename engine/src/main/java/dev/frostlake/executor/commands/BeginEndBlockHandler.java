@@ -343,7 +343,7 @@ public class BeginEndBlockHandler implements CommandHandler {
         } catch (final RuntimeException failed) {
             failure = failed;
         } finally {
-            leftOpen = transactions.exitScope();
+            leftOpen = transactions.exitScope(level);
         }
         if (CallDepth.endedAt(level)) {
             // A block past the depth bodies run to was ended where it issued a statement: that is what the
@@ -449,6 +449,7 @@ public class BeginEndBlockHandler implements CommandHandler {
 
         // Enter a new scope for this block; also snapshot cursors so inner-declared
         // cursors are cleaned up when the block exits.
+        final int enclosingBlocks = proceduralExecutor().getBlockDepth();
         proceduralExecutor().enterBlockScope();
         proceduralExecutor().enterBlock();
         // A handler names the exceptions this block sees: its own and an enclosing block's (see matchesException).
@@ -641,10 +642,14 @@ public class BeginEndBlockHandler implements CommandHandler {
             }
             throw uncaught;
         } finally {
-            // Exit the scope and clean up cursors declared inside this block
-            proceduralExecutor().exitScope();
-            proceduralExecutor().restoreCursors(savedCursorNames);
-            proceduralExecutor().exitBlock();
+            // Exit the scope and clean up cursors declared inside this block. The block is left whatever that
+            // raises, and so are the blocks inside it that an Error kept from being left.
+            try {
+                proceduralExecutor().exitScope();
+                proceduralExecutor().restoreCursors(savedCursorNames);
+            } finally {
+                proceduralExecutor().exitBlockTo(enclosingBlocks);
+            }
             if (outermostBlock) {
                 proceduralExecutor().bindNamesByDeclarations(displacedBinding);
             }

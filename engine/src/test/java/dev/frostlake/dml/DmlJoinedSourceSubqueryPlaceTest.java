@@ -20,8 +20,10 @@ import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery the account cannot evaluate in an UPDATE ... FROM or a DELETE ... USING is refused where it is
- * written, in the SET list or in the WHERE, as the single-table statements and MERGE place it (live-verified).
+ * A correlated subquery in an UPDATE ... FROM or a DELETE ... USING, in the SET list or in the WHERE, is computed for
+ * each row it is asked for, as in the single-table statements and in MERGE: a value's subquery gives the one row it
+ * answers, and one answering several rows fails the statement, {@code SUBQUERY EXECUTION ERROR: Produced more than one
+ * row}. The answers are the engine's own.
  */
 public class DmlJoinedSourceSubqueryPlaceTest extends MeasuredCellsTestSupport {
 

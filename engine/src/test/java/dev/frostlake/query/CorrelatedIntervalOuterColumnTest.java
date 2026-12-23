@@ -28,12 +28,10 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * INTERVAL columns of the outer row read by a correlated subquery. The planner keeps statistics for both interval
- * families as for every other scalar family: a column holding one value that is never NULL correlates nothing,
- * while one that varies, or holds a NULL, is refused beside a GROUP BY, an IN item or a comparison with another
- * varying outer name, as any varying outer name is. An aggregate subquery reading the outer row beside a MIN or MAX
- * over an interval argument is refused, as over text, whether or not the relation carries an alias. Every cell is
- * live-verified.
+ * INTERVAL columns of the outer row read by a correlated subquery, of both interval families: the subquery is computed
+ * for each outer row whether the column holds one value, varies or holds a NULL, beside a GROUP BY, an IN item, a
+ * comparison with another outer name, and a MIN or MAX over an interval argument. The cells asserted as the engine's
+ * answer are its own; every other cell is live-verified.
  */
 public class CorrelatedIntervalOuterColumnTest extends BaseDatabaseTest {
 

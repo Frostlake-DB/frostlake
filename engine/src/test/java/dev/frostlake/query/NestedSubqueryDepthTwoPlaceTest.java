@@ -19,10 +19,11 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * Where the refusal of a subquery whose own subquery reads the row two levels out is placed: at the innermost query
- * under a WHERE's MIN, MAX or SUM subquery, at the subquery judged under a COUNT, an AVG or plain rows, with no place
- * for an IN or an EXISTS over plain rows and for one reading the outer row through a FROM-less IN or EXISTS. The same
- * holds for a subquery's own subqueries judged as its rows reach them. Every cell is live-verified.
+ * A subquery whose own subquery reads the row two levels out is computed for each outer row: under a WHERE's MIN, MAX,
+ * SUM, COUNT or AVG subquery or plain rows, under an IN or an EXISTS, and through a FROM-less IN or EXISTS, and so are
+ * a subquery's own subqueries as its rows reach them. One of plain rows answering several for one outer row fails,
+ * {@code SUBQUERY EXECUTION ERROR: Produced more than one row}. The cells asserted as the engine's answer are its own;
+ * every other cell is live-verified.
  */
 public class NestedSubqueryDepthTwoPlaceTest extends MeasuredCellsTestSupport {
 
