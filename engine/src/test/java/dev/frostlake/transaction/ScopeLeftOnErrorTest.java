@@ -125,6 +125,30 @@ public class ScopeLeftOnErrorTest {
     }
 
     @Test
+    public void aLevelToldBeforeTheScopeIsEnteredLeavesItWhetherOrNotItWasEntered() {
+        // As a body's statement does: the level first, then the scope entered where leaving it is certain.
+        final int level = transactions.scopeDepth() + 1;
+        // An Error before the count rose: nothing to leave.
+        assertFalse(transactions.exitScope(level));
+        assertEquals(0, transactions.scopeDepth());
+        // An Error once it rose: the scope is left.
+        transactions.enterScope();
+        assertEquals(level, transactions.scopeDepth());
+        assertFalse(transactions.exitScope(level));
+        assertEquals(0, transactions.scopeDepth());
+        // And inside another scope, whose own level stands.
+        transactions.enterScope();
+        final int inner = transactions.scopeDepth() + 1;
+        assertFalse(transactions.exitScope(inner));
+        assertEquals(1, transactions.scopeDepth());
+        transactions.enterScope();
+        assertFalse(transactions.exitScope(inner));
+        assertEquals(1, transactions.scopeDepth());
+        assertFalse(transactions.exitScope(1));
+        assertEquals(0, transactions.scopeDepth());
+    }
+
+    @Test
     public void bodiesRunToTheirDepthAgainAfterManyScopesFailedToLeave() {
         // Each round leaves the depth where it began, so the rounds never add up to the limit of bodies.
         for (int round = 0; round < CallDepth.LIMIT + 4; round++) {

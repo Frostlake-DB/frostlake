@@ -29,14 +29,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * wait as a CALL of it between two statements does: a block that runs beside other sessions kept sharing the engine
  * there, and held up every session behind the first that asked for it alone. Over the sessions of a concurrent
  * engine and over in-process connections, with sessions computing beside each other and one at a time. An
- * expression that reads a query as well holds the engine for the wait instead, where sessions run one at a time:
- * what it reads before and after the wait is of one state of each table.
+ * expression that reads a query as well sleeps the wait once it has its value, the engine given up then: what it
+ * reads before and after the call is of one state of each table.
  */
 public class BlockExpressionWaitTest {
 
     private static final int WAITER = 0;
     private static final int OTHER = 1;
     private static final String WAIT = "dev.frostlake.executor.SystemWait";
+    private static final String SLEEPER = "dev.frostlake.executor.DeferredWaits";
     private static final String CANCELED = "REFUSED SQL execution canceled";
 
     private EngineSessions sessions;
@@ -114,15 +115,16 @@ public class BlockExpressionWaitTest {
 
     /**
      * The expression counts the table's rows before and after its wait; another session adds a row, sent while the
-     * expression waits. Both counts are of the table as it stood before the row: the engine is held for the wait.
-     * Sessions that compute beside each other read each query of a block's expression for itself, wait or none.
+     * expression sleeps. Both counts are of the table as it stood before the row: the wait is slept once the
+     * expression has read both.
      */
-    private void anExpressionThatReadsAQueryReadsOneState(final boolean direct, final String block)
+    private void anExpressionThatReadsAQueryReadsOneState(final boolean direct, final boolean parallelWrites,
+                                                          final String block)
             throws InterruptedException, SQLException {
-        open(direct, false);
+        open(direct, parallelWrites);
         final String[] waited = new String[1];
         final Thread waiting = sessions.sent(WAITER, block, waited);
-        EngineSessions.awaitInside(waiting, WAIT, waited);
+        EngineSessions.awaitInsideMethod(waiting, SLEEPER, "sleep", waited);
         final String[] added = new String[1];
         final Thread adding = sessions.sent(OTHER, "INSERT INTO t VALUES (3)", added);
         EngineSessions.join(waiting, "the waiting block ended");
@@ -133,24 +135,24 @@ public class BlockExpressionWaitTest {
         sessions = null;
     }
 
-    private void everyExpressionThatReadsAQueryReadsOneState(final boolean direct)
+    private void everyExpressionThatReadsAQueryReadsOneState(final boolean direct, final boolean parallelWrites)
             throws InterruptedException, SQLException {
-        anExpressionThatReadsAQueryReadsOneState(direct, """
+        anExpressionThatReadsAQueryReadsOneState(direct, parallelWrites, """
             BEGIN
                 LET both VARCHAR := (SELECT COUNT(*) FROM t) || ' ' || SYSTEM$WAIT(1) || ' ' || (SELECT COUNT(*) FROM t);
                 RETURN both;
             END""");
-        anExpressionThatReadsAQueryReadsOneState(direct, """
+        anExpressionThatReadsAQueryReadsOneState(direct, parallelWrites, """
             DECLARE both VARCHAR;
             BEGIN
                 both := (SELECT COUNT(*) FROM t) || ' ' || SYSTEM$WAIT(1) || ' ' || (SELECT COUNT(*) FROM t);
                 RETURN both;
             END""");
-        anExpressionThatReadsAQueryReadsOneState(direct, """
+        anExpressionThatReadsAQueryReadsOneState(direct, parallelWrites, """
             BEGIN
                 RETURN (SELECT COUNT(*) FROM t) || ' ' || SYSTEM$WAIT(1) || ' ' || (SELECT COUNT(*) FROM t);
             END""");
-        anExpressionThatReadsAQueryReadsOneState(direct, """
+        anExpressionThatReadsAQueryReadsOneState(direct, parallelWrites, """
             BEGIN
                 IF ((SELECT COUNT(*) FROM t) = 2 AND SYSTEM$WAIT(1) IS NOT NULL AND (SELECT COUNT(*) FROM t) = 2) THEN
                     RETURN '2 waited 1 seconds 2';
@@ -161,12 +163,24 @@ public class BlockExpressionWaitTest {
 
     @Test
     public void everyExpressionThatReadsAQueryReadsOneStateOverSessions() throws InterruptedException, SQLException {
-        everyExpressionThatReadsAQueryReadsOneState(false);
+        everyExpressionThatReadsAQueryReadsOneState(false, false);
+    }
+
+    @Test
+    public void everyExpressionThatReadsAQueryReadsOneStateOverSessionsComputingBesideEachOther()
+            throws InterruptedException, SQLException {
+        everyExpressionThatReadsAQueryReadsOneState(false, true);
     }
 
     @Test
     public void everyExpressionThatReadsAQueryReadsOneStateOverConnections()
             throws InterruptedException, SQLException {
-        everyExpressionThatReadsAQueryReadsOneState(true);
+        everyExpressionThatReadsAQueryReadsOneState(true, false);
+    }
+
+    @Test
+    public void everyExpressionThatReadsAQueryReadsOneStateOverConnectionsComputingBesideEachOther()
+            throws InterruptedException, SQLException {
+        everyExpressionThatReadsAQueryReadsOneState(true, true);
     }
 }

@@ -71,7 +71,8 @@ public class DatabaseAloneBesideTest {
             engine.execute("USE " + database + ".PUBLIC", inA);
             engine.execute("CREATE TABLE t (k INT)", inA);
             engine.execute("INSERT INTO t VALUES (1), (2), (3)", inA);
-            engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H { "
+            engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ "
+                + "class H { "
                 + "public static int f(int x) throws Exception { "
                 + "return dev.frostlake.transaction.DatabaseAloneBesideTest.hold(x); } } $$", inA);
         }

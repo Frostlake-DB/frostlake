@@ -17,6 +17,7 @@
 package dev.frostlake.transaction;
 
 import dev.frostlake.executor.StatementCancellation;
+import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.model.Stream;
@@ -1091,6 +1092,11 @@ public class Transaction {
     }
 
     public synchronized void rollback() {
+        if (!isLasting() && writeSet.notesStatements()) {
+            // A statement's own transaction is rolled back where the statement failed, at its commit too: no DML
+            // statement ran against the tables it wrote, so LAST_ALTERED stays where it was before the statement.
+            writeSet.forgetStatementsRan(storageEngine, StatementClock.commitInstant());
+        }
         if (writeSet.isEmpty()) {
             // Legacy immediate-apply path: undo each logged operation in reverse.
             for (int i = logs.size() - 1; i >= 0; i--) {

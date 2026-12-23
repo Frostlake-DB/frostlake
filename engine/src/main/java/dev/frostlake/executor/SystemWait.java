@@ -41,7 +41,8 @@ import java.util.Locale;
  * the unit.
  *
  * <p>The wait itself is capped at thirty seconds, which is all a local run can afford; a negative amount does not
- * wait.
+ * wait. Neither does a call that is only compiled: in a view's query or a SQL function's body as it is created,
+ * and in a statement that is described.
  */
 public final class SystemWait {
 
@@ -92,8 +93,13 @@ public final class SystemWait {
         final long unitsInLongestSleep = LONGEST_SLEEP_NANOS / nanosPerUnit;
         final long nanos = amount <= 0 ? 0L
             : amount > unitsInLongestSleep ? LONGEST_SLEEP_NANOS : amount * nanosPerUnit;
-        // A query that only shares the engine sleeps what its waits add up to once it has its rows, the engine given
-        // up then (see DeferredWaits): the call answers at once.
+        // A relation read for its shape alone - a view's query or a function's body as it is created, a statement a
+        // driver describes - works the call out for its type and waits for nothing: no row is read there.
+        if (RelationShapeOnly.isActive()) {
+            return "waited " + amount + " " + unit.toLowerCase(Locale.ROOT);
+        }
+        // A statement that reads rows and changes nothing sleeps what its waits add up to once it has its rows, the
+        // engine given up then (see DeferredWaits): the call answers at once.
         if (nanos > 0L && DeferredWaits.defer(nanos)) {
             StatementCancellation.check();
             return "waited " + amount + " " + unit.toLowerCase(Locale.ROOT);

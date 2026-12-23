@@ -114,7 +114,7 @@ public final class DiskTableDataStore implements TableDataStore {
     }
 
     /** Forces the directories the table files went to onto the disk, once every file is written. */
-    void syncDirectories() {
+    void syncDirectories() throws IOException {
         DurableFiles.syncDirectory(tablesDir);
         final Path shadowed = tablesDir.resolve(SHADOWED_DIR);
         if (Files.isDirectory(shadowed)) {

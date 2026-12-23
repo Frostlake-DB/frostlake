@@ -387,6 +387,7 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
         if (mode != PARKED) {
             return;
         }
+        dataLock.turn().standBehind(engineLock);
         engineLock.readLock().lock();
         mode = REST;
     }
@@ -455,13 +456,17 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
         if (mode == REST || mode == READ) {
             databases.yieldToWaiting(mode == REST);
         }
+        // A statement that was passed over for a database and the data is let in as one that waits for the engine
+        // is: the request lets go of everything and stands behind it (see EngineWaitingTurn).
+        final EngineWaitingTurn turn = dataLock.turn();
         if (mode == REST) {
-            if (engineLock.hasQueuedThreads()) {
+            if (engineLock.hasQueuedThreads() || turn.taken()) {
                 // The request waits for the engine behind one that takes it alone, and shares no database
                 // meanwhile: a statement that waits for one of them shares the engine, and would keep it from
                 // the request this one waits for.
                 databases.releaseShared();
                 engineLock.readLock().unlock();
+                turn.standBehind(engineLock);
                 engineLock.readLock().lock();
             }
             return;
@@ -469,10 +474,11 @@ final class EngineScriptedLocks implements ScriptedLocks, LocalRefusal {
         if (mode != READ) {
             return;
         }
-        if (engineLock.hasQueuedThreads()) {
+        if (engineLock.hasQueuedThreads() || turn.taken()) {
             databases.releaseShared();
             dataLock.unshare();
             engineLock.readLock().unlock();
+            turn.standBehind(engineLock);
             engineLock.readLock().lock();
             dataLock.share();
         } else if (dataLock.hasQueuedThreads()) {

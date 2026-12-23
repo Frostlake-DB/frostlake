@@ -434,6 +434,7 @@ public class DatabaseEngine {
         };
 
         this.taskScheduler = new TaskScheduler(catalog, taskExecutor);
+        this.taskScheduler.boundTimerThreads(config.getTaskSchedulerMaxThreads());
 
         // Wire up dependencies
         queryExecutor.setStreamManager(streamManager);
@@ -2862,9 +2863,15 @@ public class DatabaseEngine {
     /**
      * Shuts the engine down and releases its resources. Statements other threads still run may end for a few seconds
      * and are canceled then; the rest is done holding the engine alone, so that what is saved is no statement's half.
-     * A statement that reaches the engine afterwards, one that waited for it meanwhile included, is refused.
+     * A statement that reaches the engine afterwards, one that waited for it meanwhile included, is refused. An engine
+     * shuts down once: a call after that does nothing, and one made while another thread shuts the engine down
+     * returns once that has.
      */
     public void shutdown() {
+        if (stopped) {
+            // The log is closed and the last save written: neither is done a second time.
+            return;
+        }
         logger.info("Shutting down Frostlake SQL Engine");
         // A statement waiting for another session's table lock ends rather than waiting on (TableLockWait).
         transactionManager.shutDown();
@@ -2889,6 +2896,10 @@ public class DatabaseEngine {
         final ExclusiveEngineLock held = enterExclusive();
         try {
             synchronized (this) {
+                if (stopped) {
+                    // Another thread shut the engine down while this one waited for it.
+                    return;
+                }
                 try {
                     shutDownAlone(saves);
                 } finally {

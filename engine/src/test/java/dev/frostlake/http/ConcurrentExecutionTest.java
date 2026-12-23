@@ -293,7 +293,7 @@ public class ConcurrentExecutionTest {
         engine.execute("CREATE TABLE test (id INT)", setupSession);
         engine.execute("INSERT INTO test VALUES (1), (2), (3)", setupSession);
         engine.execute("""
-            CREATE FUNCTION held_until_let(n INT) RETURNS INT LANGUAGE JAVA HANDLER = 'Held.until' AS $$
+            CREATE FUNCTION held_until_let(n INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'Held.until' AS $$
             class Held {
                 public static int until(int n) throws Exception {
                     return dev.frostlake.http.ConcurrentExecutionTest.heldUntilLet(n);

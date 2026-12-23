@@ -23,6 +23,7 @@ import dev.frostlake.HeldRequest;
 import dev.frostlake.RequestSession;
 import dev.frostlake.executor.SessionZone;
 import dev.frostlake.executor.StatementCanceledException;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.security.AbortableSession;
 import dev.frostlake.security.SessionContext;
@@ -336,6 +337,8 @@ public class DirectConnection extends AbstractFrostlakeConnection
     /** {@link #executeScoped}'s statement, run once it holds what it needs of the engine. */
     private ExecutionResult executeHeld(final String sql, final boolean readOnly, final OptimisticWriteGate computing,
                                         final ScriptedLocks scripted, final OptimisticReadGate reading) {
+        // A cancel that reached the statement while it waited for the connection or for the engine ends it here.
+        StatementCancellation.refuseCanceledBeforeItsTurn();
         final Thread outer;
         synchronized (lifecycle) {
             if (ended && runningOn == null) {
@@ -348,9 +351,20 @@ public class DirectConnection extends AbstractFrostlakeConnection
         }
         final Catalog catalog = engine.getCatalog();
         final TransactionManager transactions = engine.getTransactionManager();
+        final SessionContext session = engine.getSecurityManager().getSessionContext();
+        // A statement sent from inside one this thread runs - a handler's, through a connection - finds that
+        // statement's session bound to the thread, and puts it back as it ends: the statement around it goes on
+        // in its own database and schema, with its own settings and in its own transaction. Inside a statement
+        // of this very connection it runs in the same session, and leaves the thread what it made of it.
+        final String[] outerScope = catalog.currentSessionScope();
+        final SessionSettings outerSettings = session.getBoundSettings();
+        final boolean inOwnStatement = outer == Thread.currentThread();
+        final boolean nested = !inOwnStatement && (outerScope != null || outerSettings != null);
+        final boolean outerAutoCommit = transactions.isAutoCommit();
+        final String outerHistory = engine.getQueryResultCache().boundSessionScope();
+        final Long outerTransaction = transactions.getCurrentTransactionId();
         catalog.beginSessionScope(sessionDatabase, sessionSchema, sessionWarehouse);
         transactions.beginSessionAutoCommit(sessionAutoCommit);
-        final SessionContext session = engine.getSecurityManager().getSessionContext();
         if (sessionSettings != null) {
             session.bindSettings(sessionSettings);
             // Its query IDs are its own: LAST_QUERY_ID and RESULT_SCAN read this connection's history, as an
@@ -367,7 +381,7 @@ public class DirectConnection extends AbstractFrostlakeConnection
         // Restore this connection's transaction, or clear ANOTHER connection's: skipping that would
         // let this connection inherit whatever the previous one on this thread left open, and read
         // its uncommitted writes.
-        bindOwnTransaction(transactions);
+        bindOwnTransaction(transactions, nested);
         // A statement that waits for another connection's table lock gives the engine up meanwhile, so the
         // holder's own statements can end its transaction (see TableLockGate). The session's context is bound to
         // this thread, so nothing of it moves.
@@ -418,11 +432,27 @@ public class DirectConnection extends AbstractFrostlakeConnection
             }
             final Object timezone = session.getSessionParameter("TIMEZONE");
             sessionTimezone = timezone == null ? null : timezone.toString();
-            catalog.clearSessionScope();
-            transactions.clearSessionAutoCommit();
-            if (sessionSettings != null) {
-                engine.getQueryResultCache().clearSessionScope();
-                session.unbindSettings();
+            if (nested) {
+                catalog.restoreSessionScope(outerScope);
+                transactions.beginSessionAutoCommit(outerAutoCommit);
+                if (outerHistory == null) {
+                    engine.getQueryResultCache().clearSessionScope();
+                } else {
+                    engine.getQueryResultCache().beginSessionScope(outerHistory);
+                }
+                if (outerSettings == null) {
+                    session.unbindSettings();
+                } else {
+                    session.bindSettings(outerSettings);
+                }
+                transactions.setCurrentTransaction(outerTransaction);
+            } else if (!inOwnStatement) {
+                catalog.clearSessionScope();
+                transactions.clearSessionAutoCommit();
+                if (sessionSettings != null) {
+                    engine.getQueryResultCache().clearSessionScope();
+                    session.unbindSettings();
+                }
             }
             synchronized (lifecycle) {
                 runningOn = outer;
@@ -437,18 +467,23 @@ public class DirectConnection extends AbstractFrostlakeConnection
      * or it reads that connection's uncommitted rows — but it must NOT clear a binding left by plain
      * engine use on the same thread, which the statement machinery carries between statements. Only a
      * transaction a connection took as its session's is known to belong to one, so only that one is cleared;
-     * the transaction itself says so, since two engines number theirs alike.
+     * the transaction itself says so, since two engines number theirs alike. Nor does it run in the transaction of
+     * a statement around it on this thread, which belongs to that statement's session, or in one the thread
+     * began itself and another thread ended since.
      *
      * @param transactions the engine's transaction manager
+     * @param nested       whether the statement was sent from inside one this thread runs in a session
      */
-    private void bindOwnTransaction(final TransactionManager transactions) {
+    private void bindOwnTransaction(final TransactionManager transactions, final boolean nested) {
         if (sessionTransactionId != null) {
             transactions.setCurrentTransaction(sessionTransactionId);
             return;
         }
-        if (transactions.isBoundHeldByConnection()) {
+        if (nested || transactions.isBoundHeldByConnection()) {
             transactions.setCurrentTransaction(null);
+            return;
         }
+        transactions.dropEndedBinding();
     }
 
     @Override
@@ -537,13 +572,20 @@ public class DirectConnection extends AbstractFrostlakeConnection
                 }
             }
         };
-        final EngineAccess made = access != null ? access : engine.accessIfMade();
+        EngineAccess made = access != null ? access : engine.accessIfMade();
+        if (made == null) {
+            synchronized (engine) {
+                // Read again on the monitor: a client that asked for the engine's locks meanwhile waited for the
+                // statements on the monitor, and what comes after them runs under the locks - on the monitor alone
+                // the rollback would run beside the requests that hold only the locks.
+                made = engine.accessIfMade();
+                if (made == null) {
+                    rollback.run();
+                }
+            }
+        }
         if (made != null) {
             made.runAlone(rollback);
-        } else {
-            synchronized (engine) {
-                rollback.run();
-            }
         }
         sessionTransactionId = null;
     }

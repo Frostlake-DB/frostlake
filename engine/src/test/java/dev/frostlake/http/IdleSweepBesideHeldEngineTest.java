@@ -101,7 +101,7 @@ public class IdleSweepBesideHeldEngineTest {
         perform(setup, "CREATE TABLE d.PUBLIC.t (k INT)");
         perform(setup, "INSERT INTO d.PUBLIC.t VALUES (1)");
         perform(setup, """
-            CREATE FUNCTION d.PUBLIC.hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H {
+            CREATE FUNCTION d.PUBLIC.hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ class H {
             public static int f(int x) { return dev.frostlake.http.IdleSweepBesideHeldEngineTest.hold(x); } } $$""");
         engine.endSession(setup);
     }

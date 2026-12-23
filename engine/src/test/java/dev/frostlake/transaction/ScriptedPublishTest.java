@@ -67,7 +67,8 @@ public class ScriptedPublishTest {
         engine.execute("USE d.PUBLIC");
         engine.execute("CREATE TABLE t (k INT, v INT)");
         engine.execute("INSERT INTO t VALUES (1, 10), (2, 20)");
-        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P { "
+        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'P.f' AS $$ "
+            + "class P { "
             + "public static int f(int x) { return dev.frostlake.transaction.ScriptedPublishTest.poke(x); } } $$");
     }
 

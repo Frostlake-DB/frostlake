@@ -251,6 +251,8 @@ public class ProceduralExecutor {
     private final Map<Expression, Boolean> waitingExpressions = new IdentityHashMap<Expression, Boolean>();
     /** Whether each of a block's own expressions reads a query in any part. Cleared when an outermost block starts. */
     private final Map<BaseExpression, Boolean> queryReadingRoots = new IdentityHashMap<BaseExpression, Boolean>();
+    /** Whether each of them reads a query in more than one part. Cleared when an outermost block starts. */
+    private final Map<BaseExpression, Boolean> severalQueryRoots = new IdentityHashMap<BaseExpression, Boolean>();
     /**
      * The own static type of an untyped declaration's initialiser, by name, until the name is assigned again.
      * A bare RETURN of the name reports it rather than the declared type: {@code LET x := 1; RETURN x} is a
@@ -2624,20 +2626,140 @@ public class ProceduralExecutor {
             expressionConverted = target != null;
         }
         // An expression that reads a query goes on over what the query read, each of its parts evaluated in turn:
-        // a wait anywhere in it holds the engine, where one in an expression of values gives it up.
+        // a wait anywhere in it keeps the engine, where one in an expression of values gives it up. It is slept
+        // once the expression has its value, the engine given up then (see DeferredWaits).
         final boolean reads = enclosingRoot == null && readsQuery(expr);
+        final boolean gathersWaits = reads && DeferredWaits.beginReading();
+        // The queries of one expression read one state of each table, as the subqueries of one query do: in a block
+        // that runs beside other sessions an expression that reads a query in more than one part reads them as one
+        // reading (see readTogether).
+        final boolean together = reads && ScriptedRequest.carrying() && readsSeveralQueries(expr);
+        boolean valued = false;
         if (reads) {
             StatementsHoldingRows.enterReading();
         }
         try {
-            return evaluateExpressionPart(expr, target);
+            final Object value = !together ? evaluateExpressionPart(expr, target)
+                : readTogether(readsBeside(expr), new ComputedStatement() {
+                    @Override
+                    public Object compute() {
+                        return evaluateExpressionPart(expr, target);
+                    }
+                });
+            valued = true;
+            return value;
         } finally {
             if (reads) {
                 StatementsHoldingRows.leaveReading();
             }
             expressionRoot = enclosingRoot;
             expressionConverted = enclosingConverted;
+            if (gathersWaits) {
+                DeferredWaits.end(valued);
+            }
         }
+    }
+
+    /**
+     * Works out a value whose parts read more than one query, in a block that runs beside other sessions' requests,
+     * as one reading. Each part took what it needed of the engine for itself, and a statement of another session
+     * could apply its changes between two of them: the value then held two states of one table. Read together, the
+     * parts read without holding the data where each of them may - and are all read again, holding it, where a
+     * table one of them read was written meanwhile, as one query that reads so is (see OptimisticRead) - and hold
+     * the data still from the first to the last otherwise. Inside a transaction, where a read of a stream may wait
+     * for another session's, the value is worked out holding the engine.
+     *
+     * @param beside whether every part may read without holding the data
+     * @param value  works the value out
+     * @return the value
+     */
+    Object readTogether(final boolean beside, final ComputedStatement value) {
+        final ScriptedStep step = ScriptedRequest.enter(
+            queryExecutor.getTransactionManager().isLastingTransaction() ? ScriptedStep.ALONE
+                : beside ? ScriptedStep.READS_BESIDE : ScriptedStep.READS);
+        try {
+            if (step != ScriptedStep.READS_BESIDE) {
+                return value.compute();
+            }
+            final boolean judges = OptimisticRead.enterQuery();
+            try {
+                final Object read = value.compute();
+                if (!judges || OptimisticRead.holds()) {
+                    return read;
+                }
+            } catch (final TableLockWait locked) {
+                throw locked;
+            } catch (final RuntimeException failed) {
+                if (!judges || OptimisticRead.holds()) {
+                    throw failed;
+                }
+            } finally {
+                OptimisticRead.leaveQuery();
+            }
+            // What the first reading's waits gathered is not slept twice.
+            DeferredWaits.runsAgain();
+            return value.compute();
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    /**
+     * Whether every part of a block's own expression may read without holding the engine's data: each SQL part that
+     * reads a query reaches nothing but tables' rows, each other one works on values alone, and no part is a call
+     * the block makes itself.
+     */
+    private boolean readsBeside(final BaseExpression root) {
+        if (!holdsSqlPartsAndValuesOnly(root)) {
+            return false;
+        }
+        for (final SqlScalarExpression part : BlockExpressionSubqueries.sqlPartsOf(root)) {
+            final Expression sql = part.getExpression();
+            if (!BlockExpressionSubqueries.readsQuery(sql)) {
+                if (!worksOnValues(sql)) {
+                    return false;
+                }
+                continue;
+            }
+            String judged = besideJudgedTexts.get(sql);
+            if (judged == null) {
+                judged = BlockExpressionReads.judgedText(sql);
+                besideJudgedTexts.put(sql, judged);
+            }
+            if (!BlockExpressionReads.beside(judged, queryExecutor)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether a block's own expression is made of SQL parts, literals and variables under operators, and no call. */
+    private static boolean holdsSqlPartsAndValuesOnly(final BaseExpression expression) {
+        if (expression instanceof BinaryExpression) {
+            return holdsSqlPartsAndValuesOnly(((BinaryExpression) expression).getLeft())
+                && holdsSqlPartsAndValuesOnly(((BinaryExpression) expression).getRight());
+        }
+        if (expression instanceof UnaryExpression) {
+            return holdsSqlPartsAndValuesOnly(((UnaryExpression) expression).getOperand());
+        }
+        return expression instanceof SqlScalarExpression || expression instanceof LiteralExpression
+            || expression instanceof VariableExpression;
+    }
+
+    /** Whether more than one SQL part of a block's own expression reads a query. */
+    private boolean readsSeveralQueries(final BaseExpression root) {
+        Boolean several = severalQueryRoots.get(root);
+        if (several == null) {
+            int reading = 0;
+            for (final SqlScalarExpression part : BlockExpressionSubqueries.sqlPartsOf(root)) {
+                if (BlockExpressionSubqueries.readsQuery(part.getExpression())) {
+                    reading++;
+                }
+            }
+            several = Boolean.valueOf(reading > 1);
+            severalQueryRoots.put(root, several);
+        }
+        return several.booleanValue();
     }
 
     /** Whether any SQL part of a block's own expression reads a query. */
@@ -3604,8 +3726,35 @@ public class ProceduralExecutor {
     }
 
     public void exitScope() {
-        typeScopes.exit(scope.declaredInCurrentScope(), variableTypes, initialiserTypes, conversionTypes);
+        // The types are entered after the variables and left before them: where an Error cut a scope's entering or
+        // leaving short between the two, the scope has variables and no types, and only the variables are left.
+        if (typeScopes.depth() >= scope.depth()) {
+            typeScopes.exit(scope.declaredInCurrentScope(), variableTypes, initialiserTypes, conversionTypes);
+        }
         scope.exitScope();
+    }
+
+    /**
+     * How many variable scopes are open: what {@link #exitScopeTo} is handed to come back to.
+     *
+     * @return the depth the scopes entered and not yet left have reached
+     */
+    public int scopeDepth() {
+        return scope.depth();
+    }
+
+    /**
+     * Leaves the scopes entered over a number of open ones, the innermost first, as {@link #exitScope()} does: a
+     * block's own and with it every scope inside it that an Error kept from being left - the stack ran out while it
+     * unwound - so that the names and their types are the enclosing scope's again. Nothing is left where no scope is
+     * open over that number.
+     *
+     * @param enclosing how many scopes were open before the block's was entered
+     */
+    public void exitScopeTo(final int enclosing) {
+        while (scope.depth() > enclosing) {
+            exitScope();
+        }
     }
 
     /** @see ScopeManager#enterIsolatedScope() */
@@ -4243,6 +4392,7 @@ public class ProceduralExecutor {
             valueExpressions.clear();
             waitingExpressions.clear();
             queryReadingRoots.clear();
+            severalQueryRoots.clear();
         }
     }
 

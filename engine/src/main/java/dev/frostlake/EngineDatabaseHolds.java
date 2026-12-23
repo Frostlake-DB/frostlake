@@ -117,6 +117,9 @@ final class EngineDatabaseHolds implements DatabaseReader {
                 refusal.refused();
                 return;
             }
+            // Taken past a statement queued to take the database alone, which was passed over once more (see
+            // EngineWaitingTurn) - as where the request shares the database past the statements that wait, below.
+            dataLock.turn().passed(lock);
             shared.put(key, lock);
             return;
         }
@@ -124,6 +127,7 @@ final class EngineDatabaseHolds implements DatabaseReader {
             // It holds the data shared: it takes the database past the statements that wait for it, which wait for
             // the data after it, and never queues behind one (see sharePast).
             sharePast(lock);
+            dataLock.turn().passed(lock);
         } else if (shared.isEmpty()) {
             // Its first: it waits its turn behind a statement that waits to take the database alone, so that the
             // requests that read a database one after another do not keep such a statement out for good.
@@ -132,6 +136,7 @@ final class EngineDatabaseHolds implements DatabaseReader {
             // One more, while it shares another: taken past the statements that wait. Two requests that each shared
             // one database and waited behind such a statement for the other's would wait for good.
             sharePast(lock);
+            dataLock.turn().passed(lock);
         }
         shared.put(key, lock);
     }
@@ -244,6 +249,8 @@ final class EngineDatabaseHolds implements DatabaseReader {
         if (!lock.writeLock().tryLock()) {
             return false;
         }
+        // A statement queued to take the database alone was passed over (see EngineWaitingTurn).
+        dataLock.turn().passed(lock);
         alone = key;
         aloneLock = lock;
         return true;
@@ -252,22 +259,51 @@ final class EngineDatabaseHolds implements DatabaseReader {
     /**
      * Takes a database alone and all of the data alone. Neither is held while the request waits for the other: a
      * statement that shares the database may wait for the data, and one that holds the data may be about to read
-     * the database. It waits for each in turn, holding nothing, and takes the other where that is free.
+     * the database. It waits for each in turn, holding nothing, and takes the other where that is free. The
+     * requests that arrive while it waits for the one can take the other, and a request that holds something takes
+     * the one it is queued for past it: passed over so a few times, it has the turn that arriving requests stand
+     * behind (see {@link EngineWaitingTurn}), and gives it up once it holds both.
      *
      * @param database the database's name
      */
     void takeWithAllData(final String database) {
-        while (true) {
+        final EngineWaitingTurn turn = dataLock.turn();
+        final EnginePassedOver statement = turn.begin();
+        try {
+            while (true) {
+                takeAlone(database, statement);
+                if (dataLock.tryTakeAll()) {
+                    return;
+                }
+                releaseAlone();
+                dataLock.takeAll(statement);
+                if (tryAlone(database)) {
+                    return;
+                }
+                dataLock.releaseAll();
+                turn.passedOver(statement);
+            }
+        } finally {
+            turn.done(statement);
+        }
+    }
+
+    /**
+     * {@link #takeAlone} for a statement that waits for the data with the database: it stands behind the statements
+     * that have the turn before it, holding nothing they wait for, and a request that shares the database past it
+     * while it is queued counts as passing it over (see {@link EngineWaitingTurn}).
+     */
+    private void takeAlone(final String database, final EnginePassedOver statement) {
+        releaseShared();
+        if (alone == null && !dataLock.shares() && !dataLock.holdsAll()) {
+            dataLock.turn().standBehindEarlier(statement);
+        }
+        final ReentrantReadWriteLock lock = lockOf(keyOf(database));
+        statement.queuesFor(lock);
+        try {
             takeAlone(database);
-            if (dataLock.tryTakeAll()) {
-                return;
-            }
-            releaseAlone();
-            dataLock.takeAll();
-            if (tryAlone(database)) {
-                return;
-            }
-            dataLock.releaseAll();
+        } finally {
+            statement.queuesFor(null);
         }
     }
 
@@ -279,17 +315,24 @@ final class EngineDatabaseHolds implements DatabaseReader {
      * @param database the database's name
      */
     void takeSharingData(final String database) {
-        while (true) {
-            takeAlone(database);
-            if (dataLock.tryShare()) {
-                return;
+        final EngineWaitingTurn turn = dataLock.turn();
+        final EnginePassedOver statement = turn.begin();
+        try {
+            while (true) {
+                takeAlone(database, statement);
+                if (dataLock.tryShare()) {
+                    return;
+                }
+                releaseAlone();
+                dataLock.share();
+                if (tryAlone(database)) {
+                    return;
+                }
+                dataLock.unshare();
+                turn.passedOver(statement);
             }
-            releaseAlone();
-            dataLock.share();
-            if (tryAlone(database)) {
-                return;
-            }
-            dataLock.unshare();
+        } finally {
+            turn.done(statement);
         }
     }
 

@@ -29,12 +29,15 @@ import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Scheduled runs that wait for a table another session's open transaction holds do not keep the scheduler's other
  * timers from firing: however many of them wait, on however many of the timers' threads, a task that is due
- * runs, and once the holder ends the waiting runs go on and the timers have the threads they started with.
+ * runs, and once the holder ends the waiting runs go on and the timers have the threads they started with. The
+ * threads kept for waiting runs are bounded ({@code tasks.maxThreads}): past the bound a run waits on the thread
+ * it runs on, and a timer that falls due while every thread waits fires once a run goes on.
  *
  * <p>Engine internals - the timers are made to fall due on the scheduler's own threads - so the class is
  * embedded-only. Each case runs with sessions' statements one at a time and computed beside each other.
@@ -47,8 +50,16 @@ public class WaitingRunsSpareTimerThreadsTest {
     private SessionContext other;
 
     private void start(final boolean parallelWrites) {
+        start(parallelWrites, null);
+    }
+
+    /** Starts the engine, its scheduler keeping at most as many threads as given, or its default where null. */
+    private void start(final boolean parallelWrites, final String mostThreads) {
         final Properties properties = new Properties();
         properties.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(parallelWrites));
+        if (mostThreads != null) {
+            properties.setProperty(EngineConfig.PROP_TASKS_MAX_THREADS, mostThreads);
+        }
         concurrent = new ConcurrentDatabaseEngine(new EngineConfig(properties));
         holder = concurrent.createSession();
         other = concurrent.createSession();
@@ -168,6 +179,73 @@ public class WaitingRunsSpareTimerThreadsTest {
             + " AND state = 'SUCCEEDED'", "the waiting runs never ended");
         assertEquals("1|61", say(other, "SELECT id, v FROM t"));
         assertEquals(4, scheduler().timerThreads());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void theTimersKeepNoMoreThreadsThanTheirBoundAndADueTaskRunsOnTheOneLeft(final boolean parallelWrites) {
+        start(parallelWrites, "6");
+        runsComeToWait(5);
+        assertEquals(6, scheduler().timerThreads(), "four, and two more for the five runs that wait");
+        assertEquals(5, scheduler().waitingRuns());
+        scheduler().fallDueOnPool(TaskScheduler.schedulerKey("WST_DB", "PUBLIC", "FREE"));
+        awaitAnswer("1", "SELECT COUNT(*) FROM seen", "the due task never ran on the thread left");
+        say(holder, "COMMIT");
+        awaitAnswer("5", "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY()) WHERE name LIKE 'BUMP%'"
+            + " AND state = 'SUCCEEDED'", "the waiting runs never ended");
+        assertEquals("1|52", say(other, "SELECT id, v FROM t"));
+        awaitNoRunWaits();
+        assertEquals(4, scheduler().timerThreads(), "the timers have the threads they started with");
+        assertTrue(scheduler().mostTimerThreadsStarted() <= 6,
+            "threads at one time: " + scheduler().mostTimerThreadsStarted());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aTaskDueWhileEveryThreadOfTheBoundWaitsRunsOnceTheRunsGoOn(final boolean parallelWrites) {
+        start(parallelWrites, "6");
+        runsComeToWait(6);
+        assertEquals(6, scheduler().timerThreads(), "no thread more past the bound");
+        assertEquals(6, scheduler().waitingRuns(), "every run that waits is counted, past the bound too");
+        scheduler().fallDueOnPool(TaskScheduler.schedulerKey("WST_DB", "PUBLIC", "FREE"));
+        assertEquals("0", say(other, "SELECT COUNT(*) FROM seen"), "no thread is left for the due task");
+        say(holder, "ROLLBACK");
+        awaitAnswer("1", "SELECT COUNT(*) FROM seen", "the due task never ran after the waiting runs went on");
+        awaitAnswer("6", "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY()) WHERE name LIKE 'BUMP%'"
+            + " AND state = 'SUCCEEDED'", "the waiting runs never ended");
+        assertEquals("1|61", say(other, "SELECT id, v FROM t"));
+        awaitNoRunWaits();
+        assertEquals(4, scheduler().timerThreads(), "the timers have the threads they started with");
+        assertTrue(scheduler().mostTimerThreadsStarted() <= 6,
+            "threads at one time: " + scheduler().mostTimerThreadsStarted());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aBoundBelowTheTimersOwnThreadsIsTheirOwnThreads(final boolean parallelWrites) {
+        start(parallelWrites, "1");
+        runsComeToWait(3);
+        assertEquals(4, scheduler().timerThreads());
+        assertEquals(3, scheduler().waitingRuns());
+        scheduler().fallDueOnPool(TaskScheduler.schedulerKey("WST_DB", "PUBLIC", "FREE"));
+        awaitAnswer("1", "SELECT COUNT(*) FROM seen", "the due task never ran on the thread left");
+        say(holder, "COMMIT");
+        awaitAnswer("3", "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY()) WHERE name LIKE 'BUMP%'"
+            + " AND state = 'SUCCEEDED'", "the waiting runs never ended");
+        assertEquals("1|32", say(other, "SELECT id, v FROM t"));
+        assertTrue(scheduler().mostTimerThreadsStarted() <= 4,
+            "threads at one time: " + scheduler().mostTimerThreadsStarted());
+    }
+
+    /** Waits until no run is counted as waiting: a run counts until it holds the engine again. */
+    private void awaitNoRunWaits() {
+        final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+        while (scheduler().waitingRuns() > 0) {
+            if (System.nanoTime() > deadline) {
+                fail(scheduler().waitingRuns() + " runs still count as waiting");
+            }
+            Thread.yield();
+        }
     }
 
     @ParameterizedTest

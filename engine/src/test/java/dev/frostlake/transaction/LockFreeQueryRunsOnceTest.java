@@ -113,7 +113,7 @@ public class LockFreeQueryRunsOnceTest {
         run("USE d.PUBLIC");
         run("CREATE TABLE t (k INT)");
         run("INSERT INTO t VALUES (1), (2)");
-        run("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P { "
+        run("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'P.f' AS $$ class P { "
             + "public static int f(int x) { return dev.frostlake.transaction.LockFreeQueryRunsOnceTest.poke(x); } } $$");
     }
 

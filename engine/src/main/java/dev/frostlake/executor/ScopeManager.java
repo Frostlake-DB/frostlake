@@ -94,18 +94,26 @@ public class ScopeManager {
         variables.clear();
     }
 
+    /**
+     * How many scopes are open.
+     *
+     * @return the depth the scopes entered and not yet left have reached
+     */
+    public int depth() {
+        return scopeStack.size();
+    }
+
     public void exitScope() {
         if (!scopeStack.isEmpty()) {
             final Map<String, Object> parentSnapshot = scopeStack.pop();
-            final Set<String> declaredHere = declaredInScopeStack.isEmpty()
-                ? Collections.emptySet() : declaredInScopeStack.pop();
-            final boolean isolated = !isolatedScopeStack.isEmpty() && isolatedScopeStack.pop();
-            if (!nestedBlockStack.isEmpty()) {
-                nestedBlockStack.pop();
-            }
-            if (!bindRuleStack.isEmpty()) {
-                bindRuleStack.pop();
-            }
+            // What is kept for each open scope beside its variables is told by the scope's level, not by what lies on
+            // top: an Error that cut a scope's entering or leaving short leaves one of them a level short or long.
+            final int level = scopeStack.size();
+            final Set<String> declared = left(declaredInScopeStack, level);
+            final Set<String> declaredHere = declared == null ? Collections.<String>emptySet() : declared;
+            final boolean isolated = Boolean.TRUE.equals(left(isolatedScopeStack, level));
+            left(nestedBlockStack, level);
+            left(bindRuleStack, level);
 
             if (isolated) {
                 variables.clear();
@@ -127,6 +135,23 @@ public class ScopeManager {
             variables.clear();
             variables.putAll(updatedVars);
         }
+    }
+
+    /**
+     * Takes what one of the stacks beside the variables keeps for the scope being left, with anything a scope that
+     * was never left whole kept above it.
+     *
+     * @param kept  the stack
+     * @param level the level of the scope being left, the outermost being 0
+     * @param <T>   what the stack keeps
+     * @return what it kept for the scope, or null where the scope's entering never reached it
+     */
+    private static <T> T left(final Stack<T> kept, final int level) {
+        T ofScope = null;
+        while (kept.size() > level) {
+            ofScope = kept.pop();
+        }
+        return ofScope;
     }
 
     /** Called when a variable is DECLARED (not just assigned) in the current scope. */

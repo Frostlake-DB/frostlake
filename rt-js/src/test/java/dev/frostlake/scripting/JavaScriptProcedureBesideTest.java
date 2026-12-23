@@ -73,7 +73,8 @@ public class JavaScriptProcedureBesideTest {
         engine.execute("CREATE TABLE t (k INT)", session);
         engine.execute("CREATE TABLE other (k INT)", session);
         engine.execute("INSERT INTO t VALUES (1), (2), (3)", session);
-        engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H { "
+        engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ "
+            + "class H { "
             + "public static int f(int x) { return dev.frostlake.scripting.JavaScriptProcedureBesideTest.hold(x); } } "
             + "$$", session);
         engine.execute("""

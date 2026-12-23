@@ -17,21 +17,28 @@
 package dev.frostlake.persistence;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The hold a purge keeps its files in until a checkpoint holds their load: a recovery puts back only what a checkpoint
  * of a later generation does not hold, never over a file staged since, and a replayed purge takes back only what the
- * recovery put back.
+ * recovery put back. A file the hold cannot take stays on its stage, and the hold keeps no half of its entry.
  */
 public class PurgedFileHoldTest {
 
@@ -112,5 +119,38 @@ public class PurgedFileHoldTest {
         assertEquals("old", read(file));
         again.purgedOnReplay(file);
         assertEquals("new", read(file));
+    }
+
+    @Test
+    public void aFileThatCannotBeHeldLeavesNothingOfItsEntryBehind() throws IOException {
+        final Path root = dir.resolve("hold");
+        final IOException full = new IOException("the disk is full");
+        final PurgedFileHold hold = new PurgedFileHold(root) {
+            @Override
+            void writeOrigin(final Path origin, final Path place) throws IOException {
+                // As a disk that fills up leaves it: the file made, and nothing written into it.
+                Files.createFile(origin);
+                throw full;
+            }
+        };
+        final Path file = staged("rows.csv", "kept");
+        hold.setGeneration(2);
+        final IOException raised = assertThrows(IOException.class, new Executable() {
+            @Override
+            public void execute() throws IOException {
+                hold.hold(file);
+            }
+        });
+        assertSame(full, raised);
+        assertEquals("kept", read(file), "the file stays on its stage");
+        final List<String> left = new ArrayList<String>();
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root.resolve("2"))) {
+            for (final Path entry : entries) {
+                left.add(entry.getFileName().toString());
+            }
+        }
+        assertEquals(Collections.<String>emptyList(), left, "the hold keeps no half of an entry");
+        assertEquals(0, hold.restore(0));
+        assertEquals("kept", read(file));
     }
 }

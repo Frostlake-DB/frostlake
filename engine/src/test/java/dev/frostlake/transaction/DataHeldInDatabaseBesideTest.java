@@ -75,10 +75,12 @@ public class DataHeldInDatabaseBesideTest {
             engine.execute("CREATE TABLE t (k INT)", inA);
             engine.execute("CREATE TABLE copied (k INT)", inA);
             engine.execute("INSERT INTO t VALUES (1), (2), (3)", inA);
-            engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H { "
+            engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ "
+                + "class H { "
                 + "public static int f(int x) throws Exception { "
                 + "return dev.frostlake.transaction.DataHeldInDatabaseBesideTest.hold(x); } } $$", inA);
-            engine.execute("CREATE FUNCTION same(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'S.f' AS $$ class S { "
+            engine.execute("CREATE FUNCTION same(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'S.f' AS $$ "
+                + "class S { "
                 + "public static int f(int x) { return x; } } $$", inA);
         }
         engine.execute("CREATE VIEW a.public.over_b AS SELECT k FROM b.public.t", inA);

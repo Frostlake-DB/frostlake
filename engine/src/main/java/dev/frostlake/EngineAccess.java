@@ -190,19 +190,9 @@ public final class EngineAccess {
      */
     EngineDatabaseHolds lockLocal(final String database) {
         final EngineDatabaseHolds holds = new EngineDatabaseHolds(engineLock, dataLock, databaseLocks);
+        arrive();
         engineLock.readLock().lock();
-        while (true) {
-            holds.takeAlone(database);
-            if (dataLock.tryTakeAll()) {
-                break;
-            }
-            holds.releaseAlone();
-            dataLock.takeAll();
-            if (holds.tryAlone(database)) {
-                break;
-            }
-            dataLock.releaseAll();
-        }
+        holds.takeWithAllData(database);
         // The database's part of the catalog changes from here: what was read of the catalog is dropped.
         readings.dropped();
         return holds;
@@ -222,6 +212,7 @@ public final class EngineAccess {
 
     /** Takes the data alone, sharing the engine: for what changes rows and no object of the catalog. */
     void lockData() {
+        arrive();
         engineLock.readLock().lock();
         dataLock.takeAll();
     }
@@ -266,8 +257,18 @@ public final class EngineAccess {
         CatalogReadings.unbind();
     }
 
+    /**
+     * A request that holds nothing of the engine is about to share it: it stands behind a statement that was passed
+     * over for a database and the data by the requests that arrived before this one (see {@link EngineWaitingTurn}).
+     * A thread that holds the engine already goes on.
+     */
+    private void arrive() {
+        dataLock.turn().standBehind(engineLock);
+    }
+
     /** Shares the engine and its data with the other requests that only read. */
     void lockShared() {
+        arrive();
         engineLock.readLock().lock();
         dataLock.share();
     }
@@ -383,6 +384,7 @@ public final class EngineAccess {
         final int aloneBefore = engineLock.getWriteHoldCount();
         final int sharedBefore = engineLock.getReadHoldCount();
         try {
+            arrive();
             try {
                 if (reading != null) {
                     engineLock.readLock().lock();
@@ -404,9 +406,13 @@ public final class EngineAccess {
                     // names stands for may write, and then the request runs alone, before anything of it has
                     // run. So does a read of a stream inside an open transaction, which may wait for another
                     // session's transaction that holds the stream (see TableLockGate#requireStreamFree).
+                    // So does a request of several statements one of which reaches a wait its own text does not
+                    // show - a view's: the wait gives the engine up between two statements (see DeferredWaits).
                     if (ReadOnlyBodies.reachWrite(engine.getCatalog(), sql, session.getSettings())
                             || session.isInTransaction()
-                                && ReadOnlyBodies.reachesStream(engine.getCatalog(), sql, session.getSettings())) {
+                                && ReadOnlyBodies.reachesStream(engine.getCatalog(), sql, session.getSettings())
+                            || reads && StatementsHoldingRows.several(sql)
+                                && ReadOnlyBodies.reachWait(engine.getCatalog(), sql, session.getSettings())) {
                         if (reading != null || rowless) {
                             engineLock.readLock().unlock();
                             reading = null;
@@ -614,6 +620,7 @@ public final class EngineAccess {
 
             @Override
             public void reacquire() {
+                arrive();
                 if (refusal != null) {
                     engineLock.readLock().lock();
                     databaseHolds.get().takeSharingData(heldDatabase);
@@ -676,6 +683,7 @@ public final class EngineAccess {
             @Override
             public void reacquire() {
                 // In the order a request that reads takes them.
+                arrive();
                 for (int i = 0; i < shared; i++) {
                     engineLock.readLock().lock();
                 }

@@ -194,8 +194,9 @@ public class OtherUsersSessionsTest {
             final String cancel = "SELECT SYSTEM$CANCEL_QUERY('" + id + "')";
             final String[] refused = new String[1];
             final Thread bob = start(bobs, cancel, refused);
-            // The call has read what it may cancel once it waits for the engine the block holds.
-            for (int attempt = 0; attempt < 3000 && bob.getState() != Thread.State.WAITING
+            // The call has read what it may cancel once it waits for the engine the block holds - or once it is
+            // answered, where the block keeps the engine from nobody: statements that run beside each other.
+            for (int attempt = 0; attempt < 3000 && bob.isAlive() && bob.getState() != Thread.State.WAITING
                     && bob.getState() != Thread.State.TIMED_WAITING; attempt++) {
                 Thread.sleep(10L);
             }

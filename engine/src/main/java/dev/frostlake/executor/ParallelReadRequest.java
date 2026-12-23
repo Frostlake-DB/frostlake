@@ -32,7 +32,9 @@ import java.util.Set;
  * Whether a request is one query that may read without holding the engine's data (see {@code OptimisticRead}): a
  * SELECT that reaches nothing but tables' rows and the INFORMATION_SCHEMA views that list the catalog. A query that
  * reads what a statement changes beside the rows as it applies - a stream, the engine's own views of its sessions,
- * transactions and history, a table as it was at a point - holds the data as before.
+ * transactions and history, a table as it was at a point - holds the data as before. So does a query that reaches a
+ * handler which may act outside the engine (see {@link ReadOnlyBodies#reachesHandler}): read again over rows that
+ * moved, it would call the handler again for rows it was called for already.
  */
 public final class ParallelReadRequest {
 
@@ -100,7 +102,8 @@ public final class ParallelReadRequest {
     public static boolean reachesRowsOnly(final Catalog catalog, final String sql, final SessionSettings session,
                                           final String database, final String schema) {
         try {
-            if (ReadOnlyBodies.reachesStream(catalog, sql, session)) {
+            if (ReadOnlyBodies.reachesStream(catalog, sql, session)
+                    || ReadOnlyBodies.reachesHandler(catalog, sql, session)) {
                 return false;
             }
             int engineSchemas = 0;

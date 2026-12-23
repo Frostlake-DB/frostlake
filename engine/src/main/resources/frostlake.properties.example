@@ -107,9 +107,14 @@ timeTravel.maxRetainedRows=1000000
 # stream inside an open transaction - still runs alone or holds the data. A statement that draws from a sequence or an
 # identity column computes beside the others; one that runs again leaves a gap in the values. A query that reads
 # without holding the data is one statement all the same - one row of QUERY_HISTORY, one query ID, one cancel and
-# timeout - and where a table it read is written while it reads it reads again: a function with a handler (Java,
-# JavaScript, Python, Scala) is then called again for the rows read again, so a handler that acts outside the engine
-# should not count on one call for each row with this switch on.
+# timeout - and where a table it read is written while it reads it reads again. A statement that reaches a handler
+# which may act outside the engine is not read or computed again: a function written in Java, JavaScript, Python or
+# Scala and not declared IMMUTABLE - called in the statement, or in a SQL function, a view, a masking or row access
+# policy or a column default the statement reaches - is called once for each row, as with the switch off. A query
+# that calls one holds the data still while it runs, a DML statement holds it alone (the engine, where it is sent on
+# its own), and a CREATE TABLE ... AS SELECT holds its database or the engine, so the statements of other sessions
+# that write wait for it. A handler declared IMMUTABLE is taken at its word - called again, it does and answers the
+# same - and its statement reads and computes beside the others.
 concurrency.parallelWrites=false
 
 # Persistence Configuration
@@ -157,6 +162,12 @@ durability.checkpointInterval=0
 # This does NOT gate tasks in general — ALTER TASK ... RESUME starts the scheduler by itself. It only
 # decides whether ALREADY-resumed tasks are armed at boot.
 tasks.autostart=false
+# The most threads the scheduler keeps. Its timers (tasks, alerts, the dynamic tables' sweep) fire on four
+# threads; a scheduled run that waits for a lock another session's open transaction holds gets the scheduler one
+# thread more for as long as it waits, so that the other timers keep firing. This bounds the total: past it a
+# run that comes to wait waits on the thread it runs on, and timers that fall due while every thread waits fire
+# once a waiting run goes on. At least 4.
+tasks.maxThreads=64
 
 # Command toggles
 # REMOVE / RM @stage deletes the files backing a stage on the local filesystem. Off by default as a safety

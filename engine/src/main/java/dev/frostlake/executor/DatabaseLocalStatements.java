@@ -262,7 +262,8 @@ public final class DatabaseLocalStatements {
      * <ul>
      *     <li>an INSERT, UPDATE, DELETE or MERGE of a session that stands in a database - and only where what it
      *     changed can be dropped for it to run again: it opens its own transaction, or stands in one whose changes
-     *     are applied as it commits;</li>
+     *     are applied as it commits, and it reaches no handler that may act outside the engine, which running
+     *     again would call again;</li>
      *     <li>an ALTER TASK that suspends or resumes a task of the session's database: it reads that database's part
      *     of the catalog and changes the task's state, before which it changes nothing;</li>
      *     <li>a grant of privileges to a role on a database, on a schema, or on all objects of a kind in either: it
@@ -290,7 +291,10 @@ public final class DatabaseLocalStatements {
         final FrostlakeParser.DmlStatementContext dml = statement.dmlStatement();
         final String database;
         if (dml != null) {
-            database = dml.copyIntoStatement() == null ? current : null;
+            // One that reaches a handler which may act outside the engine holds all of the data: a statement that
+            // shares it is run again where it meets something held, and would call the handler again.
+            database = dml.copyIntoStatement() == null && !ParallelDmlRequest.reachesHandler(executor.getCatalog(),
+                text, executor.boundSessionSettings()) ? current : null;
         } else if (ScriptedStatements.suspendsOrResumesTask(statement)) {
             database = transactions.hasActiveTransaction() ? null : current;
         } else if (ScriptedStatements.grantsPrivilegesToRole(statement)) {

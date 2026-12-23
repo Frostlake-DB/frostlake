@@ -80,7 +80,8 @@ public class StreamCutReadTest {
         engine.execute("CREATE TABLE tgt (k INT)", session);
         engine.execute("CREATE TABLE taken (k INT)", session);
         engine.execute("INSERT INTO src VALUES (1), (2)", session);
-        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P { "
+        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'P.f' AS $$ "
+            + "class P { "
             + "public static int f(int x) { return dev.frostlake.transaction.StreamCutReadTest.poke(x); } } $$",
             session);
         other = engine.createSession();

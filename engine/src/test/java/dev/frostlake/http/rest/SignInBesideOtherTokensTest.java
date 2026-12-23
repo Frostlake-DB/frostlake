@@ -93,7 +93,8 @@ public class SignInBesideOtherTokensTest {
         for (final String sql : new String[] {
             "CREATE DATABASE sign_db",
             "CREATE TABLE sign_db.public.t (x INT)",
-            "CREATE FUNCTION sign_db.public.stand() RETURNS INT LANGUAGE JAVA HANDLER = 'S.f' AS $$ class S { public"
+            "CREATE FUNCTION sign_db.public.stand() RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'S.f' AS $$ "
+                + "class S { public"
                 + " static int f() throws Exception { return"
                 + " dev.frostlake.http.rest.SignInBesideOtherTokensTest.stand(); } } $$",
             "CREATE USER BOB PASSWORD = '" + PASSWORD + "'",

@@ -148,10 +148,12 @@ public class RunAgainTwiceTest {
         engine.execute("CREATE TABLE other (k INT)", session);
         engine.execute("CREATE TABLE side (k INT)", session);
         engine.execute("INSERT INTO src VALUES (1), (2)", session);
-        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P { "
+        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'P.f' AS $$ "
+            + "class P { "
             + "public static int f(int x) { return dev.frostlake.transaction.RunAgainTwiceTest.poke(x); } } $$",
             session);
-        engine.execute("CREATE FUNCTION pause(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'Q.f' AS $$ class Q { "
+        engine.execute("CREATE FUNCTION pause(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'Q.f' AS $$ "
+            + "class Q { "
             + "public static int f(int x) { return dev.frostlake.transaction.RunAgainTwiceTest.pause(x); } } $$",
             session);
         writer = engine.createSession();

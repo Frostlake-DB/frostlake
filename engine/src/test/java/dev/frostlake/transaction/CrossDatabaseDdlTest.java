@@ -78,7 +78,8 @@ public class CrossDatabaseDdlTest {
             engine.execute("CREATE TABLE u (k INT)", inA);
             engine.execute("INSERT INTO t VALUES (1), (2), (3)", inA);
         }
-        engine.execute("CREATE FUNCTION b.public.hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H { "
+        engine.execute("CREATE FUNCTION b.public.hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ "
+            + "class H { "
             + "public static int f(int x) throws Exception { "
             + "return dev.frostlake.transaction.CrossDatabaseDdlTest.hold(x); } } $$", inA);
         engine.execute("USE a.PUBLIC", inA);

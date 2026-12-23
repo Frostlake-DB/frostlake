@@ -27,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +52,8 @@ public class TableStoredWhereItsNameStandsTest {
     /** What a DROP TABLE answers for a table that is not there, in a schema that is. */
     private static final String NO_TABLE = "REFUSED SQL compilation error:\nTable '<T>' does not exist or not "
         + "authorized. Your primary role SYSADMIN must have at least one privilege granted on TABLE <T>.";
+
+    private static final AtomicInteger CALLS = new AtomicInteger();
 
     private DatabaseEngine engine;
 
@@ -429,6 +432,30 @@ public class TableStoredWhereItsNameStandsTest {
         assertFalse(engine.getStorageEngine().hasTable("D.PUBLIC.E"), "the table made meanwhile is the one dropped");
         assertEquals("OK", outcome("CREATE TABLE d.PUBLIC.e (k INT)"));
         assertEquals(0L, number("SELECT COUNT(k) FROM d.PUBLIC.e"));
+    }
+
+    /** What the query of a statement calls: it counts its calls. */
+    public static int poke(final int value) {
+        CALLS.incrementAndGet();
+        return value;
+    }
+
+    @Test
+    public void aTableFromAQueryThatCallsAHandlerHoldsItsPlaceBeforeItReads() {
+        CALLS.set(0);
+        assertEquals("OK", outcome("""
+            CREATE FUNCTION src.PUBLIC.poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P {
+            public static int f(int x) { return dev.frostlake.transaction.TableStoredWhereItsNameStandsTest.poke(x); }
+            } $$
+            """));
+
+        assertEquals("OK", scripted("CREATE TABLE d.PUBLIC.c AS SELECT src.PUBLIC.poke(k) AS k FROM src.PUBLIC.t",
+            "CREATE OR REPLACE DATABASE d"));
+
+        // No gap is left between its query's end and the table's making for the other session's statement to run
+        // in: that ran before the query, which is computed once.
+        assertEquals(2, CALLS.get(), "the handler ran once for each row");
+        assertEquals(2L, number("SELECT COUNT(*) FROM d.PUBLIC.c"), "the database that stands holds the table");
     }
 
     @Test

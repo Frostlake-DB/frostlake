@@ -333,12 +333,14 @@ public class BeginEndBlockHandler implements CommandHandler {
         // A block compiles whole: a function it calls that cannot use its secrets is refused before it runs.
         CalledRoutineSecrets.require(ctx, queryExecutor);
         final TransactionManager transactions = queryExecutor.getTransactionManager();
-        transactions.enterScope();
-        final int level = transactions.scopeDepth();
+        // The level the scope is entered at is told before it is entered, and it is entered where leaving it is
+        // certain: an Error raised as the count rises leaves it raised for none of the thread's later bodies.
+        final int level = transactions.scopeDepth() + 1;
         Object answer = null;
         RuntimeException failure = null;
         boolean leftOpen = false;
         try {
+            transactions.enterScope();
             answer = run(ctx);
         } catch (final RuntimeException failed) {
             failure = failed;
@@ -447,9 +449,33 @@ public class BeginEndBlockHandler implements CommandHandler {
         // block's refusal (see CompiledTagCalls).
         CompiledTagCalls.require(ctx, queryExecutor);
 
+        // The block is left whatever becomes of it. The counts of running blocks and of open variable scopes are put
+        // back to what they are here rather than counted down, so neither stays raised for the thread's later
+        // statements: not where an Error is raised between a count's rise and the statements that undo it, and not
+        // where one cut the leaving of this block or of one inside it short, the stack having run out as it unwound.
+        final int enclosingBlocks = proceduralExecutor().getBlockDepth();
+        final int enclosingScopes = proceduralExecutor().scopeDepth();
+        try {
+            return runEntered(ctx, enclosingBlocks);
+        } finally {
+            try {
+                proceduralExecutor().exitBlockTo(enclosingBlocks);
+            } finally {
+                proceduralExecutor().exitScopeTo(enclosingScopes);
+            }
+        }
+    }
+
+    /**
+     * Enters a block that compiled, runs it and leaves it.
+     *
+     * @param ctx             the block
+     * @param enclosingBlocks how many blocks were running before it
+     * @return what the block answers
+     */
+    private Object runEntered(final FrostlakeParser.BeginEndBlockContext ctx, final int enclosingBlocks) {
         // Enter a new scope for this block; also snapshot cursors so inner-declared
         // cursors are cleaned up when the block exits.
-        final int enclosingBlocks = proceduralExecutor().getBlockDepth();
         proceduralExecutor().enterBlockScope();
         proceduralExecutor().enterBlock();
         // A handler names the exceptions this block sees: its own and an enclosing block's (see matchesException).

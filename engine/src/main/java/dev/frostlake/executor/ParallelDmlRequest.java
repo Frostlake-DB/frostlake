@@ -37,8 +37,9 @@ import java.util.List;
  * reaches nothing but tables' rows on its way, and draws nothing but the values of sequences and identity columns.
  * Whatever else a statement could move or read while it computes keeps it running alone: a stream over anything but
  * a table, a body one of its names stands for that may write, a system function, a stage, a table read as it was at
- * a point. A stream over a table is read as a table is: a statement that listed its changes before another session
- * consumed them runs again.
+ * a point, a handler that may act outside the engine (see {@link ReadOnlyBodies#reachesHandler}), which a statement
+ * computed again would call again. A stream over a table is read as a table is: a statement that listed its changes
+ * before another session consumed them runs again.
  */
 public final class ParallelDmlRequest {
 
@@ -170,7 +171,8 @@ public final class ParallelDmlRequest {
     public static boolean reachesRowsOnly(final Catalog catalog, final String sql, final SessionSettings session) {
         try {
             if (ReadOnlyBodies.reachWrite(catalog, sql, session)
-                    || ReadOnlyBodies.reachesDerivedStream(catalog, sql, session)) {
+                    || ReadOnlyBodies.reachesDerivedStream(catalog, sql, session)
+                    || ReadOnlyBodies.reachesHandler(catalog, sql, session)) {
                 return false;
             }
             for (final String name : new HashSet<String>(ReadOnlyRequest.names(sql, session))) {
@@ -187,16 +189,54 @@ public final class ParallelDmlRequest {
     }
 
     /**
+     * Whether a DML statement reaches a handler that may act outside the engine (see
+     * {@link ReadOnlyBodies#reachesHandler}), through the names it holds or through a default of a table it names.
+     * Such a statement is computed once: it holds all of the data from its start, or the engine, rather than its
+     * database with the data shared (see {@link DatabaseLocalStatements#heldDataIn}). A catalog that cannot be read
+     * through is taken to hold such a handler.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param sql     the statement's text
+     * @param session the settings of the session the statement runs in, or null
+     * @return true when the statement may call such a handler
+     */
+    static boolean reachesHandler(final Catalog catalog, final String sql, final SessionSettings session) {
+        try {
+            if (ReadOnlyBodies.reachesHandler(catalog, sql, session)) {
+                return true;
+            }
+            for (final String name : new HashSet<String>(ReadOnlyRequest.names(sql, session))) {
+                for (final Table table : ReadOnlyBodies.tablesNamed(catalog, name)) {
+                    for (final TableColumn column : table.getColumns()) {
+                        if (column.getDefaultValue() instanceof DefaultValueExpression) {
+                            final String text =
+                                ((DefaultValueExpression) column.getDefaultValue()).getExpressionText();
+                            if (text != null && ReadOnlyBodies.reachesHandler(catalog, text, session)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        } catch (final RuntimeException unreadable) {
+            return true;
+        }
+    }
+
+    /**
      * Whether writing a table's row may do more than draw values and store rows: a default whose expression reaches
-     * a write as a request's text does. An identity column and a default that draws from a sequence only draw: each
-     * value is handed out once, and a statement that runs again leaves a gap, as a sequence may.
+     * a write as a request's text does, or a handler that may act outside the engine. An identity column and a
+     * default that draws from a sequence only draw: each value is handed out once, and a statement that runs again
+     * leaves a gap, as a sequence may.
      */
     private static boolean drawsValues(final Table table, final Catalog catalog, final SessionSettings session) {
         for (final TableColumn column : table.getColumns()) {
             if (column.getDefaultValue() instanceof DefaultValueExpression) {
                 final String text = ((DefaultValueExpression) column.getDefaultValue()).getExpressionText();
                 if (text != null && (ReadOnlyRequest.tokenRefusal(text, false) != null
-                        || ReadOnlyBodies.reachWrite(catalog, text, session))) {
+                        || ReadOnlyBodies.reachWrite(catalog, text, session)
+                        || ReadOnlyBodies.reachesHandler(catalog, text, session))) {
                     return true;
                 }
             }

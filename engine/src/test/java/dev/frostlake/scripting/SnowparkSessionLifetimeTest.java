@@ -116,7 +116,7 @@ public class SnowparkSessionLifetimeTest {
         $$""";
 
     private static final String HOLD_FUNCTION = """
-        CREATE FUNCTION d.PUBLIC.hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'F.f' AS $$
+        CREATE FUNCTION d.PUBLIC.hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'F.f' AS $$
         class F {
             public static int f(int x) throws Exception {
                 return dev.frostlake.scripting.SnowparkSessionLifetimeTest.hold(x);

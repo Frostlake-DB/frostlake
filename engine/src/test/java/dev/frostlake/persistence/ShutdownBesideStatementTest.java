@@ -86,7 +86,8 @@ public class ShutdownBesideStatementTest {
         engine.execute("USE d.PUBLIC", session);
         engine.execute("CREATE TABLE t (k INT)", session);
         engine.execute("INSERT INTO t VALUES (1)", session);
-        engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H { "
+        engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ "
+            + "class H { "
             + "public static int f(int x) { "
             + "return dev.frostlake.persistence.ShutdownBesideStatementTest.hold(x); } } $$", session);
     }
@@ -160,7 +161,8 @@ public class ShutdownBesideStatementTest {
     @Test
     public void aStatementThatRunsOnIsCanceled() throws InterruptedException {
         final AtomicReference<Object> outcome = new AtomicReference<Object>();
-        engine.execute("CREATE FUNCTION reach(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'R.f' AS $$ class R { "
+        engine.execute("CREATE FUNCTION reach(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'R.f' AS $$ "
+            + "class R { "
             + "public static int f(int x) { "
             + "return dev.frostlake.persistence.ShutdownBesideStatementTest.reach(x); } } $$", session);
         final Thread statement = inBackground("BEGIN INSERT INTO t VALUES (2); LET n INT := 0; LOOP n := n + 1; "

@@ -83,7 +83,8 @@ public class TransactionQueryReadsBesideTest {
         engine.execute("CREATE TABLE t (k INT)", session);
         engine.execute("CREATE TABLE u (k INT)", session);
         engine.execute("INSERT INTO t VALUES (1), (2)", session);
-        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P { "
+        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'P.f' AS $$ "
+            + "class P { "
             + "public static int f(int x) { return dev.frostlake.transaction.TransactionQueryReadsBesideTest.poke(x); "
             + "} } $$", session);
         other = engine.createSession();

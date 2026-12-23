@@ -81,6 +81,7 @@ import java.util.zip.GZIPInputStream;
  *   <li>{@code POST /session?delete=true} ends the session, {@code /session/heartbeat} keeps it,
  *       {@code /session/token-request} renews its token, {@code /queries/v1/abort-request} cancels the
  *       statement it names by its request's id - its running one where it names none -
+ *       {@code /queries/<id>/abort-request} cancels the statement that runs or waits under that query ID,
  *       {@code /monitoring/queries/<id>} answers a query's status from the query history, and
  *       {@code /telemetry/send} is accepted and dropped;</li>
  *   <li>a PUT or a GET is answered with the transfer the driver carries out itself (see
@@ -103,6 +104,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      * names the statement it cancels by that id, in its body.
      */
     private static final String REQUEST_ID = "requestId";
+    /** What ends the address of a cancel that names its statement by query ID, after the ID. */
+    private static final String ABORT_SUFFIX = "/abort-request";
     /** How many asynchronous statements' refusals are kept for a status asked after the statement ended. */
     private static final int KEPT_RESULTS = 256;
     /** The code and SQLSTATE of a statement whose session token is unknown or expired. */
@@ -135,6 +138,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         });
     /** The asynchronous statements still running, by query ID. */
     private final Set<String> asyncRunning = ConcurrentHashMap.newKeySet();
+    /** What cancels each asynchronous statement not answered yet, by its query ID. */
+    private final Map<String, StatementCancellation> asyncTokens = new ConcurrentHashMap<>();
     /** The refusals of asynchronous statements, by query ID, for a status asked after the statement ended. */
     private final Map<String, ObjectNode> asyncRefusals = Collections.synchronizedMap(
         new LinkedHashMap<String, ObjectNode>() {
@@ -220,6 +225,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                 return ok(renewToken(request));
             } else if ("/queries/v1/abort-request".equals(path)) {
                 return ok(abort(request, readJson(request)));
+            } else if (namesQueryToAbort(path)) {
+                return ok(abortQuery(request, path.substring("/queries/".length(),
+                    path.length() - ABORT_SUFFIX.length())));
             } else if ("/telemetry/send".equals(path)) {
                 return ok(success(null));
             } else if (path.startsWith("/monitoring/queries/")) {
@@ -257,7 +265,15 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private static boolean changesState(final String path) {
         return "/session/v1/login-request".equals(path) || "/queries/v1/query-request".equals(path)
             || "/session".equals(path) || "/session/heartbeat".equals(path) || "/session/token-request".equals(path)
-            || "/queries/v1/abort-request".equals(path) || "/telemetry/send".equals(path);
+            || "/queries/v1/abort-request".equals(path) || "/telemetry/send".equals(path)
+            || namesQueryToAbort(path);
+    }
+
+    /** Whether a path is a cancel that names its statement by query ID: {@code /queries/<id>/abort-request}. */
+    private static boolean namesQueryToAbort(final String path) {
+        return path != null && path.startsWith("/queries/") && path.endsWith(ABORT_SUFFIX)
+            && path.length() > "/queries/".length() + ABORT_SUFFIX.length()
+            && !"/queries/v1/abort-request".equals(path);
     }
 
     /**
@@ -457,12 +473,16 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         final String queryId = QueryResultCache.newQueryId();
         owners.put(queryId, engine.sessionUser(session));
         asyncRunning.add(queryId);
+        // Made before the worker starts: a cancel that names the query ID reaches the statement while it still
+        // waits for a worker, for its session or for the engine.
+        final StatementCancellation token = new StatementCancellation(0);
+        asyncTokens.put(queryId, token);
         asyncWorkers.execute(new Runnable() {
             @Override
             public void run() {
                 QueryResultCache.assignNextQueryId(queryId);
                 try {
-                    final ObjectNode answer = query(session, body, address, requestId);
+                    final ObjectNode answer = query(session, body, address, requestId, token);
                     if (!answer.path("success").asBoolean()) {
                         asyncRefusals.put(queryId, answer);
                     } else if (answer.path("data").isObject()) {
@@ -477,6 +497,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                 } finally {
                     QueryResultCache.assignNextQueryId(null);
                     asyncRunning.remove(queryId);
+                    asyncTokens.remove(queryId);
                 }
             }
         });
@@ -507,6 +528,16 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      */
     private ObjectNode query(final SessionContext session, final JsonNode body, final String address,
                              final String requestId) {
+        return query(session, body, address, requestId, new StatementCancellation(0));
+    }
+
+    /**
+     * {@link #query(SessionContext, JsonNode, String, String)} under a token a cancel already reaches.
+     *
+     * @param token what cancels the request
+     */
+    private ObjectNode query(final SessionContext session, final JsonNode body, final String address,
+                             final String requestId, final StatementCancellation token) {
         final String written = body.path("sqlText").asString();
         final JsonNode bindings = body.path("bindings");
         final JsonNode count = body.path("parameters").path("MULTI_STATEMENT_COUNT");
@@ -561,7 +592,6 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         final List<Long> types = SnowflakeStatementTypes.of(sql, queries);
         final ExecutionResult result;
         final Integer displacedCount = DynamicStatementCount.beginRequest(desired, actual);
-        final StatementCancellation token = new StatementCancellation(0);
         session.requestCame(token, requestId);
         StatementCancellation.offer(token);
         try {
@@ -870,6 +900,23 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         } else {
             session.cancelRunning();
         }
+        return success(null);
+    }
+
+    /**
+     * Cancels the statement a query ID names, for the session the request's token names: the one that runs under
+     * that ID, in whichever session, or the asynchronous one submitted under it that has not come to run. The
+     * session cancels what its SYSTEM$CANCEL_QUERY of that ID would cancel; an ID nothing runs under, or one the
+     * session may not cancel, cancels nothing, and the cancel is answered as one that did.
+     */
+    private ObjectNode abortQuery(final SnowflakeRequest request, final String queryId) {
+        // Found without waiting for the engine: a cancel must not wait behind the statement it cancels.
+        final SessionContext session = sessionOf(request, true);
+        if (session == null) {
+            return expired();
+        }
+        StatementCancellation.cancelFor(queryId, asyncTokens.get(queryId), owners.get(queryId),
+            engine.getEngine().getSecurityManager(), session.getSettings());
         return success(null);
     }
 

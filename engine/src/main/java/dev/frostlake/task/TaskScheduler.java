@@ -16,6 +16,7 @@
 
 package dev.frostlake.task;
 
+import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.commands.FailureCode;
 import dev.frostlake.executor.commands.NewDataReads;
@@ -58,7 +59,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -107,12 +107,10 @@ public class TaskScheduler {
      * whose table took new rows.
      */
     private static final long SWEEP_SECONDS = 10L;
-    /** How many threads a pool fires its timers on while no run of its waits for a lock. */
-    private static final int POOL_THREADS = 4;
     /** The pool whose thread the current one is, or null on a thread no pool of a scheduler started. */
-    private static final ThreadLocal<ScheduledThreadPoolExecutor> OWN_POOL = new ThreadLocal<>();
-    /** Held while a pool's size follows the runs that wait on its threads. */
-    private static final Object POOL_SIZING = new Object();
+    private static final ThreadLocal<TimerPool> OWN_POOL = new ThreadLocal<>();
+    /** The most threads the pool keeps: its own and one for each run that waits for a lock, as far as this goes. */
+    private volatile int mostTimerThreads = EngineConfig.DEFAULT_TASKS_MAX_THREADS;
     /** The running scheduler's look for due dynamic tables and alerts on new data, or null while stopped. */
     private ScheduledFuture<?> sweep;
 
@@ -129,7 +127,7 @@ public class TaskScheduler {
     public TaskScheduler(final Catalog catalog, final TaskExecutor taskExecutor) {
         this.catalog = catalog;
         this.taskExecutor = taskExecutor;
-        this.scheduler = newSchedulerPool();
+        this.scheduler = newSchedulerPool(mostTimerThreads);
         this.scheduledTasks = new ConcurrentHashMap<>();
         this.running = false;
     }
@@ -139,9 +137,9 @@ public class TaskScheduler {
      * alive. Built by a factory rather than inline because {@link #stop()} shuts the pool down
      * permanently, so a later {@link #start()} needs a new one.
      */
-    private static ScheduledExecutorService newSchedulerPool() {
-        final ScheduledThreadPoolExecutor[] pool = new ScheduledThreadPoolExecutor[1];
-        pool[0] = new ScheduledThreadPoolExecutor(POOL_THREADS, new ThreadFactory() {
+    private static ScheduledExecutorService newSchedulerPool(final int mostThreads) {
+        final TimerPool[] pool = new TimerPool[1];
+        pool[0] = new TimerPool(mostThreads, new ThreadFactory() {
             @Override
             public Thread newThread(final Runnable r) {
                 final Thread t = new Thread(new Runnable() {
@@ -159,16 +157,30 @@ public class TaskScheduler {
     }
 
     /**
+     * Bounds the threads the timers fire on, the ones kept for runs that wait for a lock included
+     * ({@code tasks.maxThreads}): past the bound a run that comes to wait waits on the thread it runs on.
+     *
+     * @param most the most threads; never fewer than the four the timers start with
+     */
+    public void boundTimerThreads(final int most) {
+        mostTimerThreads = most;
+        if (scheduler instanceof TimerPool) {
+            ((TimerPool) scheduler).boundThreads(most);
+        }
+    }
+
+    /**
      * What a scheduled run gives up while it waits for a lock another session's transaction holds, with a thread
      * more in the pool for as long as the wait lasts where the run is on one of the pool's threads: the wait may
      * last as long as that transaction stays open, and as many waiting runs as the pool has threads would keep
-     * every other timer - the other tasks' and alerts', the dynamic tables' sweep - from firing meanwhile.
+     * every other timer - the other tasks' and alerts', the dynamic tables' sweep - from firing meanwhile. The
+     * pool keeps no more threads than its bound, however many runs wait (see {@link TimerPool}).
      *
      * @param release what the run gives up while it waits
      * @return the same, sparing the pool the waiting thread
      */
     public EngineLockRelease sparingTimers(final EngineLockRelease release) {
-        final ScheduledThreadPoolExecutor pool = OWN_POOL.get();
+        final TimerPool pool = OWN_POOL.get();
         if (pool == null) {
             return release;
         }
@@ -181,7 +193,7 @@ public class TaskScheduler {
                 // sees the thread spared for it.
                 if (!waits) {
                     waits = true;
-                    resize(pool, 1);
+                    pool.runWaits();
                 }
                 release.release();
             }
@@ -198,23 +210,26 @@ public class TaskScheduler {
                 } finally {
                     if (waits) {
                         waits = false;
-                        resize(pool, -1);
+                        pool.runGoesOn();
                     }
                 }
             }
         };
     }
 
-    /** One thread more or less for a pool's timers: a thread it no longer needs ends once it is idle. */
-    private static void resize(final ScheduledThreadPoolExecutor pool, final int by) {
-        synchronized (POOL_SIZING) {
-            pool.setCorePoolSize(Math.max(POOL_THREADS, pool.getCorePoolSize() + by));
-        }
-    }
-
     /** How many threads the pool keeps for its timers now: more while runs wait for locks on some of them. */
     int timerThreads() {
         return scheduler instanceof ThreadPoolExecutor ? ((ThreadPoolExecutor) scheduler).getCorePoolSize() : 0;
+    }
+
+    /** The most threads the pool has had at one time since it was made. */
+    int mostTimerThreadsStarted() {
+        return scheduler instanceof ThreadPoolExecutor ? ((ThreadPoolExecutor) scheduler).getLargestPoolSize() : 0;
+    }
+
+    /** How many runs wait for a lock on a thread of the pool now, the ones past its bound included. */
+    int waitingRuns() {
+        return scheduler instanceof TimerPool ? ((TimerPool) scheduler).waitingRuns() : 0;
     }
 
     /**
@@ -247,7 +262,7 @@ public class TaskScheduler {
         // A previous stop() shut the pool down for good; a restart needs a fresh one, or every
         // scheduleAtFixedRate below would be rejected.
         if (scheduler.isShutdown()) {
-            scheduler = newSchedulerPool();
+            scheduler = newSchedulerPool(mostTimerThreads);
         }
         running = true;
         armStartedTasks();

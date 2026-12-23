@@ -1228,6 +1228,8 @@ public class QueryExecutor implements ImportLocalizer {
         if (outermost) {
             // The subqueries an earlier statement compiled say nothing about this one's.
             ProjectionLineage.forgetSubqueries();
+            // A transaction the thread ran in that another thread ended since is none of this statement's.
+            transactionManager.dropEndedBinding();
         }
         if (!outermost) {
             // A statement a block or a procedure runs is where its outermost statement's timeout or cancel ends it.

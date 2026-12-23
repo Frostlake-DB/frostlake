@@ -31,6 +31,7 @@ import dev.frostlake.security.PasswordSignIn;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.security.SignIn;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.transaction.EngineLockRelease;
 import dev.frostlake.transaction.OptimisticRead;
 import dev.frostlake.transaction.OptimisticReadGate;
 import dev.frostlake.transaction.OptimisticWrite;
@@ -268,7 +269,12 @@ public class ConcurrentDatabaseEngine {
                 registerForAbort(session);
             }
             session.requestRuns(StatementCancellation.offered());
-            CatalogReadings.bind(catalogReadings);
+            // A request sent from inside one this thread runs reads the catalog as that one does, and leaves it
+            // what it has bound.
+            final boolean inside = access.heldByCurrentThread();
+            if (!inside) {
+                CatalogReadings.bind(catalogReadings);
+            }
             // Under the session's lock, so the mode applied below is the one this request declared.
             session.followClientAutoCommit(clientAutoCommit);
             try {
@@ -286,7 +292,9 @@ public class ConcurrentDatabaseEngine {
                     session.getSessionId(), e.getMessage(), e);
                 throw e;
             } finally {
-                CatalogReadings.unbind();
+                if (!inside) {
+                    CatalogReadings.unbind();
+                }
             }
         }
     }
@@ -308,6 +316,14 @@ public class ConcurrentDatabaseEngine {
     private ExecutionResult runLocked(final String sql, final SessionContext session, final boolean readOnly,
                                       final boolean ending, final OptimisticWriteGate computing,
                                       final ScriptedLocks scripted, final OptimisticReadGate reading) {
+        // A request sent from inside one this thread runs - a handler's, through a session of the wrapper - finds
+        // that request's session bound to the thread, and puts it back as it ends: the request around it goes on
+        // in its own database and schema, with its own settings and in its own transaction.
+        final LentScope outer = engine.getCatalog().currentSessionScope() == null
+            && engine.getSecurityManager().getSessionContext().getBoundSettings() == null
+            ? null : engine.lendableScope();
+        EngineLockRelease outerRelease = null;
+        boolean mayWait = false;
         try {
             if (reading != null) {
                 OptimisticRead.begin(reading);
@@ -322,6 +338,8 @@ public class ConcurrentDatabaseEngine {
                 // Judged again under the engine's lock: an abort that another request carried out while this
                 // one waited for the engine must still stop it before it runs.
                 requireLiveSession(session);
+                // So must a cancel that named the request while it waited for its session or for the engine.
+                StatementCancellation.refuseCanceledBeforeItsTurn();
             }
             // Apply session context before execution (inside lock for thread safety)
             applySessionContext(session);
@@ -329,7 +347,8 @@ public class ConcurrentDatabaseEngine {
                 // A statement that waits for another session's table lock gives the engine's lock up
                 // meanwhile, so the holder's own requests can end its transaction (see TableLockGate). The
                 // session's context is bound to this thread, so nothing of it moves while it waits.
-                TableLockGate.register(access.lockRelease());
+                outerRelease = TableLockGate.register(access.lockRelease());
+                mayWait = true;
             }
 
             final long startTime = System.currentTimeMillis();
@@ -373,8 +392,15 @@ public class ConcurrentDatabaseEngine {
             if (computing != null) {
                 OptimisticWrite.end();
             }
-            TableLockGate.unregister();
-            clearScopes();
+            if (outer == null) {
+                TableLockGate.unregister();
+                clearScopes();
+            } else {
+                if (mayWait) {
+                    TableLockGate.restore(outerRelease);
+                }
+                restoreScopes(outer);
+            }
         }
     }
 
@@ -385,8 +411,7 @@ public class ConcurrentDatabaseEngine {
 
     /** Shares the engine and its data with the other requests that only read. */
     private void lockShared() {
-        engineLock.readLock().lock();
-        dataLock.share();
+        access.lockShared();
     }
 
     /** Lets go of what {@link #lockShared} took. */
@@ -406,6 +431,28 @@ public class ConcurrentDatabaseEngine {
         engine.getQueryResultCache().clearSessionScope();
         engine.getSecurityManager().getSessionContext().unbindSettings();
         engine.getTransactionManager().setCurrentTransaction(null);
+    }
+
+    /**
+     * Binds to this thread again what the request around the one that ends had bound: its session's database,
+     * schema and warehouse, autocommit mode, place in the query history, settings and transaction.
+     *
+     * @param outer what the thread had bound as the inner request began
+     */
+    private void restoreScopes(final LentScope outer) {
+        engine.getCatalog().restoreSessionScope(outer.catalogScope());
+        engine.getTransactionManager().beginSessionAutoCommit(outer.autoCommit());
+        if (outer.historySession() == null) {
+            engine.getQueryResultCache().clearSessionScope();
+        } else {
+            engine.getQueryResultCache().beginSessionScope(outer.historySession());
+        }
+        if (outer.settings() == null) {
+            engine.getSecurityManager().getSessionContext().unbindSettings();
+        } else {
+            engine.getSecurityManager().getSessionContext().bindSettings(outer.settings());
+        }
+        engine.getTransactionManager().setCurrentTransaction(outer.transactionId());
     }
 
     /**

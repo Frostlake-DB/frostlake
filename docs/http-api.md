@@ -310,7 +310,9 @@ cancels. It answers 200 `{"success": true, "sessionId": "…", …}` whether or 
 Frostlake's JDBC driver ends a statement the way the account's driver does: `Statement.setQueryTimeout(n)` sends
 `queryTimeout` with each statement, and `Statement.cancel()` from another thread sends the cancel above. Either way
 the driver raises `SQL execution canceled` with SQLSTATE `57014` and code `604`, and a statement the session's
-`STATEMENT_TIMEOUT_IN_SECONDS` ended with `57014` and `630`.
+`STATEMENT_TIMEOUT_IN_SECONDS` ended with `57014` and `630`. A statement canceled while it still waits for its turn -
+behind another statement of its session or connection, or for the engine - does not run when its turn comes: it
+ends the same way and writes nothing.
 
 ### Keeping a session alive
 
@@ -441,7 +443,8 @@ ALTER SESSION sets them. `disablePlatformDetection=true` spares the driver its c
 | `POST /queries/v1/query-request` | Runs a statement in the session the token names, its bindings written in, and answers its result: each column's type, and the rows as an Arrow stream (a query's) or as JSON cells in the driver's internal form. A refusal carries its SQLSTATE and vendor code. |
 | `GET /queries/{id}/result` | One statement's result of a text of several (the driver asks for those with `MULTI_STATEMENT_COUNT`), or the text's own answer under its own ID, which lists its statements' IDs (`getChildQueryIds`). |
 | `GET /monitoring/queries/{id}` | A query's status, read from the query history: RUNNING, SUCCESS, or FAILED_WITH_ERROR with its error (the driver's `getQueryStatus`, and what an asynchronous statement and a statement of several are followed by). |
-| `POST /queries/v1/abort-request` | Cancels the session's running statement (`Statement.cancel()`). |
+| `POST /queries/v1/abort-request` | Cancels the statement whose request the body names (`{"requestId": "<the id the statement was sent under>"}`), running or still waiting for the session; with no `requestId`, the session's running statement (`Statement.cancel()`). |
+| `POST /queries/{id}/abort-request` | Cancels the statement of that query ID, which the driver for Node.js sends once it knows the ID - of an asynchronous statement, or of a query it reads the result of. No body is read. The statement that runs under the ID ends, in whichever session it runs, where the session of the token may cancel it as its `SYSTEM$CANCEL_QUERY` may (its own user's statements, and those on a warehouse it holds OPERATE on); an asynchronous statement that still waits for its session or for the engine ends before it runs. An ID nothing runs under any more, or one the session may not cancel, cancels nothing. The answer is the same in each case: `{"data": null, "code": null, "message": null, "success": true}`. |
 | `POST /session?delete=true` | Ends the session. |
 | `POST /session/heartbeat`, `POST /session/token-request` | Keep the session and renew its token. |
 | `POST /telemetry/send` | Accepted and dropped. |

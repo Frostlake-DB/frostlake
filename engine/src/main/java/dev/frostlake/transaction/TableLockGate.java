@@ -124,6 +124,17 @@ public final class TableLockGate {
     }
 
     /**
+     * How the request running on this thread gives the engine up for a wait between two of its statements, where it
+     * gives anything up: nothing for one that may not wait, and for one that only shares the engine as it stands.
+     *
+     * @return the release, or null where the request keeps what it holds
+     */
+    public static EngineLockRelease givenUpToWait() {
+        final EngineLockRelease release = RELEASES.get();
+        return release == null || release.sharesOnly() ? null : release;
+    }
+
+    /**
      * Sleeps a while with the engine's lock given up, as a wait for a lock does, where the request running on this
      * thread may give it up: another session's statements run meanwhile, one that lists or cancels this one among
      * them. Elsewhere the thread sleeps holding it.

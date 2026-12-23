@@ -80,7 +80,8 @@ public class OverwriteBesideTest {
         engine.execute("CREATE TABLE second (k INT)", session);
         engine.execute("INSERT INTO src VALUES (1), (2)", session);
         engine.execute("INSERT INTO snap VALUES (7), (8), (9)", session);
-        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P { "
+        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'P.f' AS $$ "
+            + "class P { "
             + "public static int f(int x) { return dev.frostlake.transaction.OverwriteBesideTest.poke(x); } } $$",
             session);
         other = engine.createSession();

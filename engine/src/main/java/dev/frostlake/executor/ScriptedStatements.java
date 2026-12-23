@@ -42,6 +42,10 @@ import org.antlr.v4.runtime.Token;
  *   <li>inside an open transaction a DML statement computes the same way and leaves its changes in the transaction,
  *       a query reads as any query does, and the COMMIT or ROLLBACK of a transaction that holds nothing but rows
  *       applies or drops them holding the data alone;</li>
+ *   <li>a statement that reaches a handler which may act outside the engine - a function written in another
+ *       language than SQL and not declared IMMUTABLE - is computed once: a query holds the data still, a DML
+ *       statement holds all of it alone, and a CREATE TABLE … AS SELECT holds its database, or the engine, from
+ *       its start (see {@link ReadOnlyBodies#reachesHandler});</li>
  *   <li>anything else runs alone: DDL, a statement of an open transaction that reads a stream, a CALL of a procedure
  *       written in Java or Scala, a statement that sets a session's variable, and whatever reaches a body that
  *       may write.</li>
@@ -251,6 +255,13 @@ public final class ScriptedStatements {
             if (executor.getEngineConfig().isWalEnabled() || ReadOnlyRequest.tokenRefusal(text) != null
                     || ReadOnlyBodies.reachWrite(catalog, text, session)) {
                 return ScriptedStep.ALONE;
+            }
+            if (ReadOnlyBodies.reachesHandler(catalog, text, session)) {
+                // Its query calls a handler that may act outside the engine, so it is computed once: it holds what
+                // it stores its table under from its start, and nothing another session does between its query's
+                // end and the table's making has it run again.
+                return DatabaseLocalStatements.holds(statement, text, executor) ? ScriptedStep.ALONE_IN_DATABASE
+                    : ScriptedStep.ALONE;
             }
             if (ReadOnlyBodies.reachesStream(catalog, text, session)) {
                 // Its query moves the stream on: a temporary table's is read holding the data alone, and any other

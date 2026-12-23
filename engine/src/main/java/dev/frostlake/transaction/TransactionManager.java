@@ -245,7 +245,8 @@ public class TransactionManager {
      * inside it that an Error kept from being left - the stack ran out while it unwound - so that the thread's
      * depth is the enclosing scope's again. Nothing is left where the scope was never entered.
      *
-     * @param level the depth {@link #scopeDepth} answered once the scope was entered
+     * @param level the depth the scope is entered at: one more than {@link #scopeDepth} answered before it was, so
+     *              that a caller tells it before it enters the scope and leaves it whatever entering it raised
      * @return whether the scope left a transaction of its own open
      */
     public boolean exitScope(final int level) {
@@ -1024,6 +1025,24 @@ public class TransactionManager {
         if (aborted != null) {
             currentTransaction.remove();
             abortedCurrent.set(aborted);
+        }
+    }
+
+    /**
+     * Drops this thread's binding to a transaction that has ended since the thread ran in it - committed or rolled
+     * back from another thread, or acknowledged there after an abort: the thread's next statement runs in no
+     * transaction, where it would otherwise write into one nothing commits any more. A transaction that is open,
+     * or aborted and not yet acknowledged, stays bound.
+     */
+    public void dropEndedBinding() {
+        final Transaction txn = currentTransaction.get();
+        if (txn != null && activeTransactions.get(txn.getId()) != txn
+                && abortedTransactions.get(txn.getId()) != txn) {
+            currentTransaction.remove();
+        }
+        final Transaction aborted = abortedCurrent.get();
+        if (aborted != null && abortedTransactions.get(aborted.getId()) != aborted) {
+            abortedCurrent.remove();
         }
     }
 

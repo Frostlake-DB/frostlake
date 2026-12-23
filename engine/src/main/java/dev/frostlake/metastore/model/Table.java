@@ -117,6 +117,8 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     private Instant lastDataChange;
     // When a DML statement last ran against the table, whether or not it changed a row; see markDmlRan.
     private Instant lastDml;
+    // What lastDml was before the statement that moved it last; see forgetDmlRan.
+    private Instant lastDmlBefore;
     // Writes that reached the rows since the table was made or restored: below the millisecond in getChangeToken.
     private final AtomicLong dataChanges = new AtomicLong();
     private List<String> clusterKeys;
@@ -1579,7 +1581,24 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
      */
     public void markDmlRan(final Instant instant) {
         if (lastDml == null || instant.isAfter(lastDml)) {
+            lastDmlBefore = lastDml;
             lastDml = instant;
+        } else if (instant.equals(lastDml)) {
+            // Another statement of the same instant: taking this one back leaves the instant standing.
+            lastDmlBefore = lastDml;
+        }
+    }
+
+    /**
+     * The DML statement that ran against this table at {@code instant} did not end: its own commit failed and was
+     * taken back, so it changed nothing and LAST_ALTERED is what it was before the statement, as after a statement
+     * that fails while it runs. Nothing is put back where another statement has run against the table since.
+     *
+     * @param instant the failed statement's instant
+     */
+    public void forgetDmlRan(final Instant instant) {
+        if (instant != null && instant.equals(lastDml)) {
+            lastDml = lastDmlBefore;
         }
     }
 

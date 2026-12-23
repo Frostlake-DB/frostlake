@@ -123,6 +123,10 @@ public class EngineConfig {
     public static final String PROP_PERSISTENCE_SAVE_INTERVAL_SECONDS = "persistence.saveIntervalSeconds";
     public static final String PROP_LOGGING_LEVEL = "logging.level";
     public static final String PROP_TASKS_AUTOSTART = "tasks.autostart";
+    /** The most threads the task scheduler keeps, the ones for runs that wait for a lock included. */
+    public static final String PROP_TASKS_MAX_THREADS = "tasks.maxThreads";
+    /** The default of {@link #PROP_TASKS_MAX_THREADS}. */
+    public static final int DEFAULT_TASKS_MAX_THREADS = 64;
     public static final String PROP_QUERY_HISTORY_SIZE = "query.history.size";
     /**
      * What the intermediate results of one statement may hold together, in megabytes; 0, the default, for no
@@ -628,6 +632,19 @@ public class EngineConfig {
      */
     public boolean isTaskSchedulerAutoStart() {
         return getBooleanProperty(PROP_TASKS_AUTOSTART, false);
+    }
+
+    /**
+     * The most threads the task scheduler keeps, {@code tasks.maxThreads}. Its timers - the tasks', the alerts',
+     * the dynamic tables' sweep - fire on four threads; a scheduled run that waits for a lock another session's
+     * transaction holds gets the scheduler a thread more for as long as it waits, so that the other timers keep
+     * firing, and this bounds how many: past it a run that comes to wait waits on the thread it runs on. At
+     * least 4.
+     *
+     * @return the bound, 64 by default
+     */
+    public int getTaskSchedulerMaxThreads() {
+        return Math.max(4, getIntProperty(PROP_TASKS_MAX_THREADS, DEFAULT_TASKS_MAX_THREADS));
     }
 
     public String getPersistenceDirectory() {

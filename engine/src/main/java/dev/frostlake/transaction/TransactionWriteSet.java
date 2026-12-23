@@ -28,6 +28,7 @@ import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.stream.StreamManager;
 
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -1040,6 +1041,21 @@ public class TransactionWriteSet {
      */
     public synchronized boolean notesStatements() {
         return !statementChanges.isEmpty();
+    }
+
+    /**
+     * The statement that noted its tables did not end: no DML statement ran against them at its instant (see
+     * Table#forgetDmlRan).
+     *
+     * @param storage the tables' storage
+     * @param instant the statement's instant
+     */
+    synchronized void forgetStatementsRan(final StorageEngine storage, final Instant instant) {
+        for (final StatementTableChange change : statementChanges.values()) {
+            if (storage.hasTable(change.getTable())) {
+                storage.getTableStorage(change.getTable()).metadata().forgetDmlRan(instant);
+            }
+        }
     }
 
     public synchronized void clear() {

@@ -81,7 +81,7 @@ public class VariableNamedComputedBesideTest {
         on.execute("CREATE TABLE other_t (k INT)", in);
         on.execute("CREATE TABLE tracked (k INT)", in);
         on.execute("CREATE STREAM tracked_s ON TABLE tracked", in);
-        on.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H { "
+        on.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ class H { "
             + "public static int f(int x) throws Exception { "
             + "return dev.frostlake.VariableNamedComputedBesideTest.hold(x); } } $$", in);
     }

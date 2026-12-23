@@ -67,6 +67,9 @@ final class EngineDataLock implements RowReader {
     /** What each thread that shares the lock over everything holds of the tables' rows. */
     private final ThreadLocal<EngineRowHolds> holds = new ThreadLocal<EngineRowHolds>();
 
+    /** The turn of a statement that was passed over for a database and the data. */
+    private final EngineWaitingTurn turn = new EngineWaitingTurn();
+
     /**
      * @param all        the lock over everything
      * @param byDatabase whether statements take the rows of single tables
@@ -114,6 +117,16 @@ final class EngineDataLock implements RowReader {
         return byDatabase;
     }
 
+    /**
+     * The turn a statement takes that was passed over for a database and the data, time and again, by the requests
+     * that arrived meanwhile.
+     *
+     * @return the engine's one
+     */
+    EngineWaitingTurn turn() {
+        return turn;
+    }
+
     /** Shares all of the data: nothing of the catalog changes, and no rows the thread goes on to read. */
     void share() {
         all.readLock().lock();
@@ -130,6 +143,8 @@ final class EngineDataLock implements RowReader {
         if (!all.readLock().tryLock()) {
             return false;
         }
+        // A statement queued to take the data alone was passed over (see EngineWaitingTurn).
+        turn.passed(all);
         bindRows();
         return true;
     }
@@ -182,6 +197,21 @@ final class EngineDataLock implements RowReader {
     /** Takes all of the data alone. */
     void takeAll() {
         all.writeLock().lock();
+    }
+
+    /**
+     * Takes all of the data alone, for a statement that waits for a database with it: a request that shares the
+     * data past it meanwhile counts as passing it over (see {@link EngineWaitingTurn}).
+     *
+     * @param statement the statement, as the turn knows it
+     */
+    void takeAll(final EnginePassedOver statement) {
+        statement.queuesFor(all);
+        try {
+            all.writeLock().lock();
+        } finally {
+            statement.queuesFor(null);
+        }
     }
 
     /**

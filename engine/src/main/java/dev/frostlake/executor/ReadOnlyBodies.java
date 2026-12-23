@@ -32,6 +32,7 @@ import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.metastore.model.UdfLanguage;
 import dev.frostlake.metastore.model.View;
+import dev.frostlake.metastore.model.Volatility;
 import dev.frostlake.security.SessionSettings;
 
 import java.util.ArrayDeque;
@@ -75,6 +76,13 @@ public final class ReadOnlyBodies {
      * handler may send its statements from threads the request is not told of, or reads the engine between them.
      */
     private final Set<String> handledAlone = new HashSet<>();
+
+    /**
+     * The names of the routines whose handler may act outside the engine, where nothing is undone or left out when a
+     * statement is computed again: the functions written in another language than SQL and not declared IMMUTABLE,
+     * and the procedures written in one.
+     */
+    private final Set<String> handlers = new HashSet<>();
 
     /** The names of the streams. */
     private final Set<String> streams = new HashSet<>();
@@ -226,6 +234,50 @@ public final class ReadOnlyBodies {
     }
 
     /**
+     * Whether a request whose own text calls no SYSTEM$WAIT reaches one through the bodies its names stand for: a
+     * view's query, a SQL function's body. A catalog that cannot be read through is taken to reach one.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param sql     the request's text
+     * @param session the settings of the session the request runs in, or null
+     * @return true when a body the text reaches may wait
+     */
+    public static boolean reachWait(final Catalog catalog, final String sql, final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return true;
+        }
+        try {
+            return read.waits(sql, session);
+        } catch (final RuntimeException unreadable) {
+            return true;
+        }
+    }
+
+    private boolean waits(final String sql, final SessionSettings session) {
+        final Set<String> followed = new HashSet<>();
+        final Deque<String> texts = new ArrayDeque<>();
+        texts.add(sql);
+        while (!texts.isEmpty()) {
+            for (final String name : ReadOnlyRequest.names(texts.poll(), session)) {
+                if (!followed.add(name)) {
+                    continue;
+                }
+                final List<String> held = bodiesNamed(name);
+                if (held != null) {
+                    for (final String body : held) {
+                        if (StatementsHoldingRows.callsWait(body)) {
+                            return true;
+                        }
+                    }
+                    texts.addAll(held);
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Whether a request's text itself names a stream, what its names stand for left unread. A catalog that cannot be read through is taken to name one.
      *
      * @param catalog the catalog, held still by the engine's shared lock
@@ -296,6 +348,32 @@ public final class ReadOnlyBodies {
         }
         try {
             return read.reachesOneOf(read.derivedStreams, sql, session);
+        } catch (final RuntimeException unreadable) {
+            return true;
+        }
+    }
+
+    /**
+     * Whether a text calls, or reaches through a body one of its names stands for - a SQL function's or procedure's,
+     * a view's, a policy's - a handler that may act outside the engine: a function written in Java, JavaScript,
+     * Python or Scala that is not declared IMMUTABLE, or a procedure written in one of them. What such a handler
+     * wrote, sent or counted is not taken back when the statement that called it is computed again, so a statement
+     * that reaches one is computed once, holding what keeps the rows it reads still (see
+     * {@link ParallelReadRequest}, {@link ParallelDmlRequest}). Every routine of the name counts, whichever
+     * the statement resolves. A catalog that cannot be read through is taken to hold such a handler.
+     *
+     * @param catalog the catalog, held still by the engine's shared lock
+     * @param sql     the text
+     * @param session the settings of the session the text runs in, or null
+     * @return true when the text reaches such a handler
+     */
+    public static boolean reachesHandler(final Catalog catalog, final String sql, final SessionSettings session) {
+        final ReadOnlyBodies read = standing(catalog, sql, session);
+        if (read == null) {
+            return true;
+        }
+        try {
+            return read.reachesOneOf(read.handlers, sql, session);
         } catch (final RuntimeException unreadable) {
             return true;
         }
@@ -588,13 +666,19 @@ public final class ReadOnlyBodies {
     /** Takes in a schema's routines, views and policies, and the tables and views a policy may guard. */
     private void read(final Schema schema, final String database) {
         for (final Function function : schema.allFunctions()) {
-            if (function.getUdfLanguage() == UdfLanguage.SQL && function.getBody() != null) {
-                addBody(database, function.getName(), function.getBody());
+            if (function.getUdfLanguage() == UdfLanguage.SQL) {
+                if (function.getBody() != null) {
+                    addBody(database, function.getName(), function.getBody());
+                }
+            } else if (!Volatility.IMMUTABLE.name().equals(function.getVolatility())) {
+                // One declared IMMUTABLE is taken at its author's word: called again, it does and answers the same.
+                handlers.add(function.getName());
             }
         }
         for (final Procedure procedure : schema.allProcedures()) {
             if (procedure.getUdfLanguage() != UdfLanguage.SQL) {
                 foreign.add(procedure.getName());
+                handlers.add(procedure.getName());
                 if (procedure.getUdfLanguage() != UdfLanguage.JAVASCRIPT
                         && procedure.getUdfLanguage() != UdfLanguage.PYTHON) {
                     handledAlone.add(procedure.getName());

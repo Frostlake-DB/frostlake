@@ -112,7 +112,13 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
     private List<StreamRecord> initialRecords;
     /** The same moment in the order table snapshots are taken in, which tells apart moments one millisecond holds. */
     private long offsetSequence = SnapshotSequence.mark();
-    /** The versions of the tables the stream reads that commits wrote past its offset, the oldest first. */
+    /**
+     * The versions of the tables the stream reads that commits wrote past its offset, in the order the commits wrote
+     * them. That is the order of their places among the offsets where a commit numbers its versions; where DML
+     * applies at once a version carries the place of its statement and is written by its transaction's COMMIT, so a
+     * transaction that commits after a later one's writes an earlier place behind a later one. Every reader tells a
+     * version by its place and none by where it stands in the list (see {@link #getPendingVersions}).
+     */
     private final List<StreamVersion> versions = new ArrayList<>();
     /** A dynamic-table stream's image of the table's rows at the last refresh it saw. */
     private List<List<Object>> refreshImage;
@@ -543,7 +549,12 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
         records.addAll(kept);
     }
 
-    /** @return the versions past the stream's offset, the oldest first, as SYSTEM$STREAM_BACKLOG lists them */
+    /**
+     * The versions past the stream's offset, the oldest first, as SYSTEM$STREAM_BACKLOG lists them: by their places
+     * among the offsets, versions of one place in the order they were written.
+     *
+     * @return the versions
+     */
     public List<StreamVersion> getPendingVersions() {
         RowReads.reading(this);
         synchronized (this) {
@@ -551,7 +562,13 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
             final List<StreamVersion> pending = new ArrayList<>();
             for (final StreamVersion version : versions) {
                 if (version.getSequence() > offsetSequence) {
-                    pending.add(version);
+                    // Behind every version of its place or an earlier one: the last, but where DML applies at once
+                    // and a transaction committed after one whose statement ran later.
+                    int at = pending.size();
+                    while (at > 0 && pending.get(at - 1).getSequence() > version.getSequence()) {
+                        at--;
+                    }
+                    pending.add(at, version);
                 }
             }
             return pending;

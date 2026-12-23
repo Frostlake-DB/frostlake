@@ -16,6 +16,7 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.security.SecurityManager;
+import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionSettings;
 
 import java.util.HashMap;
@@ -115,6 +116,18 @@ public final class StatementCancellation {
      */
     public static StatementCancellation offered() {
         return OFFERED.get();
+    }
+
+    /**
+     * Refuse the request that comes to its turn on this thread where the token {@link #offer} handed it was
+     * canceled while it waited - for its session, its connection or the engine: a statement that has no check on
+     * its way, a short INSERT, would otherwise run to its end although it was canceled before it began.
+     */
+    public static void refuseCanceledBeforeItsTurn() {
+        final StatementCancellation offered = OFFERED.get();
+        if (offered != null && offered.canceled) {
+            throw StatementCanceledException.canceled();
+        }
     }
 
     /**
@@ -284,6 +297,42 @@ public final class StatementCancellation {
             CANCELED_AHEAD.remove();
         } else {
             CANCELED_AHEAD.set(displaced);
+        }
+    }
+
+    /**
+     * Cancel for a session what a query ID names, from any thread and without waiting for anything: the statement
+     * running under it, or - where none runs under it - the request a client submitted under it that has not come
+     * to run. Whether the session may is judged as the session, with its user and its roles, as its
+     * SYSTEM$CANCEL_QUERY of that ID is judged.
+     *
+     * @param id          the query ID
+     * @param submitted   the token of the request submitted under that ID and not answered yet, or null for none
+     * @param submittedBy the user who submitted it
+     * @param security    what decides whether the session may cancel it
+     * @param session     the settings of the session that cancels
+     * @return whether a statement or a request the session may cancel was there to cancel
+     */
+    public static boolean cancelFor(final String id, final StatementCancellation submitted, final String submittedBy,
+                                    final SecurityManager security, final SessionSettings session) {
+        final SessionContext context = security.getSessionContext();
+        final SessionSettings bound = context.getBoundSettings();
+        context.bindSettings(session);
+        try {
+            if (cancelNow(id, security)) {
+                return true;
+            }
+            if (submitted == null || !security.mayCancelQuery(submittedBy, null)) {
+                return false;
+            }
+            submitted.cancel();
+            return true;
+        } finally {
+            if (bound == null) {
+                context.unbindSettings();
+            } else {
+                context.bindSettings(bound);
+            }
         }
     }
 

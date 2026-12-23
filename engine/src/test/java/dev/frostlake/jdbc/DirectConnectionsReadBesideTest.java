@@ -78,7 +78,8 @@ public class DirectConnectionsReadBesideTest {
             statement.execute("USE d.PUBLIC");
             statement.execute("CREATE TABLE t (k INT)");
             statement.execute("INSERT INTO t VALUES (1), (2)");
-            statement.execute("CREATE FUNCTION stop(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'S.f' AS $$ class S { "
+            statement.execute("CREATE FUNCTION stop(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'S.f' AS $$ "
+                + "class S { "
                 + "public static int f(int x) { return dev.frostlake.jdbc.DirectConnectionsReadBesideTest.stop(x); } "
                 + "} $$");
         }

@@ -140,7 +140,8 @@ public class FailedCommitCleanUpTest {
             engine.execute("USE d.PUBLIC", session);
             engine.execute("CREATE TABLE t (k INT)", session);
             engine.execute("CREATE TABLE u (k INT)", session);
-            engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H { "
+            engine.execute("CREATE FUNCTION hold(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'H.f' AS $$ "
+                + "class H { "
                 + "public static int f(int x) throws Exception { "
                 + "return dev.frostlake.transaction.FailedCommitCleanUpTest.hold(x); } } $$", session);
             engine.getEngine().getTransactionManager().setWalSink(refusingOnce());

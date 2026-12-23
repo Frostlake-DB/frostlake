@@ -586,6 +586,60 @@ for exactly that reason.
 
 ### Fixed
 
+- **A cancel that names its statement by query ID is carried out** (Snowflake protocol,
+  `POST /queries/<id>/abort-request`): the driver for Node.js cancels a statement this way once it knows its query
+  ID - an asynchronous statement, or a query whose result it reads - and the server answered `Unknown endpoint`
+  (404, code 390400), so the statement ran on. The statement that runs under the ID ends with
+  `SQL execution canceled`, in whichever session it runs, where the session that sends the cancel may cancel it as
+  its `SYSTEM$CANCEL_QUERY` may; an asynchronous statement still waiting for its session ends before it runs; an
+  ID nothing runs under any more cancels nothing. The cancel is answered as `/queries/v1/abort-request` is, and
+  takes a `POST` only.
+- **A statement canceled while it waits for its turn does not run**: a cancel that reached a statement while it
+  waited behind another statement of its session or connection, or for the engine, ended it only where the
+  statement met a check on its way - a query did, a short `INSERT` ran to its end and committed. Over HTTP, the
+  Snowflake protocol and in-process connections alike, the statement now ends with `SQL execution canceled` as its
+  turn comes, and writes nothing.
+- **A request sent from inside a request leaves the outer request its session**: a handler that reached the
+  engine through another session of the sessions' engine, or through an in-process connection, on the thread of
+  the statement that called it, left that statement without its session - the rest of the statement resolved
+  names in no database (`Table storage '"null"."null".T' does not exist`), and the session lost its open
+  transaction, which stayed open with its locks under no session. A connection's statement sent from inside a
+  session's request also ran in that session's transaction and read its uncommitted rows. The inner statement now
+  runs in its own session and transaction, and the thread is handed back as it was found: current database,
+  schema and warehouse, settings, autocommit mode, place in the query history, transaction and what the request
+  gives up while it waits for a lock.
+- **A transaction another thread ended is no longer run in**: a thread that began a transaction through the engine
+  itself (`engine.execute("BEGIN")`) stayed bound to it after another thread committed or rolled it back - an
+  in-process connection that had taken it as its session's, for one - and the thread's next statement, through
+  the engine or through a connection without a transaction of its own, ran "in" the ended transaction: its rows
+  were written where nothing commits them any more. A thread's binding to a transaction that is neither open nor
+  aborted is dropped as its next statement begins.
+- **Closing a connection that shares the engine's session beside the first client's request**: the close read
+  that the engine had no locks yet and then waited for the engine's monitor; where the first in-process client
+  asked for the locks meanwhile, the close rolled its open transaction back on the monitor alone, beside that
+  client's request. It reads again once it has the monitor and rolls back under the locks where they were made.
+- **A handler that acts outside the engine is called once for each row** (`concurrency.parallelWrites`): a query
+  that read without holding the data, and an INSERT, UPDATE, DELETE, MERGE or `CREATE TABLE … AS SELECT` that computed
+  beside other sessions' statements, was computed again where a table it read was written meanwhile - and a Java,
+  JavaScript, Python or Scala function it called was called again for rows it had been called for already, so a
+  handler that writes a file, calls a service or counts its calls did so twice. A statement that reaches such a
+  function - in its own text, or through a SQL function, a SQL procedure's statement, a view, a masking or row
+  access policy, or a column default - is now computed once: a query holds the data still while it runs, a DML
+  statement holds it alone (the engine, where it is sent on its own), and a `CREATE TABLE … AS SELECT` holds its
+  database or the engine from its start, so other sessions' writes wait for it as they do with the switch off. A
+  function declared `IMMUTABLE` is taken at its word, and a statement whose handlers are all immutable reads and
+  computes beside the others as before; so does every statement that calls no handler. An UPDATE, DELETE or MERGE
+  that has to wait for a table another session's open transaction holds is still computed again over what the
+  holder left, with the switch on or off: a handler in its WHERE or its source is called again there.
+- **A statement that changes one database alone is not passed over for as long as requests keep arriving**
+  (`concurrency.parallelWrites`): a `CREATE` or a `DROP` in a database, a block's statement that holds its database
+  while it writes, and the drop of what an ended session left in a database wait for the database and for the data
+  in turn, holding neither meanwhile. A request that arrived while the statement waited for the one took the other,
+  and a request that held the data already read the database past the waiting statement, so under a steady load
+  the statement could wait for as long as the load lasted. Passed over three times, it now has a turn: the requests
+  that arrive from then on wait behind it before they share the engine, as they wait behind a statement that takes
+  the engine alone, a block lets go of what it holds between two of its statements, and the statement runs once
+  the statements that were running have ended.
 - **A Snowflake driver's cancel ends the statement it names**: the cancel a driver sends
   (`/queries/v1/abort-request`) carries the id of the request it cancels, and the server canceled whichever
   statement the session ran when the cancel arrived - after a `Statement.cancel()` or a query timeout that crossed
@@ -647,7 +701,10 @@ for exactly that reason.
 - **Scheduled runs that wait for a lock do not hold up the other timers**: a run waiting for a table another
   session's transaction holds kept one of the scheduler's four threads until that transaction ended or the task's
   `LOCK_TIMEOUT` passed (twelve hours unless set), and four such runs stopped every other task, every alert and
-  the dynamic tables' refreshes for as long. The scheduler has a thread more for as long as a run waits.
+  the dynamic tables' refreshes for as long. The scheduler has a thread more for as long as a run waits, up to
+  `tasks.maxThreads` threads in all (64 by default, at least 4), so a long transaction that holds what many
+  started tasks write does not park a thread for each of them: past the bound a run that comes to wait waits on
+  the thread it runs on, and timers that fall due while every thread waits fire once a waiting run goes on.
 - **The idle sweep does not wait for the engine**: rolling back an idle session's transaction needs the engine, and
   the sweep's one thread waited for it behind another session's statement, ending no other session meanwhile. The
   sweep ends an idle session for its clients at once - its requests are refused, the server holds no session under
@@ -696,15 +753,39 @@ for exactly that reason.
   for the engine alone every session queued behind it. The query now reads its rows first, each call answering at
   once, and sleeps what its waits add up to once it has them, with the engine given up: other sessions' DDL and DML
   run meanwhile and list and cancel the query, and its rows are those of the moment it read them, none read after
-  the wait. A wait a view's body holds is slept the same way. A query a block or a procedure runs, and one of a
-  request of several statements, still waits where it stands.
+  the wait. A wait a view's body holds is slept the same way.
+- **A query a block, a procedure or a request of several statements runs sleeps its `SYSTEM$WAIT` with the engine
+  given up too**: `BEGIN SELECT id, SYSTEM$WAIT(30) FROM t; … END`, a `CALL` of a procedure whose body runs such a
+  query, a query a Java handler sends, `SELECT 1; SELECT id, SYSTEM$WAIT(30) FROM t; SELECT 2`, a block's `SELECT …
+  INTO`, a RESULTSET's query and an `EXECUTE IMMEDIATE` of one slept where the call stood and kept what the request
+  held of the engine - alone, for a block - so every other session waited for the whole of the wait. Each such
+  statement now reads its rows first and sleeps once it has ended, where a `CALL SYSTEM$WAIT` standing after it
+  would give the engine up; the statements that follow read the tables as they are after the wait, and a statement
+  that fails does not sleep. A request of several statements that only read runs alone where one of them reaches a
+  wait. With `concurrency.parallelWrites` on the block holds nothing while it sleeps. A wait inside a DML or DDL
+  statement keeps the engine as before.
+- **The query a cursor opens over no longer gives the engine up in the middle**: `OPEN c` over `SELECT id,
+  SYSTEM$WAIT(1), (SELECT MAX(k) FROM u) FROM t` let another session's statement in at each call, so the query read
+  on over rows written meanwhile. The cursor reads its rows first and the wait is slept once it is open.
+- **Creating a view or a SQL function whose body waits does not wait**: `CREATE FUNCTION f() RETURNS VARCHAR AS
+  'SYSTEM$WAIT(30)'`, a function over `SELECT SYSTEM$WAIT(30)` and `CREATE VIEW v AS SELECT SYSTEM$WAIT(30) AS w`
+  slept thirty seconds holding the engine, because the body is worked out once for its columns' types; so did a
+  driver's describe of such a query. A call that is only compiled answers its sentence without waiting - the types
+  derived and what is refused are as before - and the function and the view wait when they are read.
+- **The queries of one expression of a block read one state with `concurrency.parallelWrites` on**: in `LET both :=
+  (SELECT COUNT(*) FROM t) || … || (SELECT COUNT(*) FROM t)`, an assignment, a RETURN or a condition written so each
+  query took what it needed of the engine for itself, and another session's INSERT applied between the two answered
+  two counts of one table. An expression whose parts read more than one query is read as one reading: without
+  holding the data where every part may, all of it read again where a table one part read was written meanwhile, and
+  holding the data from the first part to the last otherwise - the engine, inside a transaction.
 - **A wait in a block's condition gives the engine up with `concurrency.parallelWrites` on**: `IF (SYSTEM$WAIT(30) IS
   NOT NULL) …` and a WHILE's condition kept sharing the engine for the wait there, where a `CALL SYSTEM$WAIT(30)`
   between two statements gave it up.
-- **A block's expression that reads a query holds the engine for a wait in it**: `LET n := (SELECT COUNT(*) FROM t)
-  || SYSTEM$WAIT(1) || (SELECT COUNT(*) FROM t)`, an assignment, a RETURN or a condition written so gave the engine
-  up in the middle, and read the table before and after another session's change. Where sessions run one at a time
-  the engine is kept for the wait, as inside a query over rows.
+- **A block's expression that reads a query does not give the engine up in the middle for a wait in it**: `LET n :=
+  (SELECT COUNT(*) FROM t) || SYSTEM$WAIT(1) || (SELECT COUNT(*) FROM t)`, an assignment, a RETURN or a condition
+  written so gave the engine up where the call stood, and read the table before and after another session's change.
+  The expression reads all of its queries first and the wait is slept once it has its value, the engine given up
+  then, as after a query over rows.
 - **An interrupted `SYSTEM$WAIT` ends its statement**: a thread interrupted while it waited answered `waited 30
   seconds` and its statement ran on - an UPDATE wrote its rows, a block went on to its next statement. The statement
   ends with `SQL execution canceled`, as one interrupted while it waits for a table lock does.
@@ -785,14 +866,41 @@ for exactly that reason.
   or, without a log, in memory with its changes never saved, and a task or alert timer that waited ran its statements
   the same way. Such a statement, and any sent later through a connection of the closed engine, is refused with `The
   engine has shut down: the statement was not run` (the sentence is the engine's own); the timer runs nothing.
+- **An engine shuts down once**: a second `shutdown()` of an engine - a connection's close after a shutdown hook's,
+  a wrapper's after its owner's - ran the whole shutdown again: a snapshot-only engine wrote another save, and an
+  engine with the write-ahead log tried the checkpoint it still owed against the log it had closed, leaving a
+  snapshot the log does not name. It now does nothing, and a call made while another thread shuts the engine down
+  returns once that has.
+- **A directory that cannot be forced to disk fails the write that needs it**: after a file is created or renamed
+  into place the engine forces the directory naming it, and every failure of that was passed over with a debug line,
+  a real disk failure included, so a save or checkpoint could be reported written whose file a crash of the machine
+  would lose. A failure on a filesystem that has forced a directory for this process is now raised, with `Could not
+  force directory ... to disk`, and fails the save, checkpoint or log rewrite as a failed file write does. A platform
+  that opens no directory for this, and a filesystem that never forces one, are passed over as before, the latter
+  with one warning for the filesystem that says what it means.
+- **A purged file the engine cannot hold beside the log leaves nothing behind**: where writing the entry of a
+  `COPY ... PURGE = TRUE` file failed part-way (a full disk), an empty `.origin` file stayed in `wal-purged`.
+- **A statement whose own commit fails does not move LAST_ALTERED**: an autocommit INSERT, UPDATE, DELETE or MERGE
+  whose commit failed once the statement had run - the write-ahead log could not keep it, say - left the table's
+  `LAST_ALTERED` at the failed statement's instant although it changed nothing. It stays where it was, as
+  after a statement that fails while it runs. A transaction's DML statements still move it when they run, whatever
+  becomes of the COMMIT.
+- **An Error while a block is entered or left leaves the session's later statements alone**: a `StackOverflowError`
+  or another Error raised as the outermost block of a request was entered left the thread counting a block as
+  running, and one that cut short the leaving of a block's variable scope left the scope open, so a later block on
+  that thread could read a variable of the request that failed. The counts of running blocks, of open variable scopes
+  and of transaction scopes are put back to what they were when the block or the procedure's body began.
+- **`SYSTEM$STREAM_BACKLOG` lists the oldest version first where DML applies at once**
+  (`transaction.deferredApply=false`): of two open transactions that wrote a stream's table, the one that committed
+  last had its version listed last although its statement ran first, so the backlog showed the table shrinking and
+  growing out of order. A save and a restart keep the order.
 - **A query that reads beside other sessions' writes is one statement** (`concurrency.parallelWrites`): where another
   session wrote a table the query had read after the query had its rows, the whole request was run a second time.
   It left two rows in `QUERY_HISTORY` and two query IDs, so `LAST_QUERY_ID(-2)` named the dropped first run and
   `RESULT_SCAN(LAST_QUERY_ID())` scanned that run's result instead of the statement before; the functions of the
   select list were called again for every row, and the second run was out of reach of the client's cancel and query
   timeout. The query now answers the rows of the moment it ended. A table written while the query still reads has
-  it read again inside the same statement, as before, under the same query ID, cancel and timeout - a handler such a
-  query calls is then called again for the rows read again.
+  it read again inside the same statement, as before, under the same query ID, cancel and timeout.
 - **A table is not created under a database or schema that was dropped or made anew meanwhile**
   (`concurrency.parallelWrites`): a `CREATE TABLE`, with or without `AS SELECT`, that let its database go for a moment
   to take it alone stored its table through the schema it had found before. A `DROP DATABASE`, `CREATE OR REPLACE

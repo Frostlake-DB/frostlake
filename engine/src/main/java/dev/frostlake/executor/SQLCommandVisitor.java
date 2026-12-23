@@ -302,12 +302,21 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     }
 
     private Object runStatement(final FrostlakeParser.StatementContext ctx, final boolean alone) {
+        // A statement that reads rows and changes nothing sleeps its SYSTEM$WAIT calls once it has ended, the
+        // engine given up then (see DeferredWaits).
+        final boolean gathersWaits = DeferredWaits.begin(ctx);
+        boolean ran = false;
         // A wait inside the statement gives the engine up only where no running statement holds rows it read.
         StatementsHoldingRows.enter(ctx);
         try {
-            return runEntered(ctx, alone);
+            final Object answer = runEntered(ctx, alone);
+            ran = true;
+            return answer;
         } finally {
             StatementsHoldingRows.leave();
+            if (gathersWaits) {
+                DeferredWaits.end(ran);
+            }
         }
     }
 
@@ -1460,26 +1469,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // A query of an explicit transaction that meets a stream another session's transaction holds waits for it and
         // runs again (see TableLockGate#requireStreamFree).
         long waitingSince = 0L;
-        // The one query of a request that only shares the engine sleeps its SYSTEM$WAIT calls once it has its rows,
-        // the engine given up meanwhile (see DeferredWaits).
-        final boolean gathersWaits = DeferredWaits.begin(ctx);
-        try {
-            while (true) {
-                try {
-                    final Object answer = readHolding(ctx);
-                    if (gathersWaits) {
-                        DeferredWaits.sleep();
-                    }
-                    return answer;
-                } catch (final TableLockWait held) {
-                    // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
-                    waitingSince = System.nanoTime();
-                    queryExecutor.awaitTableLock(held, waitingSince);
-                }
-            }
-        } finally {
-            if (gathersWaits) {
-                DeferredWaits.end();
+        while (true) {
+            try {
+                return readHolding(ctx);
+            } catch (final TableLockWait held) {
+                // What the reading's waits gathered before it met the lock is not slept twice.
+                DeferredWaits.runsAgain();
+                // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
+                waitingSince = System.nanoTime();
+                queryExecutor.awaitTableLock(held, waitingSince);
             }
         }
     }
@@ -2309,9 +2307,26 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * holder and runs again, as one the block runs as a statement does (see QueryExecutor#readOnceFree).
      */
     private ResultSet openedOver(final FrostlakeParser.QueryStatementContext query) {
+        // The query's SYSTEM$WAIT calls are slept once the cursor has its rows, the engine given up then (see
+        // DeferredWaits): giving it up where a call stands would let the query read on over rows written meanwhile.
+        final boolean gathersWaits = DeferredWaits.beginReading();
+        boolean opened = false;
+        try {
+            final ResultSet rows = readOver(query);
+            opened = true;
+            return rows;
+        } finally {
+            if (gathersWaits) {
+                DeferredWaits.end(opened);
+            }
+        }
+    }
+
+    private ResultSet readOver(final FrostlakeParser.QueryStatementContext query) {
         try {
             return queryExecutor.executeSelectFromContext(query.selectStatement());
         } catch (final TableLockWait held) {
+            DeferredWaits.runsAgain();
             return (ResultSet) queryExecutor.readOnceFree(held, new ComputedStatement() {
                 @Override
                 public Object compute() {
@@ -2813,12 +2828,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // caller began and may not end it, and a transaction it begins is its own to end before it returns
         // (live-verified).
         final TransactionManager transactions = queryExecutor.getTransactionManager();
-        transactions.enterScope();
-        final int level = transactions.scopeDepth();
+        // Told before the scope is entered, which it is where leaving it is certain (see BeginEndBlockHandler).
+        final int level = transactions.scopeDepth() + 1;
         Object answer = null;
         RuntimeException failure = null;
         boolean leftOpen = false;
         try {
+            transactions.enterScope();
             compileOutermostCallNames(ctx);
             answer = executeCall(ctx);
         } catch (final RuntimeException failed) {

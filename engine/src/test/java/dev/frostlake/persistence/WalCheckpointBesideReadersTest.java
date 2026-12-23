@@ -127,7 +127,8 @@ public class WalCheckpointBesideReadersTest {
         engine.execute("USE d.PUBLIC", session);
         engine.execute("CREATE TABLE t (k INT)", session);
         engine.execute("INSERT INTO t VALUES (1), (2), (3)", session);
-        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA HANDLER = 'P.f' AS $$ class P { "
+        engine.execute("CREATE FUNCTION poke(x INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'P.f' AS $$ "
+            + "class P { "
             + "public static int f(int x) { return dev.frostlake.persistence.WalCheckpointBesideReadersTest.poke(x); "
             + "} } $$", session);
     }

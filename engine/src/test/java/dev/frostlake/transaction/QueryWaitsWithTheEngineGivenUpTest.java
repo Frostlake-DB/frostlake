@@ -168,7 +168,7 @@ public class QueryWaitsWithTheEngineGivenUpTest {
         assertEquals("waited 0 seconds|2", sessions.say(WAITER, "SELECT SYSTEM$WAIT(0) AS w, COUNT(*) AS n FROM t"));
         assertEquals("1|waited 1 milliseconds ;; 2|waited 1 milliseconds",
             sessions.say(WAITER, "SELECT id, SYSTEM$WAIT(1, 'MILLISECONDS') FROM t ORDER BY id"));
-        // A query of a request of several statements, and one a block runs, waits where it stands.
+        // A RESULTSET's query, which a block runs, answers the same.
         assertEquals("1|waited 1 milliseconds ;; 2|waited 1 milliseconds",
             sessions.say(WAITER, "BEGIN LET r RESULTSET := (SELECT id, SYSTEM$WAIT(1, 'MILLISECONDS') FROM t "
                 + "ORDER BY id); RETURN TABLE(r); END"));

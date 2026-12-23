@@ -44,6 +44,7 @@ import dev.frostlake.task.TaskGraphConfig;
 import dev.frostlake.task.TaskOnlyFunctions;
 import dev.frostlake.task.TaskScheduler;
 import dev.frostlake.task.UserTaskCancellation;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.NumericLiteralTypes;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
@@ -418,6 +419,27 @@ public class VisitorExpressionBuilder {
         return value != null ? evaluateExpression(value, false) : firstCellOfSelect(visitor.getOriginalText(ctx));
     }
 
+    /** The two sides of a concatenation, each evaluated in turn, as one text; NULL where either is. */
+    private Object concatenated(final FrostlakeParser.AdditiveExprContext written,
+                                final boolean scriptingNamesVisible) {
+        final Object left = evaluateExpression(written.expression(0), scriptingNamesVisible);
+        final Object right = evaluateExpression(written.expression(1), scriptingNamesVisible);
+        if (left == null || right == null) {
+            return null;
+        }
+        return left.toString() + right.toString();
+    }
+
+    /** Whether every name and call of a written expression may be read without holding the engine's data. */
+    private boolean readsBeside(final ParserRuleContext written) {
+        try {
+            return BlockExpressionReads.beside(BlockExpressionReads.judgedText(
+                ExpressionEvaluator.parse(visitor.getOriginalText(written))), queryExecutor);
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
+    }
+
     private Object evaluateExpression(final FrostlakeParser.ExpressionContext ctx,
                                       final boolean scriptingNamesVisible) {
         if (scriptingNamesVisible && visitor.getProceduralExecutor() != null
@@ -482,10 +504,19 @@ public class VisitorExpressionBuilder {
                 && ((FrostlakeParser.AdditiveExprContext) ctx).PIPE_PIPE() != null
                 && !ComparisonLevelChain.appliesToPatternList(ctx)) {
             final FrostlakeParser.AdditiveExprContext cc = (FrostlakeParser.AdditiveExprContext) ctx;
-            final Object left = evaluateExpression(cc.expression(0), scriptingNamesVisible);
-            final Object right = evaluateExpression(cc.expression(1), scriptingNamesVisible);
-            if (left == null || right == null) return null;
-            return left.toString() + right.toString();
+            // Two sides that each read rows in a query are read as one reading, of one state of each table, in a
+            // block that runs beside other sessions' requests (see ProceduralExecutor#readTogether).
+            if (scriptingNamesVisible && visitor.getProceduralExecutor() != null && ScriptedRequest.carrying()
+                    && StatementsHoldingRows.readsRowsInAQuery(cc.expression(0))
+                    && StatementsHoldingRows.readsRowsInAQuery(cc.expression(1))) {
+                return visitor.getProceduralExecutor().readTogether(readsBeside(cc), new ComputedStatement() {
+                    @Override
+                    public Object compute() {
+                        return concatenated(cc, true);
+                    }
+                });
+            }
+            return concatenated(cc, scriptingNamesVisible);
         }
         if (ctx instanceof FrostlakeParser.CurrentTimestampExprContext) { return queryExecutor.getFunctionRegistry().getFunction("CURRENT_TIMESTAMP").evaluate(Collections.emptyList()); }
         if (ctx instanceof FrostlakeParser.CurrentDateExprContext) { return queryExecutor.getFunctionRegistry().getFunction("CURRENT_DATE").evaluate(Collections.emptyList()); }

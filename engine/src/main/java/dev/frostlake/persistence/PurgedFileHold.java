@@ -44,7 +44,7 @@ import java.util.UUID;
  * recovery from a checkpoint of a later generation drops it instead of putting it back. An entry is a pair of files, the
  * file's own content ({@code <id>.data}) and the path it was purged from ({@code <id>.origin}).
  */
-public final class PurgedFileHold {
+public class PurgedFileHold {
 
     private static final Logger logger = LoggerFactory.getLogger(PurgedFileHold.class);
 
@@ -86,7 +86,7 @@ public final class PurgedFileHold {
      * Takes a purged file off its stage into the hold.
      *
      * @param file the staged file
-     * @throws IOException when the file cannot be moved; it stays on its stage then
+     * @throws IOException when the file cannot be held; it stays on its stage then, and the hold keeps nothing of it
      */
     public void hold(final Path file) throws IOException {
         if (!Files.exists(file)) {
@@ -95,13 +95,29 @@ public final class PurgedFileHold {
         final Path dir = Files.createDirectories(root.resolve(Long.toString(generation)));
         final String id = UUID.randomUUID().toString();
         final Path origin = dir.resolve(id + ORIGIN);
-        Files.write(origin, file.toAbsolutePath().toString().getBytes(StandardCharsets.UTF_8));
         try {
+            writeOrigin(origin, file.toAbsolutePath());
             Files.move(file, dir.resolve(id + DATA), StandardCopyOption.REPLACE_EXISTING);
-        } catch (final IOException e) {
-            Files.deleteIfExists(origin);
-            throw e;
+        } catch (final IOException | RuntimeException notHeld) {
+            // A write that failed part-way - a full disk - leaves the entry's first file behind, empty or cut short.
+            try {
+                Files.deleteIfExists(origin);
+            } catch (final IOException | RuntimeException left) {
+                notHeld.addSuppressed(left);
+            }
+            throw notHeld;
         }
+    }
+
+    /**
+     * Writes the file of an entry that says where its file was purged from.
+     *
+     * @param origin the file to write
+     * @param place  the staged file's path
+     * @throws IOException when the file cannot be written
+     */
+    void writeOrigin(final Path origin, final Path place) throws IOException {
+        Files.write(origin, place.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     /**
