@@ -107,12 +107,33 @@ public class EngineConfig {
      * alone only to apply what it computed; off, every statement that may write runs alone.
      */
     public static final String PROP_CONCURRENCY_PARALLEL_WRITES = "concurrency.parallelWrites";
+    /**
+     * Whether a dynamic table whose query allows it is refreshed by the change of its input; off, every refresh
+     * that has something to read reads the table's whole query.
+     */
+    public static final String PROP_DYNAMIC_TABLES_DELTA_REFRESH = "dynamicTables.deltaRefresh";
+    /**
+     * Whether every refresh of a dynamic table computed from the change of its input is also computed from the
+     * table's whole query, and fails where the two differ.
+     */
+    public static final String PROP_DYNAMIC_TABLES_VERIFY_DELTA = "dynamicTables.verifyDelta";
+    /**
+     * Whether a dynamic table's refresh by the change of its input is computed with the engine let go, which the
+     * refresh then takes only to publish what it computed; off, a refresh holds the engine while it computes.
+     */
+    public static final String PROP_DYNAMIC_TABLES_REFRESH_BESIDE_REQUESTS = "dynamicTables.refreshBesideRequests";
     public static final String PROP_TRANSACTION_DEADLOCK_DETECTION_SECONDS = "transaction.deadlockDetectionSeconds";
     /** How long a wait that closes a deadlock lasts before its statement is refused, as an account takes. */
     public static final int DEFAULT_DEADLOCK_DETECTION_SECONDS = 300;
     public static final String PROP_COMMAND_REMOVE_ENABLED = "command.removeEnabled";
     public static final String PROP_DEFAULT_USER = "default.user";
     public static final String PROP_STORAGE_IN_MEMORY = "storage.inMemory";
+    /**
+     * Whether a clustering key does anything: on, the engine keeps each stored chunk's least and greatest value of a
+     * key column and a scan filtered on the key skips the chunks that cannot match; off, CLUSTER BY is recorded and
+     * nothing reads it.
+     */
+    public static final String PROP_STORAGE_CLUSTERING = "storage.clustering";
     public static final String PROP_PERSISTENCE_ENABLED = "persistence.enabled";
     public static final String PROP_PERSISTENCE_DIRECTORY = "persistence.directory";
     public static final String PROP_DURABILITY_WAL_ENABLED = "durability.walEnabled";
@@ -288,7 +309,6 @@ public class EngineConfig {
         properties.setProperty(PROP_DURABILITY_WAL_REPLAY_STRICT, "false");
         properties.setProperty(PROP_PERSISTENCE_AUTO_SAVE, "true");
         properties.setProperty(PROP_PERSISTENCE_SAVE_INTERVAL_SECONDS, "60");
-        properties.setProperty(PROP_TASKS_AUTOSTART, "false");
         properties.setProperty(PROP_LOGGING_LEVEL, "INFO");
         properties.setProperty(PROP_QUERY_HISTORY_SIZE, "10000");
         properties.setProperty(PROP_QUERY_RESULT_CACHE_SIZE, "500");
@@ -628,10 +648,26 @@ public class EngineConfig {
      * that is expected to pick up where it left off across restarts is what the flag is for.
      *
      * <p>Turning it off does not stop tasks from running — {@code ALTER TASK … RESUME} still starts the
-     * scheduler by itself. It only decides whether ALREADY-resumed tasks are armed at boot.
+     * scheduler by itself, and so does {@code ALTER ALERT … RESUME}. It decides whether ALREADY-resumed tasks and
+     * alerts are armed at boot, and whether dynamic tables refresh on their target lag from then on: a dynamic
+     * table starts no scheduler, so on an engine whose scheduler is down its lag passes unanswered.
+     *
+     * <p>The server of its own process ({@code DatabaseHttpServer.main}) starts with this on where the configuration
+     * does not set it; {@code tasks.autostart=false} there keeps the scheduler down until a RESUME starts it.
      */
     public boolean isTaskSchedulerAutoStart() {
         return getBooleanProperty(PROP_TASKS_AUTOSTART, false);
+    }
+
+    /**
+     * Whether the configuration says anything of {@code tasks.autostart}, on or off: a file, a system property or
+     * the application set it. Where it says nothing an embedded engine leaves the scheduler down, and the server of
+     * its own process starts it (see {@code ServerArguments}).
+     *
+     * @return true where the property is set
+     */
+    public boolean isTaskSchedulerAutoStartSet() {
+        return properties.getProperty(PROP_TASKS_AUTOSTART) != null;
     }
 
     /**
@@ -816,6 +852,45 @@ public class EngineConfig {
             }
         }
         return defaultValue;
+    }
+
+    /**
+     * Whether clustering keys are in force (see {@link #PROP_STORAGE_CLUSTERING}); on unless set.
+     *
+     * @return whether scans keep and read chunk statistics of clustering keys
+     */
+    public boolean isStorageClustering() {
+        return getBooleanProperty(PROP_STORAGE_CLUSTERING, true);
+    }
+
+    /**
+     * Whether dynamic tables refresh by the change of their input where their query allows it (see
+     * {@link #PROP_DYNAMIC_TABLES_DELTA_REFRESH}); on unless set.
+     *
+     * @return whether a refresh may follow the change of the table's input
+     */
+    public boolean isDynamicTableDeltaRefresh() {
+        return getBooleanProperty(PROP_DYNAMIC_TABLES_DELTA_REFRESH, true);
+    }
+
+    /**
+     * Whether a dynamic table's refresh by the change of its input is checked against its whole query (see
+     * {@link #PROP_DYNAMIC_TABLES_VERIFY_DELTA}); off unless set.
+     *
+     * @return whether each such refresh is computed both ways and compared
+     */
+    public boolean isVerifyDynamicTableDelta() {
+        return getBooleanProperty(PROP_DYNAMIC_TABLES_VERIFY_DELTA, false);
+    }
+
+    /**
+     * Whether a dynamic table's refresh by the change of its input computes beside the sessions' requests (see
+     * {@link #PROP_DYNAMIC_TABLES_REFRESH_BESIDE_REQUESTS}); on unless set.
+     *
+     * @return whether such a refresh lets the engine go while it computes
+     */
+    public boolean isDynamicTableRefreshBesideRequests() {
+        return getBooleanProperty(PROP_DYNAMIC_TABLES_REFRESH_BESIDE_REQUESTS, true);
     }
 
     public boolean getBooleanProperty(final String key, final boolean defaultValue) {

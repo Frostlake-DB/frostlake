@@ -28,6 +28,7 @@ import dev.frostlake.functions.scalar.file.BuildStageFileUrl;
 import dev.frostlake.functions.scalar.file.PresignedUrls;
 import dev.frostlake.http.rest.RestApiHandler;
 import dev.frostlake.http.rest.RestResults;
+import dev.frostlake.http.streaming.StreamingIngestHandler;
 import java.io.File;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -46,7 +47,9 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 
@@ -71,6 +74,8 @@ public class DatabaseHttpServer {
     private final EngineConfig config;
     private final RestResults restResults;
     private final SnowflakeProtocolHandler snowflake;
+    /** The Snowpipe Streaming endpoints; one handler serves both listeners, so both see the same channels. */
+    private final StreamingIngestHandler streaming;
     /** The files moving between Snowflake's driver and the stages. */
     private final StageTransfers transfers;
     /** The HTTPS listener, or null where http.tls.port names none. */
@@ -79,6 +84,16 @@ public class DatabaseHttpServer {
     private final List<ExecutorService> executors = new ArrayList<>();
     /** The requests the listeners are answering, which a stop lets finish. */
     private final InFlightRequests inFlight = new InFlightRequests();
+    /** The group the listeners' own threads run in, which tells the server when one of them ends of an Error. */
+    private final ListenerThreads listeners;
+    /** Whether the listeners have been closed: by a stop, or because one of them could no longer accept. */
+    private final AtomicBoolean listenersClosed = new AtomicBoolean();
+    /** What ended a listener, or null while none has ended so. */
+    private final AtomicReference<Throwable> failure = new AtomicReference<>();
+    /** Whether the application has asked the server to stop, after which nothing is told of a listener ending. */
+    private volatile boolean stopRequested;
+    /** What the application does about a server that can no longer serve, or null for nothing more. */
+    private volatile ServerFailureHandler failureHandler;
 
     public DatabaseHttpServer(final int port) throws IOException {
         this(createConfigWithPort(port));
@@ -121,6 +136,7 @@ public class DatabaseHttpServer {
         this.server = HttpServer.create(new InetSocketAddress(host, config.getHttpPort()), 0);
         // Port 0 takes a free port: the port bound is the one the server is reached at.
         this.port = server.getAddress().getPort();
+        this.listeners = new ListenerThreads(this, port);
 
         // Set up handlers. Each is wrapped, so a fault its own handling does not answer is still answered
         // instead of leaving the client to time out.
@@ -131,6 +147,7 @@ public class DatabaseHttpServer {
         // listeners, so a query run over one is followed by its ID over the other.
         this.transfers = new StageTransfers(engine);
         this.snowflake = new SnowflakeProtocolHandler(engine, config.getMaxRequestBytes(), transfers);
+        this.streaming = new StreamingIngestHandler(engine);
         registerContexts(server, host, config);
         // The engine names this server in the presigned and file URLs it hands out.
         engine.getEngine().getConfig().setProperty(EngineConfig.PROP_HTTP_HOST, host);
@@ -157,14 +174,15 @@ public class DatabaseHttpServer {
 
     /**
      * A pool of request threads named after their listener - {@code frostlake-http-<port>-<n>} - kept so that stopping
-     * the server ends them.
+     * the server ends them. A listener makes them from its own thread; they are put beside the listeners' group, not
+     * in it, so a request thread that an Error ends is not taken for a listener that did (see ListenerThreads).
      */
     private ExecutorService pool(final String name, final int threads) {
         final AtomicInteger made = new AtomicInteger();
         final ExecutorService pool = Executors.newFixedThreadPool(threads, new ThreadFactory() {
             @Override
             public Thread newThread(final Runnable work) {
-                return new Thread(work, name + "-" + made.incrementAndGet());
+                return new Thread(listeners.getParent(), work, name + "-" + made.incrementAndGet());
             }
         });
         executors.add(pool);
@@ -189,6 +207,10 @@ public class DatabaseHttpServer {
         for (final String context : SnowflakeProtocolHandler.CONTEXTS) {
             target.createContext(context, counted(snowflake, guard, true));
         }
+        target.createContext(StreamingIngestHandler.CONTEXT, counted(streaming, guard, false));
+        target.createContext(StreamingIngestHandler.TOKEN_CONTEXT, counted(streaming, guard, false));
+        target.createContext(StreamingIngestHandler.TELEMETRY_CONTEXT, counted(streaming, guard, false));
+        target.createContext(StreamingIngestHandler.FILES_CONTEXT, counted(streaming, guard, false));
         // A staged file may be larger than the largest request; only a transfer the server opened is received at all.
         target.createContext(StageObjectHandler.CONTEXT, new CountedHandler(
             new ErrorAnsweringHandler(new StageObjectHandler(transfers), guard, false, 0L), inFlight));
@@ -234,10 +256,10 @@ public class DatabaseHttpServer {
      * Start the HTTP server
      */
     public void start() {
-        server.start();
+        listeners.start(server);
         logger.info("Frostlake HTTP server started on port {}", port);
         if (tlsServer != null) {
-            tlsServer.start();
+            listeners.start(tlsServer);
             logger.info("Frostlake HTTPS listener started on port {}", getTlsPort());
         }
         logger.info("API endpoints:");
@@ -248,6 +270,7 @@ public class DatabaseHttpServer {
         logger.info("  POST /api/sessions - Start a session");
         logger.info("  DELETE /api/sessions/{id} - Release a session");
         logger.info("  /api/v2/... - Snowflake REST APIs for resource management");
+        logger.info("  /v2/streaming/... - Snowpipe Streaming (high-performance) REST API");
     }
 
     /**
@@ -269,11 +292,10 @@ public class DatabaseHttpServer {
      */
     public void stop() {
         logger.info("Stopping Frostlake HTTP server");
+        stopRequested = true;
         inFlight.awaitNone(STOP_GRACE_MILLIS);
-        server.stop(0);
-        if (tlsServer != null) {
-            tlsServer.stop(0);
-        }
+        closeListeners();
+        listeners.release();
         transfers.close();
         // A listener's stop leaves the threads it was given; ended here, they no longer keep the JVM alive.
         for (final ExecutorService pool : executors) {
@@ -282,6 +304,88 @@ public class DatabaseHttpServer {
         restResults.shutdown();
         engine.shutdown();
         logger.info("Frostlake HTTP server stopped");
+    }
+
+    /** Closes the listeners' ports and connections, once: a stop does, and so does a listener that ended. */
+    private void closeListeners() {
+        if (!listenersClosed.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            server.stop(0);
+        } finally {
+            if (tlsServer != null) {
+                tlsServer.stop(0);
+            }
+        }
+    }
+
+    /**
+     * Told, on that thread, that a listener's own thread ended of something it did not catch - an Error, an exhausted
+     * heap most likely. The listener's port would stay open with nothing left to accept on it, and every client would
+     * wait for an answer that never comes; so the server closes its ports, and a client is refused at once. What
+     * follows is the application's to say (see {@link #setFailureHandler}): the standalone server ends its process,
+     * and a server inside an application stays stopped, its engine untouched, until the application stops it.
+     *
+     * @param thread the thread that ended
+     * @param cause  what ended it
+     */
+    void listenerEnded(final Thread thread, final Throwable cause) {
+        // A server that is being stopped is not one that failed, and the application is told of one failure only.
+        final boolean failed = !stopRequested && failure.compareAndSet(null, cause);
+        try {
+            logger.error("The listener thread {} of the HTTP server on port {} ended: the server can accept no"
+                + " request any more and closes its ports", thread.getName(), port, cause);
+        } catch (final RuntimeException | Error ignored) {
+            // Logging takes memory, which may be what ran out: the ports are closed all the same.
+        }
+        try {
+            closeListeners();
+            letGoOfThePort(thread);
+        } catch (final RuntimeException | Error ignored) {
+            // Closing takes memory too; the application is told all the same, and may end the process.
+        } finally {
+            final ServerFailureHandler handler = failureHandler;
+            if (failed && handler != null) {
+                handler.serverFailed(this, cause);
+            }
+        }
+    }
+
+    /**
+     * Lets a listener's ended thread leave the way it leaves a stop. The JDK listener's port is its own thread's to
+     * let go of: that thread closes the selector the port is registered with as its loop ends, and the Error took it
+     * past that, which is what leaves the port open with nothing accepting on it. Its loop is entered once more, on
+     * the thread itself and with the listener stopped by now, so it ends at once: it closes the selector, and with it
+     * the port.
+     *
+     * @param thread the listener's thread, which is the one running this
+     */
+    private static void letGoOfThePort(final Thread thread) {
+        if (thread == Thread.currentThread()) {
+            thread.run();
+        }
+    }
+
+    /**
+     * What ended a listener of this server, after which it closed its ports and serves no more; null while the server
+     * serves, and after a stop its application asked for.
+     *
+     * @return the Error, or null
+     */
+    public Throwable getFailure() {
+        return failure.get();
+    }
+
+    /**
+     * Sets what the application does about a server that can no longer serve because a listener ended of an Error. The
+     * server closes its ports itself; the handler is called after that, once. Without one the server does nothing
+     * more: it never ends the process it runs in unless the application says so (see {@link ExitOnServerFailure}).
+     *
+     * @param handler the handler, or null for none
+     */
+    public void setFailureHandler(final ServerFailureHandler handler) {
+        this.failureHandler = handler;
     }
 
     public ConcurrentDatabaseEngine getEngine() {
@@ -345,6 +449,9 @@ public class DatabaseHttpServer {
             final String initFile = arguments.initFile();
 
             final DatabaseHttpServer server = new DatabaseHttpServer(config);
+            // A server of its own process ends the process when it can no longer serve, so that what started it
+            // sees it gone instead of a port that answers nothing.
+            server.setFailureHandler(new ExitOnServerFailure());
 
             // Execute init file before starting to accept requests
             if (initFile != null) {

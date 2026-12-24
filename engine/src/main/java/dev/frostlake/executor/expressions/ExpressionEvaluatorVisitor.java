@@ -48,6 +48,7 @@ import dev.frostlake.executor.RelationShapeOnly;
 import dev.frostlake.executor.ResultNullability;
 import dev.frostlake.executor.SearchPath;
 import dev.frostlake.executor.SelectItemAccessors;
+import dev.frostlake.executor.SessionTimestampMapping;
 import dev.frostlake.executor.SessionVariableUse;
 import dev.frostlake.executor.SetOperations;
 import dev.frostlake.executor.SideEffectFunctions;
@@ -126,6 +127,7 @@ import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.metastore.model.UdfLanguage;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.security.SecurityManager;
+import dev.frostlake.storage.ChunkValueKind;
 import dev.frostlake.storage.ColumnSource;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
@@ -201,6 +203,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -208,6 +211,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -237,8 +241,63 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /** Whether each product read so far multiplies two constants the planner folds (see ConstantProductFold). */
     private final Map<BinaryOperationExpression, Boolean> foldedProducts =
         new LazyIdentityMap<BinaryOperationExpression, Boolean>();
+    // The names this thread's evaluations found no relation in scope to answer (see unansweredNames).
+    private static final ThreadLocal<long[]> UNANSWERED_NAMES = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
+    // The reference this thread's evaluations found unanswered last (see lastUnansweredName).
+    private static final ThreadLocal<ColumnReferenceExpression> LAST_UNANSWERED_NAME =
+        new ThreadLocal<ColumnReferenceExpression>();
     /** The constant arithmetic trees the planner folds and converts at their roots (see ConstantArithmeticFold). */
     private final ConstantArithmeticFold arithmeticFold = new ConstantArithmeticFold(this);
+    /** The casts of text constants to dates, times and timestamps converted so far (see ConstantTemporalCastFold). */
+    private final ConstantTemporalCastFold temporalCastFold = new ConstantTemporalCastFold();
+    /** What each comparison read so far settles for every row (see ComparisonFacts). */
+    private final Map<BinaryOperationExpression, ComparisonFacts> comparisonFacts =
+        new LazyIdentityMap<BinaryOperationExpression, ComparisonFacts>();
+    /** The comparison whose facts were asked for last, and its facts: a row asks for the same node's several times. */
+    private BinaryOperationExpression factsComparison;
+    private ComparisonFacts factsOfComparison;
+    /** What each cast read so far settles for every row (see CastFacts). */
+    private final Map<CastExpression, CastFacts> castFacts = new LazyIdentityMap<CastExpression, CastFacts>();
+    /** Each qualified reference's qualifier and column joined by a point (see qualifiedNameOf). */
+    private final Map<ColumnReferenceExpression, String> qualifiedNames =
+        new LazyIdentityMap<ColumnReferenceExpression, String>();
+    /** Each reference's name among joined relations (see joinedReferenceNameOf). */
+    private final Map<ColumnReferenceExpression, String> joinedReferenceNames =
+        new LazyIdentityMap<ColumnReferenceExpression, String>();
+    /** The names held in the two maps together, at most MAX_NODE_FACTS before both start afresh. */
+    private int qualifiedNamesHeld;
+    /** Where each column reference reads its value, settled once for its node (see SettledColumnRead). */
+    private final Map<ColumnReferenceExpression, SettledColumnRead> settledReads =
+        new LazyIdentityMap<ColumnReferenceExpression, SettledColumnRead>();
+    /** The cast whose facts were asked for last, and its facts: its conversion asks for them again. */
+    private CastExpression factsCast;
+    private CastFacts factsOfCast;
+    /** The members each IN's subquery answered, where its node settled them (see SettledMembership). */
+    private final Map<InExpression, SettledMembership> settledMemberships =
+        new LazyIdentityMap<InExpression, SettledMembership>();
+    /** The position the last reference read at by a way no row decides, or -1 (see columnReferenceValue). */
+    private int stableOffset = -1;
+    /** Whether {@link #stableOffset} was found after the row around a subquery was looked in. */
+    private boolean stablePastOuterRow;
+    /** How deep the evaluation is inside a reference it made for the row at hand (see settleRead). */
+    private int referencesMadeForARow;
+    /** Whether the collation being settled looked for a column in the row around the query (see settledCollation). */
+    private boolean outerCollationRead;
+    /** The node facts held, and the most a visitor holds before it starts afresh. */
+    private int nodeFactsHeld;
+    private static final int MAX_NODE_FACTS = 4096;
+    // The questions this thread's evaluations have asked of a node itself so far (see nodeQuestionsAsked).
+    private static final ThreadLocal<long[]> NODE_QUESTIONS = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
     /** How many folded roots are being computed by the row's own arithmetic, inside out. */
     private int foldedRootDepth;
     /** Whether each operation read so far has a DECFLOAT operand (see isDecfloatOperation). */
@@ -626,10 +685,76 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (base != this.declaredTypeBase) {
             typeInferencer.clearMemo();
             splitPartsReadEmpty.clear();
+            forgetNodeFacts();
+        } else if (aliasToTable != this.declaredTypeAliasToTable || allTables != this.declaredTypeAllTables) {
+            // A column's collation is read through these too.
+            forgetNodeFacts();
         }
         this.declaredTypeBase = base;
         this.declaredTypeAliasToTable = aliasToTable;
         this.declaredTypeAllTables = allTables;
+    }
+
+    /**
+     * How many times the evaluations run by this thread have asked a comparison or a cast what its node settles
+     * for every row: a cast's source checks, the collation two texts compare under, whether a side is a UUID, and
+     * whether a side is compared as it was read. Each is asked once for a node while its facts are kept (see
+     * {@link ComparisonFacts} and {@link CastFacts}), so the count of a statement does not grow with its rows.
+     * Counted with them is what a node's settling spares the rows after the first: a column reference looked for
+     * by its name, a comparison carried out in full, and an IN's subquery judged and looked up.
+     *
+     * @return the count
+     */
+    public static long nodeQuestionsAsked() {
+        return NODE_QUESTIONS.get()[0];
+    }
+
+    /**
+     * Drops what the comparisons and casts read so far settled for every row: called when the relations a
+     * reference resolves in change, with which a node's static types and collations may.
+     */
+    private void forgetNodeFacts() {
+        comparisonFacts.clear();
+        factsComparison = null;
+        factsOfComparison = null;
+        castFacts.clear();
+        factsCast = null;
+        factsOfCast = null;
+        settledReads.clear();
+        settledMemberships.clear();
+        nodeFactsHeld = 0;
+    }
+
+    /** The facts of a comparison's node where they were made already, or null: nothing is made here. */
+    private ComparisonFacts heldFactsOf(final BinaryOperationExpression comparison) {
+        if (comparison == factsComparison) {
+            return factsOfComparison;
+        }
+        final ComparisonFacts facts = comparisonFacts.get(comparison);
+        if (facts != null) {
+            factsComparison = comparison;
+            factsOfComparison = facts;
+        }
+        return facts;
+    }
+
+    /** The facts of a comparison's node, made when first asked for. */
+    private ComparisonFacts factsOf(final BinaryOperationExpression comparison) {
+        if (comparison == factsComparison) {
+            return factsOfComparison;
+        }
+        ComparisonFacts facts = comparisonFacts.get(comparison);
+        if (facts == null) {
+            facts = new ComparisonFacts();
+            if (++nodeFactsHeld > MAX_NODE_FACTS) {
+                // Nodes made anew for each row would be held without end: start afresh.
+                forgetNodeFacts();
+            }
+            comparisonFacts.put(comparison, facts);
+        }
+        factsComparison = comparison;
+        factsOfComparison = facts;
+        return facts;
     }
 
     public void setMultiTableContext(final Map<String, Table> aliasToTable, final List<Table> allTables) {
@@ -642,6 +767,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         if (allTables != this.multiTableAllTables || aliasToTable != this.multiTableAliasToTable) {
             loneStarSplices.clear();
+            forgetNodeFacts();
         }
         this.multiTableAliasToTable = aliasToTable;
         this.multiTableAllTables = allTables;
@@ -659,6 +785,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * their FROM shape.
      */
     public void setFromClauseKeys(final Collection<String> keys) {
+        if (keys != this.fromClauseKeys && !Objects.equals(keys, this.fromClauseKeys)) {
+            // A qualified reference is read or refused by these names: what its node settled goes with them.
+            forgetNodeFacts();
+        }
         this.fromClauseKeys = keys;
     }
 
@@ -2151,15 +2281,45 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         return proceduralExecutor != null && proceduralExecutor.isExecutingOwnBlock();
     }
 
+    /**
+     * How many column references evaluated by this thread no relation in scope answered: each is refused as an
+     * invalid identifier whatever the row, the names in scope being the same for every row of a relation. A caller
+     * that catches a failed evaluation to try again asks this before and after it, to tell a name that will fail
+     * for every row from a value that failed for this one.
+     *
+     * @return the count
+     */
+    public static long unansweredNames() {
+        return UNANSWERED_NAMES.get()[0];
+    }
+
+    /**
+     * The column reference counted last by {@link #unansweredNames}: the very node of the expression evaluated.
+     *
+     * @return the reference, or null where this thread has found none unanswered
+     */
+    public static ColumnReferenceExpression lastUnansweredName() {
+        return LAST_UNANSWERED_NAME.get();
+    }
+
     @Override
     public Object visitColumnReference(final ColumnReferenceExpression expr) {
         // A TIMESTAMP_LTZ is an instant, read in the zone of the session reading it: a stored one keeps the
         // offset in force when it was written, so it is re-expressed here — live, an LTZ written under UTC
         // reads 16:04 +0530 under Asia/Kolkata, and HOUR, a cast to NTZ or TIME and TO_CHAR follow.
         // A cell a relation deferred raises its fault here, where a statement reads it (see DeferredFault).
+        final SettledColumnRead settled = settledReads.get(expr);
+        if (settled != null && readsAsSettled(settled)) {
+            return settledValue(settled);
+        }
         final Object read = SharedFunctionHelpers.inSessionZone(DeferredFault.read(columnReferenceValue(expr)));
+        final int offset = stableOffset;
+        final boolean pastOuterRow = stablePastOuterRow;
         final Expression drawn = mergedDrawItem(expr);
         if (drawn == null) {
+            if (offset >= 0 && settled == null) {
+                settleRead(expr, offset, pastOuterRow);
+            }
             return read;
         }
         if (readOnce(expr)) {
@@ -2204,8 +2364,98 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         return item;
     }
 
+    /**
+     * Whether a reference's settled position is where this row is read too: no result is held for the row's
+     * expressions, no lambda's parameter can stand for the name, no row around a subquery is given where the
+     * position was found past one, and the row is as wide as the position.
+     */
+    private boolean readsAsSettled(final SettledColumnRead settled) {
+        return resultContext == null && lambdaScopes.isEmpty() && row != null
+            && (!settled.pastOuterRow() || lateralContext == null) && settled.offset() < row.getValues().size();
+    }
+
+    /** The value at a reference's settled position, read as {@link #visitColumnReference} reads a column's. */
+    private Object settledValue(final SettledColumnRead settled) {
+        return SharedFunctionHelpers.inSessionZone(DeferredFault.read(row.getValue(settled.offset())));
+    }
+
+    /**
+     * Settles where a reference reads, once it read a row at a position no row decides and stands for no item its
+     * relation draws: a plain reference by name, of no position of its own.
+     */
+    private void settleRead(final ColumnReferenceExpression expr, final int offset, final boolean pastOuterRow) {
+        if (referencesMadeForARow > 0 || expr.getClass() != ColumnReferenceExpression.class
+                || expr.getPositionalOrdinal() != 0 || expr.getColumnName() == null
+                || expr.getColumnName().startsWith("$")) {
+            return;
+        }
+        if (++nodeFactsHeld > MAX_NODE_FACTS) {
+            forgetNodeFacts();
+        }
+        settledReads.put(expr, new SettledColumnRead(offset, pastOuterRow));
+    }
+
+    /**
+     * A qualified reference's qualifier and column joined by a point, joined once for the reference's node: the
+     * name is looked for in a relation's columns for every row, and a text joined anew is hashed anew.
+     *
+     * @param expr       the reference
+     * @param columnName its column as {@link #columnReferenceValue} reads it, which the node alone decides
+     */
+    private String qualifiedNameOf(final ColumnReferenceExpression expr, final String columnName) {
+        String name = qualifiedNames.get(expr);
+        if (name == null) {
+            name = expr.getTableName() + "." + columnName;
+            if (++qualifiedNamesHeld > MAX_NODE_FACTS) {
+                // References made anew for each row would be held without end: start afresh.
+                qualifiedNames.clear();
+                joinedReferenceNames.clear();
+                qualifiedNamesHeld = 1;
+            }
+            qualifiedNames.put(expr, name);
+        }
+        return name;
+    }
+
+    /**
+     * The name a reference is resolved under among joined relations - its column spelled, behind the last part of
+     * its qualifier where it has one - spelled once for the reference's node, as {@link #qualifiedNameOf} is.
+     *
+     * @param expr       the reference
+     * @param columnName its column as {@link #columnReferenceValue} reads it, which the node alone decides
+     */
+    private String joinedReferenceNameOf(final ColumnReferenceExpression expr, final String columnName) {
+        String name = joinedReferenceNames.get(expr);
+        if (name == null) {
+            final String spelledColumn = SqlIdentifiers.spellCanonicalEscaped(columnName);
+            name = expr.isQualified() ? lastQualifierPart(expr.getTableName()) + "." + spelledColumn : spelledColumn;
+            if (++qualifiedNamesHeld > MAX_NODE_FACTS) {
+                qualifiedNames.clear();
+                joinedReferenceNames.clear();
+                qualifiedNamesHeld = 1;
+            }
+            joinedReferenceNames.put(expr, name);
+        }
+        return name;
+    }
+
+    /**
+     * Whether a reference that reached its evaluator's own relation did so by a way no row decides: there are no
+     * joined relations to look in, or they were looked in once and do not hold it. A reference the joined
+     * relations answer row by row, or failed to answer for this row alone, is looked for anew for each row.
+     */
+    private boolean readsNoJoinedRelation(final ColumnReferenceExpression expr) {
+        return multiTableAllTables == null || queryExecutor == null
+            || multiTableRefMemo.get(expr) == MULTI_TABLE_MISS;
+    }
+
     /** The value a column reference reads, before an LTZ instant is re-expressed in the session's zone. */
     private Object columnReferenceValue(final ColumnReferenceExpression expr) {
+        // Counted with the questions a node is asked: a reference settled for its node is not looked for again.
+        NODE_QUESTIONS.get()[0]++;
+        // Set where the reference is read at a position no row decides (see SettledColumnRead).
+        stableOffset = -1;
+        stablePastOuterRow = false;
         // CONNECT_BY_ROOT <col> reads the hierarchy root row's copy of the column, materialized by the
         // CONNECT BY expansion as a hidden CONNECT_BY_ROOT$<col> column. Used WITHOUT a CONNECT BY clause
         // that column does not exist and Snowflake returns the column's own value (live-verified), so the
@@ -2213,10 +2463,14 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // this branch cannot recurse into itself.
         if (expr instanceof ConnectByRootExpression) {
             final ConnectByRootExpression root = (ConnectByRootExpression) expr;
+            // The references made here are made anew for each row: nothing is settled for them.
+            referencesMadeForARow++;
             try {
                 return visitColumnReference(new ColumnReferenceExpression(root.getColumnName()));
             } catch (final RuntimeException notAHierarchyQuery) {
                 return visitColumnReference(root.baseColumnReference());
+            } finally {
+                referencesMadeForARow--;
             }
         }
         // PRIOR <col> is only meaningful inside a CONNECT BY predicate, where the expansion supplies the
@@ -2225,10 +2479,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // "SQL compilation error: … invalid identifier 'PRIOR'" — so the same sentence is thrown here.
         if (expr instanceof PriorExpression) {
             final PriorExpression prior = (PriorExpression) expr;
+            referencesMadeForARow++;
             try {
                 return visitColumnReference(new ColumnReferenceExpression(prior.getColumnName()));
             } catch (final RuntimeException outsideConnectBy) {
                 throw new RuntimeException(SqlCompilationError.invalidIdentifier("PRIOR"));
+            } finally {
+                referencesMadeForARow--;
             }
         }
 
@@ -2356,6 +2613,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (memoized instanceof Integer) {
                 final int flatOffset = ((Integer) memoized).intValue();
                 if (flatOffset < row.getValues().size()) {
+                    stableOffset = flatOffset;
                     return row.getValue(flatOffset);
                 }
                 // A narrower row under the same context — distrust the cache for this row.
@@ -2368,9 +2626,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 // `FROM db.PUBLIC.A JOIN db.PUBLIC.AB` (live reads A's).
                 // The column part travels SPELLED, quoted where its canonical name needs quotes, so the
                 // resolver can tell the quoted "x" from the unquoted X it would otherwise fold it into.
-                final String spelledColumn = SqlIdentifiers.spellCanonicalEscaped(columnName);
-                final String refName = expr.isQualified()
-                    ? lastQualifierPart(expr.getTableName()) + "." + spelledColumn : spelledColumn;
+                final String refName = joinedReferenceNameOf(expr, columnName);
                 if (memoized != null) {
                     try {
                         return queryExecutor.resolveColumnInTables(row, multiTableAllTables, multiTableAliasToTable, refName);
@@ -2386,6 +2642,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                             row, multiTableAllTables, multiTableAliasToTable, refName, resolvedOffset);
                         multiTableRefMemo.put(expr,
                             resolvedOffset[0] >= 0 ? Integer.valueOf(resolvedOffset[0]) : MULTI_TABLE_DYNAMIC);
+                        // The offset the rows after this one are read at (see the memo's use above).
+                        stableOffset = resolvedOffset[0] >= 0 && resolvedOffset[0] < row.getValues().size()
+                            ? resolvedOffset[0] : -1;
                         return value;
                     } catch (final AmbiguousColumnException ambiguous) {
                         throw ambiguous;
@@ -2398,10 +2657,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
         // Try qualified name first if present
         if (expr.isQualified() && table != null) {
-            // Try exact match with qualified name
-            final String qualifiedName = expr.getTableName() + "." + columnName;
+            // Try exact match with qualified name, which the reference's node spells the same for every row
+            final String qualifiedName = qualifiedNameOf(expr, columnName);
             if (table.hasColumn(qualifiedName)) {
                 final int index = table.getColumnIndex(qualifiedName);
+                stableOffset = readsNoJoinedRelation(expr) ? index : -1;
                 return row.getValue(index);
             }
 
@@ -2447,6 +2707,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             // Try stripping the table alias and match column name only
             if (table.hasColumn(columnName)) {
                 final int index = table.getColumnIndex(columnName);
+                stableOffset = readsNoJoinedRelation(expr) ? index : -1;
+                stablePastOuterRow = true;
                 return row.getValue(index);
             }
 
@@ -2460,9 +2722,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
 
         // Unqualified column name
-        if (table != null && table.hasColumn(columnName)) {
-            final int index = table.getColumnIndex(columnName);
-            return row.getValue(index);
+        final int ownIndex = table == null ? -1 : table.findColumnIndex(columnName);
+        if (ownIndex >= 0) {
+            stableOffset = readsNoJoinedRelation(expr) ? ownIndex : -1;
+            return row.getValue(ownIndex);
         }
 
         // Try case-insensitive
@@ -2552,6 +2815,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // A positional reference is spelled the way it was written — live says '$3', not the
         // COLUMN<N> name it resolves through.
         refuseSequenceWithoutNextval(expr);
+        UNANSWERED_NAMES.get()[0]++;
+        LAST_UNANSWERED_NAME.set(expr);
         final SourcePosition at = ExpressionSource.resolve(expr.getPosition());
         // A sequence read that names no sequence echoes its qualifier spelled as written, quoted only where
         // the name needs it: live says '"lower".NEXTVAL' and 'NOSUCH.NEXTVAL'.
@@ -2822,6 +3087,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (expr.getOperator() == BinaryOperator.AND || expr.getOperator() == BinaryOperator.OR) {
             return logicalOperation(expr);
         }
+        final ComparisonFacts settled = heldFactsOf(expr);
+        if (settled != null && settled.isDirect() && typeInferencer.typesAreFixed()) {
+            return directComparison(expr, settled);
+        }
         Boolean folded = nullFoldedOperations.get(expr);
         if (folded == null) {
             folded = Boolean.valueOf(NullFoldedOperation.folds(expr, this));
@@ -2837,11 +3106,35 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 return foldedRoot(expr, tree);
             }
         }
-        if (COMPARISON_OPERATOR_NAMES.containsKey(expr.getOperator())) {
+        if (COMPARISON_OPERATOR_NAMES.containsKey(expr.getOperator()) && factsOf(expr).judgesConstants()) {
+            // Judged once: the judgement marks its operands and is done for the node from then on.
             arithmeticFold.markConstantComparison(expr.getLeft(), expr.getRight());
+        }
+        final boolean shifts = ConstantTemporalCastFold.mayShift(expr);
+        if (COMPARISON_OPERATOR_NAMES.containsKey(expr.getOperator())) {
+            // A comparison carried out in full: one settled as two values compared as read is not counted again.
+            NODE_QUESTIONS.get()[0]++;
+        }
+        if (shifts) {
+            // A folded cast shifted by an interval literal is computed for the first row that reaches it.
+            final Object held = temporalCastFold.heldShift(expr);
+            if (held != null) {
+                return held;
+            }
         }
         final Object left = expr.getLeft().accept(this);
         final Object right = expr.getRight().accept(this);
+        final Object result = operationOver(expr, left, right);
+        if (shifts) {
+            temporalCastFold.holdShift(expr, result);
+        } else if (COMPARISON_OPERATOR_NAMES.containsKey(expr.getOperator()) && typeInferencer.typesAreFixed()) {
+            judgeDirect(expr);
+        }
+        return result;
+    }
+
+    /** An operation over its two operands' values, read already: everything a binary operation does after them. */
+    private Object operationOver(final BinaryOperationExpression expr, final Object left, final Object right) {
         if (ARITHMETIC_OPERATORS.contains(expr.getOperator())
                 || COMPARISON_OPERATOR_NAMES.containsKey(expr.getOperator())) {
             refuseOverflowingFloatText(left, right, expr.getLeft());
@@ -2856,6 +3149,98 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             // quotient — and is resolved HERE, only once a refusal has actually fired.
             throw new RuntimeException(overflow.messageWith(overflowNullability(expr, overflow)));
         }
+    }
+
+    /**
+     * Judges, once a comparison was carried out for a row, whether its node is one of two values compared as they
+     * are read (see {@link ComparisonFacts#isDirect}), and settles how each operand is read where no row decides
+     * it: a column at its settled position, a literal as its value.
+     */
+    private void judgeDirect(final BinaryOperationExpression expr) {
+        final ComparisonFacts facts = factsOf(expr);
+        if (facts.directJudged() || !facts.decfloatSettled()) {
+            return;
+        }
+        if (facts.isDecfloat() || expr.getLeft() instanceof SubqueryExpression
+                || expr.getRight() instanceof SubqueryExpression) {
+            facts.judgeDirect(false);
+        } else if (facts.asRead(true) && facts.asRead(false)) {
+            facts.judgeDirect(true);
+            settleDirectOperand(expr.getLeft(), facts, true);
+            settleDirectOperand(expr.getRight(), facts, false);
+        }
+        // A side not settled as read yet - its value was NULL for this row - is judged with a later row.
+    }
+
+    private void settleDirectOperand(final Expression operand, final ComparisonFacts facts, final boolean onLeft) {
+        if (operand.getClass() == ColumnReferenceExpression.class) {
+            facts.settleRead(onLeft, settledReads.get(operand));
+        } else if (operand.getClass() == LiteralExpression.class) {
+            facts.settleLiteral(onLeft, ((LiteralExpression) operand).getValue());
+        }
+    }
+
+    /**
+     * A comparison whose node is settled as one of two values compared as read: each operand read where its node
+     * settled it, and two values that ask for nothing more - neither a text, or two texts compared under no
+     * collation and as no UUID - compared at once. Every other pair of values goes the way every comparison goes
+     * from its operands' values on, and so does a refusal: this is {@link #visitBinaryOperation} without what the
+     * node answered the same for every row.
+     */
+    private Object directComparison(final BinaryOperationExpression expr, final ComparisonFacts facts) {
+        final Object left = directOperand(expr.getLeft(), facts, true);
+        final Object right = directOperand(expr.getRight(), facts, false);
+        if (left == null || right == null) {
+            // NULL beside anything is UNKNOWN, for each of the six comparisons.
+            return null;
+        }
+        if (facts.uuidSettled()) {
+            final boolean plain = !(left instanceof CharSequence) && !(right instanceof CharSequence)
+                || left instanceof String && right instanceof String && !facts.readsUuid()
+                    && facts.collationSettled() && facts.collation() == null;
+            if (plain) {
+                try {
+                    switch (expr.getOperator()) {
+                        case EQUAL:
+                            return Boolean.valueOf(ExpressionArithmetic.equals(left, right));
+                        case NOT_EQUAL:
+                            return Boolean.valueOf(!ExpressionArithmetic.equals(left, right));
+                        case LESS_THAN:
+                            return Boolean.valueOf(compare(left, right) < 0);
+                        case LESS_THAN_OR_EQUAL:
+                            return Boolean.valueOf(compare(left, right) <= 0);
+                        case GREATER_THAN:
+                            return Boolean.valueOf(compare(left, right) > 0);
+                        case GREATER_THAN_OR_EQUAL:
+                            return Boolean.valueOf(compare(left, right) >= 0);
+                        default:
+                            break;
+                    }
+                } catch (final RawRangeOverflow overflow) {
+                    throw new RuntimeException(overflow.messageWith(overflowNullability(expr, overflow)));
+                }
+            }
+        }
+        return operationOver(expr, left, right);
+    }
+
+    /** An operand of a comparison compared as read: at its settled position, as its literal, or evaluated. */
+    private Object directOperand(final Expression operand, final ComparisonFacts facts, final boolean onLeft) {
+        final SettledColumnRead read = facts.read(onLeft);
+        if (read != null && readsAsSettled(read)) {
+            return settledValue(read);
+        }
+        if (facts.isLiteral(onLeft)) {
+            return facts.literalValue(onLeft);
+        }
+        if (resultContext == null && operand instanceof BinaryOperationExpression
+                && ConstantTemporalCastFold.mayShift((BinaryOperationExpression) operand)) {
+            final Object held = temporalCastFold.heldShift((BinaryOperationExpression) operand);
+            if (held != null) {
+                return held;
+            }
+        }
+        return operand.accept(this);
     }
 
     /**
@@ -3108,6 +3493,21 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /** Whether either operand of an operation is a DECFLOAT, which makes the operation one (see decfloatOperation). */
+    /**
+     * {@link #isDecfloatOperation}, read from what the operation's node keeps where its facts are kept: the row's
+     * comparison has asked for them already, so nothing is looked up again.
+     */
+    private boolean settledDecfloatOperation(final BinaryOperationExpression expr) {
+        if (!typeInferencer.typesAreFixed()) {
+            return isDecfloatOperation(expr);
+        }
+        final ComparisonFacts facts = factsOf(expr);
+        if (!facts.decfloatSettled()) {
+            facts.settleDecfloat(isDecfloatOperation(expr));
+        }
+        return facts.isDecfloat();
+    }
+
     private boolean isDecfloatOperation(final BinaryOperationExpression expr) {
         Boolean decfloat = decfloatOperations.get(expr);
         if (decfloat == null) {
@@ -3425,16 +3825,19 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             || expr.getOperator() == BinaryOperator.MULTIPLY || expr.getOperator() == BinaryOperator.DIVIDE
             || expr.getOperator() == BinaryOperator.MODULO;
         final boolean compared = COMPARISON_OPERATOR_NAMES.containsKey(expr.getOperator());
-        if ((arithmetic || compared) && isDecfloatOperation(expr)) {
+        if ((arithmetic || compared) && settledDecfloatOperation(expr)) {
             return decfloatOperation(expr.getOperator(), computedOperand(leftValue, expr.getLeft()),
                 computedOperand(rightValue, expr.getRight()));
         }
+        // What the comparison's node settles for every row is read once (see ComparisonFacts).
+        final ComparisonFacts facts = compared && typeInferencer.typesAreFixed() ? factsOf(expr) : null;
         final Object left = arithmetic ? textArithmeticOperand(expr.getLeft(), leftValue, expr.getRight(), rightValue)
-            : compared ? variantComparisonOperand(expr.getLeft(), leftValue, expr.getRight(), rightValue, true)
+            : compared ? variantComparisonOperand(facts, expr.getLeft(), leftValue, expr.getRight(), rightValue, true)
             : leftValue;
         final Object right = arithmetic ? textArithmeticOperand(expr.getRight(), rightValue, expr.getLeft(), leftValue)
             : booleanComparisonOperand(expr, leftValue, compared
-                ? variantComparisonOperand(expr.getRight(), rightValue, expr.getLeft(), leftValue, false) : rightValue);
+                ? variantComparisonOperand(facts, expr.getRight(), rightValue, expr.getLeft(), leftValue, false)
+                : rightValue);
         switch (expr.getOperator()) {
             case ADD:
                 return ExpressionArithmetic.add(arithmeticOperand(expr.getLeft(), left),
@@ -6883,6 +7286,45 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     @Override
     public Object visitCast(final CastExpression expr) {
+        // The source checks read the cast's node and its operand's static type alone: once every one has passed
+        // for a row they pass for each row after it (see CastFacts). A subquery's row shape and a lambda
+        // parameter's type are read where they stand, so a cast over either is checked for every row.
+        CastFacts facts = castFacts.get(expr);
+        if (facts == null) {
+            facts = new CastFacts();
+            if (++nodeFactsHeld > MAX_NODE_FACTS) {
+                forgetNodeFacts();
+            }
+            castFacts.put(expr, facts);
+        }
+        factsCast = expr;
+        factsOfCast = facts;
+        final boolean typesFixed = typeInferencer.typesAreFixed();
+        if (!typesFixed || !facts.sourceChecked()) {
+            NODE_QUESTIONS.get()[0]++;
+            rejectCastSource(expr);
+            if (typesFixed && !(expr.getExpression() instanceof SubqueryExpression)) {
+                facts.settleSourceChecked();
+            }
+        }
+        if (resultHolds(expr)) {
+            return DeferredFault.read(resultContext.get(canonicalPrintOf(expr)));
+        }
+        if (facts.marksOperand()) {
+            arithmeticFold.markUnconverted(expr.getExpression());
+        }
+        // A text constant cast to a date, a time or a timestamp is converted for the first row that reaches it.
+        final Object held = temporalCastFold.held(expr);
+        if (held != null) {
+            return held;
+        }
+        final Object converted = castEvaluated(expr, expr.getExpression().accept(this));
+        temporalCastFold.hold(expr, converted);
+        return converted;
+    }
+
+    /** Refuses a cast whose source's static type its target does not take: every check a cast makes of its node. */
+    private void rejectCastSource(final CastExpression expr) {
         rejectRowCastSource(expr);
         rejectFileCastSource(expr);
         rejectGeoCastSource(expr);
@@ -6899,11 +7341,6 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         rejectNonObjectCastSource(expr);
         rejectIntervalCastSource(expr);
         rejectIllegalStructuredCast(expr);
-        if (resultHolds(expr)) {
-            return DeferredFault.read(resultContext.get(canonicalPrintOf(expr)));
-        }
-        arithmeticFold.markUnconverted(expr.getExpression());
-        return castEvaluated(expr, expr.getExpression().accept(this));
     }
 
     /** Whether a cast turns a DECFLOAT into text. */
@@ -6973,6 +7410,26 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             ? read : null;
     }
 
+    /**
+     * The type a cast's target text names, parsed once for the cast's node while the session's TIMESTAMP mapping
+     * stands (see {@link CastFacts#target}); parsed where it stands for a cast that keeps no facts.
+     */
+    private DataType castTargetType(final CastExpression expr) {
+        final CastFacts facts = expr == factsCast ? factsOfCast : castFacts.get(expr);
+        if (facts == null) {
+            return TypeInferencer.typeForName(expr.getTargetType());
+        }
+        final String mapping = SessionTimestampMapping.current();
+        DataType target = facts.target(mapping);
+        if (target == null) {
+            target = TypeInferencer.typeForName(expr.getTargetType());
+            if (target != null) {
+                facts.holdTarget(target, mapping);
+            }
+        }
+        return target;
+    }
+
     /** {@link #castEvaluated}, the fraction scale settled. */
     private Object castConverted(final CastExpression expr, final Object carried) {
         if (isVariantJsonNullCast(expr, carried)) {
@@ -6989,7 +7446,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return convertToDeclaredTarget(expr, Decfloats.text((BigDecimal) carried));
         }
         if (isComputedFloat(carried, expr.getExpression())
-                && NumericType.isDecfloat(TypeInferencer.typeForName(expr.getTargetType()))) {
+                && NumericType.isDecfloat(castTargetType(expr))) {
             // A FLOAT computed while the statement runs keeps 18 significant digits as a DECFLOAT, where a folded one
             // converts at its exact binary value (see FloatConstantFold).
             return castConverted(expr, Decfloats.computed((Number) carried, "TO_DECFLOAT"));
@@ -6998,11 +7455,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // and is cast to a date, a time, a timestamp, a BOOLEAN or a BINARY as one: [1,2][0]::DATE and
         // GET({'n': 1}, 'n')::DATE are "Failed to cast variant value 1 to DATE", as PARSE_JSON('1')::DATE is
         // (live-verified).
-        final DataType castTo = TypeInferencer.typeForName(expr.getTargetType());
+        final DataType castTo = castTargetType(expr);
         final Object value = (carried instanceof Number || carried instanceof Boolean || carried instanceof String)
             && (castTo instanceof DateTimeType || castTo instanceof BooleanType || castTo instanceof BinaryType)
             && typeInferencer.infer(expr.getExpression()) instanceof VariantType ? asVariantValue(carried) : carried;
-        if (TypeInferencer.typeForName(expr.getTargetType()) instanceof StringType) {
+        if (castTargetType(expr) instanceof StringType) {
             final String intervalText = intervalTextAsDeclared(expr.getExpression(), value);
             if (intervalText != null) {
                 return convertToDeclaredTarget(expr, intervalText);
@@ -7014,7 +7471,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                     && HexDoubleText.isSignedWithoutExponent(((String) value).trim())) {
                 return null;
             }
-            // TRY_CAST: a conversion that would fail (e.g. a non-numeric string to NUMBER) yields NULL.
+            // TRY_CAST: a conversion that would fail (e.g. a non-numeric string to NUMBER) yields NULL. A text the
+            // conversion is certain to refuse is answered without the refusal being raised and caught, which a
+            // column of such texts would pay for row by row.
+            if (ValueCaster.refusesText(value, expr.getTargetType())) {
+                return null;
+            }
             try {
                 return convertToDeclaredTarget(expr, value);
             } catch (final RuntimeException e) {
@@ -7023,12 +7485,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         if (value instanceof VariantValue && (((VariantValue) value).node().isNumber()
                 || ((VariantValue) value).node().isBoolean())
-                && TypeInferencer.typeForName(expr.getTargetType()) instanceof BinaryType) {
+                && castTargetType(expr) instanceof BinaryType) {
             // A VARIANT number or boolean is no binary: [1][0]::BINARY is refused as the variant's (live-verified).
             throw VariantTemporalCasts.failure(value, "BINARY");
         }
         if (VariantTemporalCasts.readsVariantTemporalText(value, typeInferencer.infer(expr.getExpression()),
-                TypeInferencer.typeForName(expr.getTargetType()))) {
+                castTargetType(expr))) {
             return convertToDeclaredTarget(expr, VariantTemporalCasts.temporalText(value));
         }
         final String variantTarget = variantCastTarget(expr, value);
@@ -7606,7 +8068,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // The source's nullability travels with the value: an out-of-range number prints it as part of
         // the type it could not fit, and this is the only frame that still holds the source expression.
         final Object converted = ValueCaster.castValue(vectorAsCastText(value, expr), expr.getTargetType(),
-            mayBeNull(expr.getExpression()), recursiveStepPrecision(expr.getExpression()),
+            mayBeNull(expr.getExpression()), settledStepPrecision(expr),
             value instanceof BigDecimal ? exactSourceScale(expr.getExpression()) : -1);
         // A cast to a width-declared BINARY holds the bytes to it as the string cast holds its text:
         // TO_BINARY('ABCDEF', 'HEX')::BINARY(2) is "Binary value 'ABCDEF' is too long and would be truncated", where
@@ -15798,10 +16260,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * where live echoes whichever was written. That is a rendering difference, not a difference in
      * what is rejected, the same choice the {@code ||} chain rule already makes.
      */
-    private static final Map<BinaryOperator, String> COMPARISON_OPERATOR_NAMES = new HashMap<>();
+    private static final Map<BinaryOperator, String> COMPARISON_OPERATOR_NAMES =
+        new EnumMap<BinaryOperator, String>(BinaryOperator.class);
 
     /** The arithmetic operators, which read a text beside a FLOAT as one. */
-    private static final Set<BinaryOperator> ARITHMETIC_OPERATORS = Set.of(BinaryOperator.ADD,
+    private static final Set<BinaryOperator> ARITHMETIC_OPERATORS = EnumSet.of(BinaryOperator.ADD,
         BinaryOperator.SUBTRACT, BinaryOperator.MULTIPLY, BinaryOperator.DIVIDE, BinaryOperator.MODULO);
 
     static {
@@ -18339,8 +18802,22 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /**
      * The precision a cast's source is tagged by where it reads its recursive CTE's step inside the term: the plan
      * knows no interval of those values, so the widest, 38, whatever the column's type; 0 for any other source (see
-     * {@link ValueCaster#castValue(Object, String, boolean, int)}).
+     * {@link ValueCaster#castValue(Object, String, boolean, int)}). Settled once for the cast's node where its
+     * facts are kept: the relations its source's references resolve in are the same for every row.
      */
+    private int settledStepPrecision(final CastExpression cast) {
+        final CastFacts facts = !typeInferencer.typesAreFixed() ? null
+            : cast == factsCast ? factsOfCast : castFacts.get(cast);
+        if (facts == null) {
+            return recursiveStepPrecision(cast.getExpression());
+        }
+        if (!facts.stepPrecisionSettled()) {
+            facts.settleStepPrecision(recursiveStepPrecision(cast.getExpression()));
+        }
+        return facts.stepPrecision();
+    }
+
+    /** {@link #settledStepPrecision}, read from the source's references where they stand. */
     private int recursiveStepPrecision(final Expression source) {
         final ColumnReferenceCollectWalk walk = new ColumnReferenceCollectWalk();
         source.accept(walk);
@@ -18410,8 +18887,22 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (isBaseCatalogTable(owner)) {
             return StoredRead.COLUMN;
         }
-        final TableColumn column = owner.getColumn(ref.getColumnName());
+        final TableColumn column = columnRead(owner, ref);
         return column == null ? StoredRead.NONE : column.getStoredRead();
+    }
+
+    /**
+     * The column of its relation a reference reads: the one of its name, and for a reference written {@code $n} over
+     * a relation that has no column of the name such a reference goes by, the relation's column at that position -
+     * the n-th column of a derived table, whatever it is called. Null where the position is past the relation's
+     * columns.
+     */
+    private static TableColumn columnRead(final Table owner, final ColumnReferenceExpression ref) {
+        if (ref.getPositionalOrdinal() <= 0 || owner.hasColumn(ref.getColumnName())) {
+            return owner.getColumn(ref.getColumnName());
+        }
+        final RelationSlot slot = RelationSlot.at(owner, ref.getPositionalOrdinal());
+        return slot == null || slot.isPastFields() ? null : owner.columnsView().get(slot.getColumn());
     }
 
     /** How the innermost scope around this one that holds a column reads it, or none where no scope holds it. */
@@ -20928,6 +21419,16 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final Object value = expr.getValue().accept(this);
 
         if (expr.hasSubquery()) {
+            // A subquery that reads nothing of the row answered its members for an earlier row (see
+            // SettledMembership): a subject they answer is looked up in them.
+            final SettledMembership settled = value == null ? null : settledMemberships.get(expr);
+            if (settled != null && settled.readFrom(subqueryMemo) && typeInferencer.typesAreFixed()
+                    && settled.members().answers(value)) {
+                if (settled.members().contains(value)) {
+                    return !expr.isNot();
+                }
+                return settled.members().hasNull() ? null : expr.isNot();
+            }
             final Expression drawn = bareSharedDrawItem(expr.getSubquery());
             if (drawn != null) {
                 // The plan folds the query into the test, so its draw is the row's: ENCRYPT('msg', 'key') IN
@@ -20936,8 +21437,23 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 return value == null || member == null ? null : equals(value, member) != expr.isNot();
             }
             // IN with subquery
-            return evaluateInSubquery(value, expr.getSubquery(), expr.isNot(), collationOf(expr.getValue()),
+            NODE_QUESTIONS.get()[0]++;
+            outerCollationRead = false;
+            final ExpressionCollation subjectCollation = collationOf(expr.getValue());
+            final boolean subjectStands = !outerCollationRead;
+            final Object answer = evaluateInSubquery(value, expr.getSubquery(), expr.isNot(), subjectCollation,
                 expr.getValue());
+            if (value != null && settled == null && subjectStands && subqueryMemo != null
+                    && typeInferencer.typesAreFixed()) {
+                final PreparedInSet probed = subqueryEvaluator.lastProbedSet();
+                if (probed != null) {
+                    if (++nodeFactsHeld > MAX_NODE_FACTS) {
+                        forgetNodeFacts();
+                    }
+                    settledMemberships.put(expr, new SettledMembership(probed, subqueryMemo));
+                }
+            }
+            return answer;
         }
 
         // IN with a value list, using three-valued logic:
@@ -21496,6 +22012,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
         }
         if (ref.getTableName() != null && !(table != null && table.hasColumn(ref.getTableName() + "." + colName))) {
+            outerCollationRead = true;
             final TableColumn outer = OuterNameBindings.collatedColumn(lateralContext,
                 ref.getTableName() + "." + colName);
             if (outer != null) {
@@ -21513,6 +22030,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
         }
         if (ref.getTableName() == null) {
+            outerCollationRead = true;
             final TableColumn outer = OuterNameBindings.collatedColumn(lateralContext, colName);
             if (outer != null) {
                 return outer;
@@ -21566,8 +22084,19 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      */
     private Integer uuidOrder(final BinaryOperationExpression comparison, final Object left,
                               final Object right) {
-        if (!(typeInferencer.infer(comparison.getLeft()) instanceof UuidType)
-                && !(typeInferencer.infer(comparison.getRight()) instanceof UuidType)) {
+        final ComparisonFacts facts = typeInferencer.typesAreFixed() ? factsOf(comparison) : null;
+        final boolean either;
+        if (facts != null && facts.uuidSettled()) {
+            either = facts.readsUuid();
+        } else {
+            NODE_QUESTIONS.get()[0]++;
+            either = typeInferencer.infer(comparison.getLeft()) instanceof UuidType
+                || typeInferencer.infer(comparison.getRight()) instanceof UuidType;
+            if (facts != null) {
+                facts.settleUuid(either);
+            }
+        }
+        if (!either) {
             return null;
         }
         if (!(left instanceof CharSequence) || !(right instanceof CharSequence)) {
@@ -21578,6 +22107,57 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /**
+     * {@link #comparisonCollation(BinaryOperationExpression)}, settled once for the comparison's node where it
+     * reads the collations of this evaluator's own relations alone: those are the same for every row. Where an
+     * operand's column is looked for in the row around the query the collation is settled for each row, that
+     * row's names being given anew, and one that is refused is settled never.
+     */
+    private CollationSpec settledCollation(final BinaryOperationExpression comparison) {
+        if (!typeInferencer.typesAreFixed()) {
+            return comparisonCollation(comparison);
+        }
+        final ComparisonFacts facts = factsOf(comparison);
+        if (facts.collationSettled()) {
+            return facts.collation();
+        }
+        outerCollationRead = false;
+        NODE_QUESTIONS.get()[0]++;
+        final CollationSpec rules = comparisonCollation(comparison);
+        if (!outerCollationRead) {
+            facts.settleCollation(rules);
+        }
+        return rules;
+    }
+
+    /**
+     * How a comparison orders its operands where it orders them plainly: two texts as texts compare, with no
+     * collation, UUID or VARIANT reading in force, or two exact numbers by value. A scan asks this before it
+     * judges a chunk of rows by the least and the greatest value of a column (see ChunkBounds): only then are
+     * those the bounds of what the comparison answers.
+     *
+     * @param comparison a comparison of two operands
+     * @return TEXT or NUMBER, or null where the comparison converts an operand or orders it another way
+     */
+    public ChunkValueKind plainOrderOf(final BinaryOperationExpression comparison) {
+        if (!COMPARISON_OPERATOR_NAMES.containsKey(comparison.getOperator()) || isDecfloatOperation(comparison)) {
+            return null;
+        }
+        final DataType left = typeInferencer.infer(comparison.getLeft());
+        final DataType right = typeInferencer.infer(comparison.getRight());
+        if (left instanceof UuidType || right instanceof UuidType) {
+            return null;
+        }
+        if (left instanceof StringType && right instanceof StringType) {
+            return comparisonCollation(comparison) == null ? ChunkValueKind.TEXT : null;
+        }
+        if (left instanceof NumericType && right instanceof NumericType && NumericType.isExactNumber(left)
+                && NumericType.isExactNumber(right)) {
+            return ChunkValueKind.NUMBER;
+        }
+        return null;
+    }
+
+    /**
      * The order a comparison of two STRINGS takes under the collation its operands carry, or null when
      * they carry none (or either value is no string) and the ordinary comparison stands.
      */
@@ -21585,7 +22165,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (!(left instanceof String) || !(right instanceof String)) {
             return null;
         }
-        final CollationSpec rules = comparisonCollation(comparison);
+        final CollationSpec rules = settledCollation(comparison);
         return rules == null ? null : Integer.valueOf(rules.compare((String) left, (String) right));
     }
 
@@ -22558,12 +23138,38 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      */
     private Object variantComparisonOperand(final Expression operand, final Object value, final Expression other,
                                             final Object otherValue, final boolean onLeft) {
+        return variantComparisonOperand(null, operand, value, other, otherValue, onLeft);
+    }
+
+    /**
+     * {@link #variantComparisonOperand(Expression, Object, Expression, Object, boolean)} for a comparison whose
+     * node keeps what it settles: once both operands' static types are read and say that this side is no VARIANT
+     * and that nothing converts it beside the other, its value is the answer for every row.
+     *
+     * @param facts the comparison's facts, or null to settle nothing
+     */
+    private Object variantComparisonOperand(final ComparisonFacts facts, final Expression operand, final Object value,
+                                            final Expression other, final Object otherValue, final boolean onLeft) {
         if (value == null) {
             return null;
         }
+        if (facts != null && facts.asRead(onLeft)) {
+            return value;
+        }
+        if (facts != null) {
+            NODE_QUESTIONS.get()[0]++;
+        }
         final DataType inferred = typeInferencer.infer(operand);
-        return comparedAs(operand, value, inferred, inferred != null ? inferred : scriptVariableType(operand),
-            comparisonOperandType(other), otherValue, onLeft);
+        final DataType own = inferred != null ? inferred : scriptVariableType(operand);
+        final DataType besideInferred = typeInferencer.infer(other);
+        final DataType beside = besideInferred != null ? besideInferred : scriptVariableType(other);
+        if (facts != null && inferred != null && besideInferred != null && !(own instanceof VariantType)
+                && VariantComparisonOperands.conversionTarget(own, beside, onLeft) == null) {
+            // No target and no VARIANT of its own: the value is compared as it was read, whatever the row.
+            facts.settleAsRead(onLeft);
+            return value;
+        }
+        return comparedAs(operand, value, inferred, own, beside, otherValue, onLeft);
     }
 
     /**

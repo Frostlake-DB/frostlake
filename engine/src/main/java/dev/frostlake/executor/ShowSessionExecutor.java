@@ -406,12 +406,12 @@ final class ShowSessionExecutor {
         if (warehouse == null) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Warehouse", warehouseName));
         }
-        // ENABLE_USE_STABLE_PATH is listed as the system sets it, FALLBACK_WAREHOUSE at its default; a warehouse sets
-        // neither here.
+        // ENABLE_USE_STABLE_PATH is listed as the system sets it, FALLBACK_WAREHOUSE at its default unless an
+        // interactive warehouse names one.
         final Object[][] params = {
             {"ENABLE_USE_STABLE_PATH", "true", "true", "BOOLEAN", "Add support for stable path"},
-            {"FALLBACK_WAREHOUSE", "", "", "STRING",
-                "If not null, the warehouse to use as a fallback for statements that timed out"},
+            {"FALLBACK_WAREHOUSE", warehouse.getFallbackWarehouse() == null ? "" : warehouse.getFallbackWarehouse(),
+                "", "STRING", "If not null, the warehouse to use as a fallback for statements that timed out"},
             {"MAX_CONCURRENCY_LEVEL", String.valueOf(warehouse.getMaxConcurrencyLevel()), "8", "NUMBER",
                 "Maximum number of SQL statements a warehouse cluster can execute concurrently "
                     + "before queuing them. Small SQL statements count as a fraction of 1."},
@@ -421,7 +421,7 @@ final class ShowSessionExecutor {
                     + "canceled if they are queued on a warehouse for longer than this amount of "
                     + "time; disabled if set to zero."},
             {"STATEMENT_TIMEOUT_IN_SECONDS",
-                String.valueOf(warehouse.getStatementTimeoutSeconds()), "172800", "NUMBER",
+                String.valueOf(warehouse.getStatementTimeoutParameter()), "172800", "NUMBER",
                 "Timeout in seconds for statements: statements are automatically canceled if they "
                     + "run for longer; if set to zero, max value (604800) is enforced."}
         };
@@ -431,7 +431,8 @@ final class ShowSessionExecutor {
             if (!matchesParameterFilter(key, likePattern)) {
                 continue;
             }
-            final String level = warehouse.isParameterSetOnWarehouse(key) ? "WAREHOUSE"
+            final String level = warehouse.isParameterSetOnWarehouse(key)
+                    || "FALLBACK_WAREHOUSE".equals(key) && warehouse.getFallbackWarehouse() != null ? "WAREHOUSE"
                 : SystemParameters.value(key) != null ? "SYSTEM" : "";
             rows.add(new Row(Arrays.asList(key, param[1], param[2], level, param[4], param[3])));
         }

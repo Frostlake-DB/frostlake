@@ -18,6 +18,7 @@ package dev.frostlake;
 import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.executor.DatabaseLocalStatements;
 import dev.frostlake.executor.DeferredWaits;
+import dev.frostlake.executor.LoneRefreshRequest;
 import dev.frostlake.executor.ParallelDmlRequest;
 import dev.frostlake.executor.ParallelReadRequest;
 import dev.frostlake.executor.ReadOnlyBodies;
@@ -32,16 +33,16 @@ import dev.frostlake.metastore.DatabaseReads;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionSettings;
-import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.transaction.EngineLockRelease;
 import dev.frostlake.transaction.OptimisticReadGate;
-import dev.frostlake.transaction.OptimisticWriteGate;
-import dev.frostlake.transaction.RowsToHold;
 import dev.frostlake.transaction.ScriptedLocks;
+import dev.frostlake.transaction.SharedRefresh;
+import dev.frostlake.transaction.SharedRefreshHolds;
 
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
@@ -60,9 +61,11 @@ public final class EngineAccess {
 
     /** How long a scheduled run that waited for a lock asks for the engine at a time (see scheduledRunRelease). */
     private static final long SCHEDULED_RUN_ASK_MILLIS = 10L;
+    /** How long apart work that stands behind the waiting requests looks whether they have the engine. */
+    private static final long STAND_BEHIND_LOOK_NANOS = 200_000L;
 
     private final DatabaseEngine engine;
-    private final ReentrantReadWriteLock engineLock = new ReentrantReadWriteLock();
+    private final EngineLock engineLock = new EngineLock();
     private final ReentrantReadWriteLock allData = new ReentrantReadWriteLock();
     private final EngineDataLock dataLock;
     /** What requests have read of the catalog to judge statements, kept while no request runs alone. */
@@ -145,13 +148,45 @@ public final class EngineAccess {
             }
 
             @Override
+            public boolean keepsQueriesWaiting() {
+                return engineLock.isWriteLockedByCurrentThread() || dataLock.holdsAll();
+            }
+
+            @Override
             public boolean guardsCallers() {
                 return guardsCallers;
+            }
+
+            @Override
+            public void standBehindWaiting() {
+                letWaitingIn();
             }
         });
     }
 
-    ReentrantReadWriteLock engineLock() {
+    /**
+     * Comes back once every thread that waits for the engine now has been given it: for work that held the engine
+     * alone, let it go and will ask for it again, and holds nothing of it meanwhile. Asked at once, the lock could
+     * be given to this thread again before a request that waited for the work to end: the readers among them are
+     * let in as the work lets go, but among the writers of one phase the order is the JDK lock's, which is not
+     * fair (see {@link EnginePhases}). A thread that holds the engine has nobody to stand behind, and one that is
+     * interrupted - its scheduler stops - goes on.
+     */
+    void letWaitingIn() {
+        if (heldByCurrentThread()) {
+            return;
+        }
+        for (final Thread waiting : engineLock.waiting()) {
+            while (engineLock.waits(waiting)) {
+                if (Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                LockSupport.parkNanos(STAND_BEHIND_LOOK_NANOS);
+            }
+        }
+    }
+
+    EngineLock engineLock() {
         return engineLock;
     }
 
@@ -208,6 +243,44 @@ public final class EngineAccess {
         dataLock.releaseAll();
         holds.releaseAll();
         engineLock.readLock().unlock();
+    }
+
+    /**
+     * Whether a refresh of a dynamic table sent for itself shares the engine on this engine (see
+     * {@link SharedRefreshHolds}): where sessions compute beside each other and statements hold the rows of single
+     * tables, and a refresh may let the engine go while it computes.
+     *
+     * @return false where such a refresh holds the engine alone
+     */
+    boolean refreshesSharing() {
+        return parallelWrites && dataLock.byDatabase() && engine.getConfig().isDynamicTableRefreshBesideRequests();
+    }
+
+    /**
+     * Runs the scheduler's refreshes of one turn of its sweep sharing the engine, each taking of the data what its
+     * steps need, as a session's ALTER DYNAMIC TABLE … REFRESH does where {@link #refreshesSharing}. The calling
+     * thread holds nothing of the engine.
+     *
+     * @param work the refreshes
+     */
+    void runRefreshingSharing(final Runnable work) {
+        final EngineDatabaseHolds databases = new EngineDatabaseHolds(engineLock, dataLock, databaseLocks);
+        final EngineRefreshHolds refreshing = new EngineRefreshHolds(engineLock, dataLock, databases);
+        arrive();
+        engineLock.readLock().lock();
+        final DatabaseReader displaced = DatabaseReads.bind(databases);
+        databaseHolds.set(databases);
+        final SharedRefreshHolds enclosing = SharedRefresh.begin(refreshing);
+        try {
+            work.run();
+        } finally {
+            SharedRefresh.end(enclosing);
+            refreshing.releaseHeld();
+            databaseHolds.remove();
+            DatabaseReads.restore(displaced);
+            databases.releaseAll();
+            engineLock.readLock().unlock();
+        }
     }
 
     /** Takes the data alone, sharing the engine: for what changes rows and no object of the catalog. */
@@ -343,14 +416,14 @@ public final class EngineAccess {
             ? readingGate() : null;
         // So may a DML statement of an open transaction: its changes stay in the transaction's write set, and
         // it holds the data alone only to settle which tables the transaction holds from then on.
-        OptimisticWriteGate computing = !readOnly && parallelWrites && ParallelDmlRequest.candidate(sql)
-            ? computingGate() : null;
+        EngineComputingGate computing = !readOnly && parallelWrites && ParallelDmlRequest.candidate(sql)
+            ? new EngineComputingGate(dataLock, beside) : null;
         // A COMMIT or a ROLLBACK of a transaction that holds nothing but rows applies or drops them holding
         // the data alone, as a statement that computed its changes does.
         final boolean endsRows = !readOnly && parallelWrites && computing == null
             && session.isInTransaction() && ParallelDmlRequest.endsTransaction(sql);
         if (endsRows) {
-            computing = computingGate();
+            computing = new EngineComputingGate(dataLock, false);
         }
         // A block or a procedure may run its statements beside other sessions' requests, each taking what
         // it needs as it begins (see ScriptedRequest). On an engine that logs, each of its statements goes to
@@ -359,6 +432,11 @@ public final class EngineAccess {
         final ScriptedLocks scripted = beside && computing == null
             && ScriptedStatements.request(sql)
             ? new EngineScriptedLocks(engineLock, dataLock, readings, databases) : null;
+        // A refresh of a dynamic table sent for itself shares the engine, and takes of the data what each of its
+        // steps needs: it changes the table's own rows and no object another statement reads without holding
+        // them (see SharedRefreshHolds).
+        final EngineRefreshHolds refreshing = beside && computing == null && scripted == null && refreshesSharing()
+            && LoneRefreshRequest.candidate(sql) ? new EngineRefreshHolds(engineLock, dataLock, databases) : null;
         Set<String> canceledBefore = null;
         if (carriesOut) {
             // An abort of another session is carried out as the request is read, before it waits for the
@@ -442,6 +520,8 @@ public final class EngineAccess {
                     }
                 } else if (scripted != null) {
                     lockShared();
+                } else if (refreshing != null) {
+                    engineLock.readLock().lock();
                 } else {
                     lockAlone();
                 }
@@ -450,10 +530,10 @@ public final class EngineAccess {
                 if (engineLock.getWriteHoldCount() > aloneBefore) {
                     engineLock.writeLock().unlock();
                 } else if (engineLock.getReadHoldCount() > sharedBefore) {
-                    if (computing != null && computing.isExclusive()) {
-                        dataLock.releaseAll();
+                    if (computing != null) {
+                        computing.release();
                     }
-                    if (computing != null || reading != null || rowless) {
+                    if (computing != null || reading != null || rowless || refreshing != null) {
                         engineLock.readLock().unlock();
                     } else {
                         unlockShared();
@@ -464,9 +544,13 @@ public final class EngineAccess {
             // A query that only shares the engine sleeps its waits at its end with what it shares given up.
             final boolean shares = readOnly;
             final EngineLockRelease enclosingWaits = shares ? DeferredWaits.offer(sharedRelease(databases)) : null;
+            final SharedRefreshHolds enclosingRefresh = refreshing == null ? null : SharedRefresh.begin(refreshing);
             try {
                 return request.run(readOnly, computing, scripted, reading);
             } finally {
+                if (refreshing != null) {
+                    SharedRefresh.end(enclosingRefresh);
+                }
                 if (shares) {
                     DeferredWaits.restore(enclosingWaits);
                 }
@@ -482,9 +566,10 @@ public final class EngineAccess {
                 } else if (scripted != null) {
                     scripted.release();
                 } else if (computing != null) {
-                    if (computing.isExclusive()) {
-                        dataLock.releaseAll();
-                    }
+                    computing.release();
+                    engineLock.readLock().unlock();
+                } else if (refreshing != null) {
+                    refreshing.releaseHeld();
                     engineLock.readLock().unlock();
                 } else {
                     engineLock.writeLock().unlock();
@@ -511,45 +596,6 @@ public final class EngineAccess {
             @Override
             public boolean holdsData() {
                 return held;
-            }
-        };
-    }
-
-    /**
-     * How a statement that computes its changes holding the engine shared, and its data not at all, comes to hold the
-     * data alone: no request that reads runs from then on, and no other statement applies what it computed.
-     */
-    private OptimisticWriteGate computingGate() {
-        return new OptimisticWriteGate() {
-            private volatile boolean exclusive;
-
-            @Override
-            public void holdDataShared() {
-                dataLock.share();
-            }
-
-            @Override
-            public void releaseDataShared() {
-                dataLock.unshare();
-            }
-
-            @Override
-            public void takeExclusive() {
-                if (!exclusive) {
-                    dataLock.takeAll();
-                    exclusive = true;
-                }
-            }
-
-            @Override
-            public void takeExclusiveOver(final RowsToHold rows, final Set<RowsLocked> read) {
-                // A statement sent for itself applies what it computed holding all of the data.
-                takeExclusive();
-            }
-
-            @Override
-            public boolean isExclusive() {
-                return exclusive;
             }
         };
     }
@@ -616,6 +662,14 @@ public final class EngineAccess {
                 // As release() goes: neither a database held alone sharing the data, nor the data, nor the engine.
                 return !(holds != null && holds.refusal() != null && holds.alone() != null) && !dataLock.holdsAll()
                     && engineLock.getWriteHoldCount() == 0 && engineLock.getReadHoldCount() > 0;
+            }
+
+            @Override
+            public boolean givesAllUp() {
+                // As release() goes: the engine alone, with neither the data nor a database held beside it.
+                final EngineDatabaseHolds holds = databaseHolds.get();
+                return !(holds != null && holds.refusal() != null && holds.alone() != null) && !dataLock.holdsAll()
+                    && engineLock.isWriteLockedByCurrentThread() && engineLock.getReadHoldCount() == 0;
             }
 
             @Override

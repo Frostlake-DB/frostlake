@@ -32,6 +32,7 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DatabaseRole;
 import dev.frostlake.metastore.model.FailoverGroup;
 import dev.frostlake.metastore.model.FileFormat;
+import dev.frostlake.metastore.model.IcebergTableMetadata;
 import dev.frostlake.metastore.model.JoinPolicy;
 import dev.frostlake.metastore.model.MaskingPolicy;
 import dev.frostlake.metastore.model.MaterializedView;
@@ -946,6 +947,17 @@ public class Catalog {
 
     private Table resolveTableAsWritten(final QualifiedName written, final String reportedKind,
                                         final String lookup) {
+        final Table table = findTableAsWritten(written, reportedKind, lookup);
+        if ("Object".equals(reportedKind)) {
+            // A statement that reads the table's rows or changes them: an Iceberg table an external catalog manages
+            // has none here.
+            IcebergTableMetadata.requireReadable(table);
+        }
+        return table;
+    }
+
+    private Table findTableAsWritten(final QualifiedName written, final String reportedKind,
+                                     final String lookup) {
         final QualifiedName qn = withoutAccount(written, 3);
         if (qn.size() != 1) {
             // Any qualifier at all and the reported name is the fully expanded one, which is exactly what

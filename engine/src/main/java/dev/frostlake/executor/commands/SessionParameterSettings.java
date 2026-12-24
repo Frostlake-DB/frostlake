@@ -174,15 +174,26 @@ final class SessionParameterSettings {
 
     /** Refuses a value of the right kind that the parameter does not take. */
     static void requireTaken(final SessionParameterSetting setting, final Catalog catalog) {
-        final String key = setting.key();
-        if ("NUMBER".equals(setting.type())) {
-            TaskParameterValues.requireNumber(key, ((Long) setting.stored()).longValue());
+        requireTaken(setting.key(), setting.type(), setting.stored(), catalog);
+    }
+
+    /**
+     * Refuses a value of the right kind that the parameter does not take.
+     *
+     * @param key     the parameter's name, upper case
+     * @param type    the parameter's kind
+     * @param stored  the value the session would hold
+     * @param catalog the catalog, for the schemas a SEARCH_PATH names
+     */
+    static void requireTaken(final String key, final String type, final Object stored, final Catalog catalog) {
+        if ("NUMBER".equals(type)) {
+            TaskParameterValues.requireNumber(key, ((Long) stored).longValue());
             return;
         }
-        if (!"STRING".equals(setting.type())) {
+        if (!"STRING".equals(type)) {
             return;
         }
-        final String text = (String) setting.stored();
+        final String text = (String) stored;
         switch (key) {
             case "SEARCH_PATH":
                 // Each schema the path names is resolved now, as the ALTER runs, not when a later listing

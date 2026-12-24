@@ -64,6 +64,26 @@ public class ResultSet {
         this(columns, new ArrayList<>());
     }
 
+    private ResultSet(final List<ResultSetColumn> columns, final List<Row> rows, final ChunkDescribed scan) {
+        this.columns = new ArrayList<>(columns);
+        this.rows = scan == rows ? rows : new ArrayList<>(rows);
+        this.currentRow = -1;
+    }
+
+    /**
+     * A result over a scan's rows, which stay the list they are: what reads the result's rows next still learns
+     * from them which stored chunks they stand in (see {@link ChunkDescribed}). The list is the result's from here on.
+     *
+     * @param columns the result's columns
+     * @param rows    the scanned rows
+     * @param <L>     a list of rows that knows its chunks
+     * @return the result
+     */
+    public static <L extends List<Row> & ChunkDescribed> ResultSet ofScan(final List<ResultSetColumn> columns,
+                                                                         final L rows) {
+        return new ResultSet(columns, rows, rows);
+    }
+
     /**
      * This result with rows of its own: each row a copy, so a caller that changes one changes nothing the engine
      * holds — the table a row was read from, its time-travel versions, or the result RESULT_SCAN reads back.

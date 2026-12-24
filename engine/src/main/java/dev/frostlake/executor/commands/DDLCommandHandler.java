@@ -51,6 +51,7 @@ import dev.frostlake.metastore.model.ContainerType;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.Function;
+import dev.frostlake.metastore.model.IcebergTableMetadata;
 import dev.frostlake.metastore.model.MaterializedView;
 import dev.frostlake.metastore.model.ObjectParameters;
 import dev.frostlake.metastore.model.Parameter;
@@ -255,6 +256,8 @@ public class DDLCommandHandler implements CommandHandler {
         // A table's properties are judged first of all: before its name, and before an Iceberg table's column types;
         // an event table's too.
         if (ctx.TABLE() != null && ctx.DYNAMIC() == null && ctx.STREAM() == null) {
+            // What an interactive table must be written with is judged ahead of a table's properties.
+            InteractiveTables.requireCreatable(ctx, catalog);
             CreatedObjectProperties.requireTableProperties(ctx);
         }
         CreateTableHandler.refuseIndexOutsideHybrid(ctx);
@@ -735,6 +738,12 @@ public class DDLCommandHandler implements CommandHandler {
             if (kind.EVENT() != null && !table.isEventTable()) {
                 throw new RuntimeException(SqlCompilationError.objectOfOtherType("TABLE", "EVENT_TABLE"));
             }
+            if (table.isInteractive()) {
+                // An interactive table takes no stream (documented).
+                throw new RuntimeException(InteractiveTables.refusal("CREATE STREAM", table));
+            }
+            // An Iceberg table an external catalog manages has no rows here for a stream to follow.
+            IcebergTableMetadata.requireReadable(table);
             // A stream reads its table: SELECT on it is asked of the role that creates the stream.
             queryExecutor.requirePrivilege(Privilege.SELECT, "TABLE", writtenSourceParts.length == 1
                 ? QualifiedName.join(table.getName())
@@ -1163,7 +1172,7 @@ public class DDLCommandHandler implements CommandHandler {
                 new RoutineEnvironments(catalog, queryExecutor).integrations(property.routineIntegrationList()));
             return;
         }
-        final String name = getText(property.identifier()).toUpperCase(Locale.ROOT);
+        final String name = getText(property.identifier(0)).toUpperCase(Locale.ROOT);
         if ("COMMENT".equals(name) && property.literal() != null
                 && property.literal().DOLLAR_QUOTED_STRING() != null) {
             // A comment written between dollar signs is the comment all the same.
@@ -1173,6 +1182,12 @@ public class DDLCommandHandler implements CommandHandler {
         }
         RoutineParameters.requireLevel(name, isFunction);
         requireRoutineProperty(name, isFunction);
+        if (property.literal() == null) {
+            // A word: a level's name, or the reserved word ALL.
+            RoutineParameters.setWord(ownParametersOf(routine, isFunction), name,
+                property.valueWord != null ? property.valueWord.getText() : property.valueName.getText());
+            return;
+        }
         RoutineParameters.set(ownParametersOf(routine, isFunction), name, property.literal());
     }
 
@@ -1579,7 +1594,9 @@ public class DDLCommandHandler implements CommandHandler {
             final DynamicTableRefreshOutcome outcome = queryExecutor.refreshDynamicTableManually(schema, dt);
             final long[] changed = outcome.getChanged();
             logger.trace("Refreshed dynamic table: {}", qn);
-            return refreshResult(schema.qualifiedName(dt.getName()), changed, outcome.getRefreshedCount());
+            // The table refreshed is the one the statement names, which a swap may have made another meanwhile.
+            return refreshResult(schema.qualifiedName(outcome.getRefreshed().getName()), changed,
+                outcome.getRefreshedCount(), outcome.getRefreshed().getLastRefreshedTime());
         } else if (action.SET() != null) {
             for (final FrostlakeParser.DynamicTableSettingContext setting : action.dynamicTableSetting()) {
                 applyDynamicTableSetting(dt, setting);
@@ -1595,9 +1612,11 @@ public class DDLCommandHandler implements CommandHandler {
     /**
      * What ALTER DYNAMIC TABLE … REFRESH answers: the table, what the refresh changed — {@code No new data}, or
      * the rows it inserted, copied and deleted — how many dynamic tables it refreshed, and the moment its data is as
-     * of.
+     * of: the statement's instant, or for a table refreshed after the statement let the engine go for a refresh
+     * before it, the moment that refresh looked at its input.
      */
-    private static ResultSet refreshResult(final String name, final long[] changed, final int refreshedCount) {
+    private static ResultSet refreshResult(final String name, final long[] changed, final int refreshedCount,
+                                           final Instant dataTime) {
         final List<ResultSetColumn> columns = Arrays.asList(
             new ResultSetColumn("dt_name", StringType.VARCHAR),
             new ResultSetColumn("statistics", StringType.VARCHAR),
@@ -1607,7 +1626,7 @@ public class DDLCommandHandler implements CommandHandler {
             + ",\"copiedRows\":" + changed[1] + ",\"deletedRows\":" + changed[2] + "}";
         final List<Row> rows = new ArrayList<>();
         rows.add(new Row(Arrays.<Object>asList(name, statistics, Long.valueOf(refreshedCount),
-            ShowResultHelpers.createdOn(StatementClock.instant()))));
+            ShowResultHelpers.createdOn(dataTime != null ? dataTime : StatementClock.instant()))));
         return new ResultSet(columns, rows);
     }
 
@@ -2612,6 +2631,10 @@ public class DDLCommandHandler implements CommandHandler {
      * (e.g. {@code XSMALL}), or a session variable ({@code $var}) resolved to its value. Without covering
      * all three, WAREHOUSE_SIZE = XSMALL / $var throws an NPE (STRING_LITERAL is null).
      */
+    String warehouseSizeText(final FrostlakeParser.WarehousePropertyContext prop) {
+        return warehouseSizeValue(prop);
+    }
+
     private String warehouseSizeValue(final FrostlakeParser.WarehousePropertyContext prop) {
         if (prop.SESSION_VAR_REF() != null) {
             final String varName = prop.SESSION_VAR_REF().getText().substring(1).toUpperCase(Locale.ROOT);
@@ -2736,9 +2759,21 @@ public class DDLCommandHandler implements CommandHandler {
             keys.add(prop.getStart().getText());
         }
         PropertyDuplicates.reject(keys);
-        requireResourceConstraintFits(warehouse, ctx.warehouseProperty());
-        requireWarehouseLimits(warehouse, ctx.warehouseProperty());
-        for (final FrostlakeParser.WarehousePropertyContext prop : ctx.warehouseProperty()) {
+        applyCreatedWarehouseProperties(warehouse, ctx.warehouseProperty());
+    }
+
+    /**
+     * Judges and applies the properties a CREATE writes for a warehouse, each given once.
+     *
+     * @param warehouse  the warehouse being created
+     * @param properties the properties, in the order written
+     */
+    void applyCreatedWarehouseProperties(final Warehouse warehouse,
+                                         final List<FrostlakeParser.WarehousePropertyContext> properties) {
+        InteractiveWarehouses.requireProperties(warehouse, properties, false, this, catalog);
+        requireResourceConstraintFits(warehouse, properties);
+        requireWarehouseLimits(warehouse, properties);
+        for (final FrostlakeParser.WarehousePropertyContext prop : properties) {
             // WAIT_FOR_COMPLETION belongs to ALTER WAREHOUSE … SET only: a CREATE resizes nothing.
             if (prop.WAIT_FOR_COMPLETION() != null) {
                 throw new RuntimeException(SqlCompilationError.of(
@@ -2795,6 +2830,9 @@ public class DDLCommandHandler implements CommandHandler {
     }
 
     private void applyWarehouseProperty(final Warehouse warehouse, final FrostlakeParser.WarehousePropertyContext prop) {
+        if (InteractiveWarehouses.apply(warehouse, prop, this)) {
+            return;
+        }
         if (prop.WAREHOUSE_TYPE() != null) {
             final String type = prop.STANDARD() != null ? "STANDARD"
                 : prop.ADAPTIVE() != null ? "ADAPTIVE" : extractStringLiteral(prop.STRING_LITERAL());
@@ -2816,6 +2854,11 @@ public class DDLCommandHandler implements CommandHandler {
         } else if (prop.WAREHOUSE_SIZE() != null) {
             warehouse.setSize(parseWarehouseSizeString(warehouseSizeValue(prop)));
         } else if (prop.AUTO_SUSPEND() != null) {
+            if (prop.NULL() != null) {
+                // NULL turns automatic suspension off (documented).
+                warehouse.setAutoSuspendSeconds(null);
+                return;
+            }
             // A negative suspend interval is ACCEPTED on a real account, so it parses and stores.
             final int suspendSeconds = Integer.parseInt(prop.INTEGER_LITERAL().getText());
             warehouse.setAutoSuspendSeconds(prop.MINUS() != null ? -suspendSeconds : suspendSeconds);

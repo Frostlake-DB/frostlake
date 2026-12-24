@@ -25,7 +25,7 @@ import java.nio.charset.StandardCharsets;
  * bytes and a line end, up to one of no bytes, then trailer lines. A body that ends before its last chunk is a
  * failure, not a shorter file.
  */
-final class AwsChunkedStream extends InputStream {
+public final class AwsChunkedStream extends InputStream {
 
     private static final int LONGEST_LINE = 8192;
 
@@ -35,7 +35,7 @@ final class AwsChunkedStream extends InputStream {
     private boolean ended;
 
     /** @param body the body as sent */
-    AwsChunkedStream(final InputStream body) {
+    public AwsChunkedStream(final InputStream body) {
         this.body = body;
     }
 

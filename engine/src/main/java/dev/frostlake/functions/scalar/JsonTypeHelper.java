@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar;
 
+import dev.frostlake.values.CompactNodes;
 import dev.frostlake.values.VariantUndefined;
 import dev.frostlake.values.VariantValue;
 
@@ -61,7 +62,9 @@ public final class JsonTypeHelper {
     // STRICT_DUPLICATE_DETECTION because live REFUSES an object that names one key twice —
     // `{"a":1,"a":2}` is "duplicate object attribute" there, where a permissive reader silently keeps
     // the last. Nested and sibling objects may of course repeat a name; only ONE object may not.
+    // The trees are made to be kept (see CompactNodes): a document PARSE_JSON reads is often a row's value.
     private static final ObjectMapper MAPPER = JsonMapper.builder()
+        .nodeFactory(CompactNodes.factory())
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
         .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS)
         .build();
@@ -73,6 +76,7 @@ public final class JsonTypeHelper {
      * well-formed input keeps its exact current behaviour.
      */
     private static final ObjectMapper LENIENT_MAPPER = JsonMapper.builder()
+        .nodeFactory(CompactNodes.factory())
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
         .enable(JsonReadFeature.ALLOW_TRAILING_COMMA)
         .enable(JsonReadFeature.ALLOW_UNESCAPED_CONTROL_CHARS)

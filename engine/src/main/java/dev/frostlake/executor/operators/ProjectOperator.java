@@ -26,6 +26,7 @@ import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
+import dev.frostlake.executor.expressions.RowOrdinalCell;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
 import dev.frostlake.metastore.model.Table;
@@ -56,6 +57,10 @@ public class ProjectOperator implements Operator {
     private List<SourcePosition> expressionOrigins;
     private List<Integer> sourceSlots;
     private final List<String> columnAliases;
+    /** Each item's text, the name it reads an earlier alias by, and the name of its own alias (see spellItems). */
+    private String[] itemTexts;
+    private String[] itemKeys;
+    private String[] aliasKeys;
     private final RowExpressionEvaluator expressionEvaluator;
     private final Map<String, Object> lateralAliasSink;
     private final Map<String, Object> baseBindings;
@@ -201,15 +206,20 @@ public class ProjectOperator implements Operator {
             parsedExpressions.add(ExpressionEvaluator.parse(e.trim()));
         }
 
+        spellItems();
+        final RowOrdinalCell ordinals = RowOrdinal.cell();
+        // The select list names its query's WHERE for the rows it computes; whatever runs inside a row and names
+        // another gives this one back before the row is done, so it is named once for them all.
+        final Object[] displacedFilters = queryFilterKnown ? OuterFilters.beginSelectList(queryFilter) : null;
+        try {
         for (int rowIndex = 0; rowIndex < input.size(); rowIndex++) {
             final Row row = input.get(rowIndex);
             // Number the rows this operator was handed, so SEQ1/2/4/8 read one value per row rather
             // than one per call. Restored after each row because a scalar subquery inside the
             // projection runs its own operators, which number their own rows.
-            final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
-            final Object[] displacedFilters = queryFilterKnown ? OuterFilters.beginSelectList(queryFilter) : null;
+            final Long displacedOrdinal = ordinals.begin(rowIndex);
             try {
-            final List<Object> projectedValues = new ArrayList<>();
+            final List<Object> projectedValues = new ArrayList<>(projectionExpressions.size());
             final Map<String, Object> rowAliasValues = beginRowAliases();
 
             for (int i = 0; i < projectionExpressions.size(); i++) {
@@ -230,17 +240,19 @@ public class ProjectOperator implements Operator {
                     }
                 }
                 projectedValues.add(value);
-                if (columnAliases != null && columnAliases.get(i) != null) {
-                    rowAliasValues.put(columnAliases.get(i).toUpperCase(Locale.ROOT), value);
+                if (aliasKeys[i] != null) {
+                    rowAliasValues.put(aliasKeys[i], value);
                 }
             }
 
             projectedRows.add(QueryMemory.charged(Row.of(projectedValues)));
             } finally {
-                RowOrdinal.end(displacedOrdinal);
-                if (displacedFilters != null) {
-                    OuterFilters.endSelectList(displacedFilters);
-                }
+                ordinals.end(displacedOrdinal);
+            }
+        }
+        } finally {
+            if (displacedFilters != null) {
+                OuterFilters.endSelectList(displacedFilters);
             }
         }
 
@@ -265,10 +277,33 @@ public class ProjectOperator implements Operator {
         return rowAliasValues;
     }
 
+    /**
+     * Spells, once for the rows, what each row asks of an item's text: the text itself, the name an earlier item's
+     * alias would be kept under, and the name its own alias is kept under. A row then compares names it was handed.
+     */
+    private void spellItems() {
+        if (itemTexts != null) {
+            return;
+        }
+        final int items = projectionExpressions.size();
+        final String[] texts = new String[items];
+        final String[] keys = new String[items];
+        final String[] aliases = new String[items];
+        for (int i = 0; i < items; i++) {
+            texts[i] = projectionExpressions.get(i).trim();
+            keys[i] = texts[i].toUpperCase(Locale.ROOT);
+            aliases[i] = columnAliases != null && columnAliases.get(i) != null
+                ? columnAliases.get(i).toUpperCase(Locale.ROOT) : null;
+        }
+        itemKeys = keys;
+        aliasKeys = aliases;
+        itemTexts = texts;
+    }
+
     /** The value item {@code i} shows for a row, computed or read; what its computation raises is thrown. */
     private Object cellValue(final int i, final Row row, final Map<String, Object> rowAliasValues,
                              final List<Expression> parsedExpressions, final OperatorContext context) {
-        final String expr = projectionExpressions.get(i).trim();
+        final String expr = itemTexts[i];
         final int slot = slotOf(i);
         // A star column that reads its own slot: its name is shared with a sibling, so only the
         // position tells the two apart.
@@ -279,14 +314,13 @@ public class ProjectOperator implements Operator {
         // when no FROM-source column has that name: the real column takes precedence over a
         // same-named sibling alias (what makes a swap projection `SELECT t AS s, s AS t` read
         // both values from the input row instead of collapsing to t, t).
-        if (rowAliasValues.containsKey(expr.toUpperCase(Locale.ROOT)) && !isInputColumn(expr, context)
-                && !readsOuterRow(i, expr.toUpperCase(Locale.ROOT))) {
-            return rowAliasValues.get(expr.toUpperCase(Locale.ROOT));
+        if (rowAliasValues.containsKey(itemKeys[i]) && !isInputColumn(expr, context)
+                && !readsOuterRow(i, itemKeys[i])) {
+            return rowAliasValues.get(itemKeys[i]);
         }
         // The WHERE computed this item for the row: the value it tested is the value shown.
-        if (whereAliasValues != null && columnAliases != null && columnAliases.get(i) != null
-                && whereAliasValues.holds(row, columnAliases.get(i).toUpperCase(Locale.ROOT))) {
-            return whereAliasValues.valueOf(row, columnAliases.get(i).toUpperCase(Locale.ROOT));
+        if (whereAliasValues != null && aliasKeys[i] != null && whereAliasValues.holds(row, aliasKeys[i])) {
+            return whereAliasValues.valueOf(row, aliasKeys[i]);
         }
         // A stage kept this item's value for the row by its place: the value it read is the value shown.
         if (whereAliasValues != null && selectItems != null && selectItems.get(i).intValue() >= 0
@@ -346,8 +380,8 @@ public class ProjectOperator implements Operator {
                             }
                             break;
                         }
-                        if (columnAliases != null && columnAliases.get(i) != null) {
-                            rowAliasValues.put(columnAliases.get(i).toUpperCase(Locale.ROOT), value);
+                        if (aliasKeys[i] != null) {
+                            rowAliasValues.put(aliasKeys[i], value);
                         }
                     }
                 } finally {

@@ -18,6 +18,7 @@ package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.AntlrExpressionParser;
 import dev.frostlake.executor.expressions.AstPrinterVisitor;
+import dev.frostlake.executor.expressions.BinaryOperationExpression;
 import dev.frostlake.executor.expressions.BindVariableExpression;
 import dev.frostlake.executor.expressions.CallOrdinalWalk;
 import dev.frostlake.executor.expressions.CollationSpec;
@@ -41,6 +42,7 @@ import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.StoredRead;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.storage.ChunkValueKind;
 import dev.frostlake.storage.ColumnSource;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DataType;
@@ -320,6 +322,21 @@ public class ExpressionEvaluator {
      */
     public Boolean settledCondition(final Expression predicate) {
         return preparedVisitor().settledCondition(predicate);
+    }
+
+    /**
+     * How a comparison orders its operands where it orders them plainly, as texts or as exact numbers (see
+     * {@link ExpressionEvaluatorVisitor#plainOrderOf}).
+     *
+     * @param comparison a comparison of two operands
+     * @return TEXT or NUMBER, or null where the comparison converts an operand or orders it another way
+     */
+    public ChunkValueKind plainOrderOf(final BinaryOperationExpression comparison) {
+        try {
+            return preparedVisitor().plainOrderOf(comparison);
+        } catch (final RuntimeException untyped) {
+            return null;
+        }
     }
 
     /**

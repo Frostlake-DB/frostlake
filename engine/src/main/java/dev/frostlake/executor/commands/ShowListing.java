@@ -43,6 +43,8 @@ enum ShowListing {
         ShowScopeAnswer.OBJECT_DOES_NOT_EXIST, ShowScopeAnswer.CANNOT_SHOW, false, false),
     ICEBERG_TABLES("ICEBERG TABLE", "ICEBERG_TABLES", ShowTailGrammar.FULL, false,
         ShowScopeAnswer.OBJECT_DOES_NOT_EXIST, ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, false, false),
+    INTERACTIVE_TABLES("INTERACTIVE TABLE", "INTERACTIVE_TABLES", ShowTailGrammar.FULL, false,
+        ShowScopeAnswer.OBJECT_DOES_NOT_EXIST, ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, false, false),
     EVENT_TABLES("EVENT TABLE", "EVENT_TABLES", ShowTailGrammar.FULL, false,
         ShowScopeAnswer.OBJECT_DOES_NOT_EXIST, ShowScopeAnswer.CANNOT_SHOW, ShowScopeAnswer.CANNOT_SHOW, false, false),
     EXTERNAL_TABLES("EXTERNAL TABLE", "EXTERNAL_TABLES", ShowTailGrammar.FULL, false,
@@ -451,6 +453,9 @@ enum ShowListing {
         }
         if (ctx.ICEBERG() != null) {
             return ICEBERG_TABLES;
+        }
+        if (ctx.INTERACTIVE() != null) {
+            return INTERACTIVE_TABLES;
         }
         if (ctx.EVENT() != null) {
             return EVENT_TABLES;

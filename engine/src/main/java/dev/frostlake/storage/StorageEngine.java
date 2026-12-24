@@ -126,6 +126,24 @@ public class StorageEngine {
         }
     };
 
+    /** Whether stored chunks keep statistics and parts of facts (see {@link #setChunkStatistics}). */
+    private volatile boolean chunkStatistics = true;
+
+    /**
+     * Says whether the chunks a table's rows are kept in tell their parts of the facts plans ask of the rows; off,
+     * every such fact is read from every row each time the table was written.
+     *
+     * @param kept whether they do
+     */
+    public void setChunkStatistics(final boolean kept) {
+        this.chunkStatistics = kept;
+    }
+
+    /** Whether the chunks tell their parts of the facts plans ask (see {@link #setChunkStatistics}). */
+    boolean keepsChunkStatistics() {
+        return chunkStatistics;
+    }
+
     public void setTimeTravelEnabled(final boolean enabled) { this.timeTravelEnabled = enabled; }
     public boolean isTimeTravelEnabled() { return timeTravelEnabled; }
 

@@ -971,6 +971,11 @@ public final class ExpressionArithmetic {
             }
             return DecimalText.parse(left.toString()).compareTo(DecimalText.parse(right.toString())) == 0;
         }
+        if (comparesAsItsText(left, right)) {
+            // Two texts, two dates, two times and two timestamps meet none of the rules below but the last, which
+            // compares their texts: those are equal where the values are.
+            return left.equals(right);
+        }
         final Integer intervals = intervalOrder(left, right);
         if (intervals != null) {
             return intervals == 0;
@@ -1031,6 +1036,25 @@ public final class ExpressionArithmetic {
             }
             return DecimalText.parse(left.toString()).compareTo(DecimalText.parse(right.toString()));
         }
+        if (comparesAsItsText(left, right)) {
+            // The pair meets none of the rules below but the last, which orders the two texts.
+            if (left instanceof String) {
+                return ((String) left).compareTo((String) right);
+            }
+            if (left instanceof LocalTime) {
+                return ((LocalTime) left).compareTo((LocalTime) right);
+            }
+            // A date's text orders as the date does while its year is written with four digits and no sign.
+            if (left instanceof LocalDate && fourDigitYear(((LocalDate) left).getYear())
+                    && fourDigitYear(((LocalDate) right).getYear())) {
+                return ((LocalDate) left).compareTo((LocalDate) right);
+            }
+            if (left instanceof LocalDateTime && fourDigitYear(((LocalDateTime) left).getYear())
+                    && fourDigitYear(((LocalDateTime) right).getYear())) {
+                return ((LocalDateTime) left).compareTo((LocalDateTime) right);
+            }
+            return left.toString().compareTo(right.toString());
+        }
         final Integer intervalPair = intervalOrder(left, right);
         if (intervalPair != null) {
             return intervalPair;
@@ -1072,6 +1096,31 @@ public final class ExpressionArithmetic {
             return ((VectorValue) left).compareTo((VectorValue) right);
         }
         return left.toString().compareTo(right.toString());
+    }
+
+    /**
+     * Whether two values are two texts, two dates, two times or two timestamps without a zone: the pairs no rule of
+     * {@link #equals} and {@link #compare} takes before the last, which compares the texts the two values print as.
+     * A text is its own text; a time prints its hour and minute, then its second and its fraction where they are
+     * not zero, and a date its year in four digits from 0 to 9999, so the texts of two such values are equal where
+     * the values are and order as the values do.
+     */
+    private static boolean comparesAsItsText(final Object left, final Object right) {
+        if (left instanceof String) {
+            return right instanceof String;
+        }
+        if (left instanceof LocalDateTime) {
+            return right instanceof LocalDateTime;
+        }
+        if (left instanceof LocalDate) {
+            return right instanceof LocalDate;
+        }
+        return left instanceof LocalTime && right instanceof LocalTime;
+    }
+
+    /** Whether a year prints as four digits without a sign: beyond 9999 it prints a plus, before 0 a minus. */
+    private static boolean fourDigitYear(final int year) {
+        return year >= 0 && year <= 9999;
     }
 
     /**

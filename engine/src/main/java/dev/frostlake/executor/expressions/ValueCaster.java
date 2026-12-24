@@ -21,6 +21,7 @@ import dev.frostlake.executor.SessionInputFormats;
 import dev.frostlake.executor.SessionTimestampMapping;
 import dev.frostlake.executor.SignedStorageWidth;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
+import dev.frostlake.functions.scalar.conversion.BooleanWords;
 import dev.frostlake.functions.scalar.conversion.TimestampFlavourConversion;
 import dev.frostlake.functions.scalar.conversion.ToUuid;
 import dev.frostlake.types.DecimalText;
@@ -51,6 +52,14 @@ import java.math.RoundingMode;
  */
 public final class ValueCaster {
 
+    // The texts this thread's casts have read as a date, a time or a timestamp so far (see temporalTextsRead).
+    private static final ThreadLocal<long[]> TEMPORAL_TEXTS_READ = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
+
     /** The widest NUMBER, which an unparameterised exact target is. */
     private static final int MAX_NUMBER_PRECISION = 38;
 
@@ -59,6 +68,17 @@ public final class ValueCaster {
 
     public static Object castValue(final Object value, final String targetType) {
         return castValue(value, targetType, false);
+    }
+
+    /**
+     * How many texts the casts run by this thread have read as a date, a time or a timestamp so far: one for each
+     * conversion carried out, so a text constant cast in a filter counts once for the rows an evaluator reads (see
+     * {@link ConstantTemporalCastFold}) and a column's text once for each row.
+     *
+     * @return the count
+     */
+    public static long temporalTextsRead() {
+        return TEMPORAL_TEXTS_READ.get()[0];
     }
 
     /**
@@ -105,12 +125,7 @@ public final class ValueCaster {
             return null;
         }
 
-        String baseType = targetType.toUpperCase(Locale.ROOT);
-        final int parenIndex = baseType.indexOf('(');
-        if (parenIndex > 0) {
-            baseType = baseType.substring(0, parenIndex).trim();
-        }
-        baseType = normalizeTypeAlias(baseType);
+        final String baseType = baseTypeOf(targetType);
 
         // Only the TEMPORAL targets need the variant unwrapped here: the numeric and string
         // ones read their source themselves, and the numeric refusal names the VARIANT's own
@@ -131,6 +146,9 @@ public final class ValueCaster {
             // digit it carries, its scale becoming the type's precision: 2.5::TIMESTAMP_NTZ(0) is 2.5
             // seconds past the epoch, a TIMESTAMP_NTZ(1) (live-verified).
             final Object temporal = SharedFunctionHelpers.toTemporalValue(baseType, unwrapped);
+            if (unwrapped instanceof String && temporal != unwrapped) {
+                TEMPORAL_TEXTS_READ.get()[0]++;
+            }
             return unwrapped instanceof Number ? temporal
                 : SharedFunctionHelpers.atDeclaredPrecision(temporal, declaredFractionalPrecision(targetType));
         }
@@ -261,6 +279,50 @@ public final class ValueCaster {
 
             default:
                 return value;
+        }
+    }
+
+    /** The name a cast's target is dispatched by: upper case, without its parameters, its aliases folded. */
+    private static String baseTypeOf(final String targetType) {
+        String baseType = targetType.toUpperCase(Locale.ROOT);
+        final int parenIndex = baseType.indexOf('(');
+        if (parenIndex > 0) {
+            baseType = baseType.substring(0, parenIndex).trim();
+        }
+        return normalizeTypeAlias(baseType);
+    }
+
+    /**
+     * Whether {@link #castValue} can only refuse a text, known from the text alone: one no reading of the date, time
+     * or timestamp cast to takes, one that spells no number cast to a number, or one that is no boolean word cast
+     * to a BOOLEAN. A conversion that answers NULL for what the cast refuses asks this first, so that a column of
+     * such texts costs a scan of each and no refusal raised to be caught. False for every other value and target,
+     * and wherever the cast might read the text: the cast itself then decides.
+     *
+     * @param value      the cast's source
+     * @param targetType the type cast to, as written
+     * @return whether the cast is certain to refuse the value
+     */
+    public static boolean refusesText(final Object value, final String targetType) {
+        if (!(value instanceof String)) {
+            return false;
+        }
+        final String baseType = baseTypeOf(targetType);
+        final CastTargetCategory category = CastTargetCategory.fromTypeName(baseType);
+        if (category == null) {
+            return SharedFunctionHelpers.isUnreadableTemporalText(baseType, (String) value);
+        }
+        switch (category) {
+            case INTEGER:
+            case DECIMAL:
+            case DECFLOAT:
+                return DecimalText.spelled(castSourceText(value)) == null;
+            case FLOAT:
+                return ApproximateText.folded(castSourceText(value)) == null;
+            case BOOLEAN:
+                return BooleanWords.read((String) value) == null;
+            default:
+                return false;
         }
     }
 
@@ -478,11 +540,13 @@ public final class ValueCaster {
         if (variantBooleanNumber(value) != null) {
             return new BigDecimal(variantBooleanNumber(value).intValue());
         }
-        try {
-            return DecimalText.parse(castSourceText(value));
-        } catch (final NumberFormatException notNumeric) {
+        // Asked of the text, never by catching the parse's refusal: a text that spells no number costs the one
+        // refusal it is answered with.
+        final BigDecimal spelled = DecimalText.spelled(castSourceText(value));
+        if (spelled == null) {
             throw numericCastFailure(value, family);
         }
+        return spelled;
     }
 
     /**

@@ -23,7 +23,8 @@ import org.slf4j.LoggerFactory;
 /**
  * The arguments {@link DatabaseHttpServer} is started with: {@code [port] [configFile] [-f|--file <sqlFile>]}.
  * The configuration is the file's when one is named and the discovered one otherwise, and a port given on the
- * command line wins over the port either names: it is applied once every argument has been read.
+ * command line wins over the port either names: it is applied once every argument has been read. A configuration
+ * that does not set {@code tasks.autostart} starts the scheduler with the server.
  */
 final class ServerArguments {
 
@@ -76,7 +77,25 @@ final class ServerArguments {
                 logger.warn("Invalid port number argument, using configured value: {}", config.getHttpPort());
             }
         }
+        scheduleByDefault(config);
         return new ServerArguments(config, initFile);
+    }
+
+    /**
+     * The server of its own process runs what is scheduled from its start - the refreshes of the dynamic tables
+     * whose target lag is a duration, the started tasks and the started alerts, those a restart restored among
+     * them - unless its configuration sets {@code tasks.autostart} itself. Its clients reach it over the wire and
+     * cannot start a scheduler; an engine inside an application leaves it to the application.
+     *
+     * @param config the configuration the server starts with
+     */
+    private static void scheduleByDefault(final EngineConfig config) {
+        if (!config.isTaskSchedulerAutoStartSet()) {
+            config.setProperty(EngineConfig.PROP_TASKS_AUTOSTART, "true");
+            logger.info("The scheduler starts with the server: dynamic tables refresh on their target lag, and"
+                + " started tasks and alerts run on their schedules ({}=false leaves it down)",
+                EngineConfig.PROP_TASKS_AUTOSTART);
+        }
     }
 
     /** The configuration the server and its engine start with. */

@@ -447,6 +447,7 @@ public class CreateTableHandler implements CommandHandler {
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 attachRowAccessPolicy(ctx, table);
@@ -502,6 +503,7 @@ public class CreateTableHandler implements CommandHandler {
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 attachRowAccessPolicy(ctx, table);
@@ -594,6 +596,7 @@ public class CreateTableHandler implements CommandHandler {
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 attachRowAccessPolicy(ctx, table);
@@ -707,6 +710,7 @@ public class CreateTableHandler implements CommandHandler {
                 DefaultDdlCollation.apply(table, table.getColumns(), schema, catalog);
                 MaskedArguments.requireNotMaskedAndConditional(catalog, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 HybridKeys.requireParentsInDatabase(table, databaseName);

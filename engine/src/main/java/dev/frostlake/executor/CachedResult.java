@@ -16,9 +16,13 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.storage.ResultSet;
 
-/** One query's result, held by {@link QueryResultCache} so RESULT_SCAN can read it back. */
+/**
+ * One query's result, held by {@link QueryResultCache} so RESULT_SCAN can read it back, under the statement's text
+ * as far as the query history keeps one.
+ */
 final class CachedResult {
 
     private final String sql;
@@ -26,7 +30,7 @@ final class CachedResult {
     private final String user;
 
     CachedResult(final String sql, final ResultSet result, final String user) {
-        this.sql = sql;
+        this.sql = QueryHistory.withinLimit(sql);
         this.result = result;
         this.user = user;
     }

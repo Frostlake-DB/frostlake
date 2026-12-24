@@ -38,6 +38,7 @@ import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.metastore.BuiltInObjects;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CounterDraw;
+import dev.frostlake.metastore.LoggedStatementText;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.SecretLiteralMask;
 import dev.frostlake.metastore.StatementAnswers;
@@ -235,6 +236,7 @@ public class DatabaseEngine {
         this.storageEngine.setEnforcePrimaryKey(config.isEnforcePrimaryKey());
         this.storageEngine.setEnforceUniqueKey(config.isEnforceUniqueKey());
         this.storageEngine.setTimeTravelEnabled(config.isTimeTravelEnabled());
+        this.storageEngine.setChunkStatistics(config.isStorageClustering());
         this.storageEngine.setMaxRetainedRows(config.getTimeTravelMaxRetainedRows());
         this.sessionContext = new SessionContext();
         this.functionRegistry = new FunctionRegistry(catalog, sessionContext, config);
@@ -380,6 +382,56 @@ public class DatabaseEngine {
             }
 
             @Override
+            public void runRefreshing(final Runnable work) {
+                final EngineAccess locks = access;
+                if (TableLockGate.mayWait() || runsLent() || locks == null || config.isWalEnabled()
+                        || !config.isDynamicTableRefreshBesideRequests()) {
+                    // Inside a request, on an engine that serves no request beside this thread, or where a refresh
+                    // keeps the engine while it computes: as any scheduled run.
+                    runScheduled(work);
+                    return;
+                }
+                if (locks.refreshesSharing()) {
+                    // Where sessions compute beside each other a refresh shares the engine, and takes of the data
+                    // what each of its steps needs (see SharedRefreshHolds): the sweep asks for the engine alone
+                    // for none of them.
+                    final EngineLockRelease displacedRelease = TableLockGate.register(taskScheduler.sparingTimers(
+                        locks.lockRelease()));
+                    try {
+                        locks.runRefreshingSharing(new Runnable() {
+                            @Override
+                            public void run() {
+                                // A timer that waited for the engine while it shut down runs nothing.
+                                if (!stopped) {
+                                    work.run();
+                                }
+                            }
+                        });
+                    } finally {
+                        TableLockGate.restore(displacedRelease);
+                    }
+                    return;
+                }
+                // As a session's statement that runs alone: the engine's lock, and not the monitor, which a thread
+                // can only let go while it waits on it. A refresh of the work that computes with the engine let go
+                // (see QueryExecutor#refreshDynamicTableManually) then holds nothing that another thread of the
+                // engine - a scheduled run, a save, a shutdown - would wait for holding the engine alone. Every
+                // thread that runs on the monitor takes the engine's lock first, so the lock keeps them apart.
+                locks.lockAlone();
+                final EngineLockRelease displaced = TableLockGate.register(taskScheduler.sparingTimers(
+                    locks.lockRelease()));
+                try {
+                    // A timer that waited for the engine while it shut down runs nothing.
+                    if (!stopped) {
+                        work.run();
+                    }
+                } finally {
+                    TableLockGate.restore(displaced);
+                    locks.unlockAlone();
+                }
+            }
+
+            @Override
             public void runLooking(final Runnable look) {
                 if (runsLent()) {
                     look.run();
@@ -406,6 +458,16 @@ public class DatabaseEngine {
                     if (held) {
                         lock.releaseShared();
                     }
+                }
+            }
+
+            @Override
+            public void standBehindWaiting() {
+                // Where a run goes on under what its thread holds (see runScheduled) there is nobody to stand behind,
+                // and the engine's monitor, which work takes without a wrapper's lock, keeps no order to stand in.
+                final ExclusiveEngineLock lock = exclusiveLock;
+                if (lock != null && !TableLockGate.mayWait() && !runsLent()) {
+                    lock.standBehindWaiting();
                 }
             }
 
@@ -1538,6 +1600,18 @@ public class DatabaseEngine {
      *
      * @param lock the lock, or null for none
      */
+    /**
+     * Whether the calling thread holds the engine alone where other sessions' queries could share it (see
+     * {@link ExclusiveEngineLock#keepsQueriesWaiting}): work that serves later readers and can as well be done by
+     * one of them is left to them.
+     *
+     * @return true where the calling thread keeps the other sessions' queries waiting
+     */
+    public boolean keepsQueriesWaiting() {
+        final ExclusiveEngineLock lock = exclusiveLock;
+        return lock != null && lock.keepsQueriesWaiting();
+    }
+
     public void setExclusiveLock(final ExclusiveEngineLock lock) {
         this.exclusiveLock = lock;
     }
@@ -2202,7 +2276,7 @@ public class DatabaseEngine {
             OptimisticWrite.takeAll();
             ScriptedRequest.failed();
             // Log syntax errors with the failed query
-            logger.error("SQL syntax error in query:\n{}\nError details:\n{}", SecretLiteralMask.of(sql),
+            logger.error("SQL syntax error in query: {}\nError details:\n{}", LoggedStatementText.brief(sql),
                 e.getMessage());
             if (!statementByStatement[0]) {
                 rollbackFailedStatement(stmtSavepoint, e);
@@ -2218,7 +2292,7 @@ public class DatabaseEngine {
             // A failure is undone by a statement that holds the engine alone.
             OptimisticWrite.takeAll();
             ScriptedRequest.failed();
-            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), e.getMessage(), e);
+            logger.error("Error executing SQL: {}\nError: {}", LoggedStatementText.brief(sql), e.getMessage(), e);
             if (!statementByStatement[0]) {
                 rollbackFailedStatement(stmtSavepoint, e);
             } else {
@@ -2235,7 +2309,7 @@ public class DatabaseEngine {
             // Nesting the stack could not hold is the statement's failure like any other, undone and reported as
             // one, where it escaped as an Error past both.
             final RuntimeException failure = new RuntimeException(StatementNesting.REFUSAL);
-            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), failure.getMessage());
+            logger.error("Error executing SQL: {}\nError: {}", LoggedStatementText.brief(sql), failure.getMessage());
             undoAfterError(failure, stmtSavepoint, statementByStatement[0], statementOpen[0] ? boundaries : null);
             oweCheckpointForFailedStatements(sql);
             throw failure;
@@ -2245,14 +2319,14 @@ public class DatabaseEngine {
             final RuntimeException failure = new RuntimeException("SQL execution error: the statement ran out of"
                 + " memory. Set " + EngineConfig.PROP_QUERY_MEMORY_LIMIT_MB + " to refuse such a statement before"
                 + " the heap is full.");
-            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), failure.getMessage());
+            logger.error("Error executing SQL: {}\nError: {}", LoggedStatementText.brief(sql), failure.getMessage());
             undoAfterError(failure, stmtSavepoint, statementByStatement[0], statementOpen[0] ? boundaries : null);
             oweCheckpointForFailedStatements(sql);
             throw failure;
         } catch (final Error escaped) {
             // Anything else that is no exception - a class a handler reaches that cannot be initialized or linked -
             // is undone as a failure is, or the transaction the statement began would hold its locks for no session.
-            logger.error("Error executing SQL:\n{}\nError: {}", SecretLiteralMask.of(sql), escaped.toString());
+            logger.error("Error executing SQL: {}\nError: {}", LoggedStatementText.brief(sql), escaped.toString());
             undoAfterError(new RuntimeException("SQL execution error: " + escaped, escaped), stmtSavepoint,
                 statementByStatement[0], statementOpen[0] ? boundaries : null);
             oweCheckpointForFailedStatements(sql);

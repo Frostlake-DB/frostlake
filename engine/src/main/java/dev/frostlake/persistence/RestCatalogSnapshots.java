@@ -547,7 +547,7 @@ final class RestCatalogSnapshots {
         snapshot.initiallySuspended = wh.isInitiallySuspended();
         snapshot.maxConcurrencyLevel = wh.getMaxConcurrencyLevel();
         snapshot.statementQueuedTimeoutSeconds = wh.getStatementQueuedTimeoutSeconds();
-        snapshot.statementTimeoutSeconds = wh.getStatementTimeoutSeconds();
+        snapshot.statementTimeoutSeconds = wh.getStatementTimeoutParameter();
         snapshot.enableQueryAcceleration = wh.isEnableQueryAcceleration();
         snapshot.enableQueryAccelerationSet = wh.getEnableQueryAccelerationSetting();
         snapshot.queryAccelerationMaxScaleFactor = wh.getQueryAccelerationMaxScaleFactor();
@@ -556,6 +556,8 @@ final class RestCatalogSnapshots {
         snapshot.enabled = wh.isEnabled();
         snapshot.parametersSet = new ArrayList<>(wh.getParametersSet());
         snapshot.tags = new HashMap<>(wh.getTagValues());
+        snapshot.attachedTables = wh.getAttachedTables().isEmpty() ? null : new ArrayList<>(wh.getAttachedTables());
+        snapshot.fallbackWarehouse = wh.getFallbackWarehouse();
     }
 
     /** Puts a warehouse's settings back, when the snapshot recorded them. */
@@ -587,6 +589,12 @@ final class RestCatalogSnapshots {
                 wh.setTag(tag.getKey(), tag.getValue());
             }
         }
+        if (snapshot.attachedTables != null) {
+            for (final String table : snapshot.attachedTables) {
+                wh.attachTable(table);
+            }
+        }
+        wh.setFallbackWarehouse(snapshot.fallbackWarehouse);
     }
 
     /** Records a stage's encryption type, directory table and file format and copy options. */

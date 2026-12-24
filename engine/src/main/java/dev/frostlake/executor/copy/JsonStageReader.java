@@ -21,6 +21,7 @@ import dev.frostlake.functions.scalar.JsonNumberRange;
 import dev.frostlake.functions.scalar.JsonTypeHelper;
 import dev.frostlake.functions.scalar.semistructured.JsonFileRecords;
 import dev.frostlake.functions.scalar.semistructured.JsonRecordFault;
+import dev.frostlake.values.CompactNodes;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -44,7 +45,9 @@ import java.util.List;
  */
 public class JsonStageReader implements StageFileReader {
 
-    private static final ObjectMapper MAPPER = JsonMapper.builder().enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
+    /** Reads a record as a tree made to be kept: a loaded table holds one for each row (see {@link CompactNodes}). */
+    private static final ObjectMapper MAPPER = JsonMapper.builder().nodeFactory(CompactNodes.factory())
+        .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
 
     @Override
     public List<JsonNode> readRecords(final Path file) throws IOException {

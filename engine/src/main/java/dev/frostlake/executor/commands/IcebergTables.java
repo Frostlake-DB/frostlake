@@ -48,8 +48,10 @@ import java.util.Map;
  * Snowflake-managed Iceberg tables: the rows are an ordinary table's, and the Iceberg metadata — external volume,
  * catalog, base location, storage serialization policy, catalog sync — rides on the table
  * ({@link IcebergTableMetadata}). Read here: the metadata CREATE ICEBERG TABLE writes as table options, the
- * ALTER ICEBERG TABLE actions of its own, and the SHOW ICEBERG TABLES listing. Only the {@code SNOWFLAKE} catalog
- * is modelled: a table whose catalog is an integration would read its data and metadata from outside.
+ * ALTER ICEBERG TABLE actions of its own, and the SHOW ICEBERG TABLES listing. A table whose catalog is an
+ * integration is recorded with what its statement names — the catalog's table, its namespace, a metadata file, a
+ * base location — and holds no column and no row: its data and metadata live outside, so reading it is refused
+ * ({@link IcebergTableMetadata#requireReadable(Table)}).
  */
 final class IcebergTables {
 
@@ -178,8 +180,16 @@ final class IcebergTables {
                     "Iceberg tables require a catalog integration to be specified"));
             }
             if (ofIntegration) {
-                throw refusedCatalog(catalogName, ctx, catalog);
+                if (!definedByOptions(ctx)) {
+                    throw refusedCatalog(catalogName, ctx, catalog);
+                }
+                recordExternallyManaged(ctx, table, metadata, catalogName, policy, catalog);
+                return;
             }
+        }
+        if (definedByOptions(ctx)) {
+            // Only a table an external catalog manages is written without columns.
+            throw new RuntimeException(SqlCompilationError.of("Missing column specification"));
         }
         metadata.setCatalog(IcebergTableMetadata.SNOWFLAKE_CATALOG);
         if (policy != null) {
@@ -212,9 +222,94 @@ final class IcebergTables {
         table.setChangeTracking(true);
     }
 
-    /** The catalog integration of a name, matched exactly and then as an unquoted name folds, or null. */
+    /** Whether the statement gives the table no column list, no source and no query: its options alone define it. */
+    private static boolean definedByOptions(final FrostlakeParser.CreateStatementContext ctx) {
+        return ctx.columnList() == null && ctx.columnListOptional() == null && ctx.selectStatement() == null
+            && ctx.CLONE() == null && ctx.LIKE() == null;
+    }
+
+    /** What names the table in each kind of external catalog: the one option its statement must give (documented). */
+    private static final String CATALOG_TABLE_NAME = "CATALOG_TABLE_NAME";
+    private static final String CATALOG_NAMESPACE = "CATALOG_NAMESPACE";
+    private static final String METADATA_FILE_PATH = "METADATA_FILE_PATH";
+    private static final String BASE_LOCATION = "BASE_LOCATION";
+
+    /**
+     * Records a table an external catalog manages, written with no column list (documented, by the catalog
+     * integration's source): a table of AWS Glue or of an Iceberg REST catalog names the catalog's table, one made
+     * from Iceberg files in object storage its metadata file, and one made from Delta files its base location. An
+     * option that names the table in another kind of catalog is no property of this one. The table holds no column:
+     * the catalog outside defines them.
+     */
+    private static void recordExternallyManaged(final FrostlakeParser.CreateStatementContext ctx, final Table table,
+                                                final IcebergTableMetadata metadata, final String catalogName,
+                                                final String policy, final Catalog catalog) {
+        final Integration integration = catalogIntegration(catalogName, catalog);
+        if (integration == null) {
+            throw new RuntimeException("Catalog integration " + catalogName
+                + " either does not exist or is not of type CATALOG. Please verify that catalog integration is valid.");
+        }
+        final boolean objectStore = "OBJECT_STORE".equalsIgnoreCase(integration.text("CATALOG_SOURCE"));
+        final boolean delta = "DELTA".equalsIgnoreCase(integration.text("TABLE_FORMAT"));
+        final String required = !objectStore ? CATALOG_TABLE_NAME : delta ? BASE_LOCATION : METADATA_FILE_PATH;
+        final List<String> named = Arrays.asList(CATALOG_TABLE_NAME, CATALOG_NAMESPACE, METADATA_FILE_PATH,
+            BASE_LOCATION);
+        final String[] written = new String[named.size()];
+        for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
+            if (tail.propertyName() == null || tail.copyOptionValue() == null) {
+                continue;
+            }
+            final int at = named.indexOf(tail.propertyName().getText().toUpperCase(Locale.ROOT));
+            if (at < 0) {
+                continue;
+            }
+            final String key = named.get(at);
+            if (!key.equals(required) && !(CATALOG_NAMESPACE.equals(key) && !objectStore)) {
+                throw new RuntimeException(SqlCompilationError.of("invalid property '" + key
+                    + "' for 'ICEBERG_TABLE'"));
+            }
+            if (tail.copyOptionValue().STRING_LITERAL() == null) {
+                throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
+                    tail.copyOptionValue().getText(), key));
+            }
+            written[at] = optionValue(tail.copyOptionValue());
+        }
+        if (written[named.indexOf(required)] == null || written[named.indexOf(required)].isEmpty()) {
+            throw new RuntimeException(SqlCompilationError.of("Missing option(s): [" + required + "]"));
+        }
+        metadata.setCatalog(integration.getName());
+        metadata.setCatalogTableName(written[0]);
+        // A table that names no namespace is in the one its catalog integration names.
+        metadata.setCatalogNamespace(written[1] != null ? written[1] : objectStore ? null
+            : integration.text(CATALOG_NAMESPACE));
+        metadata.setMetadataFilePath(written[2]);
+        metadata.setBaseLocation(written[3]);
+        if (policy != null) {
+            metadata.setStorageSerializationPolicy(policy(policy));
+        }
+        table.setIcebergMetadata(metadata);
+    }
+
+    /**
+     * A name a text gives between double quotes, without them and with its doubled quotes single, or null when the
+     * text is not such a name: {@code '"EV"'} names the volume EV exactly, as the identifier {@code "EV"} does.
+     */
+    private static String quotedName(final String written) {
+        final int length = written.length();
+        if (length < 3 || written.charAt(0) != '"' || written.charAt(length - 1) != '"') {
+            return null;
+        }
+        return written.substring(1, length - 1).replace("\"\"", "\"");
+    }
+
+    /**
+     * The catalog integration of a name, matched exactly and then as an unquoted name folds, or null; a name
+     * written between double quotes inside the text is matched exactly.
+     */
     private static Integration catalogIntegration(final String written, final Catalog catalog) {
-        final Integration integration = findByName(catalog.getIntegrations().find(written),
+        final String quoted = quotedName(written);
+        final Integration integration = quoted != null ? catalog.getIntegrations().find(quoted)
+            : findByName(catalog.getIntegrations().find(written),
             catalog.getIntegrations().find(written.toUpperCase(Locale.ROOT)));
         return integration != null && integration.getKind() == IntegrationKind.CATALOG ? integration : null;
     }
@@ -263,15 +358,19 @@ final class IcebergTables {
         return exact != null ? exact : folded;
     }
 
-    /** The external volume a table names, matched exactly and then as an unquoted name folds. */
+    /**
+     * The external volume a table names, matched exactly and then as an unquoted name folds; a name written between
+     * double quotes inside the text is matched exactly.
+     */
     static ExternalVolume requireVolume(final String written, final Catalog catalog) {
-        ExternalVolume volume = catalog.getExternalVolumes().find(written);
-        if (volume == null) {
+        final String quoted = quotedName(written);
+        ExternalVolume volume = catalog.getExternalVolumes().find(quoted != null ? quoted : written);
+        if (volume == null && quoted == null) {
             volume = catalog.getExternalVolumes().find(written.toUpperCase(Locale.ROOT));
         }
         if (volume == null) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("External volume",
-                written.toUpperCase(Locale.ROOT)));
+                quoted != null ? quoted : written.toUpperCase(Locale.ROOT)));
         }
         return volume;
     }

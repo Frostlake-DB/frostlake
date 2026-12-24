@@ -217,6 +217,26 @@ public class ToNumber extends BuiltInFunction {
     }
 
     /**
+     * Whether the conversion can only refuse its arguments, known from them alone: a text read without a format
+     * model that is no plain number. The conversion that answers NULL for a refusal asks this first, so that a
+     * column of such texts costs a scan of each and no refusal raised to be caught.
+     *
+     * @param args the call's arguments
+     * @return whether the text argument is certain to be refused
+     */
+    static boolean refusesText(final List<Object> args) {
+        if (!(args.get(0) instanceof String)) {
+            return false;
+        }
+        for (int i = 1; i < args.size(); i++) {
+            if (args.get(i) instanceof String) {
+                return false;
+            }
+        }
+        return !PLAIN_NUMBER.matcher(((String) args.get(0)).trim()).matches();
+    }
+
+    /**
      * The target scale of a TO_NUMBER(expr [, format] [, precision, scale]) call, or {@code null} when the
      * call carries no scale information (caller then defaults to 0, matching NUMBER(38,0)): when the trailing
      * arguments include two integers (precision, scale), the second is the scale. A format string governs

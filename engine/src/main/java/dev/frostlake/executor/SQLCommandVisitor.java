@@ -43,6 +43,7 @@ import dev.frostlake.executor.commands.FailoverGroupCommandHandler;
 import dev.frostlake.executor.commands.GrantRevokeHandler;
 import dev.frostlake.executor.commands.InlineTags;
 import dev.frostlake.executor.commands.IntegrationCommandHandler;
+import dev.frostlake.executor.commands.InteractiveWarehouses;
 import dev.frostlake.executor.commands.LoopControlPlacement;
 import dev.frostlake.executor.commands.ManualRunPrivileges;
 import dev.frostlake.executor.commands.PropertyVariables;
@@ -2816,6 +2817,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
     @Override
     public Object visitCallStatement(final FrostlakeParser.CallStatementContext ctx) {
+        // An interactive warehouse calls no procedure (documented).
+        InteractiveWarehouses.refuseIn(queryExecutor.getCatalog(), "CALL");
         // An owner's-rights body re-pins how its refusals are worded and whom it creates as (see executeCall); the
         // caller's come back.
         final SessionRole callerRole = SessionRole.pinned();

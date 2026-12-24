@@ -786,6 +786,31 @@ public class CreateInfrastructureHandler implements CommandHandler {
         }
     }
 
+    /**
+     * What CREATE INTERACTIVE WAREHOUSE writes after the name: the properties before and after the tags, each given
+     * once, the tags, and the tables to attach, which must all be there.
+     */
+    private void applyInteractiveWarehouseClauses(final FrostlakeParser.CreateStatementContext ctx,
+                                                  final Warehouse warehouse) {
+        final List<FrostlakeParser.WarehousePropertyContext> properties = new ArrayList<>();
+        if (ctx.warehouseProperties() != null) {
+            properties.addAll(ctx.warehouseProperties().warehouseProperty());
+        }
+        properties.addAll(ctx.warehouseProperty());
+        final List<String> names = new ArrayList<>();
+        for (final FrostlakeParser.WarehousePropertyContext property : properties) {
+            names.add(InteractiveWarehouses.nameOf(property));
+        }
+        PropertyDuplicates.reject(names);
+        ddl.applyCreatedWarehouseProperties(warehouse, properties);
+        if (ctx.tagList() != null) {
+            InlineTags.apply(warehouse, ctx.tagList(), queryExecutor);
+        }
+        if (ctx.warehouseTableList() != null) {
+            InteractiveWarehouses.changeTables(warehouse, ctx.warehouseTableList(), true, queryExecutor);
+        }
+    }
+
     public Object handleCreateWarehouse(final FrostlakeParser.CreateStatementContext ctx, final boolean ifNotExists) {
         final String warehouseName = getText(ctx.identifier(0));
         AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_WAREHOUSE);
@@ -795,7 +820,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         }
         try {
             WarehouseSize size = WarehouseSize.X_SMALL;
-            if (ctx.warehouseProperties() != null) {
+            if (ctx.warehouseProperties() != null && ctx.INTERACTIVE() == null) {
                 size = ddl.parseWarehouseSize(ctx.warehouseProperties());
             }
 
@@ -804,7 +829,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
             }
             // A refused property leaves no warehouse behind, and the one to replace as it was.
             final Warehouse warehouse = new Warehouse(warehouseName, size);
-            if (ctx.warehouseProperties() != null) {
+            if (ctx.INTERACTIVE() != null) {
+                warehouse.makeInteractive();
+                applyInteractiveWarehouseClauses(ctx, warehouse);
+            } else if (ctx.warehouseProperties() != null) {
                 ddl.applyWarehouseProperties(warehouse, ctx.warehouseProperties());
                 applyWarehouseTypeDefaults(warehouse, ctx.warehouseProperties());
             }

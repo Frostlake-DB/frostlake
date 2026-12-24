@@ -37,6 +37,20 @@ public final class LeftRowNames extends HashMap<String, Object> {
     /** The names the enclosing row gave, none of them one of the left row's. */
     private final Set<String> enclosing = new HashSet<>();
 
+    /** No names yet. */
+    public LeftRowNames() {
+        super();
+    }
+
+    /**
+     * No names yet, with room for those of a row whose names are counted already.
+     *
+     * @param capacity the size of the table the names go into
+     */
+    LeftRowNames(final int capacity) {
+        super(capacity);
+    }
+
     /**
      * Adds the enclosing row's names beneath the ones held.
      *

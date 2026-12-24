@@ -110,7 +110,7 @@ public class SharedSessionAbortBesideRequestTest {
     /** Waits until a thread is queued for the engine's lock; fails where it ends or never gets there. */
     private void awaitQueuedForEngine(final Thread thread) throws InterruptedException {
         for (int attempt = 0; attempt < 30000; attempt++) {
-            if (engine.access().engineLock().hasQueuedThread(thread)) {
+            if (engine.access().engineLock().waits(thread)) {
                 return;
             }
             if (!thread.isAlive()) {

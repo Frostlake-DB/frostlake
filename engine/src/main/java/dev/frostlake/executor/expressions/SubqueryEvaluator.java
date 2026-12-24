@@ -67,6 +67,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -94,6 +95,12 @@ final class SubqueryEvaluator {
     private Map<String, TableColumn> carriers;
     /** The subqueries whose correlation this evaluator has judged supported, keyed by use and text. */
     private final Set<String> judgedCorrelations = new HashSet<>();
+    /** Each subquery copy's memo key, spelled once for its node (see memoKey). */
+    private final Map<SubqueryExpression, String> memoKeys = new IdentityHashMap<SubqueryExpression, String>();
+    /** The most keys {@link #memoKeys} holds before it starts afresh: a copy made anew for each row has no end. */
+    private static final int MAX_MEMO_KEYS = 1024;
+    /** See {@link #lastProbedSet()}. */
+    private PreparedInSet lastProbedSet;
     /** Whether each membership query judged so far joins a lateral query, by its text. */
     private final Map<String, Boolean> lateralJoins = new HashMap<>();
     /** Each EXISTS met, by its copy's key, as it is run (see {@link #countedBody}). */
@@ -1467,6 +1474,7 @@ final class SubqueryEvaluator {
             throw new RuntimeException("Cannot evaluate IN subquery: QueryExecutor not available");
         }
 
+        lastProbedSet = null;
         // The COPY's key, so the membership index is looked up under the same name its result was
         // cached under.
         final String subquery = memoKey(expr);
@@ -1508,6 +1516,16 @@ final class SubqueryEvaluator {
         // An empty set holds nothing: FALSE for IN and TRUE for NOT IN, a NULL probe read from a row included
         // (live-verified).
         if (resultSet.getRowCount() == 0) {
+            if (value != null && collation == null && !correlated && subqueryMemo != null
+                    && subqueryMemo.cachedResult(subquery) != null) {
+                // An empty set answers every later subject that is not NULL the same way.
+                PreparedInSet none = subqueryMemo.cachedInSet(subquery);
+                if (none == null) {
+                    none = PreparedInSet.build(resultSet.getRows());
+                    subqueryMemo.recordInSet(subquery, none);
+                }
+                lastProbedSet = none;
+            }
             return not;
         }
         // Three-valued logic otherwise (live-verified), mirroring the literal-list IN in
@@ -1530,6 +1548,9 @@ final class SubqueryEvaluator {
                 subqueryMemo.recordInSet(subquery, set);
             }
             if (set.answers(value)) {
+                if (!correlated) {
+                    lastProbedSet = set;
+                }
                 if (set.contains(value)) {
                     return !not;
                 }
@@ -2570,10 +2591,29 @@ final class SubqueryEvaluator {
      * The memo key for one COPY of a subquery: its text and the place that copy was written at. Two
      * copies of one text are two subqueries, and a copy keeps its key across the outer rows.
      */
-    private static String memoKey(final SubqueryExpression expr) {
-        final SourcePosition at = expr.getQueryPosition() != null ? expr.getQueryPosition() : expr.getPosition();
-        return at == null ? expr.getSubquery()
-            : expr.getSubquery() + "@" + at.getLine() + ":" + at.getCharPositionInLine();
+    private String memoKey(final SubqueryExpression expr) {
+        // Spelled once for the copy's node: a row asks for it several times, and a text spelled anew is hashed anew.
+        String key = memoKeys.get(expr);
+        if (key == null) {
+            final SourcePosition at = expr.getQueryPosition() != null ? expr.getQueryPosition() : expr.getPosition();
+            key = at == null ? expr.getSubquery()
+                : expr.getSubquery() + "@" + at.getLine() + ":" + at.getCharPositionInLine();
+            if (memoKeys.size() >= MAX_MEMO_KEYS) {
+                memoKeys.clear();
+            }
+            memoKeys.put(expr, key);
+        }
+        return key;
+    }
+
+    /**
+     * The members an IN's subquery answered where the last test of a row looked its subject up in them by hash, the
+     * subquery reading nothing of the row around it; null where the last test went another way.
+     *
+     * @return the members, or null
+     */
+    PreparedInSet lastProbedSet() {
+        return lastProbedSet;
     }
 
     /** Run a subquery for a row with this scope named as the one around it (see {@link SubqueryCompilation#outerScope}). */

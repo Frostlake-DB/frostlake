@@ -22,6 +22,72 @@ expressions. Frostlake records and reports exactly that. Nothing in the executor
 no plan changes, no lookup structure, no measurable speed difference — so the rule above is intact.
 Anything that would change how a query executes is out of scope.
 
+## CLUSTER BY — chunk statistics a filter skips by; statistics, not an index
+
+A clustering key does two things in execution: a scan filtered on it skips the chunks of rows that cannot match,
+and a dynamic table lays its rows out grouped by it for the reads filtered on it. These are the places where
+`CLUSTER BY` changes how a query runs, and they change what the query costs: its rows and its refusals are those
+of a scan that reads every row, and so is their order, with one exception named below. `storage.clustering=false`
+restores that scan entirely.
+
+**What is kept.** Rows are stored in chunks of 1,024 by position (a table's rows as each statement's snapshot
+takes them; a dynamic table's as its refresh left them). For each chunk and each column the key names *as it is*
+(`CLUSTER BY (tenant_id, LEFT(device_id, 4))` has statistics of `tenant_id` and none of the
+expression) the engine keeps the least value, the greatest value, whether a row holds NULL and whether every row
+holds the same value. They are drawn the first time a scan asks for them and belong to the chunk: a chunk never
+changes, a write makes a new chunk in its place, and the new chunk's statistics are drawn anew. Nothing is saved,
+nothing is invalidated by a clock.
+
+**What a filter does with them.** A WHERE over one relation that *opens* with conjuncts comparing such a column
+with literals - `=`, `<>`, `<`, `<=`, `>`, `>=`, `IN (…)`, `BETWEEN`, and their negations - is judged for each
+chunk before its rows are read:
+
+- a chunk that holds one value of the column: the filter's own evaluation of the chunk's first row answers for
+  every row, whatever the column's type and the comparison's rules (a collation, a conversion, a VARIANT);
+- a chunk of several values, all texts or all exact numbers and none NULL: by its least and greatest value, for
+  `=`, `<`, `<=`, `>`, `>=` where the comparison orders its operands plainly (two uncollated texts, two exact
+  numbers);
+- any other chunk is read.
+
+A chunk is skipped only where a leading conjunct is FALSE for every row of it; the rows of every other chunk are
+evaluated one by one as before. The filter of a common table expression or a derived table written
+`SELECT … FROM t WHERE …` is reached, because that is its own scan.
+
+**What it is not, and does not do.**
+
+- It is not an index: no structure maps a value to rows or to positions, a chunk that may match is read whole,
+  and a filter on a column that is not grouped in storage reads every chunk. The "Indexes" rule above stands.
+- Only the leading conjuncts on the key count: `WHERE state = 'ACTIVE' AND tenant_id = 'x'` reads every row
+  (written the other way round it skips). A row left unevaluated is one the filter answers FALSE having evaluated
+  nothing but those comparisons - no function, subquery or faulting conversion is left out.
+- A filter over a join, in a join's `ON`, outside a view or a derived table, on an expression of the key, with
+  `OR`, or reading a select alias is evaluated for every row.
+- Inside an open transaction that has written the table, at a past point (`AT`, `BEFORE`), through a stream, under
+  a masking or row access policy and over a table with virtual columns the rows are read whole.
+- `SYSTEM$CLUSTERING_INFORMATION`, `SYSTEM$CLUSTERING_DEPTH` and EXPLAIN's `partitionsTotal` /
+  `partitionsAssigned` answer what an account answers for a small table - one partition - and do not count these
+  chunks: a chunk of 1,024 rows is not a micro-partition, and those answers were measured.
+- A regular table's rows stay in the order they were written. The skipping helps where that order already groups
+  the key (rows loaded tenant by tenant, a key that grows with time); nothing reorders a regular table.
+
+**A dynamic table's rows, grouped.** A dynamic table whose key names a column as it is keeps, beside the rows
+its last refresh left, the same rows laid out grouped by the first such column: the rows of one value together -
+the values in the order in which the rows first show them, not sorted - and the rows of one value in the order the
+refresh left them in. A read whose WHERE opens with a comparison of that column reads that list, so a value's rows
+lie in few chunks and the others are skipped; `docs/dynamic-tables.md` says when the list is laid out and what it
+costs. It is the table's rows in another order with each chunk's least and greatest value: nothing maps a value to
+rows or to positions. A column that holds more than one value for every eight rows does not group them (grouping
+would put every row in a group of its own), and the rows then stand as the refresh left them.
+
+- What stays as it was: a read that is not filtered on that column (`SELECT * FROM t`, a filter on another
+  column, a join, a filter with a LIMIT and nothing else) reads the rows in the order the refresh left; a read of
+  ONE value of it (`WHERE k = 'x' …`) answers the same rows in the same order whichever list it read.
+- **The exception**: a read filtered on that column over SEVERAL of its values with no ORDER BY (`WHERE k IN
+  ('a', 'b')`, `WHERE k >= 'c'`) answers the same rows value by value where it read the grouped list, and in the
+  refresh's order where it did not - while another reader was laying the list out, or on a thread that holds the
+  engine alone. The order of such a read was never promised; it is no longer one order.
+- A refresh of another dynamic table reads the table in the order its own refresh left, always.
+
 ## STORAGE LIFECYCLE AND PRIVACY POLICIES — metadata only
 
 Both kinds are modelled as the account declares them: created (a storage lifecycle policy with its tags), listed,
@@ -231,6 +297,38 @@ These objects are not kept by a snapshot: a restored engine holds them only when
 statements that made them. The statements follow Snowflake's documentation; an account's answers for them were
 not measured, apart from the refusals of a malformed `CREATE EXTERNAL TABLE` and how the replication group and
 connection statements are read.
+
+## Interactive warehouses, interactive tables and externally managed Iceberg tables — recorded, never acted on
+
+The three follow Snowflake's documentation; no account's answers for them were measured, so every refusal below is
+in the engine's own words.
+
+- an **interactive warehouse** (`CREATE [OR REPLACE] INTERACTIVE WAREHOUSE`) keeps its size, cluster counts,
+  suspension settings, resource monitor, comment, tags and parameters, the tables attached to it (`TABLES (…)`,
+  `ALTER WAREHOUSE … ADD | DROP TABLES (…)`) and its fallback warehouse (`FALLBACK_WAREHOUSE`). `SHOW WAREHOUSES`
+  reports the type `INTERACTIVE` and the attached tables, `SHOW PARAMETERS … FOR WAREHOUSE` the fallback warehouse
+  and the statement timeout of five seconds. **There is no compute behind it**: no table is warmed, no statement is
+  cancelled at five seconds and none is run again on the fallback warehouse; a session standing in one reads tables
+  of every kind as it does in any warehouse. What the documentation rules out is refused: the properties such a
+  warehouse does not take (`WAREHOUSE_TYPE`, `SCALING_POLICY`, the query acceleration pair, `GENERATION`,
+  `RESOURCE_CONSTRAINT`, the two largest sizes), an `AUTO_SUSPEND` under 3600 seconds, a resize while it runs, more
+  than a hundred tables, a table that is not there, and CALL and the flow operator `->>` in a session standing in
+  one. A table of any kind, a dynamic table and a materialized view may be attached; a view may not. The privilege
+  MANAGE ATTACHED TABLES is not modelled: MODIFY on the warehouse attaches and detaches.
+- an **interactive table** (`CREATE [OR REPLACE] INTERACTIVE TABLE … CLUSTER BY (…) AS <query>`) is stored as an
+  ordinary table and keeps its kind: `SHOW INTERACTIVE TABLES` lists it, and of the statements that change rows only
+  `INSERT OVERWRITE` writes it. A stream on one and ALTER TABLE … ADD | DROP COLUMN are refused. **The kind that
+  refreshes itself is not provided**: a statement with `TARGET_LAG`, `WAREHOUSE` or `INITIALIZATION_WAREHOUSE` is
+  refused as an unsupported feature, so `ALTER INTERACTIVE TABLE … REFRESH | SUSPEND | RESUME` finds static tables
+  only and refuses each. Interactive materialized views, and the refusal of a dynamic table over an interactive
+  table, are not provided either.
+- an **Iceberg table an external catalog manages** (`CREATE ICEBERG TABLE … CATALOG = '<catalog integration>'` with
+  `CATALOG_TABLE_NAME`, `METADATA_FILE_PATH` or `BASE_LOCATION` and no column list) is recorded with the volume, the
+  catalog, and what names it there, and listed by `SHOW ICEBERG TABLES` as `UNMANAGED`. **The engine reads no
+  catalog and no file outside**: the table has no column here, `DESCRIBE` answers no rows, and every statement that
+  would read or write its rows — a query, a view over it when it is read, DML, a clone, a stream — is refused as an
+  unsupported feature rather than answered with no rows. `ALTER ICEBERG TABLE … REFRESH` is taken and changes
+  nothing.
 
 ## Object kinds that are listed but not modelled — the listing answers its columns and no rows
 

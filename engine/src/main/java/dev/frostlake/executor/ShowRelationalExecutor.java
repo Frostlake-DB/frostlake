@@ -726,7 +726,8 @@ final class ShowRelationalExecutor {
                     table.getExternalMetadata() != null ? "Y" : "N", table.isSchemaEvolution() ? "Y" : "N", "ROLE",
                     table.isEventTable() ? "Y" : "N",
                     table.isHybrid() ? "Y" : "N",
-                    table.getIcebergMetadata() != null ? "Y" : "N", "N", "N", "N", "OFF", "OFF"
+                    table.getIcebergMetadata() != null ? "Y" : "N", "N", "N", table.isInteractive() ? "Y" : "N",
+                    "OFF", "OFF"
                 ));
     }
 

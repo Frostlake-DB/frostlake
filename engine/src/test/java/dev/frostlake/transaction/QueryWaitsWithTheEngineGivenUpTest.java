@@ -64,7 +64,7 @@ public class QueryWaitsWithTheEngineGivenUpTest {
     private void theEngineIsGivenUpFor(final boolean direct, final String query) throws InterruptedException {
         final String[] waited = new String[1];
         final Thread waiting = sessions.sent(WAITER, query, waited);
-        EngineSessions.awaitInside(waiting, SLEEP, waited);
+        EngineSessions.awaitInsideMethod(waiting, SLEEP, "sleep", waited);
         assertEquals(direct ? "0" : "Table MADE_MEANWHILE successfully created.",
             sessions.say(OTHER, "CREATE OR REPLACE TABLE made_meanwhile (x INT)"));
         assertEquals(direct ? "2" : "2|0", sessions.say(OTHER, "UPDATE t SET v = v + 10"));
@@ -130,7 +130,7 @@ public class QueryWaitsWithTheEngineGivenUpTest {
             SELECT id, v, (SELECT COUNT(*) FROM u) AS before_it, SYSTEM$WAIT(1) AS w,
                    (SELECT MAX(k) FROM u) AS after_it
             FROM t ORDER BY id""", waited);
-        EngineSessions.awaitInside(waiting, SLEEP, waited);
+        EngineSessions.awaitInsideMethod(waiting, SLEEP, "sleep", waited);
         sessions.say(OTHER, "INSERT INTO u VALUES (20)");
         sessions.say(OTHER, "UPDATE t SET v = v + 10");
         sessions.say(OTHER, "INSERT INTO t VALUES (3, 3)");

@@ -569,6 +569,7 @@ final class CatalogSnapshotReader {
                 table.setHighestOrdinal(tableSnapshot.highestOrdinal);
                 table.setNextIdentityValue(tableSnapshot.nextIdentityValue);
                 table.setHybrid(tableSnapshot.hybrid);
+                table.setInteractive(tableSnapshot.interactive);
                 table.setComment(tableSnapshot.comment);
                 table.setLastDdlBy(tableSnapshot.lastDdlBy);
                 table.restoreIds(tableSnapshot.tableId, tableSnapshot.cloneGroupId);

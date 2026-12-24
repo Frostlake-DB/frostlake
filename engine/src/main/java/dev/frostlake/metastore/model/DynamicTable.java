@@ -17,19 +17,26 @@
 package dev.frostlake.metastore.model;
 
 import dev.frostlake.metastore.SqlObject;
+import dev.frostlake.storage.RowReads;
+import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.storage.SnapshotSequence;
+import dev.frostlake.storage.StatementReadSet;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Represents a Snowflake DYNAMIC TABLE — a table whose contents are automatically
  * refreshed from a query, with a configurable target lag.
  */
-public class DynamicTable extends SqlObject {
+public class DynamicTable extends SqlObject implements RowsLocked {
+    /** How many times rows were laid out grouped (see {@link #rowsGrouped}). */
+    private static final AtomicLong ROWS_GROUPED = new AtomicLong();
 
     /** How many refreshes a table keeps for time travel (see {@link #keepRefresh}). */
     public static final int KEPT_REFRESHES = 256;
@@ -69,6 +76,9 @@ public class DynamicTable extends SqlObject {
     private List<List<Object>> refreshImage;
     /** The micro-partition each row of the refresh image lies in, in step with it; null where none was kept. */
     private List<Long> imagePartitions;
+    /** The rows each micro-partition holds, as counted over {@link #partitionRowsOf}; see {@link #partitions()}. */
+    private Map<Long, Long> partitionRows;
+    private List<Long> partitionRowsOf;
     /**
      * Each input's micro-partitions as the last refresh read them, by the input's qualified name: each partition's
      * number and the rows it holds (see {@link #getInputPartitions}).
@@ -78,6 +88,39 @@ public class DynamicTable extends SqlObject {
     private final Map<String, Instant> inputCreatedTimes = new LinkedHashMap<>();
     /** Whether a refresh that had to reinitialize the table failed, so the next one reinitializes it. */
     private boolean reinitRequested;
+    /**
+     * What the table's query read when the last refresh ran it, as far as its inputs' data does not tell: the views'
+     * texts and the tables' columns (see {@link #getRefreshDefinitions()}). Null where the query must be read again
+     * whatever its inputs hold, and in a table this engine has not refreshed since it started.
+     */
+    private String refreshDefinitions;
+    /** How many times a refresh read the table's query (see {@link #getQueryReads()}). */
+    private long queryReads;
+    /** The dynamic tables behind the table's query as its last refresh found them (see {@link #getUpstreamRead()}). */
+    private Map<DynamicTable, Schema> upstreamRead;
+    /** What the next refresh follows its input's change by (see {@link #getDeltaState()}); null where none is kept. */
+    private DynamicTableDeltaState deltaState;
+    /** The rows of one refresh grouped by the clustering key, or null; see {@link #groupedRows}. */
+    private transient volatile GroupedRows groupedRows;
+    /** Whether a reader is laying the rows of a refresh out grouped; guarded by this table. */
+    private transient boolean groupingRows;
+    /**
+     * The lock on the rows the table holds: a refresh takes it alone to put its rows in place where it shares the
+     * engine, and a request that holds the engine's data still shares it from its first read of the table.
+     */
+    private transient ReentrantReadWriteLock rowsLock;
+    /** How many times a refresh began or ended putting its rows in place; see {@link #publicationCount()}. */
+    private final AtomicLong publications = new AtomicLong();
+    /** The refresh of the table that computes with the engine let go, or null; see {@link #computing()}. */
+    private transient DynamicTableComputing computing;
+    /** How many refreshes computed with the engine let go were published, and how many were discarded. */
+    private long refreshesBeside;
+    private long refreshesDiscarded;
+    /** Which way the last refresh took and what it read (see {@link #getLastRefreshPath()}). */
+    private String lastRefreshPath;
+    private long lastRefreshRowsRead;
+    private long lastRefreshRowsMapped;
+    private long lastRefreshKeys;
     /** The refreshes this engine ran, oldest first, for a read or a stream at a past point (see {@link #refreshAt}). */
     private final List<DynamicTableRefresh> refreshes = new ArrayList<>();
     private boolean transientTable;
@@ -331,10 +374,17 @@ public class DynamicTable extends SqlObject {
                 imagePartitions.add(whole);
             }
         }
-        for (final Long partition : imagePartitions) {
-            final Long rows = held.get(partition);
-            held.put(partition, rows == null ? 1L : rows + 1L);
+        if (partitionRows == null || partitionRowsOf != imagePartitions) {
+            // Counted once for each list of partitions: a refresh lays its rows out in a list of its own.
+            final Map<Long, Long> counted = new LinkedHashMap<>();
+            for (final Long partition : imagePartitions) {
+                final Long rows = counted.get(partition);
+                counted.put(partition, rows == null ? 1L : rows + 1L);
+            }
+            partitionRows = counted;
+            partitionRowsOf = imagePartitions;
         }
+        held.putAll(partitionRows);
         return held;
     }
 
@@ -385,6 +435,234 @@ public class DynamicTable extends SqlObject {
         this.reinitRequested = requested;
     }
 
+    /**
+     * The definitions the table's query read at its last refresh — each view's text, through the views it reads, and
+     * each table's columns — kept only for a query whose answer depends on nothing but them and its inputs' rows. A
+     * refresh that finds them and every input's micro-partitions as they were has nothing new to read.
+     *
+     * @return the definitions, or null where a refresh reads the query again whatever its inputs hold
+     */
+    public synchronized String getRefreshDefinitions() {
+        return refreshDefinitions;
+    }
+
+    /** Keeps the definitions a refresh read (see {@link #getRefreshDefinitions()}), or null. */
+    public synchronized void setRefreshDefinitions(final String definitions) {
+        this.refreshDefinitions = definitions;
+    }
+
+    /**
+     * The dynamic tables the table's query reads, through the views and the dynamic tables it reads, each with its
+     * schema, as the last refresh found them: they stand for as long as {@link #getRefreshDefinitions()} does.
+     *
+     * @return the dynamic tables in the order the query reads them, or null where none were kept
+     */
+    public synchronized Map<DynamicTable, Schema> getUpstreamRead() {
+        return upstreamRead == null ? null : new LinkedHashMap<>(upstreamRead);
+    }
+
+    /** Keeps the dynamic tables a refresh found behind the table's query, or null. */
+    public synchronized void setUpstreamRead(final Map<DynamicTable, Schema> upstream) {
+        this.upstreamRead = upstream == null ? null : new LinkedHashMap<>(upstream);
+    }
+
+    /**
+     * How many times a refresh read the table's query: a refresh that finds no input changed reads nothing, and
+     * leaves the count as it was.
+     *
+     * @return the count
+     */
+    public synchronized long getQueryReads() {
+        return queryReads;
+    }
+
+    /** Counts one read of the table's query by a refresh. */
+    public synchronized void noteQueryRead() {
+        queryReads++;
+    }
+
+    /**
+     * What the table keeps for its next refresh to follow the change of its input by: the input's rows as the last
+     * refresh read them, and where the rows they answered stand. In memory alone.
+     *
+     * @return the state, or null where the next refresh reads the table's query whole
+     */
+    public synchronized DynamicTableDeltaState getDeltaState() {
+        return deltaState;
+    }
+
+    /** Keeps, or with null drops, what the next refresh follows its input's change by. */
+    public synchronized void setDeltaState(final DynamicTableDeltaState state) {
+        this.deltaState = state;
+    }
+
+    /**
+     * The refresh of the table that computes with the engine let go, if one does: it reads what the table kept at
+     * its look, and takes the engine again to publish. A refresh that publishes while it computes must change
+     * nothing it reads in place.
+     *
+     * @return the computation, or null
+     */
+    public synchronized DynamicTableComputing computing() {
+        return computing;
+    }
+
+    @Override
+    public synchronized ReentrantReadWriteLock rowsLock() {
+        if (rowsLock == null) {
+            rowsLock = new ReentrantReadWriteLock();
+        }
+        return rowsLock;
+    }
+
+    /**
+     * How many times a refresh began or ended putting its rows, and what it tells of them, in place. The count is
+     * odd while one does. A statement that read the table without holding the engine's data finds the count moved
+     * where a refresh was published since its first read, and odd where one was being published then: it reads
+     * again either way (see {@link DynamicTablePublicationMark}).
+     *
+     * @return the count
+     */
+    public long publicationCount() {
+        return publications.get();
+    }
+
+    /**
+     * The statement running on the calling thread reads the table's rows, or what a refresh tells of them. A
+     * request that holds the engine's data shares the table's rows from here on, and waits here for a refresh that
+     * is being published; one that reads without holding the data notes where the publications stand.
+     */
+    public void noteRead() {
+        RowReads.reading(this);
+        StatementReadSet.reading(this, new DynamicTablePublicationMark(this, publications.get()));
+    }
+
+    /** A refresh begins, or has ended, putting its rows and what it tells of them in place. */
+    public void countPublication() {
+        publications.incrementAndGet();
+    }
+
+    /**
+     * A refresh of the table takes the table's turn, where no other has it: the one refresh that looks, computes
+     * and publishes at a time among the refreshes that share the engine.
+     *
+     * @return the turn, to hand to {@link #endComputing}; null while another refresh has it
+     */
+    public synchronized DynamicTableComputing tryBeginComputing() {
+        if (computing != null) {
+            return null;
+        }
+        computing = new DynamicTableComputing();
+        return computing;
+    }
+
+    /**
+     * A refresh of the table begins to compute with the engine let go. The caller holds the engine alone.
+     *
+     * @return the computation, to hand to {@link #endComputing}
+     */
+    public synchronized DynamicTableComputing beginComputing() {
+        computing = new DynamicTableComputing();
+        return computing;
+    }
+
+    /**
+     * The computation is over. The caller holds the engine alone again.
+     *
+     * @param ended what {@link #beginComputing} answered
+     */
+    public synchronized void endComputing(final DynamicTableComputing ended) {
+        if (computing == ended) {
+            computing = null;
+        }
+        ended.end();
+    }
+
+    /**
+     * How many of the table's refreshes computed with the engine let go and were published as they were computed.
+     *
+     * @return the count, of this engine's run
+     */
+    public synchronized long getRefreshesComputedBeside() {
+        return refreshesBeside;
+    }
+
+    /**
+     * How many computations of a refresh with the engine let go were discarded: what they relied on no longer
+     * stood when the engine was taken again, or the computation failed, and the refresh was looked at again.
+     *
+     * @return the count, of this engine's run
+     */
+    public synchronized long getRefreshesDiscarded() {
+        return refreshesDiscarded;
+    }
+
+    /** Counts a refresh computed with the engine let go: published, or discarded. */
+    public synchronized void noteComputedBeside(final boolean published) {
+        if (published) {
+            refreshesBeside++;
+        } else {
+            refreshesDiscarded++;
+        }
+    }
+
+    /**
+     * Which way the table's last refresh took: {@code DELTA} where it followed the change of its input, {@code
+     * FULL: } and the reason where it read its query whole, {@code UNCHANGED} where no input had changed; null
+     * before any refresh this engine ran.
+     *
+     * @return the path
+     */
+    public synchronized String getLastRefreshPath() {
+        return lastRefreshPath;
+    }
+
+    /**
+     * How many rows of its input the last refresh handed to the table's query: the rows of the keys that changed
+     * or the rows that came, for a refresh by change; -1 for a refresh that read the query whole, 0 for one that
+     * read nothing.
+     *
+     * @return the count
+     */
+    public synchronized long getLastRefreshRowsRead() {
+        return lastRefreshRowsRead;
+    }
+
+    /**
+     * How many rows of its input the last refresh read to find which of the table's rows each had answered - once
+     * after a refresh by the whole query, never while the table goes on refreshing by change.
+     *
+     * @return the count
+     */
+    public synchronized long getLastRefreshRowsMapped() {
+        return lastRefreshRowsMapped;
+    }
+
+    /**
+     * How many keys the last refresh computed again, for a query that keeps one row of each key; 0 for any other.
+     *
+     * @return the count
+     */
+    public synchronized long getLastRefreshKeys() {
+        return lastRefreshKeys;
+    }
+
+    /**
+     * Notes which way a refresh took and what it read.
+     *
+     * @param path       the path (see {@link #getLastRefreshPath()})
+     * @param rowsRead   the input rows handed to the query (see {@link #getLastRefreshRowsRead()})
+     * @param rowsMapped the input rows read to map the table's rows (see {@link #getLastRefreshRowsMapped()})
+     * @param keys       the keys computed again (see {@link #getLastRefreshKeys()})
+     */
+    public synchronized void noteRefreshPath(final String path, final long rowsRead, final long rowsMapped,
+                                             final long keys) {
+        this.lastRefreshPath = path;
+        this.lastRefreshRowsRead = rowsRead;
+        this.lastRefreshRowsMapped = rowsMapped;
+        this.lastRefreshKeys = keys;
+    }
+
     /** Every input's micro-partitions as the last refresh read them, as a snapshot of the engine's state saves them. */
     public synchronized Map<String, Map<Long, Long>> getAllInputPartitions() {
         final Map<String, Map<Long, Long>> copy = new LinkedHashMap<>();
@@ -401,10 +679,39 @@ public class DynamicTable extends SqlObject {
      * @param refresh the refresh that just ran
      */
     public synchronized void keepRefresh(final DynamicTableRefresh refresh) {
+        // The rows the refresh before holds too are kept once (see DynamicTableRefresh#sharing).
+        refreshes.add(refresh.sharing(refreshes.isEmpty() ? null : refreshes.get(refreshes.size() - 1)));
+        if (refreshes.size() > KEPT_REFRESHES) {
+            refreshes.remove(0);
+        }
+    }
+
+    /**
+     * Keeps a refresh computed from the rows of the refresh before it (see {@link DynamicTableRefresh#changing}):
+     * every row it did not change is that refresh's own row already, so nothing is compared.
+     *
+     * @param refresh the refresh that just ran
+     */
+    public synchronized void keepChangedRefresh(final DynamicTableRefresh refresh) {
         refreshes.add(refresh);
         if (refreshes.size() > KEPT_REFRESHES) {
             refreshes.remove(0);
         }
+    }
+
+    /**
+     * Whether the table still keeps a refresh holding the list of rows another refresh holds.
+     *
+     * @param refresh a refresh of the table
+     * @return whether a read of the table at some point still answers those rows
+     */
+    public synchronized boolean keepsRowsOf(final DynamicTableRefresh refresh) {
+        for (final DynamicTableRefresh kept : refreshes) {
+            if (kept.rowsVersion() == refresh.rowsVersion()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -450,6 +757,56 @@ public class DynamicTable extends SqlObject {
         for (final DynamicTableRefresh refresh : kept) {
             keepRefresh(refresh);
         }
+    }
+
+    /**
+     * The rows of a refresh grouped by the table's clustering key, for a read filtered on the key (see
+     * {@link GroupedRows}). The table keeps them for one refresh, its last: they are laid out by the first reader
+     * of that refresh's rows that asks and may, and kept until a reader of a later refresh lays out those. They are
+     * told by the refresh whose rows they are, never by a time, are not saved with the table and go with it.
+     *
+     * <p>No reader waits for them: while one lays them out, and for a refresh that is no longer the table's last,
+     * every other reader is answered null and reads the refresh's own list, which holds the same rows.
+     *
+     * @param refresh the refresh whose rows the reader reads
+     * @param column the position of the key column the rows are grouped by
+     * @param mayLayOut whether this reader may lay the rows out where nobody has
+     * @return the grouped rows of that refresh, or null where there are none for this reader
+     */
+    public GroupedRows groupedRows(final DynamicTableRefresh refresh, final int column, final boolean mayLayOut) {
+        final GroupedRows held = groupedRows;
+        if (held != null && held.isOf(refresh, column)) {
+            return held;
+        }
+        if (!mayLayOut || !claimGrouping(refresh)) {
+            return null;
+        }
+        try {
+            final GroupedRows laidOut = refresh.groupedBy(column);
+            groupedRows = laidOut;
+            ROWS_GROUPED.incrementAndGet();
+            return laidOut;
+        } finally {
+            endGrouping();
+        }
+    }
+
+    /** How many times a reader laid the rows of a refresh out grouped, in this JVM: what a test counts. */
+    public static long rowsGrouped() {
+        return ROWS_GROUPED.get();
+    }
+
+    private synchronized boolean claimGrouping(final DynamicTableRefresh refresh) {
+        final DynamicTableRefresh last = refreshes.isEmpty() ? null : refreshes.get(refreshes.size() - 1);
+        if (groupingRows || last == null || last.rowsVersion() != refresh.rowsVersion()) {
+            return false;
+        }
+        groupingRows = true;
+        return true;
+    }
+
+    private synchronized void endGrouping() {
+        groupingRows = false;
     }
 
     /**

@@ -112,9 +112,13 @@ public class ToDecfloat extends BuiltInFunction {
 
     /** A decimal text, trimmed, as a DECFLOAT holds it; null when it spells no number — NaN and inf included. */
     private static BigDecimal parsed(final String text) {
+        final BigDecimal spelled = DecimalText.spelled(text.trim());
+        if (spelled == null) {
+            return null;
+        }
         try {
-            return Decfloats.held(DecimalText.parse(text.trim()));
-        } catch (final NumberFormatException | DecfloatRangeException unreadable) {
+            return Decfloats.held(spelled);
+        } catch (final DecfloatRangeException unreadable) {
             return null;
         }
     }

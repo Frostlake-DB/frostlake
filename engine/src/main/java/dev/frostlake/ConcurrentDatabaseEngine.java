@@ -19,8 +19,11 @@ package dev.frostlake;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.AccountParameters;
 import dev.frostlake.executor.CatalogReadings;
+import dev.frostlake.executor.ReadOnlyRequest;
 import dev.frostlake.executor.RelationShapeOnly;
+import dev.frostlake.executor.SessionOnlyRequest;
 import dev.frostlake.executor.StatementCancellation;
+import dev.frostlake.executor.StatementsLeavingNothing;
 import dev.frostlake.functions.scalar.file.NamedStage;
 import dev.frostlake.http.ExpiredSessionListener;
 import dev.frostlake.http.SessionContext;
@@ -51,6 +54,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
@@ -89,6 +93,9 @@ public class ConcurrentDatabaseEngine {
     // entry weakly, so this map is what keeps it for as long as the session lives.
     private final ConcurrentHashMap<String, AbortableHttpSession> abortable =
         new ConcurrentHashMap<String, AbortableHttpSession>();
+
+    /** How many times a thread that held nothing of the engine asked for it here (see {@link #engineAsks}). */
+    private final AtomicLong engineAsks = new AtomicLong();
 
     public ConcurrentDatabaseEngine() {
         this(new DatabaseEngine());
@@ -166,6 +173,22 @@ public class ConcurrentDatabaseEngine {
      */
     public ExecutionResult execute(final String sql, final SessionContext session,
                                    final Boolean clientAutoCommit) {
+        return execute(sql, session, clientAutoCommit, null);
+    }
+
+    /**
+     * Execute SQL in a session context once the session is prepared for it: what {@code first} does is done under
+     * what the statement holds of the engine, before the statement runs, so the request waits for the engine once
+     * and nothing the preparation found changes before the statement has run (see {@link SessionPreparation}).
+     *
+     * @param sql              the statement text
+     * @param session          the session to run in
+     * @param clientAutoCommit the request's autocommit mode, or null when it declares none
+     * @param first            what prepares the session, or null where nothing does
+     * @return the statement's result, or null where the preparation said the statement must not run
+     */
+    public ExecutionResult execute(final String sql, final SessionContext session,
+                                   final Boolean clientAutoCommit, final SessionPreparation first) {
         if (session == null) {
             throw new IllegalArgumentException("Session context is required");
         }
@@ -177,7 +200,7 @@ public class ConcurrentDatabaseEngine {
         // ends them once it holds nothing, as a statement sent through a connection from inside another leaves it.
         final boolean inside = access.heldByCurrentThread();
         try {
-            return executeInSession(sql, session, clientAutoCommit, false);
+            return executeInSession(sql, session, clientAutoCommit, false, first);
         } finally {
             session.requestLeaves();
             if (!inside) {
@@ -256,10 +279,12 @@ public class ConcurrentDatabaseEngine {
      * @param clientAutoCommit the request's autocommit mode, or null when it declares none
      * @param ending           whether the request is the rollback that ends the session, which runs although the
      *                         session was aborted
-     * @return the statement's result
+     * @param first            what prepares the session once the request holds the engine, or null
+     * @return the statement's result, or null where the preparation said the statement must not run
      */
     private ExecutionResult executeInSession(final String sql, final SessionContext session,
-                                             final Boolean clientAutoCommit, final boolean ending) {
+                                             final Boolean clientAutoCommit, final boolean ending,
+                                             final SessionPreparation first) {
         session.touch();
         final SessionState state = stateOf(session);
         synchronized (state) {
@@ -277,6 +302,9 @@ public class ConcurrentDatabaseEngine {
             }
             // Under the session's lock, so the mode applied below is the one this request declared.
             session.followClientAutoCommit(clientAutoCommit);
+            if (!inside) {
+                engineAsks.incrementAndGet();
+            }
             try {
                 // What the request holds of the engine while it runs is decided from its text and the bodies its
                 // names reach (see EngineAccess).
@@ -284,6 +312,14 @@ public class ConcurrentDatabaseEngine {
                     @Override
                     public ExecutionResult run(final boolean readOnly, final OptimisticWriteGate computing,
                                                final ScriptedLocks scripted, final OptimisticReadGate reading) {
+                        // Said before the request runs: one that fails part-way keeps what it created. A request
+                        // sent from inside another is told to read whatever its text is, so its text alone tells.
+                        if (!(readOnly && !inside)) {
+                            session.runsBeyondReading(sql);
+                        }
+                        if (first != null && !prepared(session, first)) {
+                            return null;
+                        }
                         return runLocked(sql, session, readOnly, ending, computing, scripted, reading);
                     }
                 });
@@ -406,12 +442,33 @@ public class ConcurrentDatabaseEngine {
 
     /** Takes the engine alone for a request that may change anything, the catalog included. */
     private void lockAlone() {
+        asks();
         access.lockAlone();
     }
 
     /** Shares the engine and its data with the other requests that only read. */
     private void lockShared() {
+        asks();
         access.lockShared();
+    }
+
+    /** Counts a wait for the engine, where the calling thread holds nothing of it yet. */
+    private void asks() {
+        if (!access.heldByCurrentThread()) {
+            engineAsks.incrementAndGet();
+        }
+    }
+
+    /**
+     * How many times a thread that held nothing of the engine asked for it through this wrapper so far: once for a
+     * request, whatever it then holds and however often it gives the engine up and takes it back while it runs,
+     * and once for each sign-in, each piece of work done in a session's scope and each session's end that needs
+     * the engine. What tells how many times a client's call waited for the engine.
+     *
+     * @return the count
+     */
+    public long engineAsks() {
+        return engineAsks.get();
     }
 
     /** Lets go of what {@link #lockShared} took. */
@@ -508,6 +565,8 @@ public class ConcurrentDatabaseEngine {
         try {
             synchronized (stateOf(session)) {
                 requireOpenSession(session);
+                // The work may put a file on a temporary stage of the session's.
+                session.mayCreateTemporary();
                 lockAlone();
                 try {
                     return inScope(session, work);
@@ -517,6 +576,94 @@ public class ConcurrentDatabaseEngine {
             }
         } finally {
             session.requestLeaves();
+        }
+    }
+
+    /**
+     * Prepares a session that runs no statement of its own in this call: what {@code first} does - a sign-in, a
+     * role, a look at the catalog - is done sharing the engine as a request that only reads does, the calling thread
+     * waiting for the engine once. A thread that holds the engine already does it under what it holds.
+     *
+     * @param session the session
+     * @param first   what prepares it
+     * @return what the preparation answered
+     */
+    public boolean prepare(final SessionContext session, final SessionPreparation first) {
+        requireLiveSession(session);
+        admit(session);
+        try {
+            synchronized (stateOf(session)) {
+                requireOpenSession(session);
+                final boolean inside = access.heldByCurrentThread();
+                if (!inside) {
+                    lockShared();
+                }
+                try {
+                    return prepared(session, first);
+                } finally {
+                    if (!inside) {
+                        unlockShared();
+                    }
+                }
+            }
+        } finally {
+            session.requestLeaves();
+        }
+    }
+
+    /**
+     * Does a request's preparation in its session's scope, once the request holds the engine and before its
+     * statement runs: the session is bound to the thread as for a statement, takes back what the preparation changed
+     * of it - its database and schema after a USE - and is unbound again, so the statement starts as after a
+     * request that ran before it.
+     *
+     * @param session the session
+     * @param first   the preparation
+     * @return what the preparation answered: false where the request's statement must not run
+     */
+    private boolean prepared(final SessionContext session, final SessionPreparation first) {
+        requireLiveSession(session);
+        // The token a client may cancel the request by is its statement's: the preparation's statements take none.
+        final StatementCancellation offered = StatementCancellation.offered();
+        StatementCancellation.offer(null);
+        // Sent from inside a request this thread runs, it puts that request's session back as it ends.
+        final LentScope outer = engine.getCatalog().currentSessionScope() == null
+            && engine.getSecurityManager().getSessionContext().getBoundSettings() == null
+            ? null : engine.lendableScope();
+        applySessionContext(session);
+        try {
+            final boolean goesOn = first.prepare(new PreparingSession() {
+                @Override
+                public boolean signIn(final String loginName, final String password) {
+                    try {
+                        return signInHolding(session, loginName, password);
+                    } finally {
+                        // The sign-in bound the session's settings for itself and unbound them, and placed the
+                        // session where its user's defaults say.
+                        applySessionContext(session);
+                    }
+                }
+
+                @Override
+                public ResultSet run(final String sql) {
+                    // Nothing else may run here: the request may hold no more than a query does.
+                    if (!ReadOnlyRequest.reads(sql) && !SessionOnlyRequest.candidate(sql)) {
+                        throw new IllegalArgumentException("A session is prepared by statements that read or change"
+                            + " the session alone");
+                    }
+                    final List<ResultSet> results = engine.getExecutor().executeUnrecorded(sql);
+                    return results == null || results.isEmpty() ? null : results.get(results.size() - 1);
+                }
+            });
+            captureSessionContext(session);
+            return goesOn;
+        } finally {
+            if (outer == null) {
+                clearScopes();
+            } else {
+                restoreScopes(outer);
+            }
+            StatementCancellation.offer(offered);
         }
     }
 
@@ -732,35 +879,40 @@ public class ConcurrentDatabaseEngine {
     public boolean signIn(final SessionContext session, final String loginName, final String password) {
         lockShared();
         try {
-            final Catalog catalog = engine.getCatalog();
-            final User user = PasswordSignIn.userFor(catalog, loginName, password);
-            if (user == null) {
-                return false;
-            }
-            final dev.frostlake.security.SessionContext context = engine.getSecurityManager().getSessionContext();
-            session.getSettings().signIn(user);
-            context.bindSettings(session.getSettings());
-            final String warehouse;
-            final String[] place;
-            try {
-                PasswordSignIn.startRoles(catalog, context, user);
-                // The session starts where the user's defaults say, as far as its roles may use what they name.
-                warehouse = PasswordSignIn.startWarehouse(catalog, engine.getSecurityManager(), user);
-                place = PasswordSignIn.startNamespace(catalog, engine.getSecurityManager(), user);
-            } finally {
-                context.unbindSettings();
-            }
-            if (warehouse != null) {
-                session.setCurrentWarehouse(warehouse);
-            }
-            if (place != null) {
-                session.setCurrentDatabase(place[0]);
-                session.setCurrentSchema(place[1]);
-            }
-            return true;
+            return signInHolding(session, loginName, password);
         } finally {
             unlockShared();
         }
+    }
+
+    /** {@link #signIn}'s work, once the calling thread shares the engine or holds it alone. */
+    private boolean signInHolding(final SessionContext session, final String loginName, final String password) {
+        final Catalog catalog = engine.getCatalog();
+        final User user = PasswordSignIn.userFor(catalog, loginName, password);
+        if (user == null) {
+            return false;
+        }
+        final dev.frostlake.security.SessionContext context = engine.getSecurityManager().getSessionContext();
+        session.getSettings().signIn(user);
+        context.bindSettings(session.getSettings());
+        final String warehouse;
+        final String[] place;
+        try {
+            PasswordSignIn.startRoles(catalog, context, user);
+            // The session starts where the user's defaults say, as far as its roles may use what they name.
+            warehouse = PasswordSignIn.startWarehouse(catalog, engine.getSecurityManager(), user);
+            place = PasswordSignIn.startNamespace(catalog, engine.getSecurityManager(), user);
+        } finally {
+            context.unbindSettings();
+        }
+        if (warehouse != null) {
+            session.setCurrentWarehouse(warehouse);
+        }
+        if (place != null) {
+            session.setCurrentDatabase(place[0]);
+            session.setCurrentSchema(place[1]);
+        }
+        return true;
     }
 
     /**
@@ -896,11 +1048,17 @@ public class ConcurrentDatabaseEngine {
             try {
                 // Under the engine's lock like any request: the idle sweep's thread is not a request thread. It
                 // runs although the session was aborted, since it is what ends the session.
-                executeInSession("ROLLBACK", session, null, true);
+                executeInSession("ROLLBACK", session, null, true, null);
             } catch (final RuntimeException failed) {
                 // The session goes regardless; its transaction's writes were never committed.
                 logger.warn("Rolling back ended session {} failed: {}", session.getSessionId(), failed.getMessage());
             }
+        }
+        if (createdNothing(session) && !holdsTransaction(session)) {
+            // Nothing that ran in the session could create what goes with it, and no transaction is open under
+            // its number: it ends without waiting for the engine.
+            forgetEnded(session);
+            return;
         }
         if (!leavesAnything(session)) {
             // Nothing of the session's is left to drop or to roll back: it ends without a statement of any other
@@ -923,12 +1081,52 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
+     * Whether nothing that ran in an ending session could create what goes with it - a temporary object, a file on
+     * a temporary stage: its requests only read, or were statements that create nothing (see
+     * {@link StatementsLeavingNothing}), judged here by their texts and not as each ran.
+     */
+    private static boolean createdNothing(final SessionContext session) {
+        if (session.mayHoldTemporary()) {
+            return false;
+        }
+        for (final String text : session.ranBeyondReading()) {
+            if (!StatementsLeavingNothing.judged(text)) {
+                return false;
+            }
+        }
+        // A request that began meanwhile cannot be: the session is ended, and its state is held.
+        return !session.mayHoldTemporary();
+    }
+
+    /**
+     * Whether a transaction is open under an ending session's number, read holding nothing of the engine: the
+     * transactions are kept for the threads of every session to read and write at once, and no request of this
+     * session runs any more, so one that is not there now does not come to be. A reading that fails is taken to
+     * have found one.
+     */
+    private boolean holdsTransaction(final SessionContext session) {
+        final long number = session.getSettings().getSessionNumber();
+        try {
+            for (final Transaction open : engine.getTransactionManager().getActiveTransactions()) {
+                if (open.getSessionNumber() != null && open.getSessionNumber().longValue() == number
+                        && !open.isStatementScoped()) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (final RuntimeException unreadable) {
+            return true;
+        }
+    }
+
+    /**
      * Whether an ending session leaves a transaction open under its number or anything it created TEMPORARY, read
      * sharing the engine and its data as a query does. No request of the session runs any more, so what is not
      * there now does not come to be.
      */
     private boolean leavesAnything(final SessionContext session) {
         final long number = session.getSettings().getSessionNumber();
+        asks();
         access.lockShared();
         try {
             for (final Transaction open : engine.getTransactionManager().getActiveTransactions()) {
@@ -959,6 +1157,7 @@ public class ConcurrentDatabaseEngine {
         final TransactionManager transactions = engine.getTransactionManager();
         final List<String> databases;
         final boolean files;
+        asks();
         access.lockData();
         try {
             final List<Transaction> left = new ArrayList<Transaction>();
@@ -996,6 +1195,7 @@ public class ConcurrentDatabaseEngine {
             access.unlockData();
         }
         for (final String database : databases) {
+            asks();
             final EngineDatabaseHolds holds = access.lockLocal(database);
             try {
                 engine.dropTemporaryObjectsOf(number, database);

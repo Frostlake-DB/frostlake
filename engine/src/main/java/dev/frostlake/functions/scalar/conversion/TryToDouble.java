@@ -18,6 +18,7 @@ package dev.frostlake.functions.scalar.conversion;
 
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.types.NumericType;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.HexDoubleText;
 
 import java.util.List;
@@ -40,6 +41,10 @@ public class TryToDouble extends BuiltInFunction {
         // A sign before a hexadecimal number with no exponent reads in TO_DOUBLE, never here.
         if (args.size() == 1 && args.get(0) instanceof String
                 && HexDoubleText.isSignedWithoutExponent(((String) args.get(0)).trim())) {
+            return null;
+        }
+        if (args.size() == 1 && args.get(0) instanceof String && ApproximateText.folded((String) args.get(0)) == null) {
+            // A text that spells no number: NULL, without the refusal being raised to be caught for each such row.
             return null;
         }
         try {

@@ -416,7 +416,9 @@ neither per table.
 
 #### Iceberg tables (`iceberg-table.yaml`)
 
-Only Snowflake-managed Iceberg tables exist: `CREATE [OR REPLACE] [TRANSIENT] ICEBERG TABLE` in the four shapes of a
+Only Snowflake-managed Iceberg tables hold rows (the SQL statement for a table an external catalog manages, written
+with no column list, records the table and refuses every read of it; the API's endpoints for such tables are not
+provided): `CREATE [OR REPLACE] [TRANSIENT] ICEBERG TABLE` in the four shapes of a
 table (columns, `AS SELECT`, `CLONE`, `LIKE`) stores the rows as an ordinary table's and keeps the Iceberg metadata
 (`EXTERNAL_VOLUME`, `CATALOG = 'SNOWFLAKE'`, `BASE_LOCATION`, `CATALOG_SYNC`, `STORAGE_SERIALIZATION_POLICY`). A
 table written without an external volume takes the `EXTERNAL_VOLUME` parameter of its schema, else its database's

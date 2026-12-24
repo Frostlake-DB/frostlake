@@ -2,9 +2,14 @@ grammar Frostlake;
 
 // The word IDENTIFIER leaves the lexer as one of three tokens, the word MATCH_RECOGNIZE as its clause's opener or
 // as a name, FINAL and RUNNING inside that clause as a call's prefix or as names, the | and & as tokens of one
-// character, and the $ of a row pattern as a token there alone: see the lexer members below.
+// character, and the $ of a row pattern as a token there alone: see the lexer members below. The word INTERACTIVE
+// is a token of its own only where a statement names an interactive warehouse or an interactive table by it, and
+// the word FALLBACK_WAREHOUSE only where a statement on a warehouse gives the property of that name a value. The
+// reserved words ALL and ON are the token PARAMETER_WORD where one is the value a parameter documents, after that
+// parameter's name and its '='.
 tokens {
-    KW_IDENTIFIER_REF, KW_IDENTIFIER_OPEN, MATCH_RECOGNIZE_OPEN, ROW_PATTERN_SEMANTICS, BAR, AMP, DOLLAR, TABLE_QUERY
+    KW_IDENTIFIER_REF, KW_IDENTIFIER_OPEN, MATCH_RECOGNIZE_OPEN, ROW_PATTERN_SEMANTICS, BAR, AMP, DOLLAR, TABLE_QUERY,
+    INTERACTIVE, FALLBACK_WAREHOUSE, PARAMETER_WORD
 }
 
 @lexer::header {
@@ -39,6 +44,10 @@ import java.util.List;
         previousType = type;
         if (before == Token.INVALID_TYPE || before == SEMI) {
             statementOpener = type;
+            warehouseStatement = false;
+        }
+        if (type == WAREHOUSE && (before == CREATE || before == REPLACE || before == ALTER)) {
+            warehouseStatement = true;
         }
         if ((type == MINUS || type == PLUS || type == TILDE)
                 && (before == MINUS || before == PLUS || before == TILDE)) {
@@ -55,6 +64,14 @@ import java.util.List;
                 rowPatternClauses.add(Integer.valueOf(parentheses + 1));
             } else if (!rowPatternClauses.isEmpty() && leadsRowPatternCall(word)) {
                 ((WritableToken) token).setType(FrostlakeParser.ROW_PATTERN_SEMANTICS);
+            } else if (word.length() == 11 && "INTERACTIVE".equalsIgnoreCase(word) && namesInteractiveKind(before)) {
+                ((WritableToken) token).setType(FrostlakeParser.INTERACTIVE);
+                warehouseStatement = typeAhead(0) == WAREHOUSE;
+            } else if (warehouseStatement && word.length() == 18 && "FALLBACK_WAREHOUSE".equalsIgnoreCase(word)
+                    && typeAhead(0) == EQ) {
+                ((WritableToken) token).setType(FrostlakeParser.FALLBACK_WAREHOUSE);
+            } else if (ParameterValueWords.documentsAWord(word) && typeAhead(0) == EQ) {
+                typeParameterWord(word);
             }
         } else if ((type == SYSTEM_FUNC || type == SYSTEM_STREAM_HAS_DATA || type == SYSTEM_USER_TASK_CANCEL)
                 && token instanceof WritableToken && (typeAhead(0) != LPAREN || before == TABLE || before == VIEW
@@ -144,11 +161,51 @@ import java.util.List;
         }
     }
 
+    /**
+     * Whether the word INTERACTIVE names a kind here: after CREATE, OR REPLACE or ALTER with WAREHOUSE or TABLE next,
+     * or after SHOW with TABLES next. Anywhere else it is a plain name, so a column, a table or a warehouse named
+     * interactive reads as before.
+     */
+    private boolean namesInteractiveKind(final int before) {
+        if (before == SHOW) {
+            return typeAhead(0) == TABLES;
+        }
+        if (before != CREATE && before != REPLACE && before != ALTER) {
+            return false;
+        }
+        final int next = typeAhead(0);
+        return next == TABLE || next == WAREHOUSE && before != ALTER;
+    }
+
+    /**
+     * Whether the statement being read creates or alters a warehouse: CREATE [OR REPLACE] [INTERACTIVE] WAREHOUSE or
+     * ALTER WAREHOUSE. Only there is FALLBACK_WAREHOUSE = … a property; anywhere else the word is a plain name, a
+     * parameter's in ALTER SCHEMA … SET FALLBACK_WAREHOUSE = … among them.
+     */
+    private boolean warehouseStatement;
+
     /** The type the lexer's rules gave the token handed out last. */
     private int previousType = Token.INVALID_TYPE;
 
     /** The type the lexer's rules gave the token handed out before the last one. */
     private int earlierType = Token.INVALID_TYPE;
+
+    /**
+     * Types the reserved word after a parameter's name and its '=' PARAMETER_WORD where the parameter documents the
+     * word as a value: METRIC_LEVEL = ALL, SQL_TRACE_QUERY_TEXT = ON (see ParameterValueWords). The word is one
+     * value there - no quantifier before a parenthesis, as in a comparison of a column of that name, and no part of
+     * a dotted name. After any other name it stays the reserved word, so that every other text reads, and is refused,
+     * as it was.
+     */
+    private void typeParameterWord(final String parameter) {
+        if (ParameterValueWords.documents(parameter, typeAhead(1))) {
+            final int after = typeAhead(2);
+            final Token word = tokensAhead.get(1);
+            if (after != LPAREN && after != DOT && word instanceof WritableToken) {
+                ((WritableToken) word).setType(FrostlakeParser.PARAMETER_WORD);
+            }
+        }
+    }
 
     /** The type of the token the statement being read opened with. */
     private int statementOpener = Token.INVALID_TYPE;
@@ -212,6 +269,7 @@ import java.util.List;
         previousType = Token.INVALID_TYPE;
         earlierType = Token.INVALID_TYPE;
         statementOpener = Token.INVALID_TYPE;
+        warehouseStatement = false;
         caretRead = false;
         signPairRead = false;
         tokensAhead.clear();
@@ -1228,6 +1286,28 @@ import java.util.List;
         }
     }
 
+    /**
+     * Refuses, at the word and alone, a word written for a value in a routine's SET list after a name that is no
+     * parameter of a routine: only its parameters take a word, as a session's do.
+     */
+    private void refuseRoutineValueWord(final ParserRuleContext property, final Token word) {
+        if (!holdsPassedToken(property)
+                && (_input.LA(-2) != EQ || !ParameterValueWords.namesRoutineParameter(_input.LT(-3)))) {
+            notifyErrorListeners(word, "unexpected '" + word.getText() + "'",
+                new RefusedWordFault(this, property, true));
+        }
+    }
+
+    /** Whether a node holds a token the parser refused and passed over to read on. */
+    private static boolean holdsPassedToken(final ParserRuleContext node) {
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (node.getChild(i) instanceof ErrorNode) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Refuses a word where the account's parser reads none of its kind, at the word and alone. */
     private void refuseWordAlone(final ParserRuleContext node, final Token word) {
         notifyErrorListeners(word, "unexpected '" + word.getText() + "'", new RefusedWordFault(this, node, true));
@@ -1569,6 +1649,17 @@ import java.util.List;
             final Token word = tagged ? statement.schemaTrailingComma : _input.LT(1);
             notifyErrorListeners(word, "unexpected '" + (word.getType() == EOF ? "<EOF>" : word.getText()) + "'",
                 new RefusedWordFault(this, statement, true));
+        }
+    }
+
+    /**
+     * A table written with no column list, no source and no query. Its options alone define an Iceberg table an
+     * external catalog manages; any other table is refused where the statement stops, as a table of no shape was
+     * before the options could end a statement.
+     */
+    private void requireOptionsDefineTable(final CreateStatementContext statement) {
+        if (statement.ICEBERG() == null || statement.tableTailOption().isEmpty()) {
+            throw new InputMismatchException(this);
         }
     }
 
@@ -2358,7 +2449,14 @@ createStatement
     // (EXTERNAL_VOLUME, CATALOG, BASE_LOCATION, … arrive as table options); only TRANSIENT may precede it.
     // The options stand before the query a table is created from, after a list of column names too; none
     // follows the query (live-verified).
-    | CREATE (or_replace | or_alter)? (TRANSIENT ICEBERG? | (LOCAL | GLOBAL)? (TEMPORARY | TEMP) | VOLATILE | HYBRID | ICEBERG)? TABLE if_not_exists? objectName tableTailOption* (LPAREN columnList RPAREN tableTailOption* (AS selectStatement)? | CLONE sourceObjectName timeTravelClause? tableTailOption* | LIKE sourceObjectName tableTailOption* | USING TEMPLATE selectStatement templateTailOption* | (columnListOptional tableTailOption*)? AS selectStatement) SEMI?
+    // An Iceberg table an external catalog manages names no columns: its options alone define it, and the
+    // statement ends where they do. Any other table without a shape stays a syntax error. The last alternative
+    // reads the statement's own end, the semicolon or the end of the text: an alternative of no token would let a
+    // statement run on behind the name, and CREATE TABLE t (select NUMBER) would be refused at the parenthesis as
+    // a table of no shape before a query. It refuses by an action ahead of that token: a predicate on the kind would
+    // be dropped as a dead end of one token when a later statement faults.
+    // INTERACTIVE names an interactive table, which is created from a query (the handler judges its shape).
+    | CREATE (or_replace | or_alter)? (TRANSIENT ICEBERG? | (LOCAL | GLOBAL)? (TEMPORARY | TEMP) | VOLATILE | HYBRID | ICEBERG | INTERACTIVE)? TABLE if_not_exists? objectName tableTailOption* (LPAREN columnList RPAREN tableTailOption* (AS selectStatement)? | CLONE sourceObjectName timeTravelClause? tableTailOption* | LIKE sourceObjectName tableTailOption* | USING TEMPLATE selectStatement templateTailOption* | (columnListOptional tableTailOption*)? AS selectStatement | {requireOptionsDefineTable($ctx);} (SEMI | EOF)) SEMI?
     // An event table's columns are the fixed OpenTelemetry set, so it is written without a column list.
     // A clone of another event table takes no property after the source, only before it (judged as the table's), and
     // may be of the source at a point of time (live-verified).
@@ -2397,6 +2495,10 @@ createStatement
     | CREATE or_replace? PIPE if_not_exists? qualifiedName pipeOptions? AS copyStatement commentClause? SEMI?
     | CREATE or_replace? SEQUENCE if_not_exists? createdName (CLONE sourceObjectName | WITH? sequenceOptions? commentClause?) SEMI?
     | CREATE or_replace? WAREHOUSE if_not_exists? identifier warehouseProperties? commentClause? SEMI?
+    // An interactive warehouse: the tables to keep warm, the properties, the tags, then the parameters (documented).
+    // Which properties such a warehouse takes is judged in Java.
+    | CREATE or_replace? INTERACTIVE WAREHOUSE if_not_exists? identifier warehouseTableList? warehouseProperties?
+        (tagList warehouseProperty*)? SEMI?
     // CREATE COMPUTE POOL: MIN_NODES, MAX_NODES and INSTANCE_FAMILY are required, checked by the
     // handler so the missing-option report matches a real account's.
     | CREATE COMPUTE POOL if_not_exists? identifier (FOR APPLICATION identifier)? computePoolOption* tagList? SEMI?
@@ -3027,6 +3129,8 @@ alterStatement
     | ALTER SCHEMA if_exists? qualifiedName schemaAction SEMI?
     | ALTER TABLE if_exists? (objectName | openedIdentifierReference) tableAction SEMI?
     | ALTER ICEBERG TABLE if_exists? (objectName | openedIdentifierReference) (icebergTableAction | tableAction) SEMI?
+    // An interactive table that refreshes itself is refreshed, suspended and resumed under its own kind (documented).
+    | ALTER INTERACTIVE TABLE if_exists? objectName (REFRESH | SUSPEND | RESUME) SEMI?
     // The statement is read for its own faults; an external table that is there is left as it is - no file is
     // reached - and one that is not is missed.
     | ALTER EXTERNAL TABLE if_exists? objectName externalTableAction SEMI?
@@ -3804,7 +3908,7 @@ privilegeWord
     | DELETE | DROP
     | DYNAMIC | ERROR | EVENT | EVOLVE | EXCHANGE | EXECUTE | EXECUTION | EXTERNAL | FILE | FORMAT | FUNCTION | GIT
     | GRANTS
-    | GROUP | HYBRID | ICEBERG | IMAGE | IMPORT | IMPORTED | INSERT | INTEGRATION | JOIN | MANAGE | MANAGED
+    | GROUP | HYBRID | ICEBERG | IMAGE | IMPORT | IMPORTED | INSERT | INTEGRATION | INTERACTIVE | JOIN | MANAGE | MANAGED
     | MASKING | MATERIALIZED | METRIC | MODIFY | MONITOR | NETWORK | NOTEBOOK | OPERATE | OPTIMIZATION
     | OWNERSHIP | PACKAGES | PASSWORD | PIPE | POLICY | POOL | PRIVACY | PRIVILEGES | PROCEDURE | PROFILE | PROJECTION
     | READ | REBUILD | REFERENCES | REPOSITORY | RESOURCE | ROLE | ROW | RULE | SCHEMA | SCORING | SEARCH | SECRET | SELECT
@@ -4139,6 +4243,8 @@ taskPropertyValue
     | qualifiedName
     // A parenthesised list, one value to the account (the handler reads it).
     | listValue
+    // The reserved word a parameter documents as a value, METRIC_LEVEL = ALL (see the lexer members).
+    | valueWord=PARAMETER_WORD
     ;
 
 // A parenthesized list where one value goes: of properties, name = value, which the account reads as the word
@@ -4334,6 +4440,9 @@ copyOptionValue
     | qualifiedName
     // A session variable, bound where a property takes one and refused anywhere else (see PropertyVariables).
     | SESSION_VAR_REF
+    // The reserved word a parameter documents as a value - METRIC_LEVEL = ALL among a database's or a schema's
+    // properties - which is no name, and a token of its own after that parameter's name alone (see the lexer members).
+    | valueWord=PARAMETER_WORD
     ;
 
 copyStatement
@@ -4351,7 +4460,8 @@ warehouseProperties
 warehouseProperty
     : WAREHOUSE_TYPE EQ (STANDARD | ADAPTIVE | STRING_LITERAL)
     | WAREHOUSE_SIZE EQ (STRING_LITERAL | identifier | SESSION_VAR_REF)
-    | AUTO_SUSPEND EQ MINUS? INTEGER_LITERAL
+    // NULL turns automatic suspension off (documented).
+    | AUTO_SUSPEND EQ (MINUS? INTEGER_LITERAL | NULL)
     | AUTO_RESUME EQ booleanValue
     | MIN_CLUSTER_COUNT EQ INTEGER_LITERAL
     | MAX_CLUSTER_COUNT EQ INTEGER_LITERAL
@@ -4367,6 +4477,15 @@ warehouseProperty
     | RESOURCE_CONSTRAINT EQ (identifier | STRING_LITERAL)
     | WAIT_FOR_COMPLETION EQ booleanValue
     | COMMENT EQ (STRING_LITERAL | SESSION_VAR_REF)
+    // The standard warehouse an interactive warehouse hands its timed-out statements to. The word is a token only
+    // here (see the lexer members): a predicate on a plain word would move where an unknown property is refused.
+    | fallbackWord=FALLBACK_WAREHOUSE EQ identifier
+    ;
+
+// The tables an interactive warehouse keeps warm: CREATE INTERACTIVE WAREHOUSE … TABLES (…) and
+// ALTER WAREHOUSE … ADD | DROP TABLES (…).
+warehouseTableList
+    : TABLES LPAREN objectName (COMMA objectName)* RPAREN
     ;
 
 // A comma may stand between two options, and neither before the first nor after the last (live-verified).
@@ -4447,7 +4566,9 @@ pipeAction
 // Option names are identifiers (e.g. PIPE_EXECUTION_PAUSED, PREFIX, MODIFIED_AFTER) so no new keyword
 // tokens are needed; the handler validates the name. An integration is named by an identifier or a string.
 pipeSetOption
-    : identifier EQ (booleanValue | STRING_LITERAL | identifier)
+    // PARAMETER_WORD is the reserved word a parameter documents as a value, METRIC_LEVEL = ALL (see the lexer
+    // members).
+    : identifier EQ (booleanValue | STRING_LITERAL | identifier | valueWord=PARAMETER_WORD)
     ;
 
 pipeRefreshOption
@@ -4544,6 +4665,9 @@ warehouseAction
     | UNSET warehouseUnsetProperty (COMMA warehouseUnsetProperty)*
     | RENAME TO identifier
     | tagSet
+    // An interactive warehouse's tables, attached and detached.
+    | ADD warehouseTableList
+    | DROP warehouseTableList
     ;
 
 // The names UNSET accepts: the declared warehouse properties, plus a bare identifier so an
@@ -5074,7 +5198,9 @@ dynamicTableAction
 // A list is read for any name, for the name to judge it (live-verified).
 dynamicTableSetting
     : dynamicTableProperty EQ (STRING_LITERAL | MINUS? INTEGER_LITERAL | booleanValue | DOWNSTREAM
-        | AUTO | FULL | INCREMENTAL | ON_SCHEDULE | ON_CREATE | NULL | identifier | parenOptionList | constantList)
+        | AUTO | FULL | INCREMENTAL | ON_SCHEDULE | ON_CREATE | NULL | identifier | parenOptionList | constantList
+        // The reserved word a parameter documents as a value, METRIC_LEVEL = ALL (see the lexer members).
+        | valueWord=PARAMETER_WORD)
     ;
 
 dynamicTableProperty
@@ -5280,7 +5406,11 @@ routineSetProperty
     : COMMENT EQ (STRING_LITERAL | SESSION_VAR_REF)
     | SECRETS EQ routineSecretList
     | EXTERNAL_ACCESS_INTEGRATIONS EQ routineIntegrationList
-    | identifier EQ literal
+    // A routine's parameter takes a word for a value as a session's does, LOG_LEVEL = WARN, and after any other
+    // name a word is refused where it stands (see refuseRoutineValueWord). PARAMETER_WORD is the reserved word a
+    // parameter documents as a value, METRIC_LEVEL = ALL (see the lexer members).
+    | identifier EQ (literal | valueName=identifier {refuseRoutineValueWord($ctx, $valueName.start);}
+        | valueWord=PARAMETER_WORD)
     ;
 
 routineUnsetProperty
@@ -5439,6 +5569,9 @@ sessionValue
     | identifier (DOT identifier)*
     // A parenthesized list, read as the parser's word for it (see listValue).
     | listValue
+    // The reserved word a parameter documents as a value, METRIC_LEVEL = ALL and SQL_TRACE_QUERY_TEXT = ON: no name,
+    // and a token of its own after that parameter's name alone (see the lexer members).
+    | valueWord=PARAMETER_WORD
     ;
 
 sessionParameter
@@ -6761,6 +6894,7 @@ showStatement
         ( DATABASES HISTORY?
         | TABLES HISTORY?
         | ICEBERG TABLES
+        | INTERACTIVE TABLES
         | EVENT TABLES
         | EXTERNAL TABLES
         | EXTERNAL VOLUMES

@@ -38,9 +38,10 @@ import java.util.Locale;
  *   AUTO_EVENT_LOGGING           LOGGING, TRACING, ALL or OFF, on a procedure alone
  * </pre>
  *
- * A level of another kind is {@code invalid value [5] for parameter 'LOG_LEVEL'}, a word no level is {@code Invalid
- * value for log level. Allowed values are TRACE,DEBUG,INFO,WARN,ERROR,FATAL,OFF.}, and a function refuses the
- * procedure's own parameter, {@code cannot set parameter 'AUTO_EVENT_LOGGING' at 'FUNCTION'}.
+ * A level is written as a string or as a word, {@code LOG_LEVEL = WARN}, and METRIC_LEVEL's ALL as the reserved word
+ * it is. A level of another kind is {@code invalid value [5] for parameter 'LOG_LEVEL'}, a word no level is
+ * {@code Invalid value for log level. Allowed values are TRACE,DEBUG,INFO,WARN,ERROR,FATAL,OFF.}, and a function
+ * refuses the procedure's own parameter, {@code cannot set parameter 'AUTO_EVENT_LOGGING' at 'FUNCTION'}.
  */
 final class RoutineParameters {
 
@@ -103,6 +104,26 @@ final class RoutineParameters {
         if (!string) {
             throw new RuntimeException(SqlCompilationError.invalidValueForParameter(text, name));
         }
+        setText(own, name, text);
+    }
+
+    /**
+     * Judges one setting written as a word - a level's name, or the reserved word ALL - and gives the routine the
+     * text it spells, read as a session parameter's word is. The switch takes no word but TRUE and FALSE, which are
+     * read as the literals they are.
+     *
+     * @param own     the routine's own parameters
+     * @param name    the parameter's name, upper-cased
+     * @param written the word as written
+     */
+    static void setWord(final ObjectParameters own, final String name, final String written) {
+        if ("ENABLE_CONSOLE_OUTPUT".equals(name)) {
+            throw new RuntimeException(SqlCompilationError.invalidValueForParameter(written, name));
+        }
+        setText(own, name, SessionParameterValue.wordText(written));
+    }
+
+    private static void setText(final ObjectParameters own, final String name, final String text) {
         if (AUTO_EVENT_LOGGING.equals(name)) {
             if (!AUTO_EVENT_LOGGING_VALUES.contains(text.trim().toUpperCase(Locale.ROOT))) {
                 throw new RuntimeException(SqlCompilationError.invalidValueForParameter(text, name));

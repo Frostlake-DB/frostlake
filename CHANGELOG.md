@@ -295,6 +295,53 @@ for exactly that reason.
 
 ### Added
 
+- **Snowpipe Streaming endpoints** (documented): the HTTP server answers the REST API of Snowpipe Streaming's
+  high-performance architecture, so Snowflake's `com.snowflake:snowpipe-streaming` SDK and plain REST clients write
+  rows into a table. `GET /v2/streaming/hostname`, `POST /oauth/token`, and on a pipe's channels the open (`PUT
+  …/pipes/{pipe}/channels/{channel}`), the append of an NDJSON batch under a continuation token and an offset token
+  (`POST /v2/streaming/data/…/rows`, gzip or zstd), the bulk status, the drop, and the Elastic Channel's table and
+  pipe endpoints. A table is written through its default pipe `<TABLE>-STREAMING`, each key into the column of its
+  name whatever its case, or through a pipe created over `TABLE(DATA_SOURCE(TYPE => 'STREAMING'))`, whose SELECT is
+  applied to each row. A batch is an INSERT committed before its request is answered; a row that cannot be loaded is
+  counted on the channel and the others are loaded. With the write-ahead log, channels and their offset tokens
+  survive a restart. The SDK's own calls beyond the documented API - the pipe's information, the files it writes
+  large batches as, its metrics - are served as observed. See `docs/snowpipe-streaming.md`.
+- **Interactive warehouses** (documented): `CREATE [OR REPLACE] INTERACTIVE WAREHOUSE [IF NOT EXISTS] <name> [TABLES
+  (…)]` with the properties such a warehouse takes (`WAREHOUSE_SIZE` up to 4X-Large, `MIN_CLUSTER_COUNT`,
+  `MAX_CLUSTER_COUNT`, `AUTO_SUSPEND` of an hour or more or NULL, `AUTO_RESUME`, `INITIALLY_SUSPENDED`,
+  `RESOURCE_MONITOR`, `FALLBACK_WAREHOUSE`, `COMMENT`), its tags and its three parameters; `ALTER WAREHOUSE … ADD
+  TABLES (…)` and `… DROP TABLES (…)`; `ALTER WAREHOUSE … SET FALLBACK_WAREHOUSE = <warehouse>` and `… UNSET
+  FALLBACK_WAREHOUSE`. They were syntax errors. `SHOW WAREHOUSES` reports the type `INTERACTIVE` and, in `tables`,
+  the fully qualified names of the attached tables; `SHOW PARAMETERS … FOR WAREHOUSE` reports the fallback warehouse
+  and a statement timeout of five seconds. The engine has no compute, so a warehouse is what the catalog records of
+  it: nothing is warmed, no statement is cancelled at five seconds and none is handed to the fallback warehouse. What
+  the documentation rules out is refused: a property an interactive warehouse does not take, an `AUTO_SUSPEND`
+  under 3600, a new size while the warehouse runs (`Unable to perform warehouse operation.`), a table to attach that
+  is not there, more than a hundred tables, `ADD TABLES` or a fallback warehouse on a warehouse that is not
+  interactive, and, for a session standing in an interactive warehouse, CALL and statements chained with `->>`.
+  `AUTO_SUSPEND = NULL` is read for a standard warehouse too.
+- **Interactive tables** (documented): `CREATE [OR REPLACE] INTERACTIVE TABLE [IF NOT EXISTS] <name> [(columns)]
+  CLUSTER BY (…) … AS <query>` makes a table a session reads as any other; `SHOW INTERACTIVE TABLES` lists it in the
+  documented columns, `SHOW TABLES` marks it `is_interactive = Y` and `INFORMATION_SCHEMA.TABLES` `IS_INTERACTIVE =
+  YES`. Of the statements that change rows only `INSERT OVERWRITE` writes one; INSERT, UPDATE, DELETE, MERGE and COPY
+  INTO, a stream on it, and ALTER TABLE … ADD or DROP COLUMN are refused, as are a statement with no CLUSTER BY or no
+  query and one run from an interactive warehouse. An interactive table that refreshes itself (`TARGET_LAG`,
+  `WAREHOUSE`) is not provided and is refused as an unsupported feature; `ALTER INTERACTIVE TABLE … REFRESH | SUSPEND
+  | RESUME` is read and refused for the static table it finds.
+- **Iceberg tables an external catalog manages are recorded**: `CREATE [OR REPLACE] ICEBERG TABLE [IF NOT EXISTS]
+  <name> EXTERNAL_VOLUME = '…' CATALOG = '<catalog integration>' CATALOG_TABLE_NAME = '…'` (AWS Glue, an Iceberg REST
+  catalog), `… METADATA_FILE_PATH = '…'` (Iceberg files in object storage) and `… BASE_LOCATION = '…'` (Delta files),
+  each written with no column list as documented, were syntax errors at the end of the statement. The table is listed
+  by `SHOW ICEBERG TABLES` as `UNMANAGED` with its catalog, the catalog's table and namespace, scripted by GET_DDL,
+  commented, dropped and restored; it has no columns here, as the catalog outside defines them. Its data and metadata
+  live in that catalog, which the engine does not read, so every statement that would read or write its rows is
+  refused: `Unsupported feature 'reading Iceberg table T': the catalog integration C manages its data and metadata
+  outside, which Frostlake does not read.` A statement missing the option its kind of catalog asks for is `Missing
+  option(s): [CATALOG_TABLE_NAME]`, and one naming a table Snowflake manages without columns `Missing column
+  specification`.
+- **A volume or a catalog named between double quotes inside the option's text** is that name exactly:
+  `EXTERNAL_VOLUME = '"EV"'`, as the Terraform provider writes it, finds the volume `EV`; it was looked for with its
+  quotes and not found.
 - **`ConsoleClient(Terminal, Path)`**: a console on a terminal and a history file of the caller's choosing, so a
   program (or a test) can hold the terminal's streams, type the session and read what the console answers. The
   no-argument constructor still opens the process's own terminal and `~/.frostlake_history`.
@@ -354,8 +401,9 @@ for exactly that reason.
   stream takes the stream with the tables it writes, and a request that reads a stream shares it. A statement
   takes all of the data as before where it must wait for another session's transaction, where it runs again over
   rows that moved, where its transaction emptied more than one table and so has more than one load history to
-  forget at its end (one is forgotten holding the table), on an engine that logs or keeps a snapshot, and when it is sent for itself rather than in a
-  block; statements that change the catalog take all of it as they did.
+  forget at its end (one is forgotten holding the table), and on an engine that logs or keeps a snapshot; a COMMIT
+  or ROLLBACK sent for itself rather than in a block takes all of it too. Statements that change the catalog take
+  all of it as they did.
 - With `concurrency.parallelWrites` on, a block's INSERT, UPDATE, DELETE or MERGE that reads through
   `TABLE(TO_QUERY(...))` is computed beside other sessions' statements where the text is written out or held by a
   variable of the block and is a query that reads only tables' rows; it took all of the data alone for as long as
@@ -586,6 +634,177 @@ for exactly that reason.
 
 ### Fixed
 
+- **Reading a text as a date, a time, a timestamp or a number raises no exception for a row**: a cast of a text to
+  `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ`, `TIMESTAMP_TZ`, `DATE` or `TIME`, and every `TO_…` conversion over it, tried the
+  strict ISO spelling first and reached the other accepted spellings by catching its refusal, so each text written
+  with a space (`2026-05-02 00:00:03.384`), a zone (`2026-05-02T00:00:03.384Z`) or an offset raised and caught an
+  exception before it was read - and a text cast for every row of a filter did so for every row. A join on a text key
+  did the same for each key that starts with a digit and spells no number (`3ae720bf9ab69662`), which it tried as one.
+  Each reading is now asked of the text's characters: over 181,045 rows, a query whose WHERE casts a timestamp each
+  row's JSON holds took 1.3 s and takes 0.43 s, one that compares a column with `CAST('2026-06-01 00:00:00.000' AS
+  TIMESTAMP_NTZ) - INTERVAL '7 DAY'` 0.6 s and 0.19 s, and a join of the rows on such a key 0.25 s and 0.08 s. Every
+  text reads as the value it read as before, and one in no accepted spelling is refused in the same words, at the cost
+  of that one refusal. `TRY_CAST` to a date, a time, a timestamp, a number or a BOOLEAN and `TRY_TO_DATE`,
+  `TRY_TO_TIME`, `TRY_TO_TIMESTAMP` and its three flavours, `TRY_TO_NUMBER`, `TRY_TO_DECIMAL`, `TRY_TO_DOUBLE` and
+  `TRY_TO_DECFLOAT` answer NULL for such a text without a refusal raised to be caught, where a column of unreadable
+  texts cost one to three exceptions a row (181,045 of them under `TRY_TO_TIMESTAMP` and `TRY_CAST(… AS NUMBER)`
+  together: 2.1 s, now 0.24 s). An explicit format model, a session input format, a cast to BINARY, `TRY_TO_BINARY`
+  and `TRY_PARSE_JSON` are as they were.
+- **A text constant cast to a date, a time or a timestamp is converted once for a statement's rows**: `WHERE at >=
+  CAST('2026-06-01 00:00:00.000' AS TIMESTAMP_NTZ) - INTERVAL '7 DAY'` converted its constant again for every row it
+  tested, and a `'…'::DATE` in a select list for every row it answered. The text is read for the first row that
+  reaches the cast and the rows after it are handed its value: over 181,045 rows that filter, 0.19 s once it raised no
+  exception, takes 0.13 s. It is read under the session of the statement that runs - its `TIMEZONE`, and what
+  `TIMESTAMP_TYPE_MAPPING` makes of a bare `TIMESTAMP` - whether the text stands in the statement, a view or a
+  function's body; a text no reading takes is refused when a row reaches its cast and only then, so not over a table
+  without rows nor in a branch of a `CASE`, an `IFF`, an `AND` or an `OR` that no row takes. Under a date, time or
+  timestamp input format, and for `TRY_CAST`, `TO_TIMESTAMP('…')` and a cast of anything but a text literal, the
+  conversion is made for each row as before.
+- **A select-list alias over a lateral item's own output costs the rows to its left nothing**: beside `LATERAL
+  FLATTEN(…) f`, an item such as `f.value::VARCHAR AS v` was tried for every row to the left of the item, in case the
+  item's function read it, and refused each time as an invalid identifier, which was caught - two exceptions a left
+  row for each such alias; a query that flattens an array of each of 200,000 rows and groups by such an alias took 1.9
+  s and takes 1.1 s. An alias that is one column reference, bare or under casts, is tried for the first row and, its
+  name answered by no relation in scope, not for the rows after it. An alias the function reads, one over another
+  alias, and one whose value fails for a row are computed for each row as before.
+- **What a plan asks of a table's every row is asked once until the rows are written**: beside a column's least and
+  greatest value, which were kept, a plan reads four more things from every row of a table - the days a date or
+  timestamp column spans, whether a column holds nothing but NULLs, the one value it holds, and the numbers a read
+  into a structured column reaches - and read them again for every query, each a pass over the table. A query of a
+  dynamic table paid them too, for the tables its defining query reads: the table's columns are typed by that
+  query's plan, so one pass of 34 queries over dynamic tables of 181,045 rows made 1,130 passes over the raw rows
+  before it read a row of its own, a seventh to a fifth of the time the queries took. Each is now kept with the
+  table's rows and stands until they are written, as the least and greatest value do: any number of queries over
+  an unchanged table, in any session, read the rows for it once, and the first after an `INSERT`, `UPDATE`, `DELETE`,
+  `TRUNCATE`, a column added or dropped, or a restart reads them again. A transaction that changed the table reads
+  its own view of the rows, keeps what they say until it changes them again or the table is written, and shares it
+  with no other session; a table read `AT` or `BEFORE` a point is read where it stands, each time. Under
+  `concurrency.parallelWrites` a statement that computes beside another session's write is planned again over the
+  written rows. No answer changes.
+- **A comparison and a cast ask of their own text once for a statement, not once for each row**: whether a cast's
+  source may be cast to its target at all, the collation two texts compare under, whether a side of a comparison is
+  a UUID, and whether a side is a VARIANT to convert beside the other were worked out again for every row from the
+  types of the two sides, which no row changes; a qualified column (`f.host_id`) was joined into one name and looked
+  up by it for every row; whether an operation has a `DECFLOAT` side was looked up for every row; and a row's
+  number, which `SEQ4()` reads, was made an object for every row of every filter and projection. Each is settled
+  for the first row that reaches it and stands for the rows after; what a row decides is decided for each row as
+  before - a value that cannot be compared or cast is refused when a row
+  reaches it and not otherwise, a subquery compares under the collation of the row around it, and a lambda's
+  parameter is typed by each call.
+- **Two timestamps, two dates, two times and two texts are compared as they are**: `a < b` and `a = b` over two
+  `TIMESTAMP_NTZ` columns printed both values and compared the two texts, for every row, and two texts passed
+  eight rules that do not concern them before they were compared. Both are compared directly, with the same
+  answer: a filter `WHERE seen_at >= CAST('2026-06-01 00:00:00.000' AS TIMESTAMP_NTZ) - INTERVAL '7 DAY'` over
+  181,045 rows takes 0.03 s, was 0.12 s. Together with the two entries above, the 34 queries of that pass take
+  three fifths of the time they took (4.8 s in all, now 2.9 s), and four clients running them over ten groups of
+  rows complete 100 to 140 queries a second where they completed 69 to 78.
+- **A filter's row costs its columns' reads and its comparisons**: for every row, a comparison of a column with
+  a constant looked its column up by name among the relations in scope, asked again whether the operation folds,
+  holds a subquery or converts a side, and went through every rule a comparison of any two values has. Each
+  comparison now settles for its node, with the first row it is carried out for, where each operand that is a
+  column reads its value and that its two values are compared as they are read; the rows after it read the two
+  values and compare them. What only a value can ask for is asked of the values as before - a text beside a
+  number, two texts under a collation, a UUID - and a NULL is UNKNOWN; a value that cannot be compared is refused
+  when a row reaches it and not otherwise. A constant timestamp shifted by an interval (`CAST('2026-06-01
+  00:00:00.000' AS TIMESTAMP_NTZ) - INTERVAL '7 DAY'`) is computed for the first row that reaches it, under the
+  session's zone as the cast is, and a list of two or more literals (`level IN (1, 3)`) is hashed once, where
+  only a list of sixteen was. Over 500,000 rows, by the processor time of the statement's thread: `WHERE state =
+  'ACTIVE' AND is_deleted = FALSE` 59 ms, now 32 ms; `WHERE level IN (1, 3) AND group_id IN ('g1', 'g2', 'g3')`
+  72 ms, now 42 ms.
+- **An IN over a subquery that reads nothing of the row around it is looked up in its members**: the subquery ran
+  once for the statement and its members were hashed, but every outer row still spelled the subquery's text into
+  several keys, looked the result up by them, and judged the subquery's shape and the subject's collation anew
+  before it reached the hash. The IN's node now holds the members once a row was tested against them, and a
+  subject they answer is looked up at once; a NULL subject, a subject under a collation, a subject of another kind
+  than the members and a subquery that reads the outer row are judged for each row as before. `WHERE host_id IN
+  (SELECT host_id FROM h WHERE tag = 't7' AND host_id IN (SELECT …))` over 500,000 rows: 370 ms, now 55 ms.
+- **A select list spells its items once for its rows**: each item of each row trimmed and upper-cased its own
+  text and its alias, named its query's filter and its place in the statement by making and removing a thread's
+  entry, and a cast parsed its target type's name up to five times and walked its source for a recursive query's
+  step. All of it is done once for the rows - the names when the projection begins, the type and the walk for the
+  cast's node, the places kept in a cell that is emptied - and `SELECT COUNT(*), MAX(n) FROM (SELECT finding_id,
+  attributes:name::VARCHAR AS n, attributes:ref::INT AS r, … FROM f WHERE …)` over 500,000 rows takes 263 ms of
+  its thread, was 478 ms.
+- **A FLATTEN called for each row of a relation is planned once, not once for each row**: `FROM t,
+  TABLE(FLATTEN(t.doc:report:codes)) f` and `LATERAL FLATTEN(INPUT => t.arr, OUTER => TRUE)` planned the
+  item again for every row of `t` - the call judged, its arguments typed, the relation it answers built - and bound
+  every name the row answers to, each spelled anew, before the function read one value: most of such a query's time. A
+  call whose INPUT is a column of the relations to its left, or a path or a literal subscript into one, and whose
+  other arguments are literals, is planned for the first row it is called for; each row after it costs its INPUT's
+  value and the function's rows, written straight behind the left row's values. The names of a left row are laid out
+  once for all of them, for any lateral item. A statement that counts the elements of an array of each of 200,000 rows
+  took 1.2 s and takes 0.15 s. Any other call is planned for each row as before: an INPUT that calls a function, holds
+  a query or reads a select alias or the row around a subquery, an argument that is no literal, an INPUT declared as a
+  structured ARRAY or a MAP (whose VALUE and KEY take its types), a call sampled or pivoted. SEQ, the rows, their
+  order and every refusal are as they were.
+- **A WHERE condition tested before a table function is not evaluated again for each row the function answers**: the
+  conditions of a WHERE that read the relations to a table function's left alone are tested before the function is
+  called, so a row they refuse is not flattened; the WHERE after the function then evaluated them once more for every
+  row it answered. It now reads such a condition as the TRUE it is known to be and evaluates the conditions that are
+  left: over 200,000 rows of which half are of one group, `WHERE state = 'ACTIVE' AND is_deleted = FALSE AND
+  last_observed_at >= … AND f.value::VARCHAR != ''` beside a `GROUP BY` of the flattened values took 0.50 s before the
+  two changes and takes 0.17 s. Only a top-level condition of the WHERE is read so, and only one that holds no query
+  and whose bare names are columns of one relation of the whole FROM clause; a WHERE that reads a select alias, a
+  condition under an `OR` with a condition on the function's row, and every condition of a FROM clause holding a RIGHT
+  or FULL join or a `(+)` are evaluated for each row as before. What the conditions left answer, set aside or raise is
+  unchanged, as is what `EXPLAIN` shows for the filter.
+- **Dynamic tables refresh on their target lag on a server, with nothing said of a scheduler**: the scheduler that
+  refreshes a dynamic table once its lag has passed started only with `tasks.autostart=true` or at the first `ALTER
+  TASK … RESUME`, so on a server whose catalog held no resumed task a table created with `TARGET_LAG = '1 minute'`
+  was never refreshed again - its readers saw the rows of its creation, and `DYNAMIC_TABLE_REFRESH_HISTORY` listed no
+  `SCHEDULED` refresh - without a word. The HTTP server started as its own process (`DatabaseHttpServer`'s `main`:
+  the launch script, the Docker image) now starts the scheduler as it starts, unless its configuration sets
+  `tasks.autostart` itself: dynamic tables refresh within ten seconds of their lag passing, and the tasks and alerts a
+  restart restored started run on their schedules again, where they stayed dormant. `tasks.autostart=false` keeps the
+  scheduler down there until a task or an alert is resumed. **An engine inside an application is as it was**: it
+  starts no scheduler and no timer thread for a dynamic table it creates, resumes or restores - `tasks.autostart=true`,
+  `startTaskScheduler()` or a resumed task or alert starts it - and so is a server the application makes with `new
+  DatabaseHttpServer(config)`. `docs/http-api.md` ("Scheduled work") says when each refresh runs.
+- **A round of the scheduler's sweep that fails does not end the sweep**: a failure outside a single table's
+  refresh - in the look for due tables, or for alerts on new data - ended the sweep's timer for good, and no dynamic
+  table refreshed on its lag from then on. The round is logged and the next one comes.
+- **A positional reference under a path and a cast to a date, a time or a timestamp reads a derived table's column**:
+  `SELECT $1:ts::TIMESTAMP_NTZ FROM (SELECT PARSE_JSON(…) AS doc)`, and the same over a CTE or a view, with `GET($1,
+  'ts')::DATE` or `::TIME`, was `invalid identifier 'COLUMN1'` unless the column happened to be called `COLUMN1`, as
+  a VALUES clause calls it; a cast to a number or a text read the column. The column at the position is read,
+  whatever its name, and converts as the same path under the column's name does.
+- **The HTTP server no longer stays up, dead, after its listener ran out of memory.** A heap that is full fails
+  whichever thread asks for memory next; when that was the thread the server accepts connections on, the thread
+  ended, the process stayed up with its port open, and every request - the health check too - waited for an answer
+  that never came. A server whose listener is ended by an Error now logs the reason, closes its ports so that a
+  client is refused at once, and, run as a process of its own (`DatabaseHttpServer`'s `main`, the launch script),
+  **ends the process with exit status 3**, after stopping the server and saving what the engine persists - halted
+  ten seconds later if that cannot finish. A server inside an application never ends its JVM: it stays stopped with
+  its engine untouched, `DatabaseHttpServer.getFailure()` answers what ended it, and `setFailureHandler` has the
+  application told (`ExitOnServerFailure` is the standalone server's answer). `data/start-http-server.sh` now starts
+  the JVM with `-XX:+ExitOnOutOfMemoryError`, so the first OutOfMemoryError in any thread ends the server with the
+  same status 3 where it used to go on with whatever that Error took - a timer that meets one stops for good without
+  a word; `FROSTLAKE_JAVA_OPTS="-XX:-ExitOnOutOfMemoryError"` keeps a statement that runs out of memory failing
+  alone, and the variable carries any other JVM option (`-Xmx16g`). See `docs/http-api.md`, "Running out of memory".
+- **Snowflake's driver is answered a failed statement, once, when an Error ends its request outside the
+  statement** (the heap running out as a large answer is put together, say). The request was answered with a 500,
+  which that driver takes for a fault of the network: it sent the request again, eight times over about a minute,
+  and the statement ran each time. It is answered as a failure now, code 000603, `The server could not answer the
+  request: java.lang.OutOfMemoryError: Java heap space`, and the session runs its next statement.
+- **A session parameter that arrives at a Snowflake driver's login as text is set** (Snowflake protocol,
+  `POST /session/v1/login-request`): the driver sends a connection property given as text -
+  `USE_CACHED_RESULT=false` in a URL or a properties file - as text, the login ran `ALTER SESSION SET
+  USE_CACHED_RESULT = 'false'`, which is refused, and the parameter stayed unset while the server's log took a stack
+  trace for every connection of a pool. Each parameter of a login is now read by its own kind whatever JSON type
+  carries it: a BOOLEAN takes `"false"` and `false`, a NUMBER `"3"` and `3`, a STRING the text of a number or of a
+  boolean. A name that is no session parameter's and a value its parameter does not take are left out without a
+  statement being run for them, so the login stands as before and nothing is logged as an error. A
+  `MULTI_STATEMENT_COUNT` a login sets is now the count the session's requests are held to; it was listed by SHOW
+  PARAMETERS and not applied.
+- **Loading a JSON file takes time in proportion to its size**: the reader of a staged JSON file found the line of
+  each record by counting the file's line feeds from its start, so a file of n records cost n squared - a COPY or a
+  pipe's refresh over 181,000 records in ten files took 25 minutes, and a query of the staged files as long. The
+  lines are counted on from the record before, and the same load takes seconds. A fault is placed as before: its
+  line, its character and the line its row starts on.
+- **A COPY transformation may take the time of its load with `CURRENT_TIMESTAMP`**: `COPY INTO t FROM (SELECT $1,
+  CURRENT_TIMESTAMP() FROM @st)` was refused with `Function 'CURRENT_TIMESTAMP' not supported within a COPY`, and a
+  pipe whose COPY is written so was created and then refused at every refresh. The function is accepted with or
+  without its parentheses and under a cast, and every row of one load carries the instant of its statement.
 - **A cancel that names its statement by query ID is carried out** (Snowflake protocol,
   `POST /queries/<id>/abort-request`): the driver for Node.js cancels a statement this way once it knows its query
   ID - an asynchronous statement, or a query whose result it reads - and the server answered `Unknown endpoint`
@@ -1719,14 +1938,243 @@ for exactly that reason.
 - **A vector pair function refuses operands of different types as a compilation error where only their values tell
   the types**: `SQL compilation error:` now opens the sentence there too, as it does where the statement's
   compilation knew them.
+- **A parameter takes the reserved word it documents for a value, written without quotes**: `ALTER ACCOUNT SET
+  METRIC_LEVEL = ALL`, as the Snowflake Terraform provider writes it, was a syntax error, because `ALL` is a reserved
+  word and so no name a value is read as. `METRIC_LEVEL = ALL` is now read wherever the parameter is set - by `ALTER
+  ACCOUNT`, `ALTER SESSION`, `ALTER USER` and `CREATE USER`, `ALTER DATABASE` and `ALTER SCHEMA`, among the properties
+  of `CREATE DATABASE` and `CREATE SCHEMA`, by `CREATE TASK`, `ALTER TASK` and `ALTER ALERT`, by `ALTER FUNCTION` and
+  `ALTER PROCEDURE` - and so are `ALLOWED_SPCS_WORKLOAD_TYPES = ALL`, `DISALLOWED_SPCS_WORKLOAD_TYPES = ALL`, a
+  procedure's `AUTO_EVENT_LOGGING = ALL` and the account's `SQL_TRACE_QUERY_TEXT = ON`. A statement whose object holds
+  no such parameter refuses the parameter, as it does with any other value of it (`cannot set parameter 'METRIC_LEVEL'
+  at 'TABLE'`), where it refused the word. After any other name `ALL` and `ON` stay the syntax errors they were, as
+  every other reserved word does after any name.
+- **`ALTER FUNCTION` and `ALTER PROCEDURE … SET` take a parameter's value written as a word**: `ALTER FUNCTION f(INT)
+  SET LOG_LEVEL = WARN` was a syntax error at the word, and only a quoted level was read. LOG_LEVEL, LOG_EVENT_LEVEL,
+  TRACE_LEVEL, METRIC_LEVEL and a procedure's AUTO_EVENT_LOGGING take the word as a session's parameter does; a word
+  no level is refused as the string of the same letters is, and a word after any other name stays a syntax error.
 
 ### Changed
 
+- **Statements that wait for the engine are given it in phases**: the statements that take the engine alone run one
+  after the other, then every query that waits runs together. The engine's lock gave its waiting statements the
+  engine in the order they came, so with loads of a few milliseconds each arriving between queries of seconds - a
+  streaming client beside a dashboard - each load let through only the two or three queries queued before the next
+  load, and a server with sixteen processors ran two queries at a time. Now a query that comes while a statement
+  waits to take the engine alone waits for the queries that run and for the statements that wait, each once, and
+  then runs with every other query that waits; a statement that takes the engine alone waits for the queries that
+  run when it comes, and for no query that comes later. Neither keeps the other out for good: a statement that
+  comes while such statements run and queries wait for them runs after those queries. A long query still keeps the
+  statements that wait for it waiting, and with them the queries that came after those: beside a steady stream of
+  loads the queries run in rounds as long as the longest query of each. It is so for an HTTP server's sessions, a
+  Snowflake driver's and in-process connections, with `concurrency.parallelWrites` on or off; the order in which
+  the tables' rows are waited for with `concurrency.parallelWrites` on is as it was.
+- **A dynamic table's refresh by the change of its input computes without holding the engine**: a refresh held the
+  engine alone from its first look to its last row, so on a server that takes a stream of rows no query and no
+  load ran for as long as a large table's refresh took, four or five times in three minutes. A refresh that follows
+  the change of its input - `ALTER DYNAMIC TABLE … REFRESH` and the scheduler's - now looks holding the engine
+  (what changed, and the input's rows as they stand, which are lists that never change), lets the engine go,
+  computes from what it took while queries, DML and DDL of other sessions run, and takes the engine again only to
+  publish, after it has made sure that the table was not refreshed, dropped, replaced or - for the schedule's
+  refresh - suspended meanwhile, and that its query's definitions and the session's parameters are what it
+  computed with. The table holds the refresh as of its look: rows the input took meanwhile, a `TRUNCATE` or an
+  `INSERT OVERWRITE` of it are the next refresh's, which starts there. A query never reads a refresh in part; the
+  history's `REFRESH_START_TIME` and `DATA_TIMESTAMP` are the moment of the look and `REFRESH_END_TIME` the
+  publication; a computation that no longer stands is discarded, leaves no history row, and the refresh is looked
+  at again, holding the engine after two discarded computations. A refresh by the whole query, a refresh in an
+  open transaction, the first refresh of `CREATE DYNAMIC TABLE`, and every refresh on an engine that keeps a
+  write-ahead log or serves no request beside it hold the engine as before; a table read by a join is refreshed
+  holding the engine, so that what the join reads is of one moment. In a round of the scheduler a table that two due
+  tables share is refreshed for each as before, and now finds the rows that came while it computed the first time
+  where it found nothing new. `ALTER DYNAMIC TABLE … REFRESH` answers with the moment the table's data is as of,
+  which for a table refreshed after the statement let the engine go is the moment of that table's look.
+  `dynamicTables.refreshBesideRequests=false` keeps the engine for every refresh. `docs/dynamic-tables.md` has the
+  steps and what discards a computation.
+- **A filter on a clustering key skips the chunks of rows that cannot match it**: `CLUSTER BY` was recorded and
+  nothing read it, so `SELECT * FROM t WHERE tenant_id = 'x'` evaluated the comparison for every row of the table
+  whatever share of them it keeps. The engine now keeps, for each chunk of 1,024 stored rows and each column the
+  key names as it is, the least and the greatest value, whether a row holds NULL and whether every row holds the
+  same value - statistics drawn the first time a scan asks and kept while the chunk stands - and a WHERE that
+  opens with comparisons of such a column with literals (`=`, `<>`, `<`, `<=`, `>`, `>=`, `IN`, `BETWEEN`, with
+  their negations) leaves unread the chunks they prove it FALSE for. A chunk that holds one value of the column is
+  judged by the filter's own evaluation of its first row, for a column of any type and under a collation too; a
+  chunk of several values by its bounds, where the values are all texts or all exact numbers, none is NULL and the
+  comparison orders them plainly. Every other chunk is read and each of its rows evaluated as before, so answers,
+  their order and their refusals are what they were; the filter of a common table expression or a derived table
+  that is `SELECT … FROM t WHERE …` is reached, a filter over a join, in a join's `ON` or behind a view is not, a
+  key that is an expression (`LEFT(c, 4)`) has no statistics, and only the conjuncts on the key that come first in
+  the WHERE count. The statistics tell which chunks to read and nothing about where a row stands: no structure
+  maps a value to rows. `storage.clustering=false` switches all of it off. `SYSTEM$CLUSTERING_INFORMATION`,
+  `SYSTEM$CLUSTERING_DEPTH` and EXPLAIN's partition columns answer what they answered.
+- **A dynamic table with a clustering key lays its rows out grouped by the key's first column for the reads
+  filtered on it**: rows written in turn for many values of the key left every chunk holding every value, and a
+  filter nothing to skip. The first read whose WHERE opens with a comparison of the first key column named as it
+  is, after a refresh that changed the rows, lays the refresh's rows out in a second list - the rows of one value
+  together, in the order the refresh left them, the values in the order the rows first show them; the same rows,
+  none copied - and such reads read that list, their rows copied as they read them, so the rows of the chunks a
+  filter skips are not copied either. What a refresh computes and publishes, a stream on the table, a read at a
+  past point and every read not filtered on that column are as they were, and a read of one value of it answers
+  the same rows in the same order. **What changes: a read filtered on that column over several of its values with
+  no ORDER BY** (`WHERE k IN ('a', 'b')`, `WHERE k >= 'c'`) answers its rows value by value where it read the
+  grouped list, and in the refresh's order where it did not (while another reader was laying the list out, on a
+  thread that holds the engine alone); it answers the same rows either way. No reader waits for the list, a
+  refresh never reads it, it is not saved and it is switched off with `storage.clustering=false`. A column that
+  holds more than one value for every eight rows groups nothing. `docs/dynamic-tables.md` has the rule.
+- **What a plan asks of a table's every row is read from the chunks written since**: a column's least and greatest
+  number, the days a date column spans and the numbers a read into a structured column reaches were read from
+  every row again after each write to the table, so beside a streamed load every batch cost each planned query a
+  pass over the table. Each chunk of 1,024 rows now tells its part once, a chunk no write touched tells the part
+  it told before, and the fact is put together from the parts: after a batch that appends, the rows of the last
+  chunk are read. The facts are the ones a reading of every row answers. What a statement records of itself for
+  the query history - whether the statistics alone answer it - asked a clustering-key column's least and greatest
+  value of every row of a dynamic table for each statement; the chunks' statistics now answer that.
+- **A refresh shares the engine, and a statement sent on its own applies holding its tables' rows**
+  (`concurrency.parallelWrites`, on an engine without a write-ahead log and without a snapshot directory). `ALTER
+  DYNAMIC TABLE … REFRESH` sent as a request of its own and every refresh of the scheduler asked for the engine alone
+  - twice for a refresh that computes beside the requests, to look and to publish - and waited for every query
+  running, while every request that arrived waited behind them. They now share the engine: a refresh that follows
+  the change of its one input looks sharing the data and the rows of what it reads, computes holding nothing, and
+  publishes holding alone the rows of the dynamic table and of the streams on it; a refresh that finds nothing new
+  publishes the same way. A refresh by the whole query, a reinitialization and the refresh of a table that reads
+  more than one relation hold all of the data alone instead of the engine. A query never reads a refresh in part:
+  one that holds the data shares the dynamic table's rows, and one that reads without holding the data reads again
+  where a refresh was published meanwhile. An INSERT, UPDATE, DELETE or MERGE sent on its own - a streamed batch
+  among them - took all of the data alone to apply what it had computed; it now takes alone the rows of the tables
+  it changes and of the streams that record them, sharing the rows of the tables it read, as a block's statement
+  does, so it waits only for statements that hold those tables: a query that holds the data keeps such a statement
+  from changing a table from its first read of that table on, no longer from its start. A COMMIT or ROLLBACK sent
+  on its own, and a statement of an open transaction, still take all of the data. Nothing changes with the switch off, or on an engine that logs or keeps a snapshot.
+- **The scheduler holds the engine for one due dynamic table at a time**: a round of its sweep refreshed every due
+  table in one hold of the engine, so with five tables due together every session's statement waited for all five
+  refreshes. It takes the engine once for each due table - for its refresh and, inside it, those of the dynamic
+  tables it reads - and between two of them stands behind the statements that waited for the engine meanwhile: a
+  query, a load or a DDL statement that came while one table refreshed runs before the next table's refresh starts,
+  and waits for one refresh at most. Due tables that read a common dynamic table - one reads the other, or both read
+  a third - still share one hold, so the table they share is read once in a round and found unchanged after that; what
+  `DYNAMIC_TABLE_REFRESH_HISTORY` lists of a round is what it listed. A table a statement suspended, dropped, replaced
+  or refreshed between the round's look and its turn waits for the round that finds it due.
+- **A batch a streaming client sends reaches the engine as values, not as SQL text**: the Snowpipe Streaming
+  endpoint loads a batch with `INSERT … SELECT … FROM TABLE(DATA_SOURCE(TYPE => 'STREAMING'))`, the source a pipe's
+  own COPY names, which stands for the batch's rows while the endpoint runs the statement - one VARIANT a row,
+  handed over as values. The statement is the same short text for every batch of a pipe; it was an INSERT over a
+  `VALUES` list of the rows' JSON, up to a megabyte of text that the engine parsed for every batch, listed whole in
+  the query history and logged whole when a row failed. How a value is converted, what a row at fault does, the
+  transaction of a batch, the privileges checked and what a stream or a dynamic table sees are as before. With the
+  write-ahead log each load is kept as its statement with the rows beside it and replayed over them at a restart.
+  To a client `DATA_SOURCE` stays a table function that is not there outside a pipe's definition. Loading
+  1.46 million rows of about 2 KB through Snowflake's SDK took 197 s and takes 63 s (7,500 rows a second, now
+  23,100), and the heap afterwards holds 3.3 GB where it held 7.1 GB, 3.6 GB of that the statements' text in the
+  query history; with the write-ahead log on, a restart replays 374,000 rows of it in 15 s where it took 45 s.
+  See `docs/snowpipe-streaming.md`.
+- **A streamed batch waits for the engine once**: a request to the Snowpipe Streaming endpoint asked for the engine
+  four times or more for every batch - to list the pipe, to describe its table, to place its session (`USE SCHEMA`,
+  and `USE ROLE` for a role-scoped token), to load, and to end its session - and once more for each further
+  statement of a batch of over a thousand rows; beside running queries each wait cost the batch a whole group of
+  them. Now the rows are read for the pipe as the request before found it, holding nothing; the statement that loads
+  them lets the request in, looks the pipe up again as the request's role sees it and places the session, all under
+  what it holds itself; a batch is one INSERT however many rows it holds; and the session ends without the engine. A
+  pipe or a table dropped, replaced or altered, a column added, renamed or retyped, a privilege or a role revoked
+  between two batches is met by the second as before: where the pipe found is not the one the rows were read for,
+  nothing has run, and the rows are read again for the pipe found. A batch with a row at fault is still loaded in a
+  transaction by statements of up to a thousand rows, each failing one by halves. What a request does to be let in
+  and to find its pipe is no longer listed in the query history, nor kept by the write-ahead log, whose record of the
+  load carries the role and the schema it ran under. Which hold the load asks for is unchanged: the engine alone by
+  default, and with `concurrency.parallelWrites=true` (set in the server's properties file) the engine shared while
+  the rows are converted. An open of a pipe found before, and what a client asks of a pipe as it starts, wait once
+  too. Beside the analytics benchmark's queries and its SDK load of 9,300 rows a second (1,980 assets, 10 GB heap),
+  a batch of 200 rows sent four times a second took 16 to 63 ms at the median and 5.8 to 7.9 s at the 99th
+  percentile over three runs, and takes 7 to 10 ms and 2.8 to 3.9 s; the SDK's own calls took 55 to 66 ms on average
+  and take 45 to 47 ms. See `docs/snowpipe-streaming.md`.
+- **A session that created nothing ends without waiting for the engine**: ending a session over HTTP - a logout, a
+  released or an expired session, the session of a streaming request - shared the engine to read the whole catalog
+  for what the session had created TEMPORARY, so it waited behind every statement that held the engine alone. A
+  session whose requests only read, wrote rows (`INSERT`, `UPDATE`, `DELETE`, `MERGE`), began and ended transactions
+  or changed the session itself (`USE`, `SET`, `ALTER SESSION`) can hold no such object: it ends at once, a
+  transaction it left open rolled back as before. A session in which anything else ran - DDL, a CALL, a block, a
+  COPY, a file transfer -, or more than sixteen different statements that did more than read, is read for what it
+  holds as before, and what it created TEMPORARY is dropped.
+- **The query history keeps the first 100,000 characters of a statement's text** (documented for `QUERY_TEXT`: the
+  limit is 100K characters, longer statements are truncated): `QUERY_TEXT` of the `QUERY_HISTORY` table functions and
+  `sqlText` of the Snowflake protocol's `GET /monitoring/queries/{id}` hold that much of a longer statement, cut after
+  the hundred thousandth character with nothing marking the cut; a secret is masked before the text is cut.
+  `QUERY_HASH` is still of the whole text. The statement itself, its result by `RESULT_SCAN` and `LAST_QUERY_ID`, a
+  `->>` chain it is a stage of and a task's or an alert's run of it are as before. The results kept for `RESULT_SCAN`
+  hold the statement's text to the same length. Both kept every statement whole, so a client that sent long statements
+  filled the heap with their text: after 300 `INSERT … VALUES` of a thousand rows and 0.9 MB each the heap held 335 MB
+  and now holds 123 MB. How many statements and results are kept is `query.history.size` (10,000) and
+  `query.result.cache.size` (500 a session).
+- **A failed statement is logged by its beginning**: the ERROR lines of a statement that fails show its text on one
+  line, its secrets masked, cut after 500 characters and followed by the whole text's length (` ... (1048731 characters)`); the
+  whole text follows at DEBUG. They repeated the whole statement, megabytes of it for a long INSERT, twice a
+  failure.
+- **The files a streaming SDK uploads take a bounded part of the heap**: the files written and not yet loaded hold
+  at most a quarter of the heap together (64 MB at least); an upload past that is answered `503 SlowDown`, as an
+  object store answers a client it asks to slow down. They were bounded by nothing but their fifteen minutes.
+- **A dynamic table is refreshed by the change of its input**: a refresh of an incremental table whose query
+  answers rows of one relation - `SELECT … FROM <table or dynamic table> [, LATERAL FLATTEN(…)] [WHERE …]` - or keeps
+  the first row of each key - `SELECT … FROM <table> [WHERE …] QUALIFY 1 = ROW_NUMBER() OVER (PARTITION BY <columns>
+  ORDER BY …)` - finds the rows of its input that came, went or were rewritten since its last refresh, runs its
+  query over the rows they concern (the rows that came; for a keyed table every row of the keys touched) and leaves
+  every other row it holds as it is. It ran its whole query and compared every row at each refresh that had
+  anything to read. The table holds the same rows in the same order, the refresh tells the same statistics and
+  micro-partitions, and a stream on the table, a read at a past point and a dynamic table that reads it see what
+  they saw. After 350 new rows a keyed table of 200,000 rows of about 1 KB refreshed in 4.4 s and takes 25 ms, one
+  of 1,540,000 rows in 32 s and takes 0.1 s, and a table that projects it in 1.7 s and takes 0.05 s. Any other query
+  - a join, a grouping, a set operation, DISTINCT, a subquery, another window, a view, a function whose value moves
+  - reads its whole query as before, and so does a refresh after the engine started again, after a column or a
+  view the query reads changed, after every row of the input was replaced, under other session parameters than the
+  last refresh ran under, and of a table refreshed in `FULL`. `docs/dynamic-tables.md` has the rule.
+  `dynamicTables.deltaRefresh=false` switches it off; `dynamicTables.verifyDelta=true` computes every such refresh
+  both ways and fails the refresh where they differ.
+- **A refresh of a dynamic table that finds nothing changed reads nothing**: an incremental table whose inputs -
+  the tables, views and dynamic tables its query names - hold what its last refresh read answers `No new data`
+  (`NO_DATA` in its refresh history) without running its query, as a table refreshed in `FULL` did already, and
+  neither copies nor compares its rows. The query was run and every row compared at each refresh, so a refresh with
+  nothing to do cost as much as building the table: a `QUALIFY ROW_NUMBER()` table over 181,000 rows of about 1 KB took 10 s to
+  refresh to no new data and takes 50 ms, and a refresh of a table that projects it took as long again for the
+  table read and takes 100 ms. The query is still run at every refresh where its answer depends on more than its
+  inputs' rows: where it reads the clock, the session or a session variable, a sequence, a stream, a stage, a
+  materialized, external or event table, a table function other than FLATTEN, SPLIT_TO_TABLE and
+  STRTOK_SPLIT_TO_TABLE, a sample or a past point of a table, a function a user or a function pack defines, or a
+  relation under a masking, row access or other policy - and after a view it reads is redefined or a table it
+  reads changes its columns.
+- **A dynamic table keeps the rows that stayed once**: a refresh holds, for a read at a later point, the rows of the
+  refresh before where they did not change instead of a copy of every row, and a refresh that finds no new data
+  holds nothing of its own. Each refresh kept a full copy of the table, 256 of them deep: a table of 181,000 rows
+  of about 1 KB refreshed every minute took a gigabyte more at each refresh, and a 10 GB engine stopped answering
+  after nine. What a refresh changed is told by one pass over the rows read and the rows held, by a hash of each
+  row's plain values, where every semi-structured value was rendered into a comparison key at each refresh.
+- **A QUALIFY predicate no longer computes the select items it cannot read**: an aliased item that neither the
+  predicate nor an item it reads names is computed for the rows the predicate keeps, not for every row of the FROM
+  clause first. An item holding a subquery, a sequence, a function that draws or one a user defined is computed as
+  before. `SELECT … nine items … QUALIFY 1 = ROW_NUMBER() OVER (PARTITION BY … ORDER BY …)` over 398,000 rows of
+  JSON: 6.8 s -> 3.3 s.
+- **A table of JSON documents holds about a fifth of the memory**: a VARIANT, OBJECT or ARRAY value that was read
+  from a staged file, parsed by `PARSE_JSON` or built by a function keeps its tree alone, where it kept the tree and
+  the text of it; the objects of a tree hold their keys once for all objects of the same keys, where each held a
+  hash table of its own; and a short string read again a moment later is held once. 181,045 rows of about 2 KB of
+  JSON each held 2.1 GB after a full collection and hold 0.43 GB; with five dynamic tables over them 3.9 GB and now
+  0.59 GB; after a batch of 216,551 updates and a refresh 8.3 GB and now 1.15 GB. Loading them and reading them by
+  path, FLATTEN or comparison take as long as before or less. The text of such a value is made when it is asked for
+  (`TO_JSON`, a cast to VARCHAR, a client's read of the cell), so `TO_JSON` over every row of such a table costs the
+  making of each text, about 1.6 microseconds for a 2 KB document. Nothing a statement answers changes.
+- **The refreshes a dynamic table keeps for time travel hold a row once**: a refresh that finds nothing new keeps the
+  rows of the refresh before it, and one that changes some rows keeps the others as the refresh before holds them,
+  where every refresh kept a copy of every row.
 - **Statements allocate about a quarter less memory**: an expression evaluator makes its lookup tables only when it
   first stores something, reading a table's columns no longer copies the column list, and a parsed token keeps its
   text once read. A pass of a 207-test client suite against the server allocated 34 GB and allocates 25 GB.
 - **An ASOF JOIN no longer compares every pair of rows**: a left row looks among the right rows of its `ON` keys, sorted
   by their match value. Joining 8,000 rows to 8,000 took 3 s and takes 5 ms.
+- **A join on an equality between columns of different kinds no longer compares every pair of rows**: a text beside
+  a VARIANT (`ON t.code = e.code`, where `e.code` is the `value` of a flattened ARRAY), a number beside a
+  VARIANT and a text beside a number are hashed by the value the comparison compares - the VARIANT's text, the number's
+  value, the number a text of plain digits spells - in `ON` and in a comma join's `WHERE`. Joining 85,000 rows to the
+  1,361 flattened elements of 1,000 arrays took 21.6 s and takes 0.4 s. The answers are unchanged: where a column holds
+  a value the comparison reads another way (a BOOLEAN or a DATE in the VARIANT beside a text, a text beside a number
+  that is not plain digits), every pair is still compared.
+- **`IN (subquery)` hashes VARIANT values too**: a VARIANT holding a string among texts and a VARIANT holding an exact
+  number among exact numbers, on either side, are looked up where each value was compared with every member. 20,000
+  values against 20,000 members took 2-4 s for strings and 21-31 s for numbers, and take about 0.1 s.
 - **`SUM` and `AVG` windows no longer read the whole partition for every row**: `SUM(i) OVER ()` over 20,000 rows took
   3.8 s and takes 31 ms.
 - **Window functions compute their rows with one evaluator**, not one for each row.

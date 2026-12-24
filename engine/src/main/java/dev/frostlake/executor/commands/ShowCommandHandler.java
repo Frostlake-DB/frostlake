@@ -524,6 +524,8 @@ public class ShowCommandHandler implements CommandHandler {
             return showExecutor.showHybridTables(scope.name());
         } else if (ctx.ICEBERG() != null) {
             return IcebergTables.listing(tablesInScope(showExecutor, ctx, forced), catalog);
+        } else if (ctx.INTERACTIVE() != null) {
+            return InteractiveTables.listing(tablesInScope(showExecutor, ctx, forced));
         } else if (ctx.EVENT() != null) {
             return EventTableCommandHandler.listing(tablesInScope(showExecutor, ctx, forced));
         } else if (ctx.EXTERNAL() != null && ctx.TABLES() != null) {

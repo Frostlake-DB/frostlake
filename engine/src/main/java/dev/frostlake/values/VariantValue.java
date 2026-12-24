@@ -24,13 +24,19 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.io.ObjectStreamField;
 import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Runtime value of the SQL semi-structured family (VARIANT / OBJECT / ARRAY): canonical JSON text
- * plus a lazily parsed tree.
+ * Runtime value of the SQL semi-structured family (VARIANT / OBJECT / ARRAY): its tree, its canonical JSON text,
+ * or both.
+ *
+ * <p>A value holds what it was made from and makes the other when asked. One made from a tree keeps the tree and
+ * no text beside it but a short one: a table of documents holds each once, and the text of a long value is made
+ * again when it is read, the last few read being remembered (see {@link RecentVariantTexts}). One made from its
+ * text keeps the text, and the tree too once it is read.
  *
  * <p>Equality, ordering and hashing are all over the canonical text — the
  * engine has always compared semi-structured values by their canonical JSON text (GROUP BY,
@@ -42,10 +48,26 @@ import java.util.List;
 public final class VariantValue implements Comparable<VariantValue>, Serializable {
 
     private static final long serialVersionUID = 1L;
-    private static final JsonMapper MAPPER =
-        JsonMapper.builder().enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
+    private static final JsonMapper MAPPER = JsonMapper.builder().nodeFactory(CompactNodes.factory())
+        .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS).build();
 
-    /** The canonical text, rendered at once but for a value made {@link #ofNodeLazily lazily}. */
+    /**
+     * What a written value holds: the text, where the DECFLOATs of the tree sit, as
+     * {@link DecfloatTextNode#placesIn} gives them, and the types of the members the text does not keep, as
+     * {@link VariantMemberTypes} gives them. The last two are of the written form alone - the text spells a DECFLOAT
+     * as the string of its digits, and the tree that knows it for one is not written - and are null where the tree
+     * holds none, and in a value written before they were kept.
+     */
+    private static final ObjectStreamField[] serialPersistentFields = {
+        new ObjectStreamField("text", String.class),
+        new ObjectStreamField("decfloatPlaces", Object[].class),
+        new ObjectStreamField("memberTypes", VariantMemberTypes.class),
+    };
+
+    /** The longest text and comparison key a value made from a tree keeps beside the tree. */
+    static final int KEPT_TEXT = 64;
+
+    /** The canonical text: of a value made from it, and a short or a very long one once it was asked for. */
     private String text;
     /**
      * The tree, parsed on first use where the value was made from its text. Queries that read one stored value beside
@@ -54,21 +76,10 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
      * it is published.
      */
     private transient volatile JsonNode node;
+    /** The comparison key, kept where it is short; a long one is made when two values of one hash are compared. */
     private transient String comparisonKey;
-
-    /**
-     * Where the DECFLOATs the tree holds sit, as {@link DecfloatTextNode#placesIn} gives them: written by
-     * serialization alone, since the text spells a DECFLOAT as the string of its digits and the tree that knows it
-     * for one is not written. Null where none sits in it, and in a value written before the places were kept.
-     */
-    private Object[] decfloatPlaces;
-
-    /**
-     * The types of the members the text does not keep, as {@link VariantMemberTypes} gives them: written by
-     * serialization alone, like the DECFLOATs' places. Null where every member's type is its text's, and in a value
-     * written before they were kept.
-     */
-    private VariantMemberTypes memberTypes;
+    /** The hash, zero until asked for: the comparison key's. */
+    private transient int hash;
 
     private VariantValue(final String text) {
         this.text = text;
@@ -79,9 +90,12 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
         return new VariantValue(canonicalText);
     }
 
-    /** Wraps a parsed tree, rendering its (compact) JSON text once. */
+    /**
+     * Wraps a parsed tree, which is left to the value: the caller changes it no more. Its (compact) JSON text is
+     * made when it is asked for.
+     */
     public static VariantValue ofNode(final JsonNode node) {
-        final VariantValue v = new VariantValue(VariantText.canonical(node));
+        final VariantValue v = new VariantValue(null);
         v.node = node;
         return v;
     }
@@ -134,7 +148,10 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
 
     /** Reads the text, the tree re-read at once with its DECFLOATs and its members' types put back where written. */
     private void readObject(final ObjectInputStream in) throws IOException, ClassNotFoundException {
-        in.defaultReadObject();
+        final ObjectInputStream.GetField fields = in.readFields();
+        text = (String) fields.get("text", null);
+        final Object[] decfloatPlaces = (Object[]) fields.get("decfloatPlaces", null);
+        final VariantMemberTypes memberTypes = (VariantMemberTypes) fields.get("memberTypes", null);
         if (decfloatPlaces == null && memberTypes == null) {
             return;
         }
@@ -145,11 +162,9 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
                 places.add((Object[]) place);
             }
             tree = DecfloatTextNode.restoredIn(tree, places);
-            decfloatPlaces = null;
         }
         if (memberTypes != null) {
             tree = memberTypes.restoredIn(tree);
-            memberTypes = null;
         }
         node = tree;
     }
@@ -169,10 +184,28 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
 
     /** The canonical JSON text. */
     public String text() {
-        if (text == null) {
-            text = VariantText.canonical(node);
+        final String held = text;
+        if (held != null) {
+            return held;
         }
-        return text;
+        final String recent = RecentVariantTexts.of(this);
+        if (recent != null) {
+            return recent;
+        }
+        final String made = VariantText.canonical(node);
+        if (made.length() <= KEPT_TEXT || !RecentVariantTexts.keep(this, made)) {
+            text = made;
+        }
+        return made;
+    }
+
+    /**
+     * Whether the value holds its tree and no text beside it: the text is made when it is asked for.
+     *
+     * @return whether the tree alone is held
+     */
+    public boolean holdsTreeAlone() {
+        return text == null && node != null;
     }
 
     /** The parsed tree (parsed on first access; re-parsed after deserialization). */
@@ -185,6 +218,26 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
             node = tree;
         }
         return tree;
+    }
+
+    /**
+     * Whether another value holds the very thing this one holds, so that either stands for the other wherever it
+     * is read: the same tree, or where neither has read its tree the same text. Two values that are equal may still
+     * differ in what they print, a number's notation or an object's key order; two that hold the same do not.
+     *
+     * @param other another value
+     * @return whether both hold one tree or one text
+     */
+    public boolean holdsSameAs(final VariantValue other) {
+        if (other == this) {
+            return true;
+        }
+        final JsonNode tree = node;
+        final JsonNode theirs = other.node;
+        if (tree != null || theirs != null) {
+            return tree == theirs;
+        }
+        return text.equals(other.text);
     }
 
     public boolean isJsonObject() {
@@ -208,7 +261,30 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
 
     /** A VARIANT JSON null (the text {@code null}) — distinct from SQL NULL. */
     public boolean isJsonNull() {
-        return text == null ? node.isNull() : "null".equals(text);
+        final String held = text;
+        if (held != null) {
+            return "null".equals(held);
+        }
+        // An array, an object, a string, a number and a boolean never print as null; what is left is asked its text.
+        final JsonNode tree = node;
+        return !tree.isContainer() && !tree.isString() && !tree.isNumber() && !tree.isBoolean()
+            && "null".equals(text());
+    }
+
+    /**
+     * Whether the canonical text opens as an XML element's does, <code>{"$":</code>, asked of the tree where no text
+     * is held: an object whose first key is {@code $}.
+     */
+    private boolean mightBeXml() {
+        final String held = text;
+        if (held != null) {
+            return XmlVariants.mightBeXmlText(held);
+        }
+        final JsonNode tree = node;
+        if (!tree.isObject() || tree.isEmpty()) {
+            return false;
+        }
+        return "$".equals(tree.propertyNames().iterator().next());
     }
 
     @Override
@@ -216,7 +292,7 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
         // Snowflake renders an XML-shaped variant as XML text wherever the value is stringified
         // (display, ::VARCHAR, TO_VARCHAR); that form stays compact, as TO_XML does. The shape test
         // is structural, so gate on the cheap canonical-text prefix before parsing.
-        if (XmlVariants.mightBeXmlText(text()) && XmlVariants.isXmlElement(node())) {
+        if (mightBeXml() && XmlVariants.isXmlElement(node())) {
             return XmlVariants.compactXml(node());
         }
         // A variant holding a STRING displays its CONTENT when read as a whole value — live prints
@@ -234,6 +310,10 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
         // the canonical compact text, which is what text() returns.
         final JsonNode tree = node();
         final String displayed = tree.isArray() || tree.isObject() ? VariantJsonText.displayTextOf(this) : null;
+        if (displayed == null && VariantJsonFormat.laysOut(tree)) {
+            // Laid out across lines from the tree: the compact text is not read.
+            return VariantJsonFormat.render(tree, null);
+        }
         return VariantJsonFormat.render(tree, displayed != null ? displayed : text());
     }
 
@@ -242,10 +322,15 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
      * notation, objects whatever their key order — see {@link VariantOrder#comparisonKey}.
      */
     public String comparisonKey() {
-        if (comparisonKey == null) {
-            comparisonKey = VariantOrder.comparisonKey(node());
+        final String held = comparisonKey;
+        if (held != null) {
+            return held;
         }
-        return comparisonKey;
+        final String made = VariantOrder.comparisonKey(node());
+        if (made.length() <= KEPT_TEXT) {
+            comparisonKey = made;
+        }
+        return made;
     }
 
     @Override
@@ -257,6 +342,11 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
             return false;
         }
         final VariantValue that = (VariantValue) other;
+        final JsonNode tree = node;
+        if (tree != null && tree == that.node) {
+            // One tree read by two values, a row and the row derived from it: the same text and the same key.
+            return true;
+        }
         // The same text is the same value unless a UUID sits in either: it prints as the string of its
         // text and still differs from it, which only the comparison key tells.
         if (text().equals(that.text()) && !holdsUuid() && !that.holdsUuid()) {
@@ -276,7 +366,12 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
 
     @Override
     public int hashCode() {
-        return comparisonKey().hashCode();
+        int held = hash;
+        if (held == 0) {
+            held = comparisonKey().hashCode();
+            hash = held;
+        }
+        return held;
     }
 
     /** The account's VARIANT order — by kind, then within the kind; see {@link VariantOrder}. */

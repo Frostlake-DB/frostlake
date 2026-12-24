@@ -90,6 +90,32 @@ final class LateralCallRanges {
         }
     }
 
+    /**
+     * Adds the columns of one call whose rows were not kept apart: as {@link #add(Table, List)}, told for each
+     * column whether a row of the call holds a value there.
+     *
+     * @param call       the relation the call answered
+     * @param holdsValue for each column, whether a row of the call holds a value in it
+     */
+    void add(final Table call, final boolean[] holdsValue) {
+        if (call == null || call.columnCount() != united.length || holdsValue.length != united.length) {
+            for (int i = 0; i < unknown.length; i++) {
+                unknown[i] = true;
+            }
+            return;
+        }
+        called = true;
+        for (int i = 0; i < united.length; i++) {
+            final ValueRange range = !holdsValue[i] ? ValueRange.EMPTY.withNullable(true)
+                : call.columnsView().get(i).getValueRange();
+            if (range == null) {
+                unknown[i] = true;
+            } else {
+                united[i] = united[i] == null ? range : united[i].union(range);
+            }
+        }
+    }
+
     /** @return whether the run made a call */
     boolean called() {
         return called;

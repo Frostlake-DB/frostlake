@@ -66,6 +66,17 @@ public final class VariantJsonFormat {
     }
 
     /**
+     * Whether {@link #render} lays a value out across lines, and so reads no compact text of it: an array or an
+     * object at a width above zero.
+     *
+     * @param node the value's tree
+     * @return whether its compact text goes unread
+     */
+    public static boolean laysOut(final JsonNode node) {
+        return indent() > 0 && node != null && (node.isArray() || node.isObject());
+    }
+
+    /**
      * {@code node} rendered at the width in force. {@code compactText}, the value's compact display
      * text, is returned unchanged at width zero, so the common case costs nothing.
      */

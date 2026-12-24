@@ -22,11 +22,13 @@ import dev.frostlake.executor.InvalidQualifierException;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
+import dev.frostlake.executor.expressions.RowOrdinalCell;
 import dev.frostlake.executor.expressions.SqlTruth;
 import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
 import dev.frostlake.executor.expressions.VariantComparisonCastException;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.ScannedRows;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,12 +47,43 @@ import java.util.Locale;
 public class WhereOperator implements Operator {
     private static final Logger logger = LoggerFactory.getLogger(WhereOperator.class);
 
+    // The rows this thread's filters have evaluated so far (see rowsEvaluated).
+    private static final ThreadLocal<long[]> ROWS_EVALUATED = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
+
     private final String whereExpression;
     private final WhereEvaluationMode mode;
+    private boolean skipsChunks;
 
     public WhereOperator(final String whereExpression, final WhereEvaluationMode mode) {
         this.whereExpression = whereExpression;
         this.mode = mode;
+    }
+
+    /**
+     * Lets the filter leave unread the chunks of a scan's rows whose statistics prove it FALSE for every row (see
+     * {@link ChunkSkipping}): for a filter that reads one relation's rows as its scan handed them over and whose
+     * rows are evaluated by the predicate alone.
+     *
+     * @return this operator
+     */
+    public WhereOperator skippingChunks() {
+        this.skipsChunks = true;
+        return this;
+    }
+
+    /**
+     * How many rows the filters run by this thread have evaluated so far: every row a WHERE judged by its
+     * predicate. A filter that skips a chunk of a scan's rows evaluates none of them.
+     *
+     * @return the count
+     */
+    public static long rowsEvaluated() {
+        return ROWS_EVALUATED.get()[0];
     }
 
     public WhereOperator(final String whereExpression) {
@@ -132,23 +165,47 @@ public class WhereOperator implements Operator {
             ExpressionEvaluator.parse(whereExpression));
         evaluator.validatePredicate(parsed);
         final List<Row> filtered = new ArrayList<>();
-
-        for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
-            final Row row = rows.get(rowIndex);
-            // Number the rows the filter reads, so a SEQ1/2/4/8 in the predicate counts them.
-            final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
-            final Expression displacedFilter = OuterFilters.begin(parsed);
-            try {
-                final Object result = evaluator.evaluate(parsed, row);
-                if (SqlTruth.isTrue(result)) {
-                    filtered.add(row);
+        // The filter names its condition for the rows it reads; whatever runs inside a row's evaluation and names
+        // another gives this one back before the row is done, so it is named once for them all.
+        final RowOrdinalCell ordinals = RowOrdinal.cell();
+        final ChunkSkipping skipping = !skipsChunks ? null : ChunkSkipping.over(parsed, rows,
+            new RowExpressionEvaluator() {
+                @Override
+                public Object evaluate(final Expression expression, final Row row) {
+                    return evaluator.evaluate(expression, row);
                 }
-            } finally {
-                RowOrdinal.end(displacedOrdinal);
-                OuterFilters.end(displacedFilter);
+            }, evaluator);
+        final long[] evaluated = ROWS_EVALUATED.get();
+        final long evaluatedBefore = evaluated[0];
+        final Expression displacedFilter = OuterFilters.begin(parsed);
+        try {
+            for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+                if (skipping != null && rowIndex % ScannedRows.CHUNK_ROWS == 0
+                        && skipping.skips(rowIndex / ScannedRows.CHUNK_ROWS)) {
+                    // The rows keep their numbers: the next chunk's first row is numbered by its place in the scan.
+                    rowIndex += ScannedRows.CHUNK_ROWS - 1;
+                    continue;
+                }
+                final Row row = rows.get(rowIndex);
+                evaluated[0]++;
+                // Number the rows the filter reads, so a SEQ1/2/4/8 in the predicate counts them.
+                final Long displacedOrdinal = ordinals.begin(rowIndex);
+                try {
+                    final Object result = evaluator.evaluate(parsed, row);
+                    if (SqlTruth.isTrue(result)) {
+                        filtered.add(row);
+                    }
+                } finally {
+                    ordinals.end(displacedOrdinal);
+                }
             }
+        } finally {
+            OuterFilters.end(displacedFilter);
         }
 
+        if (skipping != null) {
+            skipping.done(evaluated[0] - evaluatedBefore, filtered.size());
+        }
         logger.debug("WHERE filter: {} -> {} rows", rows.size(), filtered.size());
         return filtered;
     }
@@ -189,10 +246,27 @@ public class WhereOperator implements Operator {
         final List<Row> filtered = new ArrayList<>();
         final Expression parsed = narrowedPredicate(context);
         validatePredicateOnce(parsed, context);
+        final RowOrdinalCell ordinals = RowOrdinal.cell();
+        // Only a chunk holding one value of the key is judged here: by this filter's own evaluation of its row.
+        final ChunkSkipping skipping = !skipsChunks ? null : ChunkSkipping.over(parsed, rows,
+            new RowExpressionEvaluator() {
+                @Override
+                public Object evaluate(final Expression expression, final Row row) {
+                    return evaluateWithAliases(expression, row, context);
+                }
+            }, null);
+        final long[] evaluated = ROWS_EVALUATED.get();
+        final long evaluatedBefore = evaluated[0];
 
         for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
+            if (skipping != null && rowIndex % ScannedRows.CHUNK_ROWS == 0
+                    && skipping.skips(rowIndex / ScannedRows.CHUNK_ROWS)) {
+                rowIndex += ScannedRows.CHUNK_ROWS - 1;
+                continue;
+            }
             final Row row = rows.get(rowIndex);
-            final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
+            evaluated[0]++;
+            final Long displacedOrdinal = ordinals.begin(rowIndex);
             final Expression displacedFilter = OuterFilters.begin(parsed);
             try {
                 // Try to evaluate with alias support
@@ -236,11 +310,14 @@ public class WhereOperator implements Operator {
                     throw e instanceof RuntimeException ? (RuntimeException) e : e2;
                 }
             } finally {
-                RowOrdinal.end(displacedOrdinal);
+                ordinals.end(displacedOrdinal);
                 OuterFilters.end(displacedFilter);
             }
         }
 
+        if (skipping != null) {
+            skipping.done(evaluated[0] - evaluatedBefore, filtered.size());
+        }
         logger.debug("WHERE filter (with aliases): {} -> {} rows", rows.size(), filtered.size());
         return filtered;
     }
@@ -258,10 +335,13 @@ public class WhereOperator implements Operator {
         final List<Row> filtered = new ArrayList<>();
         final Expression parsed = narrowedPredicate(context);
         validatePredicateOnce(parsed, context);
+        final RowOrdinalCell ordinals = RowOrdinal.cell();
+        final long[] evaluated = ROWS_EVALUATED.get();
 
         for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             final Row row = rows.get(rowIndex);
-            final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
+            evaluated[0]++;
+            final Long displacedOrdinal = ordinals.begin(rowIndex);
             final Expression displacedFilter = OuterFilters.begin(parsed);
             try {
                 // For lateral context, we need to evaluate with outer row values
@@ -275,7 +355,7 @@ public class WhereOperator implements Operator {
             } catch (final InvalidQualifierException invalidQualifier) {
                 throw invalidQualifier;
             } finally {
-                RowOrdinal.end(displacedOrdinal);
+                ordinals.end(displacedOrdinal);
                 OuterFilters.end(displacedFilter);
             }
         }

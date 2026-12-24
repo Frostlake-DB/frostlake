@@ -16,40 +16,66 @@
 
 package dev.frostlake.executor.operators;
 
+import dev.frostlake.ConstructedThrowables;
+import dev.frostlake.ProbedWork;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.util.Random;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-/** A text a join key reads as a number is one {@link JoinOperator#mayParseAsDouble} lets through. */
+/**
+ * A text join key buckets as the number it spells, so that it meets the number itself, and as its upper-case text
+ * when it spells none. Which of the two is asked of the text's characters: a key column of identifiers, many of
+ * which start with a digit, is bucketed without an exception constructed for any of them.
+ */
 public class JoinKeyNumberTextTest {
 
-    private static void letThrough(final String text) {
-        try {
-            Double.parseDouble(text);
-        } catch (final NumberFormatException refused) {
-            return;
-        }
-        assertTrue(JoinOperator.mayParseAsDouble(text), text);
+    private static final String[] IDENTIFIERS = {"3f2a9c1e-7b4d-4e8a-9f3c-2d1e5a6b7c8d", "0b7d", "12ab", "1.2.3",
+        "7-eleven", "0x10", "1e", "9f", "", " ", "-", "+", ".", "NaNa", "Infinite", "2025-03-01", "12:34", "1,000",
+        "host-17", "A1", "\u0664\u0668"};
+
+    @TempDir
+    private Path scratch;
+
+    @Test
+    public void aTextThatSpellsANumberBucketsAsThatNumber() {
+        assertEquals(Double.valueOf(999001.0), JoinOperator.bucketValue("999001"));
+        assertEquals(Double.valueOf(42.0), JoinOperator.bucketValue(" 42 "));
+        assertEquals(Double.valueOf(100.0), JoinOperator.bucketValue("1e2"));
+        assertEquals(Double.valueOf(-0.5), JoinOperator.bucketValue("-.5"));
+        assertEquals(Double.valueOf(8.0), JoinOperator.bucketValue("0x1p3"));
+        assertEquals(Double.valueOf(Double.NaN), JoinOperator.bucketValue("NaN"));
+        assertEquals(Double.valueOf(Double.NEGATIVE_INFINITY), JoinOperator.bucketValue("-Infinity"));
+        assertEquals(JoinOperator.bucketValue(999001L), JoinOperator.bucketValue("999001"));
     }
 
     @Test
-    public void everyTextThatParsesIsLetThrough() {
-        final String[] texts = {"1", "-1", "+.5", ".5", "1e5", "NaN", "-Infinity", "+Infinity", "0x1p3", "1d", "1F",
-            "0X1.8P1", "5.", "-0"};
-        for (final String text : texts) {
-            letThrough(text);
-        }
-        final String alphabet = "0123456789+-.eExXpPNaInfitydDfF ";
-        final Random random = new Random(20261220L);
-        for (int i = 0; i < 200_000; i++) {
-            final StringBuilder text = new StringBuilder();
-            final int length = random.nextInt(8);
-            for (int j = 0; j < length; j++) {
-                text.append(alphabet.charAt(random.nextInt(alphabet.length())));
+    public void aTextThatSpellsNoNumberBucketsAsItsUpperCaseText() {
+        assertEquals("3F2A9C1E-7B4D-4E8A-9F3C-2D1E5A6B7C8D",
+            JoinOperator.bucketValue("3f2a9c1e-7b4d-4e8a-9f3c-2d1e5a6b7c8d"));
+        assertEquals("12AB", JoinOperator.bucketValue("12ab"));
+        assertEquals("1.2.3", JoinOperator.bucketValue("1.2.3"));
+        assertEquals("0X10", JoinOperator.bucketValue("0x10"));
+        assertEquals("", JoinOperator.bucketValue(""));
+        assertEquals(" A1 ", JoinOperator.bucketValue(" a1 "));
+    }
+
+    @Test
+    public void identifiersAreBucketedWithoutAnExceptionConstructed() throws Exception {
+        assumeTrue(ConstructedThrowables.recorded());
+        final List<String> constructed = ConstructedThrowables.during(scratch, new ProbedWork() {
+            @Override
+            public void run() {
+                for (final String identifier : IDENTIFIERS) {
+                    JoinOperator.bucketValue(identifier);
+                }
             }
-            letThrough(text.toString().trim());
-        }
+        });
+        assertEquals(Collections.emptyList(), constructed);
     }
 }

@@ -44,7 +44,60 @@ public final class StatementReadSet {
     /** Whether the statement reached a table while another statement was applying its changes to it. */
     private static final ThreadLocal<Boolean> PART_WAY = new ThreadLocal<Boolean>();
 
+    /**
+     * Stands for the read set of a thread that may read no table's rows as they stand: one that computes from rows
+     * it took earlier, holding nothing of the engine (see {@link #forbidLiveRows}). Never written.
+     */
+    private static final Map<TableStorage, Long> NO_LIVE_ROWS = new IdentityHashMap<TableStorage, Long>();
+
+    /** Whether the thread reached a table's rows while it might not (see {@link #forbidLiveRows}). */
+    private static final ThreadLocal<Boolean> REACHED_LIVE = new ThreadLocal<Boolean>();
+
     private StatementReadSet() {
+    }
+
+    /**
+     * From here on the calling thread may read no table's rows, their count or their identities as they stand: it
+     * computes from rows taken earlier while other sessions' statements write, and a read of the rows as they stand
+     * now would be of another moment than the one it computes for, and of rows that may be part-way through a
+     * change. Such a read is refused, and {@link #allowLiveRows} tells that there was one whatever became of the
+     * refusal.
+     *
+     * @return what the thread kept as its read set before, to hand to {@link #allowLiveRows}
+     */
+    public static Object forbidLiveRows() {
+        final Map<TableStorage, Long> displaced = READS.get();
+        READS.set(NO_LIVE_ROWS);
+        REACHED_LIVE.remove();
+        return displaced;
+    }
+
+    /**
+     * Whether the calling thread may read no table's rows as they stand (see {@link #forbidLiveRows}): what asks a
+     * table's storage for a figure to plan by asks first, and plans without the figure.
+     *
+     * @return true between {@link #forbidLiveRows} and {@link #allowLiveRows}
+     */
+    public static boolean liveRowsForbidden() {
+        return READS.get() == NO_LIVE_ROWS;
+    }
+
+    /**
+     * Ends what {@link #forbidLiveRows} began.
+     *
+     * @param displaced what it answered
+     * @return whether the thread reached a table's rows meanwhile
+     */
+    @SuppressWarnings("unchecked")
+    public static boolean allowLiveRows(final Object displaced) {
+        final boolean reached = REACHED_LIVE.get() != null;
+        REACHED_LIVE.remove();
+        if (displaced == null) {
+            READS.remove();
+        } else {
+            READS.set((Map<TableStorage, Long>) displaced);
+        }
+        return reached;
     }
 
     /** The statement running on this thread keeps a read set from here on, empty to begin with. */
@@ -72,7 +125,7 @@ public final class StatementReadSet {
      */
     public static Set<RowsLocked> tablesRead() {
         final Map<TableStorage, Long> reads = READS.get();
-        if (reads == null) {
+        if (reads == null || reads == NO_LIVE_ROWS) {
             return null;
         }
         final Set<RowsLocked> tables = Collections.newSetFromMap(new IdentityHashMap<RowsLocked, Boolean>());
@@ -100,7 +153,7 @@ public final class StatementReadSet {
      */
     public static boolean unchanged() {
         final Map<TableStorage, Long> reads = READS.get();
-        if (reads == null) {
+        if (reads == null || reads == NO_LIVE_ROWS) {
             return true;
         }
         if (PART_WAY.get() != null) {
@@ -140,6 +193,26 @@ public final class StatementReadSet {
     }
 
     /**
+     * The statement running on this thread reads something that has a lock of its own over what it holds, and that
+     * a mark describes: a dynamic table's refreshed rows. The first mark is kept. A request that rests between two
+     * of its statements holds the data from here on, as it does on reading a table's rows.
+     *
+     * @param read what is read
+     * @param mark what the read found, taken before anything else was read of it
+     */
+    public static void reading(final RowsLocked read, final ReadMark mark) {
+        final Map<Object, ReadMark> marked = MARKED.get();
+        if (marked == null) {
+            ScriptedRequest.readsRows();
+            RowReads.reading(read);
+            return;
+        }
+        if (!marked.containsKey(read)) {
+            marked.put(read, mark);
+        }
+    }
+
+    /**
      * The mark the statement running on this thread keeps of something it read.
      *
      * @param read what was read
@@ -166,11 +239,16 @@ public final class StatementReadSet {
 
     /** The statement running on this thread reads a table's rows, their count or their identities. */
     static void note(final TableStorage storage) {
+        final Map<TableStorage, Long> reads = READS.get();
+        if (reads == NO_LIVE_ROWS) {
+            REACHED_LIVE.set(Boolean.TRUE);
+            throw new IllegalStateException("A computation over rows taken earlier reached the rows of table "
+                + (storage == null ? "(none)" : storage.tableName()) + " as they stand");
+        }
         if (storage != null) {
             // A thread that holds the data still shares the table's rows from here on.
             RowReads.reading(storage);
         }
-        final Map<TableStorage, Long> reads = READS.get();
         if (reads == null) {
             // A request between two of its statements holds the data from here on (see ScriptedRequest).
             ScriptedRequest.readsRows();

@@ -19,7 +19,12 @@ package dev.frostlake.executor.expressions;
 import dev.frostlake.executor.DeferredFault;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DecimalText;
+import dev.frostlake.values.VariantValue;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.StringNode;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -35,6 +40,12 @@ import java.util.Set;
  * converts — a number against text reads the text as a number — so {@link #answers} turns such a probe back to
  * the caller's scan. The three-valued NULL rules live in the CALLER: it never probes a NULL, and turns a miss
  * into UNKNOWN when {@link #hasNull()} says the set held a NULL member.
+ *
+ * <p>A VARIANT that holds a plain string is a text here, on either side: beside a text it compares as its content,
+ * and two such VARIANTs are equal when their contents are. A VARIANT that holds an exact number is an exact number
+ * here, as long as every member is exact: beside a number, and beside another such VARIANT, it compares by value. A
+ * VARIANT holding anything else — a FLOAT, a boolean, a JSON null, an array, an object, or a DATE, a UUID or a
+ * DECFLOAT, which read as strings and are none — is compared member by member.
  */
 public class PreparedInSet {
 
@@ -43,8 +54,10 @@ public class PreparedInSet {
     private boolean containsNull;
     /** Whether every member that is not NULL is a Number. */
     private boolean onlyNumbers = true;
-    /** Whether every member that is not NULL is a text. */
+    /** Whether every member that is not NULL is a text, or a VARIANT holding a plain string. */
     private boolean onlyTexts = true;
+    /** Whether every member that is not NULL is an exact number, or a VARIANT holding one. */
+    private boolean onlyExactNumbers = true;
 
     public static PreparedInSet build(final List<Row> rows) {
         final PreparedInSet set = new PreparedInSet();
@@ -54,11 +67,14 @@ public class PreparedInSet {
                 set.containsNull = true;
                 continue;
             }
-            set.stringKeys.add(v.toString());
+            final String text = plainText(v);
+            final Number exact = exactNumber(v);
+            set.stringKeys.add(text != null ? text : v.toString());
             set.onlyNumbers = set.onlyNumbers && v instanceof Number;
-            set.onlyTexts = set.onlyTexts && v instanceof String;
-            if (v instanceof Number) {
-                final String key = numericKey(v);
+            set.onlyTexts = set.onlyTexts && text != null;
+            set.onlyExactNumbers = set.onlyExactNumbers && exact != null;
+            if (v instanceof Number || exact != null) {
+                final String key = numericKey(exact != null ? exact : v);
                 if (key != null) {
                     set.numericKeys.add(key);
                 }
@@ -73,20 +89,36 @@ public class PreparedInSet {
     }
 
     /**
-     * Whether the index settles a probe: a number against members that are all numbers, a text against members
-     * that are all texts. Any other probe is compared member by member, as the comparison converts it.
+     * Whether the index settles a probe: a number against members that are all numbers, an exact number against
+     * members that are all exact, a text against members that are all texts — a VARIANT holding an exact number
+     * or a plain string being one of them. Any other probe is compared member by member, as the comparison
+     * converts it.
      *
      * @param value the probe, not NULL
      * @return whether {@link #contains} answers it
      */
     public boolean answers(final Object value) {
-        return value instanceof Number ? onlyNumbers : value instanceof String && onlyTexts;
+        if (value instanceof Number) {
+            return onlyNumbers || onlyExactNumbers && exactNumber(value) != null;
+        }
+        if (value instanceof VariantValue) {
+            return onlyTexts && plainText(value) != null || onlyExactNumbers && exactNumber(value) != null;
+        }
+        return value instanceof String && onlyTexts;
     }
 
     /** True iff {@code value} would equal some indexed value under the engine's IN equality. */
     public boolean contains(final Object value) {
         if (value == null) {
             return containsNull;
+        }
+        if (value instanceof VariantValue) {
+            final Number exact = exactNumber(value);
+            if (exact != null) {
+                return numericKeys.contains(numericKey(exact));
+            }
+            final String text = plainText(value);
+            return stringKeys.contains(text != null ? text : value.toString());
         }
         if (value instanceof Number) {
             final String key = numericKey(value);
@@ -96,6 +128,32 @@ public class PreparedInSet {
             return stringKeys.contains(value.toString());
         }
         return stringKeys.contains(value.toString());
+    }
+
+    /** The text of a text or of a VARIANT holding a plain string; null for any other value. */
+    private static String plainText(final Object value) {
+        if (value instanceof String) {
+            return (String) value;
+        }
+        if (!(value instanceof VariantValue) || ((VariantValue) value).isContainerValue()) {
+            return null;
+        }
+        final JsonNode node = ((VariantValue) value).node();
+        // A UUID, a DECFLOAT, a DATE and their like sit in string nodes of their own and equal no plain string.
+        return node != null && node.getClass() == StringNode.class ? node.asText() : null;
+    }
+
+    /** The number of an exact number or of a VARIANT holding one; null for a FLOAT and any other value. */
+    private static Number exactNumber(final Object value) {
+        if (value instanceof Long || value instanceof Integer || value instanceof Short || value instanceof Byte
+                || value instanceof BigDecimal || value instanceof BigInteger) {
+            return (Number) value;
+        }
+        if (!(value instanceof VariantValue) || ((VariantValue) value).isContainerValue()) {
+            return null;
+        }
+        final JsonNode node = ((VariantValue) value).node();
+        return node != null && node.isNumber() && !node.isDouble() && !node.isFloat() ? node.decimalValue() : null;
     }
 
     /** Canonical key for numeric equality, or null for values BigDecimal can't parse (NaN/Infinity). */

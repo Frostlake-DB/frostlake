@@ -22,6 +22,7 @@ import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.StreamVersion;
 import dev.frostlake.metastore.model.StreamVersionKind;
 import dev.frostlake.storage.AppliedRows;
+import dev.frostlake.storage.ColumnFactReader;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
@@ -132,6 +133,19 @@ public class TransactionWriteSet {
      * looks past it.
      */
     private final TreeMap<Long, Long> lastRunBy = new TreeMap<>();
+
+    /**
+     * How many times the pending rows were changed: every method that changes what {@link #inserts},
+     * {@link #updates} or {@link #deletes} hold counts one first (see {@link #viewChanged}), so a view read at one
+     * count is the view for as long as the count stands.
+     */
+    private long viewChanges;
+
+    /** What this transaction's view of a table said for a plan, by the table and what was asked (see viewFact). */
+    private final Map<String, WriteSetViewFact> viewFacts = new HashMap<>();
+
+    /** The most facts {@link #viewFact} keeps before it starts afresh. */
+    private static final int MAX_VIEW_FACTS = 512;
 
     /**
      * Begin a statement savepoint (deferred-apply explicit transactions). A statement that begins one while
@@ -250,6 +264,7 @@ public class TransactionWriteSet {
      * @return whether the statement's own changes were undone
      */
     public synchronized boolean rollbackToSavepoint(final WriteSetSavepoint savepoint) {
+        viewChanged();
         if (!unwindTo(savepoint)) {
             return false;
         }
@@ -294,6 +309,7 @@ public class TransactionWriteSet {
     }
 
     private void snapshotForSavepoint(final String table) {
+        viewChanged();
         writtenTables.add(table);
         if (activeSavepoint == null || activeSavepoint.isTouched(table)) {
             return;
@@ -491,6 +507,8 @@ public class TransactionWriteSet {
      * drop-then-recreate of the same name in one transaction from resurrecting the pre-drop rows.
      */
     public synchronized void forgetTable(final String table) {
+        viewChanged();
+        viewFacts.clear();
         inserts.remove(table);
         updates.remove(table);
         deletes.remove(table);
@@ -513,6 +531,7 @@ public class TransactionWriteSet {
      * @param index the dropped column's position before the drop
      */
     public synchronized void dropColumnSlot(final String table, final int index) {
+        viewChanged();
         for (final Map.Entry<String, List<Row>> pending : inserts.entrySet()) {
             if (!pending.getKey().equalsIgnoreCase(table)) {
                 continue;
@@ -541,6 +560,7 @@ public class TransactionWriteSet {
      * @param value the value the new column takes in rows that already exist
      */
     public synchronized void appendColumnSlot(final String table, final int width, final Object value) {
+        viewChanged();
         for (final Map.Entry<String, List<Row>> pending : inserts.entrySet()) {
             if (!pending.getKey().equalsIgnoreCase(table)) {
                 continue;
@@ -682,6 +702,51 @@ public class TransactionWriteSet {
      */
     public synchronized List<Row> overlayRows(final String table, final TableStorage base) {
         return overlay(base, inserts.get(table), updates.get(table), deletes.get(table));
+    }
+
+    /** Counts a change of the pending rows; see {@link #viewChanges}. */
+    private void viewChanged() {
+        viewChanges++;
+    }
+
+    /**
+     * What this transaction's view of {@code table} says for a plan: read from every row of the view the first time
+     * it is asked for, and kept until the transaction changes a pending row or the table's committed rows are
+     * written, as {@link TableStorage#columnFact} keeps what the committed rows say. A fact read while either
+     * happened is answered and not kept. The facts are the transaction's own and go with it.
+     *
+     * @param table  the table's stored name
+     * @param base   the table's committed rows
+     * @param asked  what is asked, the same text for the same question
+     * @param reader reads the fact from the view's rows
+     * @param <T>    the fact
+     * @return the fact, which may be null
+     */
+    @SuppressWarnings("unchecked")
+    public <T> T viewFact(final String table, final TableStorage base, final String asked,
+                          final ColumnFactReader<T> reader) {
+        final String key = table + '\u0000' + asked;
+        // The table's count first, noted as read by the statement: a write that begins after it moves it on.
+        final long committed = base.writeCountRead();
+        final long own;
+        synchronized (this) {
+            own = viewChanges;
+            final WriteSetViewFact held = viewFacts.get(key);
+            if (held != null && held.standsAt(committed, own)) {
+                return (T) held.fact();
+            }
+        }
+        TableStorage.noteFactDrawn();
+        final T fact = reader.read(overlayRows(table, base));
+        synchronized (this) {
+            if (viewChanges == own && base.writeCount() == committed && !base.isApplying()) {
+                if (viewFacts.size() >= MAX_VIEW_FACTS) {
+                    viewFacts.clear();
+                }
+                viewFacts.put(key, new WriteSetViewFact(committed, own, fact));
+            }
+        }
+        return fact;
     }
 
     /**
@@ -914,6 +979,8 @@ public class TransactionWriteSet {
      * @param moved the old key of each moved table, mapped to its new one
      */
     public synchronized void retarget(final Map<String, String> moved) {
+        viewChanged();
+        viewFacts.clear();
         for (final String target : moved.values()) {
             concern(target);
         }
@@ -986,6 +1053,7 @@ public class TransactionWriteSet {
      * again holds nothing meanwhile.
      */
     public synchronized void forgetEmptyTables() {
+        viewChanged();
         final Iterator<Map.Entry<String, List<Row>>> inserted = inserts.entrySet().iterator();
         while (inserted.hasNext()) {
             if (inserted.next().getValue().isEmpty()) {
@@ -1059,6 +1127,8 @@ public class TransactionWriteSet {
     }
 
     public synchronized void clear() {
+        viewChanged();
+        viewFacts.clear();
         inserts.clear();
         updates.clear();
         deletes.clear();

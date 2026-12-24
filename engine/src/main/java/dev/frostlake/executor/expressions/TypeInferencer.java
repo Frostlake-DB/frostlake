@@ -140,6 +140,16 @@ final class TypeInferencer {
 
     private static final Object UNDETERMINED = new Object();
 
+    /**
+     * Whether a node's static type is the same each time it is asked for: true outside a lambda's body, whose
+     * parameters take the types each call gives them.
+     *
+     * @return whether no lambda's body is being typed
+     */
+    boolean typesAreFixed() {
+        return lambdaTypes.isEmpty();
+    }
+
     /** Drop every memoized verdict — called when the resolution context changes. */
     void clearMemo() {
         memo.clear();

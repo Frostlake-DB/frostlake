@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -101,5 +102,25 @@ public class ServerArgumentsTest {
             server.stop();
         }
         assertTrue(Files.exists(data.resolve("CURRENT")), "the snapshot is written where the file says");
+    }
+
+    @Test
+    public void aConfigurationThatDoesNotSayStartsTheSchedulerWithTheServer() throws IOException {
+        final String file = configFile("database.default=args_db");
+        assertFalse(new EngineConfig(file).isTaskSchedulerAutoStart(), "an engine inside an application starts none");
+        assertFalse(new EngineConfig(file).isTaskSchedulerAutoStartSet());
+        final EngineConfig config = ServerArguments.parse(new String[] {"22657", file}).config();
+        assertTrue(config.isTaskSchedulerAutoStart(), "the server of its own process runs what is scheduled");
+    }
+
+    @Test
+    public void aConfigurationThatSaysWhetherTheSchedulerStartsIsKept() throws IOException {
+        final EngineConfig off = ServerArguments.parse(new String[] {"22658", configFile("tasks.autostart=false")})
+            .config();
+        assertTrue(off.isTaskSchedulerAutoStartSet());
+        assertFalse(off.isTaskSchedulerAutoStart());
+        final EngineConfig on = ServerArguments.parse(new String[] {"22659", configFile("tasks.autostart=true")})
+            .config();
+        assertTrue(on.isTaskSchedulerAutoStart());
     }
 }

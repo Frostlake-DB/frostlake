@@ -58,6 +58,22 @@ public final class IcebergTableMetadata {
         return SNOWFLAKE_CATALOG.equals(catalog);
     }
 
+    /**
+     * Refuses a statement that reads or writes the rows of an Iceberg table an external catalog manages: its
+     * columns, its data files and its metadata live in that catalog, which this engine does not reach, so there is
+     * no answer to give in their place.
+     *
+     * @param table the table a statement is about to read or write
+     */
+    public static void requireReadable(final Table table) {
+        final IcebergTableMetadata metadata = table.getIcebergMetadata();
+        if (metadata != null && !metadata.isManaged()) {
+            throw new RuntimeException("Unsupported feature 'reading Iceberg table " + table.getName()
+                + "': the catalog integration " + metadata.getCatalog()
+                + " manages its data and metadata outside, which Frostlake does not read.");
+        }
+    }
+
     /** The external volume's name. */
     public String getExternalVolume() {
         return externalVolume;

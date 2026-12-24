@@ -22,6 +22,7 @@ import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.QueryHistoryTracker;
+import dev.frostlake.metastore.QueryTextHash;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
@@ -34,9 +35,6 @@ import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -311,19 +309,7 @@ public class QueryHistoryFunction extends TableFunction {
 
     /** A statement text's hash: the hex MD5 of the text as written, as TASK_HISTORY also reports a run's. */
     static String textHash(final String text) {
-        if (text == null) {
-            return null;
-        }
-        try {
-            final byte[] digest = MessageDigest.getInstance("MD5").digest(text.getBytes(StandardCharsets.UTF_8));
-            final StringBuilder hex = new StringBuilder();
-            for (final byte b : digest) {
-                hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
-            }
-            return hex.toString();
-        } catch (final NoSuchAlgorithmException unavailable) {
-            return null;
-        }
+        return QueryTextHash.of(text);
     }
 
     /**
@@ -347,7 +333,7 @@ public class QueryHistoryFunction extends TableFunction {
             case "IS_CLIENT_GENERATED_STATEMENT": return Boolean.FALSE;
             case "QUERY_HASH":
             case "QUERY_PARAMETERIZED_HASH":
-                return textHash(q.getQueryText());
+                return q.getQueryTextHash();
             case "QUERY_HASH_VERSION": return Long.valueOf(2L);
             case "QUERY_PARAMETERIZED_HASH_VERSION": return Long.valueOf(1L);
             case "TRANSACTION_ID": return Long.valueOf(q.getTransactionId());

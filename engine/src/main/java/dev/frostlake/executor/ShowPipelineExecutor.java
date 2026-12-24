@@ -949,6 +949,8 @@ final class ShowPipelineExecutor {
                 continue;
             }
             final String clusterBy = ClusteringKeySpelling.listed(dt.getClusterByText());
+            // The rows its refresh held and its data timestamp are one refresh's.
+            dt.noteRead();
             rows.add(new Row(Arrays.asList(
                 ShowResultHelpers.createdOn(dt.getCreatedTime()),
                 dt.getName(), dbName, scName,

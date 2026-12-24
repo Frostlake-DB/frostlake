@@ -24,8 +24,10 @@ import dev.frostlake.security.SessionSettings;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -34,6 +36,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * Each HTTP session has its own database/schema context
  */
 public class SessionContext implements RequestSession {
+    /** How many texts of requests that did more than read a session keeps to judge as it ends. */
+    private static final int KEPT_TEXTS = 16;
+    /** The longest such text kept. */
+    private static final int KEPT_TEXT_CHARACTERS = 1 << 16;
+
     private final String sessionId;
     private final long createdAt;
     private final AtomicLong lastAccessTime;
@@ -53,6 +60,12 @@ public class SessionContext implements RequestSession {
     // Whether the session was opened read-only: its requests may only read, whatever each one says.
     private volatile boolean readOnly;
     private volatile Long transactionId;
+    // Whether a request of the session may have created something that goes with the session when it ends: a
+    // temporary object, a file on a temporary stage. A session none of whose requests could has none.
+    private volatile boolean mayHoldTemporary;
+    // The texts of the session's requests that did more than read, while they are few: what tells, as the session
+    // ends, whether any of them could create such a thing. Guarded by itself.
+    private final Set<String> beyondReading = new LinkedHashSet<String>();
     // The tokens of the session's requests, in the order they came, which a cancel reaches without waiting for them;
     // and which of them runs, the others waiting for the session, or null when none does. Guarded by the list.
     private final List<StatementCancellation> requests = new ArrayList<StatementCancellation>();
@@ -154,6 +167,60 @@ public class SessionContext implements RequestSession {
             }
             ended = true;
             return true;
+        }
+    }
+
+    /**
+     * A request of the session, or work done in it, may create what goes with the session when it ends: a temporary
+     * object, a file on a temporary stage. Said before the request runs.
+     */
+    public void mayCreateTemporary() {
+        mayHoldTemporary = true;
+        synchronized (beyondReading) {
+            beyondReading.clear();
+        }
+    }
+
+    /**
+     * A request of the session does more than read: its text is kept, for the session's end to judge whether it
+     * could create what goes with the session. Said before the request runs. Only a few texts are kept, and no long
+     * one: a session that sends more of them, or one too long to read a second time, is taken to hold something,
+     * and is read for it as it ends.
+     *
+     * @param sql the request's text
+     */
+    public void runsBeyondReading(final String sql) {
+        if (mayHoldTemporary) {
+            return;
+        }
+        synchronized (beyondReading) {
+            if (sql != null && sql.length() <= KEPT_TEXT_CHARACTERS
+                    && (beyondReading.size() < KEPT_TEXTS || beyondReading.contains(sql))) {
+                beyondReading.add(sql);
+                return;
+            }
+        }
+        mayCreateTemporary();
+    }
+
+    /**
+     * Whether anything that ran in the session may have created a temporary object or put a file on a temporary
+     * stage, whatever its requests' texts tell.
+     *
+     * @return false where only the texts {@link #ranBeyondReading} answers could have
+     */
+    public boolean mayHoldTemporary() {
+        return mayHoldTemporary;
+    }
+
+    /**
+     * The texts of the session's requests that did more than read, where they were few enough to keep.
+     *
+     * @return the texts, each once
+     */
+    public List<String> ranBeyondReading() {
+        synchronized (beyondReading) {
+            return new ArrayList<String>(beyondReading);
         }
     }
 

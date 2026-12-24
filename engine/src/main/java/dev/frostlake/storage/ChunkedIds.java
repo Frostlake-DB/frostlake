@@ -111,6 +111,22 @@ public final class ChunkedIds extends AbstractList<Long> implements RandomAccess
         return size;
     }
 
+    /**
+     * How many identities, from the first on, this list keeps in the very chunks another list keeps them in.
+     *
+     * @param other another list of the same table's identities
+     * @return the count, a whole number of chunks
+     */
+    int leadingSharedWith(final ChunkedIds other) {
+        int shared = 0;
+        while (shared < chunks.length && shared < other.chunks.length && chunks[shared] == other.chunks[shared]
+                && bases[shared] == other.bases[shared] && (shared + 1) << SHIFT <= size
+                && (shared + 1) << SHIFT <= other.size) {
+            shared++;
+        }
+        return shared << SHIFT;
+    }
+
     /** How many of this list's chunks are the very chunks of another list. */
     int chunksSharedWith(final ChunkedIds other) {
         int shared = 0;

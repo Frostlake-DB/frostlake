@@ -756,6 +756,12 @@ public final class ChangeTrackedQuery {
         return query == null ? null : (FrostlakeParser.SelectStatementContext) query;
     }
 
+    /** A dynamic table's query as written, or null where it does not parse. */
+    static FrostlakeParser.SelectStatementContext query(final DynamicTable dynamicTable) {
+        final ParseTree query = parsed(dynamicTable.getQuery(), true);
+        return query == null ? null : (FrostlakeParser.SelectStatementContext) query;
+    }
+
     private static ParseTree parsed(final String text, final boolean query) {
         if (text == null) {
             return null;

@@ -151,16 +151,27 @@ final class SessionParameterValue {
         if (value.identifier().size() > 1) {
             return text(raw, raw);
         }
+        return text(raw, wordText(raw));
+    }
+
+    /**
+     * The text a word of one part spells: a quoted word its content, a word of {@link #SPELLED_AS_WRITTEN} itself, any
+     * other its upper-cased letters.
+     *
+     * @param raw the word as written
+     * @return the text a parameter holds for it
+     */
+    static String wordText(final String raw) {
         if (raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
-            return text(raw, raw.substring(1, raw.length() - 1).replace("\"\"", "\""));
+            return raw.substring(1, raw.length() - 1).replace("\"\"", "\"");
         }
         final String folded = raw.toUpperCase(Locale.ROOT);
         for (final String keyword : SPELLED_AS_WRITTEN) {
             if (keyword.equals(folded)) {
-                return text(raw, raw);
+                return raw;
             }
         }
-        return text(raw, folded);
+        return folded;
     }
 
     /** The value a session variable holds, read as the kind it is. */

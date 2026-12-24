@@ -1996,12 +1996,13 @@ public final class CopyCommandExecutor {
      * COALESCE, NVL, NULLIF), CONCAT and {@code ||}, every conversion ({@code TO_*} /
      * {@code TRY_TO_*}, TRY_CAST — CAST and {@code ::} are their own node kind and always pass),
      * and PARSE_JSON. UPPER, LOWER, SEQ8 and plain arithmetic are refused — the account's own
-     * boundary, quirky as it is.
+     * boundary, quirky as it is. CURRENT_TIMESTAMP stands in the list too: a load stamps its rows with
+     * it, a pipe's as well, though the documented list leaves it out.
      */
     private static final Set<String> TRANSFORM_FUNCTION_ALLOWLIST = Set.of(
         "TO_VARCHAR", "SUBSTR", "SUBSTRING", "TRIM", "IFF", "CONCAT", "COALESCE", "NVL",
         "LEFT", "RIGHT", "REPLACE", "LENGTH", "LEN", "NULLIF", "LPAD", "RPAD", "LTRIM",
-        "RTRIM", "SPLIT_PART", "PARSE_JSON", "TRY_CAST");
+        "RTRIM", "SPLIT_PART", "PARSE_JSON", "TRY_CAST", "CURRENT_TIMESTAMP");
 
     /**
      * Refuse a COPY transformation that calls a function outside the account's allowlist — at

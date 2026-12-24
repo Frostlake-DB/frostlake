@@ -84,6 +84,8 @@ public final class DdlStatusMessage {
         // An event table and an Iceberg table are created as a "Table".
         MODIFIERS.add("EVENT");
         MODIFIERS.add("ICEBERG");
+        // An interactive table is answered for as a table and an interactive warehouse as a warehouse.
+        MODIFIERS.add("INTERACTIVE");
     }
 
     private DdlStatusMessage() {
@@ -252,6 +254,11 @@ public final class DdlStatusMessage {
     private static FrostlakeParser.QualifiedNameContext firstQualifiedName(final ParseTree node) {
         if (node instanceof FrostlakeParser.QualifiedNameContext) {
             return (FrostlakeParser.QualifiedNameContext) node;
+        }
+        if (node instanceof FrostlakeParser.WarehouseTableListContext
+                || node instanceof FrostlakeParser.TagListContext) {
+            // The tables a warehouse is to hold, and the tags set on it, name no object the statement makes.
+            return null;
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             final FrostlakeParser.QualifiedNameContext found = firstQualifiedName(node.getChild(i));

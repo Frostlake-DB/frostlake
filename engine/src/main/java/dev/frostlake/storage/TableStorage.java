@@ -54,9 +54,11 @@ public class TableStorage implements RowsLocked {
     private final TrackedList<Row> trackedRows = new TrackedList<Row>();
     /** The row identities' own list, as {@link #trackedRows} is the rows'. */
     private final TrackedIds trackedIds = new TrackedIds();
-    /** The lists the last snapshot took, which the next shares what has not changed since with. */
+    /** The lists last taken of the rows - by a snapshot, a look or a scan - which the next shares what has not changed since with. */
     private ChunkedList<Row> lastTakenRows;
     private ChunkedIds lastTakenIds;
+    /** The list of rows the last snapshot took: what the next one's copied rows are counted against. */
+    private ChunkedList<Row> lastSnapshotRows;
     /** Where the row of each primary-key value stands, by the value as values compare; see {@link #primaryKeyOf}. */
     private final Map<Object, Integer> primaryKeyIndex;
     /** The primary key's columns {@link #primaryKeyIndex} was built for: the key may be added, dropped or renamed. */
@@ -95,6 +97,26 @@ public class TableStorage implements RowsLocked {
     private final Map<Integer, StoredColumnFact<ValueRange>> columnRanges = new ConcurrentHashMap<>();
     /** Each column's least and greatest value as last drawn (see {@link #columnBounds}). */
     private final Map<Integer, StoredColumnFact<List<Object>>> columnBounds = new ConcurrentHashMap<>();
+    /** What else the rows say for a plan, by what was asked of them, each as last drawn (see {@link #columnFact}). */
+    private final Map<String, StoredColumnFact<Object>> columnFacts = new ConcurrentHashMap<>();
+    /** The most facts {@link #columnFact} keeps of one table, beside those of its columns, before it starts afresh. */
+    private static final int MAX_COLUMN_FACTS = 128;
+    /** The facts {@link #columnFact} keeps for each column of a table beside the {@link #MAX_COLUMN_FACTS}. */
+    private static final int FACTS_OF_A_COLUMN = 4;
+    // The facts this thread's statements have drawn from a table's every row so far (see factsDrawn).
+    private static final ThreadLocal<long[]> FACTS_DRAWN = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
+    // The rows this thread's statements have read for such facts so far (see factRowsRead).
+    private static final ThreadLocal<long[]> FACT_ROWS_READ = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
     private long markedWrites = -1;
     private long writeMark;
     private static final int MAX_SNAPSHOTS = 200;
@@ -193,9 +215,12 @@ public class TableStorage implements RowsLocked {
         final int copied;
         synchronized (rows) {
             synchronized (rowIds) {
-                final ChunkedList<Row> before = lastTakenRows;
+                // Counted against the snapshot before, whichever lists a look or a scan took in between.
+                final ChunkedList<Row> before = lastSnapshotRows;
                 lastTakenRows = ChunkedList.of(trackedRows, lastTakenRows, trackedRows.takeChangedFrom());
-                copied = lastTakenRows == before ? 0 : lastTakenRows.copied();
+                copied = lastTakenRows == before ? 0 : before == null ? lastTakenRows.size()
+                    : lastTakenRows.size() - lastTakenRows.leadingSharedWith(before);
+                lastSnapshotRows = lastTakenRows;
                 lastTakenIds = ChunkedIds.of(trackedIds, lastTakenIds, trackedIds.takeChangedFrom());
                 taken = lastTakenRows;
                 takenIds = lastTakenIds;
@@ -223,6 +248,25 @@ public class TableStorage implements RowsLocked {
                 historyEvicted = true;
                 // No point reaches back past the oldest snapshot kept, so neither do the shapes before it.
                 metadata.forgetStructureBefore(snapshots.get(0).sequence);
+            }
+        }
+    }
+
+    /**
+     * The rows as they stand now with their identities, as lists that never change: what a reader keeps to tell
+     * later which rows a write added, removed or rewrote (see {@link TableRowsDiff}). The lists share their
+     * unchanged chunks with the ones taken before them, a snapshot's included, and the next snapshot shares them in
+     * turn; no row is copied.
+     *
+     * @return the rows and their identities
+     */
+    public TableRowsState rowsState() {
+        StatementReadSet.note(this);
+        synchronized (rows) {
+            synchronized (rowIds) {
+                lastTakenRows = ChunkedList.of(trackedRows, lastTakenRows, trackedRows.takeChangedFrom());
+                lastTakenIds = ChunkedIds.of(trackedIds, lastTakenIds, trackedIds.takeChangedFrom());
+                return new TableRowsState(this, lastTakenRows, lastTakenIds);
             }
         }
     }
@@ -783,6 +827,17 @@ public class TableStorage implements RowsLocked {
     }
 
     /**
+     * {@link #writeCount}, with the table noted as read by the statement running on this thread: what a fact kept
+     * beside the rows elsewhere is kept by, so that a write after the count is one the statement learns of.
+     *
+     * @return the count
+     */
+    public long writeCountRead() {
+        StatementReadSet.note(this);
+        return writes.get();
+    }
+
+    /**
      * The least and the greatest value a column's stored rows hold, and whether one is NULL: drawn from every row the
      * first time it is asked for after a write, and kept until the next.
      *
@@ -797,11 +852,40 @@ public class TableStorage implements RowsLocked {
         if (held != null && held.writeCount() == count) {
             return held.fact();
         }
-        final ValueRange range = rangeOf(new ArrayList<>(rows), column);
+        noteFactDrawn();
+        final ColumnRangeFact reader = new ColumnRangeFact(column);
+        final ValueRange range = engine.keepsChunkStatistics() ? chunkedFact("range\u0000" + column, reader)
+            : readWhole(reader);
         if (writes.get() == count && !applying) {
             columnRanges.put(Integer.valueOf(column), new StoredColumnFact<>(count, range));
         }
         return range;
+    }
+
+    /** A fact read from every row the table holds, counted in {@link #factRowsRead}. */
+    private <T> T readWhole(final ColumnFactReader<T> reader) {
+        final List<Row> all = new ArrayList<>(rows);
+        FACT_ROWS_READ.get()[0] += all.size();
+        return reader.read(all);
+    }
+
+    /**
+     * A fact put together from its parts, one of each chunk the rows stand in (see {@link ChunkedFactReader}): the
+     * chunks are those of the rows as they stand, taken as a snapshot takes them, so every chunk no write touched
+     * since the fact was last asked tells the part it told then and only the others' rows are read.
+     */
+    private <P, T> T chunkedFact(final String asked, final ChunkedFactReader<P, T> reader) {
+        final ChunkedList<Row> taken;
+        synchronized (rows) {
+            lastTakenRows = ChunkedList.of(trackedRows, lastTakenRows, trackedRows.takeChangedFrom());
+            taken = lastTakenRows;
+        }
+        final long[] read = FACT_ROWS_READ.get();
+        final List<P> parts = new ArrayList<P>(taken.chunkCount());
+        for (int chunk = 0; chunk < taken.chunkCount(); chunk++) {
+            parts.add(taken.partOf(chunk, asked, reader, read));
+        }
+        return reader.whole(parts);
     }
 
     /**
@@ -818,11 +902,74 @@ public class TableStorage implements RowsLocked {
         if (held != null && held.writeCount() == count) {
             return held.fact();
         }
+        noteFactDrawn();
         final List<Object> bounds = boundsOf(new ArrayList<>(rows), column);
         if (writes.get() == count && !applying) {
             columnBounds.put(Integer.valueOf(column), new StoredColumnFact<>(count, bounds));
         }
         return bounds;
+    }
+
+    /**
+     * What the stored rows say for a plan, read from every row the first time it is asked for after a write and
+     * kept until the next, as {@link #columnRange} is: a statement that plans over an unchanged table finds what
+     * the statement before it read. A fact read beside a write is answered and not kept, and a table that holds
+     * {@link #FACTS_OF_A_COLUMN} facts for each of its columns and {@link #MAX_COLUMN_FACTS} more drops them all
+     * before it keeps another. Kept with the rows, they go when the table does.
+     *
+     * @param asked  what is asked, the same text for the same question: the fact's kind, its column and whatever
+     *               else its answer depends on beside the rows
+     * @param reader reads the fact from the rows
+     * @param <T>    the fact
+     * @return the fact, which may be null
+     */
+    @SuppressWarnings("unchecked")
+    public <T> T columnFact(final String asked, final ColumnFactReader<T> reader) {
+        StatementReadSet.note(this);
+        final StoredColumnFact<Object> held = columnFacts.get(asked);
+        // Read first: a write that begins while the rows are read moves the count past it.
+        final long count = writes.get();
+        if (held != null && held.writeCount() == count) {
+            return (T) held.fact();
+        }
+        noteFactDrawn();
+        final T fact = reader instanceof ChunkedFactReader && engine.keepsChunkStatistics()
+            ? chunkedFact(asked, (ChunkedFactReader<?, T>) reader) : readWhole(reader);
+        if (writes.get() == count && !applying) {
+            // Each column has a few facts of its own; the questions asked beside them are what has no end.
+            if (columnFacts.size() >= MAX_COLUMN_FACTS + FACTS_OF_A_COLUMN * metadata.columnCount()) {
+                columnFacts.clear();
+            }
+            columnFacts.put(asked, new StoredColumnFact<Object>(count, fact));
+        }
+        return fact;
+    }
+
+    /**
+     * How many times the statements run by this thread have read a table's every row for a fact a plan asked of
+     * them: once for each fact and state of the rows where {@link #columnFact} keeps it, and once for each asking
+     * where the rows are a transaction's own view or a version read at a point, which is kept nowhere.
+     *
+     * @return the count
+     */
+    public static long factsDrawn() {
+        return FACTS_DRAWN.get()[0];
+    }
+
+    /**
+     * How many rows the statements run by this thread have read for the facts plans asked of stored rows: every row
+     * of a table for a fact read whole, and the rows of the chunks written since for a fact its chunks tell their
+     * parts of (see {@link ChunkedFactReader}).
+     *
+     * @return the count
+     */
+    public static long factRowsRead() {
+        return FACT_ROWS_READ.get()[0];
+    }
+
+    /** Counts one reading of a table's every row for a plan's fact (see {@link #factsDrawn}). */
+    public static void noteFactDrawn() {
+        FACTS_DRAWN.get()[0]++;
     }
 
     /**
@@ -833,6 +980,12 @@ public class TableStorage implements RowsLocked {
      * @return the two values; none where a row holds a NULL or there is no row
      */
     public static List<Object> boundsOf(final List<Row> rows, final int column) {
+        if (rows instanceof ChunkDescribed) {
+            final List<Object> told = boundsOfChunks((ChunkDescribed) rows, column);
+            if (told != null) {
+                return told;
+            }
+        }
         Object least = null;
         Object greatest = null;
         for (final Row row : rows) {
@@ -845,6 +998,45 @@ public class TableStorage implements RowsLocked {
             }
             if (greatest == null || ValueComparisons.compareValues(value, greatest) > 0) {
                 greatest = value;
+            }
+        }
+        return least == null ? Collections.emptyList() : Arrays.asList(least, greatest);
+    }
+
+    /**
+     * {@link #boundsOf} of a scan's rows from the statistics of the chunks they stand in, where every chunk has
+     * them and the column holds texts alone or exact numbers alone: the least of the chunks' least values and the
+     * greatest of their greatest, each the first met of its value, as reading the rows one by one answers. No row
+     * is read.
+     *
+     * @return the two values, none where a chunk holds a NULL or there is no row; null where the chunks cannot
+     *         tell and the rows are to be read
+     */
+    private static List<Object> boundsOfChunks(final ChunkDescribed scan, final int column) {
+        if (!scan.describes(column)) {
+            return null;
+        }
+        ChunkValueKind kind = null;
+        Object least = null;
+        Object greatest = null;
+        for (int chunk = 0; chunk < scan.chunks(); chunk++) {
+            final ChunkBounds bounds = scan.bounds(chunk, column);
+            if (bounds == null) {
+                return null;
+            }
+            if (bounds.holdsNull()) {
+                return Collections.emptyList();
+            }
+            if (bounds.kind() != ChunkValueKind.TEXT && bounds.kind() != ChunkValueKind.NUMBER
+                    || kind != null && kind != bounds.kind()) {
+                return null;
+            }
+            kind = bounds.kind();
+            if (least == null || ValueComparisons.compareValues(bounds.least(), least) < 0) {
+                least = bounds.least();
+            }
+            if (greatest == null || ValueComparisons.compareValues(bounds.greatest(), greatest) > 0) {
+                greatest = bounds.greatest();
             }
         }
         return least == null ? Collections.emptyList() : Arrays.asList(least, greatest);
@@ -871,6 +1063,25 @@ public class TableStorage implements RowsLocked {
     public List<Row> scan() {
         StatementReadSet.note(this);
         return new ArrayList<>(rows);
+    }
+
+    /**
+     * {@link #scan}, the rows knowing the statistics of the chunks they stand in: a filter on one of the columns
+     * asks each chunk's least and greatest value before it reads the chunk's rows (see {@link ScannedRows}).
+     *
+     * <p>The chunks are those of the rows as they stand now, taken as a snapshot takes them: every chunk no write
+     * touched since the list before is that list's chunk, with the statistics drawn from it, and the next snapshot
+     * shares them in turn. No row is copied but into the reader's own list, as a scan always copied them.
+     *
+     * @param columns the positions of the columns to keep statistics of
+     * @return the rows, the reader's own list
+     */
+    public List<Row> scanBounded(final int[] columns) {
+        StatementReadSet.note(this);
+        synchronized (rows) {
+            lastTakenRows = ChunkedList.of(trackedRows, lastTakenRows, trackedRows.takeChangedFrom());
+            return new ScannedRows(trackedRows).describedBy(lastTakenRows, lastTakenRows.size(), columns);
+        }
     }
 
     /**

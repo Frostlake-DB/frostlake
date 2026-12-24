@@ -18,6 +18,7 @@ package dev.frostlake.functions.scalar;
 
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.values.BinaryValue;
+import dev.frostlake.values.CompactNodes;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.DecimalOriginNode;
 import dev.frostlake.values.FloatOriginNode;
@@ -57,8 +58,12 @@ public final class ArrayFunctionHelper {
     private ArrayFunctionHelper() {
     }
 
-    /** Reads a fraction as a decimal, and writes a decimal with its digits in place: 0.0000001, not 1E-7. */
+    /**
+     * Reads a fraction as a decimal, and writes a decimal with its digits in place: 0.0000001, not 1E-7. The objects
+     * it makes are made to be kept (see {@link CompactNodes}): what a function builds is often a row's value.
+     */
     public static final ObjectMapper MAPPER = JsonMapper.builder()
+        .nodeFactory(CompactNodes.factory())
         .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS)
         .enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
         .build();

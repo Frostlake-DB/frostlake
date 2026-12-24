@@ -50,6 +50,14 @@ public class Warehouse implements Taggable {
     private long totalCreditsUsed;
     private String comment;
     private String warehouseType = "STANDARD";
+    /** The type of an interactive warehouse, as SHOW WAREHOUSES spells it. */
+    public static final String INTERACTIVE_TYPE = "INTERACTIVE";
+    /** STATEMENT_TIMEOUT_IN_SECONDS of an interactive warehouse, its default and the most it holds (documented). */
+    public static final int INTERACTIVE_STATEMENT_TIMEOUT_SECONDS = 5;
+    /** The tables an interactive warehouse keeps warm, fully qualified, in the order they were attached. */
+    private final Set<String> attachedTables = new LinkedHashSet<>();
+    /** The standard warehouse an interactive warehouse hands its timed-out statements to, or null. */
+    private String fallbackWarehouse;
     private boolean initiallySuspended = true;
     private String resourceMonitor;
     /** MAX_CONCURRENCY_LEVEL while the warehouse sets none. */
@@ -315,7 +323,8 @@ public class Warehouse implements Taggable {
         } else if ("STATEMENT_QUEUED_TIMEOUT_IN_SECONDS".equals(name)) {
             statementQueuedTimeoutSeconds = 0;
         } else if ("STATEMENT_TIMEOUT_IN_SECONDS".equals(name)) {
-            statementTimeoutSeconds = DEFAULT_STATEMENT_TIMEOUT_SECONDS;
+            statementTimeoutSeconds = isInteractive() ? INTERACTIVE_STATEMENT_TIMEOUT_SECONDS
+                : DEFAULT_STATEMENT_TIMEOUT_SECONDS;
         }
     }
 
@@ -335,8 +344,62 @@ public class Warehouse implements Taggable {
     public int getStatementQueuedTimeoutSeconds() { return statementQueuedTimeoutSeconds; }
     public void setStatementQueuedTimeoutSeconds(final int s) { this.statementQueuedTimeoutSeconds = s; }
 
-    public int getStatementTimeoutSeconds() { return statementTimeoutSeconds; }
+    /**
+     * The timeout a statement run on the warehouse is held to, 0 for none. An interactive warehouse reports its
+     * five seconds ({@link #getStatementTimeoutParameter()}) and holds no statement to them: past them an account
+     * runs the statement again on the fallback warehouse, which is compute this engine has none of.
+     */
+    public int getStatementTimeoutSeconds() {
+        return isInteractive() ? 0 : statementTimeoutSeconds;
+    }
+
     public void setStatementTimeoutSeconds(final int s) { this.statementTimeoutSeconds = s; }
+
+    /** STATEMENT_TIMEOUT_IN_SECONDS as the warehouse holds it and SHOW PARAMETERS reports it. */
+    public int getStatementTimeoutParameter() {
+        return statementTimeoutSeconds;
+    }
+
+    /** Whether the warehouse was created as an interactive warehouse. */
+    public boolean isInteractive() {
+        return INTERACTIVE_TYPE.equals(warehouseType);
+    }
+
+    /**
+     * Makes a new warehouse an interactive one, with what such a warehouse starts from: no automatic suspension,
+     * no automatic resumption and a statement timeout of five seconds (documented).
+     */
+    public void makeInteractive() {
+        this.warehouseType = INTERACTIVE_TYPE;
+        this.autoSuspendSeconds = null;
+        this.autoResume = false;
+        this.statementTimeoutSeconds = INTERACTIVE_STATEMENT_TIMEOUT_SECONDS;
+    }
+
+    /** The tables attached to an interactive warehouse, fully qualified, in the order they were attached — a copy. */
+    public List<String> getAttachedTables() {
+        return new ArrayList<>(attachedTables);
+    }
+
+    /** Attaches a table by its fully qualified name; one already attached stays where it is. */
+    public void attachTable(final String qualifiedName) {
+        attachedTables.add(qualifiedName);
+    }
+
+    /** Detaches a table by its fully qualified name; one that is not attached changes nothing. */
+    public void detachTable(final String qualifiedName) {
+        attachedTables.remove(qualifiedName);
+    }
+
+    /** The fallback warehouse's name, or null when none is set. */
+    public String getFallbackWarehouse() {
+        return fallbackWarehouse;
+    }
+
+    /** Sets the fallback warehouse; null sets none. */
+    public void setFallbackWarehouse(final String fallbackWarehouse) {
+        this.fallbackWarehouse = fallbackWarehouse;
+    }
 
     /**
      * Whether queries may be accelerated: what a statement set, or the type's default — on for a standard
@@ -374,6 +437,10 @@ public class Warehouse implements Taggable {
     public String getResourceConstraint() {
         if (resourceConstraint != null) {
             return resourceConstraint;
+        }
+        if (isInteractive()) {
+            // Neither a memory constraint nor a generation is an interactive warehouse's to set.
+            return null;
         }
         if ("SNOWPARK-OPTIMIZED".equals(warehouseType)) {
             return "MEMORY_16X";

@@ -29,6 +29,7 @@ import dev.frostlake.metastore.model.AlertExecution;
 import dev.frostlake.metastore.model.AlertState;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
+import dev.frostlake.metastore.model.DynamicTableRefresh;
 import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.metastore.model.RefreshTrigger;
 import dev.frostlake.metastore.model.RefreshTriggers;
@@ -49,6 +50,7 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -113,6 +115,10 @@ public class TaskScheduler {
     private volatile int mostTimerThreads = EngineConfig.DEFAULT_TASKS_MAX_THREADS;
     /** The running scheduler's look for due dynamic tables and alerts on new data, or null while stopped. */
     private ScheduledFuture<?> sweep;
+    /** Which due dynamic tables a sweep refreshes in one hold of the engine. */
+    private final SweepHolds sweepHolds = new SweepHolds();
+    /** What is told of the sweeps as they go, or null. */
+    private volatile DynamicTableSweepListener sweepListener;
 
     /** The task whose body is executing on the current thread, or null outside a task run. */
     public static Task currentTask() {
@@ -214,6 +220,16 @@ public class TaskScheduler {
                     }
                 }
             }
+
+            @Override
+            public boolean sharesOnly() {
+                return release.sharesOnly();
+            }
+
+            @Override
+            public boolean givesAllUp() {
+                return release.givesAllUp();
+            }
         };
     }
 
@@ -252,8 +268,11 @@ public class TaskScheduler {
      * back STARTED but unarmed, and would never fire again until it was manually RESUMEd. Arming here
      * makes "it was running before the restart" survive the restart.
      *
-     * <p>Still OPT-IN — nothing starts the scheduler at engine boot, so an embedded engine spawns no
-     * timer threads unless the embedder asks for them (or a RESUME lazy-starts it).
+     * <p>Still OPT-IN for an engine inside an application — nothing starts the scheduler at engine boot, so an
+     * embedded engine spawns no timer threads unless the embedder asks for them ({@code tasks.autostart}, or
+     * {@code startTaskScheduler()}) or a RESUME of a task or an alert lazy-starts it. A dynamic table starts
+     * nothing: on such an engine its target lag passes unanswered until the scheduler runs. The server of its own
+     * process asks for the scheduler as it starts (see {@code ServerArguments}).
      */
     public void start() {
         if (running) {
@@ -270,8 +289,17 @@ public class TaskScheduler {
         sweep = scheduler.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
-                sweepDynamicTables();
-                sweepNewDataAlerts();
+                // A timer whose run throws fires no more: a round that fails is logged, and the next one comes.
+                try {
+                    sweepDynamicTables();
+                } catch (final RuntimeException failed) {
+                    logger.warn("The dynamic tables' sweep failed: {}", failed.getMessage());
+                }
+                try {
+                    sweepNewDataAlerts();
+                } catch (final RuntimeException failed) {
+                    logger.warn("The sweep of the alerts on new data failed: {}", failed.getMessage());
+                }
             }
         }, SWEEP_SECONDS, SWEEP_SECONDS, TimeUnit.SECONDS);
         logger.info("Task scheduler started");
@@ -288,67 +316,173 @@ public class TaskScheduler {
     /**
      * {@link #sweepDynamicTables()} judging the lags at an instant.
      *
+     * <p>The engine is held alone once for each due table, for its refresh and those of the dynamic tables it reads,
+     * which are part of it; due tables that read a common dynamic table share one hold (see {@link SweepHolds}).
+     * Between two holds the sweep holds nothing and stands behind the statements that waited for the engine
+     * meanwhile, so a session's statement waits for one table's refresh at most, not for every due table's.
+     *
      * @param at the instant, or null for the instant of each look
      */
-    void sweepDynamicTables(final Instant at) {
+    public void sweepDynamicTables(final Instant at) {
         // Looked at sharing the engine: the sweep comes round every few seconds, and takes the engine alone,
         // which every session's statement waits for, only where a table is due.
-        final boolean[] due = new boolean[1];
+        final List<DueDynamicTable> due = new ArrayList<>();
         taskExecutor.runLooking(new Runnable() {
             @Override
             public void run() {
-                due[0] = !dueDynamicTables(at != null ? at : Instant.now()).isEmpty();
+                due.addAll(dueDynamicTables(at != null ? at : Instant.now()));
+                sweepHolds.keepOnly(heldDynamicTables());
             }
         });
-        if (!due[0]) {
-            return;
+        boolean first = true;
+        for (final List<DueDynamicTable> together : sweepHolds.of(due)) {
+            if (!first) {
+                taskExecutor.standBehindWaiting();
+            }
+            first = false;
+            taskExecutor.runRefreshing(new Runnable() {
+                @Override
+                public void run() {
+                    refreshHeld(together, at != null ? at : Instant.now());
+                }
+            });
         }
-        taskExecutor.runScheduled(new Runnable() {
-            @Override
-            public void run() {
-                refreshDueDynamicTables(at != null ? at : Instant.now());
-            }
-        });
+    }
+
+    /**
+     * Sets what is told of the sweeps as they go.
+     *
+     * @param listener the listener, or null for none
+     */
+    void listenToSweeps(final DynamicTableSweepListener listener) {
+        sweepListener = listener;
     }
 
     /**
      * Refreshes every dynamic table whose target lag has passed since its last refresh — or, for one that never
      * refreshed, since it was created — as the account's scheduler does. A suspended table and one whose lag is
      * DOWNSTREAM wait: a DOWNSTREAM table refreshes when a table that reads it does (live-verified). A running
-     * scheduler looks every few seconds; a caller may look at any instant.
+     * scheduler looks every few seconds; a caller may look at any instant, and holds the engine for all of them
+     * as it holds it for the call.
      *
      * @param now the instant to judge the lags at
      * @return how many tables refreshed
      */
     public int refreshDueDynamicTables(final Instant now) {
-        final List<String[]> due = dueDynamicTables(now);
         int refreshed = 0;
-        for (final String[] name : due) {
-            try {
-                refreshOnSchedule(name[0], name[1], name[2], name[3]);
+        for (final DueDynamicTable due : dueDynamicTables(now)) {
+            if (refreshScheduled(due)) {
                 refreshed++;
-            } catch (final RuntimeException failed) {
-                logger.warn("Scheduled refresh of dynamic table {}.{}.{} failed: {}", name[0], name[1], name[2],
-                    failed.getMessage());
             }
         }
         return refreshed;
     }
 
-    /** The dynamic tables due a refresh at an instant: each one's database, schema, name and owner. */
-    private List<String[]> dueDynamicTables(final Instant now) {
-        final List<String[]> due = new ArrayList<>();
+    /**
+     * The refreshes of one hold of a sweep, run holding the engine: each of its tables that is due still. A
+     * statement that ran since the sweep's look may have dropped, replaced, suspended or refreshed one, which then
+     * waits for the sweep that finds it due.
+     *
+     * @param together the due tables of the hold, in the order the sweep found them
+     * @param now      the instant to judge the lags at
+     */
+    private void refreshHeld(final List<DueDynamicTable> together, final Instant now) {
+        // Judged once, before the first: as where every due table is refreshed in one hold, a table that an earlier
+        // one's refresh has refreshed with it since is refreshed for itself all the same.
+        final Map<DynamicTable, DueDynamicTable> dueStill = new IdentityHashMap<>();
+        for (final DueDynamicTable due : dueDynamicTables(now)) {
+            dueStill.put(due.getTable(), due);
+        }
+        for (final DueDynamicTable found : together) {
+            // Where the catalog holds it now: its schema or its database may have been renamed since the look.
+            final DueDynamicTable due = dueStill.get(found.getTable());
+            // A refresh before it in the hold may have let the engine go while it computed: a statement that ran
+            // then may have dropped, replaced, moved or suspended this one.
+            if (due != null && standsToRefresh(due)) {
+                refreshScheduled(due);
+            }
+        }
+    }
+
+    /** Whether the catalog holds a due table still where it was found due, and it is not suspended. */
+    private boolean standsToRefresh(final DueDynamicTable due) {
+        try {
+            final Database database = catalog.databaseExact(due.getDatabase());
+            final Schema schema = database == null ? null : database.schemaExact(due.getSchema());
+            return schema != null && schema.hasDynamicTable(due.getName())
+                && schema.getDynamicTable(due.getName()) == due.getTable()
+                && due.getTable().getState() != State.SUSPENDED;
+        } catch (final RuntimeException gone) {
+            return false;
+        }
+    }
+
+    /**
+     * One due table's scheduled refresh. A refresh that fails is logged, and the other due tables' go on.
+     *
+     * @return whether the table refreshed
+     */
+    private boolean refreshScheduled(final DueDynamicTable due) {
+        final Map<DynamicTable, DynamicTableRefresh> before = lastRefreshes();
+        boolean refreshed = false;
+        try {
+            refreshOnSchedule(due.getDatabase(), due.getSchema(), due.getName(), due.getOwner());
+            refreshed = true;
+        } catch (final RuntimeException failed) {
+            logger.warn("Scheduled refresh of dynamic table {}.{}.{} failed: {}", due.getDatabase(), due.getSchema(),
+                due.getName(), failed.getMessage());
+        }
+        // The tables that refreshed meanwhile are the ones its refresh reads: the engine is held for it.
+        final Set<DynamicTable> with = Collections.newSetFromMap(new IdentityHashMap<DynamicTable, Boolean>());
+        for (final Map.Entry<DynamicTable, DynamicTableRefresh> last : lastRefreshes().entrySet()) {
+            if (last.getKey() != due.getTable() && last.getValue() != before.get(last.getKey())) {
+                with.add(last.getKey());
+            }
+        }
+        sweepHolds.learned(due.getTable(), with, refreshed);
+        final DynamicTableSweepListener listener = sweepListener;
+        if (listener != null) {
+            listener.refreshed(due.getDatabase(), due.getSchema(), due.getName());
+        }
+        return refreshed;
+    }
+
+    /** The dynamic tables due a refresh at an instant, in the order the catalog holds them. */
+    private List<DueDynamicTable> dueDynamicTables(final Instant now) {
+        final List<DueDynamicTable> due = new ArrayList<>();
         for (final Database database : catalog.getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final DynamicTable table : new ArrayList<>(schema.getDynamicTables())) {
                     if (isDue(table, now)) {
-                        due.add(new String[] {database.getName(), schema.getName(), table.getName(),
-                            table.getOwner()});
+                        due.add(new DueDynamicTable(database.getName(), schema.getName(), table.getOwner(), table));
                     }
                 }
             }
         }
         return due;
+    }
+
+    /** Every dynamic table the catalog holds. */
+    private List<DynamicTable> heldDynamicTables() {
+        final List<DynamicTable> held = new ArrayList<>();
+        for (final Database database : catalog.getAllDatabases()) {
+            for (final Schema schema : database.getAllSchemas()) {
+                held.addAll(schema.getDynamicTables());
+            }
+        }
+        return held;
+    }
+
+    /** The last refresh each dynamic table of the catalog keeps, by the very table; none for one that keeps none. */
+    private Map<DynamicTable, DynamicTableRefresh> lastRefreshes() {
+        final Map<DynamicTable, DynamicTableRefresh> last = new IdentityHashMap<>();
+        for (final DynamicTable table : heldDynamicTables()) {
+            final DynamicTableRefresh refresh = table.lastRefresh();
+            if (refresh != null) {
+                last.put(table, refresh);
+            }
+        }
+        return last;
     }
 
     /** Whether a dynamic table's target lag has passed since its last refresh, or since it was created. */

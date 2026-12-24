@@ -289,7 +289,7 @@ public class SystemViews {
                         table.getLastDdlBy(), yesNo(!table.getClusterKeys().isEmpty()
                             && !table.isReclusterSuspended()), table.getComment(),
                         yesNo(table.isTemporary()), YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE,
-                        yesNo(table.isHybrid()), YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE
+                        yesNo(table.isHybrid()), YES_NO_FALSE, YES_NO_FALSE, yesNo(table.isInteractive())
                     ));
                 }
                 for (final View view : schema.getViews()) {

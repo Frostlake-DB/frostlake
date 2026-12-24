@@ -67,6 +67,8 @@ public class TableSnapshot implements Serializable {
     public boolean temporary;
     public boolean isTransient;
     public boolean hybrid;
+    // Created as an interactive table; false on old snapshots.
+    public boolean interactive;
     // A permanent table a temporary table of the same name hides; false on old snapshots.
     public boolean shadowed;
     // CLUSTER BY keys and table-level FOREIGN KEY constraints. Null on old snapshots — restore null-guards.

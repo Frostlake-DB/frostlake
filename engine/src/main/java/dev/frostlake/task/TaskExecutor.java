@@ -122,6 +122,19 @@ public interface TaskExecutor {
     }
 
     /**
+     * {@link #runScheduled} for the dynamic tables' scheduled refreshes, which may let the engine go while one of
+     * them computes and take it again to publish what it computed: the work holds the engine as a session's
+     * statement that runs alone holds it, and nothing beside it that it could not let go. Where the engine cannot be
+     * let go so - there is nobody it runs beside, or what is held must be kept - the work runs as any scheduled
+     * run does. This default does that.
+     *
+     * @param work the refreshes of one hold of the sweep
+     */
+    default void runRefreshing(final Runnable work) {
+        runScheduled(work);
+    }
+
+    /**
      * Start watching the table or the view an alert on new data reads, in the session's current schema. This default
      * watches nothing.
      *
@@ -143,5 +156,14 @@ public interface TaskExecutor {
      */
     default void runLooking(final Runnable look) {
         look.run();
+    }
+
+    /**
+     * Lets the statements that wait for the engine run before what the scheduler runs next: called between two
+     * {@link #runScheduled} of one round - the dynamic tables' sweep refreshes one due table after the other - on
+     * the scheduler's thread, which holds nothing of the engine then. It comes back once every statement that waited
+     * for the engine when it was called has been given it. This default comes back at once.
+     */
+    default void standBehindWaiting() {
     }
 }

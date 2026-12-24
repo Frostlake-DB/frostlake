@@ -41,6 +41,8 @@ public final class DynamicTableRefreshHistory {
     public static final Duration KEPT_FOR = Duration.ofDays(7);
 
     private final List<DynamicTableRefreshRecord> records = new ArrayList<DynamicTableRefreshRecord>();
+    /** The start handed out last (see {@link #startOfNext}), or null before any. */
+    private Instant lastStart;
 
     /** Record a refresh that ran; the ones kept longer than {@link #KEPT_FOR} go. */
     public synchronized void add(final DynamicTableRefreshRecord record) {
@@ -61,15 +63,22 @@ public final class DynamicTableRefreshHistory {
      * @return the start of the refresh
      */
     public synchronized Instant startOfNext(final Instant now) {
-        if (records.isEmpty()) {
-            return now;
+        // The start handed out last counts as a recorded one does: a refresh that computes with the engine let go
+        // is recorded when it is published, after refreshes that began later.
+        Instant last = lastStart;
+        if (!records.isEmpty()) {
+            final Instant recorded = records.get(records.size() - 1).getStart();
+            last = last == null || recorded.isAfter(last) ? recorded : last;
         }
-        final Instant floor = records.get(records.size() - 1).getStart().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
         Instant reading = now;
-        while (reading.isBefore(floor)) {
-            LockSupport.parkNanos(Duration.between(reading, floor).toNanos());
-            reading = Instant.now();
+        if (last != null) {
+            final Instant floor = last.truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
+            while (reading.isBefore(floor)) {
+                LockSupport.parkNanos(Duration.between(reading, floor).toNanos());
+                reading = Instant.now();
+            }
         }
+        lastStart = reading;
         return reading;
     }
 

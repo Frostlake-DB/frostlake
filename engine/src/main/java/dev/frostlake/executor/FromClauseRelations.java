@@ -18,8 +18,10 @@ package dev.frostlake.executor;
 
 import dev.frostlake.metastore.model.Table;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -34,6 +36,9 @@ public final class FromClauseRelations extends HashMap<String, Table> {
     private static final long serialVersionUID = 1L;
 
     private final Set<String> aliases = new HashSet<String>();
+
+    /** The filters this FROM clause's table functions put before themselves, in the order they are planned. */
+    private final List<LateralInputFilter> leftFilters = new ArrayList<LateralInputFilter>();
 
     public FromClauseRelations() {
     }
@@ -80,9 +85,25 @@ public final class FromClauseRelations extends HashMap<String, Table> {
         return aliases.contains(key);
     }
 
+    /**
+     * Notes a filter a table function of this FROM clause puts before itself: the WHERE conditions on the relations
+     * to its left, tested for each of their rows before the function is called (see {@link LateralInputFilter}).
+     *
+     * @param filter the filter
+     */
+    void noteLeftFilter(final LateralInputFilter filter) {
+        leftFilters.add(filter);
+    }
+
+    /** @return the filters noted, in the order they were */
+    List<LateralInputFilter> leftFilters() {
+        return leftFilters;
+    }
+
     @Override
     public void clear() {
         aliases.clear();
+        leftFilters.clear();
         super.clear();
     }
 }

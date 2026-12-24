@@ -60,6 +60,7 @@ public class DMLCommandHandler implements CommandHandler {
     public Object handleInsertStatement(final FrostlakeParser.InsertStatementContext ctx) {
         // Delegate to QueryExecutor which has the full INSERT logic
         refuseSystemView(ctx.objectName());
+        InteractiveTables.refuseChange(queryExecutor, ctx.objectName(), "INSERT", ctx.OVERWRITE() != null);
         return queryExecutor.executeInsertFromContext(ctx);
     }
 
@@ -71,22 +72,26 @@ public class DMLCommandHandler implements CommandHandler {
     public Object handleUpdateStatement(final FrostlakeParser.UpdateStatementContext ctx) {
         // Delegate to QueryExecutor which has the full UPDATE logic
         refuseSystemView(ctx.objectName());
+        InteractiveTables.refuseChange(queryExecutor, ctx.objectName(), "UPDATE", false);
         return queryExecutor.executeUpdateFromContext(ctx);
     }
 
     public Object handleDeleteStatement(final FrostlakeParser.DeleteStatementContext ctx) {
         // Delegate to QueryExecutor which has the full DELETE logic
         refuseSystemView(ctx.objectName());
+        InteractiveTables.refuseChange(queryExecutor, ctx.objectName(), "DELETE", false);
         return queryExecutor.executeDeleteFromContext(ctx);
     }
 
     public Object handleMergeStatement(final FrostlakeParser.MergeStatementContext ctx) {
         // Delegate to QueryExecutor which has the full MERGE logic
+        InteractiveTables.refuseChange(queryExecutor, ctx.objectName(), "MERGE", false);
         return queryExecutor.executeMergeFromContext(ctx);
     }
 
     public Object handleCopyIntoStatement(final FrostlakeParser.CopyIntoStatementContext ctx) {
         // Delegate to QueryExecutor which has the full COPY INTO logic
+        InteractiveTables.refuseChange(queryExecutor, ctx.objectName(), "COPY INTO", false);
         return queryExecutor.executeCopyIntoFromContext(ctx);
     }
 }

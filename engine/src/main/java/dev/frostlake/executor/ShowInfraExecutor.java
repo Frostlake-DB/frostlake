@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.commands.InteractiveWarehouses;
 import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.InstanceFamilies;
@@ -145,9 +146,11 @@ final class ShowInfraExecutor {
                 wh.getScalingPolicy().toString(),
                 ShowResultHelpers.OWNER_ROLE_TYPE,
                 wh.getResourceConstraint(),
-                // A Snowpark-optimized warehouse has no generation.
-                "SNOWPARK-OPTIMIZED".equals(wh.getWarehouseType()) ? null : wh.getGeneration(),
-                null, null, null, null
+                // A Snowpark-optimized warehouse has no generation, nor has an interactive one.
+                "SNOWPARK-OPTIMIZED".equals(wh.getWarehouseType()) || wh.isInteractive() ? null : wh.getGeneration(),
+                null, null, null,
+                // The tables an interactive warehouse keeps warm, fully qualified (documented).
+                InteractiveWarehouses.tablesCell(wh, catalog)
             )));
         }
         return new ResultSet(columns, rows);

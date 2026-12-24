@@ -7,6 +7,17 @@
 # Options:
 #   PORT              Port to listen on (default: 18082)
 #   -f, --file FILE   SQL file to execute on startup before accepting connections
+#
+# Environment:
+#   FROSTLAKE_JAVA_OPTS   JVM options added after the script's own, so one given here wins
+#                         (-Xmx16g, -XX:-ExitOnOutOfMemoryError, -Dtasks.autostart=false, ...)
+#
+# The server runs what is scheduled from its start: dynamic tables refresh on their target lag, and
+# started tasks and alerts run on their schedules. -Dtasks.autostart=false leaves the scheduler down
+# until a task or an alert is resumed (see docs/http-api.md, "Scheduled work").
+#
+# Exit status 3: the server ran out of memory, or lost a listener to another Error, and could no
+# longer serve (see docs/http-api.md, "Running out of memory").
 
 set -e
 
@@ -94,8 +105,11 @@ echo "Press Ctrl+C to stop the server"
 echo ""
 
 # Set JVM memory limit to 8GB; TCP no-delay keeps kept-alive clients from waiting ~40 ms per response
-# (the server also sets it itself when the launcher has not)
-export MAVEN_OPTS="-Xmx8g -Dsun.net.httpserver.nodelay=true"
+# (the server also sets it itself when the launcher has not).
+# A JVM that runs out of memory ends, with exit status 3, instead of going on with whatever thread the
+# failed allocation took - a server that only looks alive. FROSTLAKE_JAVA_OPTS="-XX:-ExitOnOutOfMemoryError"
+# has a statement that runs out of memory fail alone instead.
+export MAVEN_OPTS="-Xmx8g -XX:+ExitOnOutOfMemoryError -Dsun.net.httpserver.nodelay=true ${FROSTLAKE_JAVA_OPTS:-}"
 
 # Build exec args
 EXEC_ARGS="$PORT"

@@ -26,6 +26,7 @@ import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
 import dev.frostlake.executor.commands.FailureCode;
+import dev.frostlake.executor.commands.SessionParameterLiteral;
 import dev.frostlake.jdbc.JdbcMarshaling;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.parser.FrostlakeParser;
@@ -199,7 +200,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
 
     /**
      * Answers a request, however it arrived: over a socket (see {@link #handle}) or in process (see
-     * {@link SnowflakeDirectEndpoint}). A fault of the request is answered as the driver reads one.
+     * {@link SnowflakeDirectEndpoint}). A fault of the request, an Error included, is answered as the driver reads
+     * one.
      *
      * @param request the request
      * @return the status and the JSON document to answer with
@@ -243,6 +245,12 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         } catch (final IOException | RuntimeException fault) {
             logger.error("Error handling a Snowflake driver request to {}", path, fault);
             return ok(failure("000603", fault.getMessage() == null ? fault.toString() : fault.getMessage(), null));
+        } catch (final Error fault) {
+            // The driver sends again a request that is answered with a 500, and its statement would run once more
+            // each time: an Error outside the statement - the heap running out as the answer is put together - is
+            // answered as the request's failure instead.
+            logger.error("Error handling a Snowflake driver request to {}", path, fault);
+            return ok(failure("000603", "The server could not answer the request: " + fault, null));
         }
     }
 
@@ -383,8 +391,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     }
 
     /**
-     * Sets the session parameters a login carries, as ALTER SESSION sets them: a text quoted, a number or a boolean as
-     * it is. One the engine does not take - most of the driver's own client settings - is left out.
+     * Sets the session parameters a login carries, as ALTER SESSION sets them, each read by the parameter's own kind
+     * whatever JSON type the driver wrote it in: a boolean parameter takes {@code false} and {@code "false"} alike, a
+     * numeric one {@code 3} and {@code "3"}, a text one a number's or a boolean's text (see
+     * {@link SessionParameterLiteral}). One the session does not have - most of the driver's own client settings -
+     * and a value its parameter does not take are left out, without a statement that would only be refused.
      */
     private void applySessionParameters(final SessionContext session, final JsonNode parameters) {
         if (!parameters.isObject()) {
@@ -400,10 +411,17 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             if (!isParameterName(name) || clientSetting || value.isNull() || value.isContainer()) {
                 continue;
             }
-            final String literal = value.isNumber() || value.isBoolean() ? value.asString()
-                : "'" + value.asString().replace("'", "''") + "'";
+            final String literal = SessionParameterLiteral.of(name, value.asString());
+            if (literal == null) {
+                logger.debug("Login left session parameter {} unset: no session parameter takes the value", name);
+                continue;
+            }
+            final String statement = "ALTER SESSION SET " + name + " = " + literal;
             try {
-                engine.execute("ALTER SESSION SET " + name + " = " + literal, session);
+                if (engine.execute(statement, session).isSuccess()) {
+                    // A MULTI_STATEMENT_COUNT the login sets is the count the session's requests are held to.
+                    session.followStatementCount(statement);
+                }
             } catch (final RuntimeException refused) {
                 logger.debug("Login left session parameter {} unset: {}", name, refused.getMessage());
             }

@@ -104,6 +104,8 @@ final class JsonFaultReader {
     private int recordLine = 1;
     /** Each record's start and end in the text, or null for a record no value fills; null unless records are read. */
     private List<int[]> spans;
+    /** The text's lines, counted as the records are read; null until a line is asked for. */
+    private TextLines lines;
 
     private JsonFaultReader(final String document) {
         this.text = document;
@@ -233,13 +235,10 @@ final class JsonFaultReader {
 
     /** The line an offset stands on, the first being 1. */
     private int lineOf(final int offset) {
-        int line = 1;
-        for (int i = 0; i < offset && i < text.length(); i++) {
-            if (text.charAt(i) == '\n') {
-                line++;
-            }
+        if (lines == null) {
+            lines = new TextLines(text);
         }
-        return line;
+        return lines.lineOf(offset);
     }
 
     /**

@@ -750,6 +750,9 @@ public class GetDdl extends BuiltInFunction {
             sb.append("TRANSIENT ");
         }
         final IcebergTableMetadata iceberg = table.getIcebergMetadata();
+        if (iceberg != null && !iceberg.isManaged()) {
+            return sb.append("ICEBERG TABLE ").append(name).append(externalCatalogTail(iceberg, table)).toString();
+        }
         // A hybrid table is written as one, so its DDL run back makes a hybrid table again (documented).
         sb.append(iceberg != null ? "ICEBERG TABLE " : table.isHybrid() ? "HYBRID TABLE " : "TABLE ").append(name);
         // A clustering key is spelled between the name and the column list, as its statement wrote it, the paren
@@ -863,6 +866,33 @@ public class GetDdl extends BuiltInFunction {
             }
         }
         return ordered;
+    }
+
+    /**
+     * The DDL of an Iceberg table an external catalog manages, after its name: no column list - the catalog defines
+     * the columns - and the options that name the table there, each on a line of its own led by a space, as a
+     * Snowflake-managed table's are.
+     */
+    private static String externalCatalogTail(final IcebergTableMetadata iceberg, final Table table) {
+        final StringBuilder tail = new StringBuilder("\n EXTERNAL_VOLUME = ")
+            .append(ObjectDdl.quoted(iceberg.getExternalVolume()))
+            .append("\n CATALOG = ").append(ObjectDdl.quoted(iceberg.getCatalog()));
+        if (iceberg.getCatalogTableName() != null) {
+            tail.append("\n CATALOG_TABLE_NAME = ").append(ObjectDdl.quoted(iceberg.getCatalogTableName()));
+            if (iceberg.getCatalogNamespace() != null) {
+                tail.append("\n CATALOG_NAMESPACE = ").append(ObjectDdl.quoted(iceberg.getCatalogNamespace()));
+            }
+        }
+        if (iceberg.getMetadataFilePath() != null) {
+            tail.append("\n METADATA_FILE_PATH = ").append(ObjectDdl.quoted(iceberg.getMetadataFilePath()));
+        }
+        if (iceberg.getBaseLocation() != null) {
+            tail.append("\n BASE_LOCATION = ").append(ObjectDdl.quoted(iceberg.getBaseLocation()));
+        }
+        if (table.getComment() != null) {
+            tail.append("\n COMMENT = ").append(ObjectDdl.quoted(table.getComment()));
+        }
+        return tail.append(';').toString();
     }
 
     /**

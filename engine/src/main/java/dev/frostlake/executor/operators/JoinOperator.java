@@ -23,6 +23,7 @@ import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.storage.Row;
+import dev.frostlake.values.JavaDoubleText;
 import dev.frostlake.values.VariantValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -68,7 +69,18 @@ public class JoinOperator implements Operator {
     // Per key position, the expression that computes it for each side, or null where the key is a column.
     private JoinSideKey[] leftKeyReaders;
     private JoinSideKey[] rightKeyReaders;
+    // Per key position, how each side's column is read into its bucket where the two columns are of different
+    // kinds (see JoinKeyReading); null where every key buckets as carried.
+    private JoinKeyReading[] leftKeyReadings;
+    private JoinKeyReading[] rightKeyReadings;
     private static final Object NULL_KEY = new Object();
+    // The pairs of rows this thread's joins have compared so far (see pairsCompared).
+    private static final ThreadLocal<long[]> PAIRS_COMPARED = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
     // The kinds of value a computed key position may hold (see computedKeysCompareAlike).
     private static final int KIND_NONE = 0;
     private static final int KIND_MIXED = -1;
@@ -152,6 +164,31 @@ public class JoinOperator implements Operator {
         this.leftKeyReaders = leftReaders;
         this.rightKeyReaders = rightReaders;
         return this;
+    }
+
+    /**
+     * Read some of the keys {@link #withEquiKeys} sets up as an equality between columns of different kinds compares
+     * them (see {@link JoinKeyReading}). A value the buckets cannot stand for leaves every pair to the condition.
+     *
+     * @param leftReadings  per key position, how the left column is read
+     * @param rightReadings per key position, how the right column is read
+     * @return this operator
+     */
+    public JoinOperator withKeyReadings(final JoinKeyReading[] leftReadings, final JoinKeyReading[] rightReadings) {
+        this.leftKeyReadings = leftReadings;
+        this.rightKeyReadings = rightReadings;
+        return this;
+    }
+
+    /**
+     * How many pairs of rows the joins run by this thread have compared so far: every pair of a join that judges
+     * each left row against each right row by its condition, and every pair a keyed join draws from a bucket. A
+     * keyed join's count grows with its matches, the other's with the product of its two sides.
+     *
+     * @return the count
+     */
+    public static long pairsCompared() {
+        return PAIRS_COMPARED.get()[0];
     }
 
     @Override
@@ -245,6 +282,7 @@ public class JoinOperator implements Operator {
     private List<Row> executeConditionalJoin(final List<Row> leftRows) {
         final List<Row> resultRows = new ArrayList<>();
         final Set<Integer> matchedRightRows = new HashSet<>();
+        PAIRS_COMPARED.get()[0] += (long) leftRows.size() * rightRows.size();
 
         // Process each left row
         for (final Row leftRow : leftRows) {
@@ -297,9 +335,11 @@ public class JoinOperator implements Operator {
         final List<List<Object>> rightKeys = computedKeys(rightRows, rightKeyIdx, rightKeyReaders);
         final List<List<Object>> leftKeys = rightKeys == null ? null
             : computedKeys(leftRows, leftKeyIdx, leftKeyReaders);
-        if (rightKeys == null || leftKeys == null || !computedKeysCompareAlike(leftKeys, rightKeys)) {
+        if (rightKeys == null || leftKeys == null || !computedKeysCompareAlike(leftKeys, rightKeys)
+                || !readAsCompared(rightKeys, rightKeyReadings) || !readAsCompared(leftKeys, leftKeyReadings)) {
             // A computed key that cannot be read for every row, or whose two sides do not bucket alike, leaves
-            // every pair to the condition, as though no key had been found.
+            // every pair to the condition, as though no key had been found; so does a column of another kind than
+            // the one it is compared with, holding a value the buckets cannot stand for.
             if (joinCondition == null && conditionEvaluator == null) {
                 return executeCrossJoin(leftRows);
             }
@@ -307,12 +347,13 @@ public class JoinOperator implements Operator {
         }
         final List<List<Object>> rightVariantKeys = variantKeysOf(rightKeys);
         final List<List<Object>> leftVariantKeys = rightVariantKeys == null ? null : variantKeysOf(leftKeys);
-        normalizeKeys(rightKeys);
-        normalizeKeys(leftKeys);
+        normalizeKeys(rightKeys, rightKeyReadings);
+        normalizeKeys(leftKeys, leftKeyReadings);
         final Map<List<Object>, List<Integer>> rightIndex = indexed(rightKeys);
 
         final List<Row> resultRows = new ArrayList<>();
         final boolean[] matchedRight = new boolean[rightRows.size()];
+        long compared = 0;
 
         for (int l = 0; l < leftRows.size(); l++) {
             final Row leftRow = leftRows.get(l);
@@ -321,6 +362,7 @@ public class JoinOperator implements Operator {
             boolean leftMatchFound = false;
             final List<Integer> candidates = rightIndex.get(leftKeys.get(l));
             if (candidates != null) {
+                compared += candidates.size();
                 for (final int idx : candidates) {
                     final Row rightRow = rightRows.get(idx);
                     if ((leftVariantKeys == null || variantKeysAgree(leftVariantKeys.get(l), rightVariantKeys.get(idx)))
@@ -344,6 +386,7 @@ public class JoinOperator implements Operator {
             }
         }
 
+        PAIRS_COMPARED.get()[0] += compared;
         logger.debug("{} HASH JOIN: {} (left) x {} (right) -> {} rows",
             joinType, leftRows.size(), rightRows.size(), resultRows.size());
         return resultRows;
@@ -362,11 +405,12 @@ public class JoinOperator implements Operator {
         final List<List<Object>> leftKeys = rightKeys == null ? null
             : computedKeys(leftRows, leftKeyIdx, leftKeyReaders);
         if (rightKeys == null || leftKeys == null || !computedKeysCompareAlike(leftKeys, rightKeys)
+                || !readAsCompared(rightKeys, rightKeyReadings) || !readAsCompared(leftKeys, leftKeyReadings)
                 || variantKeysOf(rightKeys) != null && variantKeysOf(leftKeys) != null) {
             return null;
         }
-        normalizeKeys(rightKeys);
-        normalizeKeys(leftKeys);
+        normalizeKeys(rightKeys, rightKeyReadings);
+        normalizeKeys(leftKeys, leftKeyReadings);
         final Map<List<Object>, List<Integer>> rightIndex = indexed(rightKeys);
         final List<List<Integer>> candidates = new ArrayList<>(leftRows.size());
         for (final List<Object> key : leftKeys) {
@@ -486,11 +530,43 @@ public class JoinOperator implements Operator {
         return true;
     }
 
-    /** Replaces every key value by the bucket it falls in. */
-    private static void normalizeKeys(final List<List<Object>> keys) {
+    /**
+     * Replaces the value of every key position read as its comparison compares it (see {@link JoinKeyReading}) by
+     * the bucket it falls in.
+     *
+     * @param keys     every row's key, as read
+     * @param readings per key position how it is read, or null where every position buckets as carried
+     * @return false when some value cannot be bucketed, so the keys must not part any pair
+     */
+    private static boolean readAsCompared(final List<List<Object>> keys, final JoinKeyReading[] readings) {
+        if (readings == null) {
+            return true;
+        }
+        for (int i = 0; i < readings.length; i++) {
+            if (readings[i] == JoinKeyReading.AS_CARRIED) {
+                continue;
+            }
+            for (final List<Object> key : keys) {
+                final Object bucket = MixedJoinKeys.bucket(readings[i], key.get(i));
+                if (bucket == MixedJoinKeys.NOT_BUCKETED) {
+                    return false;
+                }
+                key.set(i, bucket);
+            }
+        }
+        return true;
+    }
+
+    /** Replaces every key value by the bucket it falls in; one {@link #readAsCompared} placed in its bucket stays. */
+    private static void normalizeKeys(final List<List<Object>> keys, final JoinKeyReading[] readings) {
         for (final List<Object> key : keys) {
             for (int i = 0; i < key.size(); i++) {
-                key.set(i, normalizeKey(key.get(i)));
+                final Object value = key.get(i);
+                if (readings != null && readings[i] != JoinKeyReading.AS_CARRIED) {
+                    key.set(i, value == null ? NULL_KEY : value);
+                } else {
+                    key.set(i, normalizeKey(value));
+                }
             }
         }
     }
@@ -611,33 +687,13 @@ public class JoinOperator implements Operator {
         return value;
     }
 
-    /** The string's numeric value, or null when it does not parse as a number. */
+    /**
+     * The string's numeric value, or null when it does not parse as a number: asked of its characters (see
+     * {@link JavaDoubleText}), so a column of texts that spell no number costs a scan of each and no exception.
+     */
     private static Double parseAsDouble(final String value) {
         final String trimmed = value.trim();
-        if (!mayParseAsDouble(trimmed)) {
-            return null;
-        }
-        try {
-            return Double.parseDouble(trimmed);
-        } catch (final NumberFormatException notNumeric) {
-            return null;
-        }
-    }
-
-    /**
-     * False for a text {@link Double#parseDouble} certainly refuses, so that most texts that are no number cost no
-     * exception: after a sign it reads only a digit, a point, {@code NaN} or {@code Infinity}.
-     */
-    static boolean mayParseAsDouble(final String trimmed) {
-        int i = 0;
-        if (i < trimmed.length() && (trimmed.charAt(i) == '+' || trimmed.charAt(i) == '-')) {
-            i++;
-        }
-        if (i >= trimmed.length()) {
-            return false;
-        }
-        final char first = trimmed.charAt(i);
-        return first >= '0' && first <= '9' || first == '.' || first == 'N' || first == 'I';
+        return JavaDoubleText.reads(trimmed) ? Double.valueOf(Double.parseDouble(trimmed)) : null;
     }
 
     /**

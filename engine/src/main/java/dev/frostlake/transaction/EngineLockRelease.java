@@ -46,4 +46,16 @@ public interface EngineLockRelease {
     default boolean sharesOnly() {
         return false;
     }
+
+    /**
+     * Whether {@link #release} leaves the calling thread holding nothing a request of another session waits for:
+     * the engine's lock alone is what it holds, and nothing beside it that stays held meanwhile. Work that takes
+     * long and reads nothing that moves may then be done between {@link #release} and {@link #reacquire} (a dynamic
+     * table's refresh computes so).
+     *
+     * @return true where the thread holds the engine alone and nothing else
+     */
+    default boolean givesAllUp() {
+        return false;
+    }
 }

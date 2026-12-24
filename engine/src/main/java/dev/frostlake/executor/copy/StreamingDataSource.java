@@ -96,18 +96,27 @@ public final class StreamingDataSource {
         if (!FUNCTION.equals(function)) {
             throw new RuntimeException(SqlCompilationError.of("Unknown table function " + function));
         }
-        final List<FrostlakeParser.NamedArgumentContext> arguments = source.namedArgument();
-        if (arguments.size() != 1) {
+        if (!isStreamingType(source.namedArgument())) {
             throw new RuntimeException(SqlCompilationError.of(
                 "Invalid arguments for table function " + FUNCTION + ": TYPE => 'STREAMING' is expected"));
+        }
+    }
+
+    /**
+     * Whether a call's arguments are the streaming source's: the single {@code TYPE => 'STREAMING'}, the type's
+     * text read in any case.
+     *
+     * @param arguments the arguments as written
+     * @return whether they name the streaming source
+     */
+    public static boolean isStreamingType(final List<FrostlakeParser.NamedArgumentContext> arguments) {
+        if (arguments == null || arguments.size() != 1) {
+            return false;
         }
         final FrostlakeParser.NamedArgumentContext argument = arguments.get(0);
         final String name = ParseTreeText.getIdentifier(argument.variableName()).toUpperCase(Locale.ROOT);
         final String type = textValue(argument.expression());
-        if (!TYPE_ARGUMENT.equals(name) || type == null || !STREAMING.equalsIgnoreCase(type)) {
-            throw new RuntimeException(SqlCompilationError.of(
-                "Invalid arguments for table function " + FUNCTION + ": TYPE => 'STREAMING' is expected"));
-        }
+        return TYPE_ARGUMENT.equals(name) && type != null && STREAMING.equalsIgnoreCase(type);
     }
 
     /**

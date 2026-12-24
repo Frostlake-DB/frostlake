@@ -307,6 +307,7 @@ final class CatalogSnapshotWriter {
             tableSnapshot.temporary = table.isTemporary();
             tableSnapshot.isTransient = table.isTransient();
             tableSnapshot.hybrid = table.isHybrid();
+            tableSnapshot.interactive = table.isInteractive();
             tableSnapshot.clusterKeys = table.getClusterKeys() != null && !table.getClusterKeys().isEmpty()
                 ? new ArrayList<>(table.getClusterKeys()) : null;
             tableSnapshot.clusterByText = table.getClusterByText();

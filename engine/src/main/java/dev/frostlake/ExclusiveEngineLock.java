@@ -59,6 +59,17 @@ public interface ExclusiveEngineLock {
     boolean keepsStill();
 
     /**
+     * Whether the calling thread holds the lock, or the engine's data, alone where other requests could share it:
+     * every other session's statement waits for it. A lock that is the engine's monitor answers false - there every
+     * statement takes its turn, a query as any other.
+     *
+     * @return true where the calling thread keeps the other sessions' queries waiting
+     */
+    default boolean keepsQueriesWaiting() {
+        return false;
+    }
+
+    /**
      * Whether a statement sent to the engine itself, by a caller that holds nothing of the lock, takes it alone:
      * so where in-process clients reach the engine beside the wrapper, which then run one at a time as they did on
      * the engine's monitor.
@@ -66,4 +77,13 @@ public interface ExclusiveEngineLock {
      * @return true where such a statement takes the lock
      */
     boolean guardsCallers();
+
+    /**
+     * Lets the requests that wait for the lock have it before the calling thread asks for it again: for work that
+     * takes the lock alone several times in a row - the dynamic tables' sweep, one due table after the other - called
+     * between two of them by a thread that holds nothing of the lock. It comes back once every request that waited
+     * when it was called has been given the lock. This default comes back at once.
+     */
+    default void standBehindWaiting() {
+    }
 }

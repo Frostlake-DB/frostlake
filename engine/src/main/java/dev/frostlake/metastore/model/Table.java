@@ -106,6 +106,9 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     // constraints not specially enforced); this flag only preserves the declaration for SHOW HYBRID TABLES
     // and the reported kind.
     private boolean hybrid;
+    // Declared with CREATE INTERACTIVE TABLE: stored as an ordinary table, the flag keeps the declaration for
+    // SHOW INTERACTIVE TABLES and the statements an interactive table refuses.
+    private boolean interactive;
     // Declared with CREATE EVENT TABLE: the fixed OpenTelemetry column set, reported by SHOW EVENT TABLES.
     private boolean eventTable;
     // The names a VALUES clause's columns keep in the plan when an alias list renames them; null for any other table.
@@ -478,6 +481,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         copy.maxDataExtensionTimeInDays = maxDataExtensionTimeInDays;
         copy.defaultDdlCollation = defaultDdlCollation;
         copy.hybrid = hybrid;
+        copy.interactive = interactive;
         copy.eventTable = eventTable;
         copy.icebergMetadata = icebergMetadata != null ? icebergMetadata.copy() : null;
         copy.rowAccessPolicyName = rowAccessPolicyName;
@@ -913,6 +917,18 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
 
     public boolean hasColumn(final String name) {
         return indexOf(name) != null;
+    }
+
+    /**
+     * The position {@link #getColumnIndex} answers for a name, or -1 where {@link #hasColumn} answers false: both
+     * in one look, for a reader that asks them of every row.
+     *
+     * @param name the column's name
+     * @return the position, or -1
+     */
+    public int findColumnIndex(final String name) {
+        final Integer index = indexOf(name);
+        return index == null ? -1 : index.intValue();
     }
 
     public List<String> getPrimaryKeys() {
@@ -1451,6 +1467,16 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
 
     public void setHybrid(final boolean hybrid) {
         this.hybrid = hybrid;
+    }
+
+    /** Whether the table was created as an interactive table. */
+    public boolean isInteractive() {
+        return interactive;
+    }
+
+    /** Marks the table as an interactive table, or as an ordinary one. */
+    public void setInteractive(final boolean interactive) {
+        this.interactive = interactive;
     }
 
     public boolean isChangeTracking() {

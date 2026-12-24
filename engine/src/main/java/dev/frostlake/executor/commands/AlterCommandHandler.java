@@ -846,6 +846,9 @@ public class AlterCommandHandler implements CommandHandler {
                     }
                 }
 
+            } else if (ctx.INTERACTIVE() != null) {
+                branchHandlesIfExists = true;
+                InteractiveTables.alter(ctx, ifExists, queryExecutor);
             } else if (ctx.ICEBERG() != null && ctx.icebergTableAction() != null) {
                 final String[] icebergParts = queryExecutor.alterTargetNameParts(ctx);
                 if (!ifExists || alterTargetTableExists(icebergParts)) {
@@ -2105,7 +2108,12 @@ public class AlterCommandHandler implements CommandHandler {
                         // Accepted; the engine executes statements synchronously, so there is
                         // never a query in flight to abort.
                         logger.trace("Aborted all queries on warehouse: {}", warehouseName);
+                    } else if (ctx.warehouseAction().warehouseTableList() != null) {
+                        InteractiveWarehouses.changeTables(warehouse, ctx.warehouseAction().warehouseTableList(),
+                            ctx.warehouseAction().ADD() != null, queryExecutor);
                     } else if (ctx.warehouseAction().SET() != null) {
+                        InteractiveWarehouses.requireProperties(warehouse, ctx.warehouseAction().warehouseProperty(),
+                            true, ddlHandler, catalog);
                         requireSizeForWaitForCompletion(ctx.warehouseAction().warehouseProperty());
                         ddlHandler.requireResourceConstraintFits(warehouse, ctx.warehouseAction().warehouseProperty());
                         ddlHandler.requireWarehouseLimits(warehouse, ctx.warehouseAction().warehouseProperty());
@@ -2123,7 +2131,7 @@ public class AlterCommandHandler implements CommandHandler {
                     } else if (ctx.warehouseAction().tagUnset() != null) {
                         applyTagUnset(warehouse, ctx.warehouseAction().tagUnset());
                     } else if (ctx.warehouseAction().UNSET() != null) {
-                        requireUnsettable(ctx.warehouseAction().warehouseUnsetProperty());
+                        requireUnsettable(warehouse, ctx.warehouseAction().warehouseUnsetProperty());
                         for (final FrostlakeParser.WarehouseUnsetPropertyContext prop
                                 : ctx.warehouseAction().warehouseUnsetProperty()) {
                             unsetWarehouseProperty(warehouse, prop);
@@ -3337,6 +3345,7 @@ public class AlterCommandHandler implements CommandHandler {
     private void requireStatementOfTableKind(final FrostlakeParser.AlterStatementContext ctx, final Table table) {
         final boolean iceberg = table.getIcebergMetadata() != null;
         final FrostlakeParser.TableActionContext action = ctx.tableAction();
+        InteractiveTables.refuseColumnChange(table, action);
         if (action.SWAP() != null) {
             requireSwapOfTableKinds(ctx, table);
             return;
@@ -4491,12 +4500,17 @@ public class AlterCommandHandler implements CommandHandler {
      * a warehouse cannot be without — {@code invalid type of property 'null' for 'WAREHOUSE_SIZE'}; and a
      * property named twice — {@code duplicate property 'X';} (live-verified).
      */
-    private void requireUnsettable(final List<FrostlakeParser.WarehouseUnsetPropertyContext> properties) {
+    private void requireUnsettable(final Warehouse warehouse,
+                                   final List<FrostlakeParser.WarehouseUnsetPropertyContext> properties) {
         final List<String> names = new ArrayList<>();
         for (final FrostlakeParser.WarehouseUnsetPropertyContext prop : properties) {
             final String name = prop.identifier() != null ? visitor.getText(prop.identifier()).toUpperCase(Locale.ROOT)
                 : prop.getText().toUpperCase(Locale.ROOT);
-            if (prop.identifier() != null || prop.INITIALLY_SUSPENDED() != null) {
+            // An interactive warehouse's fallback warehouse is unset by its name (documented).
+            final boolean fallback = prop.identifier() != null && warehouse.isInteractive()
+                && InteractiveWarehouses.FALLBACK_WAREHOUSE.equals(name);
+            if (!fallback && prop.identifier() != null || prop.INITIALLY_SUSPENDED() != null
+                    || warehouse.isInteractive() && !InteractiveWarehouses.takes(name)) {
                 throw new RuntimeException(SqlCompilationError.of("invalid property '" + name + "' for 'WAREHOUSE'"));
             }
             if (prop.WAREHOUSE_SIZE() != null) {
@@ -4518,12 +4532,15 @@ public class AlterCommandHandler implements CommandHandler {
      */
     private void unsetWarehouseProperty(final Warehouse warehouse,
                                         final FrostlakeParser.WarehouseUnsetPropertyContext prop) {
-        if (prop.AUTO_SUSPEND() != null) {
+        if (prop.identifier() != null) {
+            // The one name read as a plain word that a warehouse unsets: an interactive warehouse's fallback.
+            warehouse.setFallbackWarehouse(null);
+        } else if (prop.AUTO_SUSPEND() != null) {
             warehouse.setAutoSuspendSeconds(null);
         } else if (prop.COMMENT() != null) {
             warehouse.setComment(null);
         } else if (prop.AUTO_RESUME() != null) {
-            warehouse.setAutoResume(true);
+            warehouse.setAutoResume(!warehouse.isInteractive());
         } else if (prop.MIN_CLUSTER_COUNT() != null) {
             warehouse.setMinClusterCount(1);
         } else if (prop.MAX_CLUSTER_COUNT() != null) {

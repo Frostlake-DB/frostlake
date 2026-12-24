@@ -16,11 +16,14 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.operators.JoinKeyReading;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.types.DataType;
+import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.TypeCategory;
+import dev.frostlake.types.UuidType;
 import dev.frostlake.types.VariantType;
 
 import java.util.List;
@@ -42,8 +45,11 @@ import java.util.List;
  * recognized}) where a bucket would skip it (live-verified). And a collated text compares as its collation says — an
  * accent- or trailing-space-insensitive one matches values the buckets keep apart — so it does not key either. Nor,
  * last, do two columns of different kinds the comparison converts between, as a number beside a BOOLEAN, read as
- * one ({@code TRUE = 2} holds, live-verified), or a TIME beside a date or a timestamp: only columns of one kind key,
- * a number beside a number, a date or a timestamp beside a date or a timestamp, whose values bucket alike.
+ * one ({@code TRUE = 2} holds, live-verified), or a TIME beside a date or a timestamp: only columns of one kind key
+ * as carried, a number beside a number, a date or a timestamp beside a date or a timestamp, whose values bucket alike.
+ *
+ * <p>Three pairs of different kinds key all the same, each side read into the value the comparison compares (see
+ * {@link #readingsOfMixedKinds}): a text beside a VARIANT, a number beside a VARIANT, and a text beside a number.
  */
 final class HashJoinKeyTypes {
 
@@ -72,6 +78,75 @@ final class HashJoinKeyTypes {
             return false;
         }
         return ofOneKind(a.getDataType(), b.getDataType());
+    }
+
+    /**
+     * How an equality between two classified join columns of different kinds keys the hash join: each side read as
+     * the comparison compares it. A text without a collation beside a VARIANT compares the VARIANT as its text; a
+     * number beside a VARIANT is compared as the VARIANT it would be, number against number; and a text without a
+     * collation beside a number is read as a number. A UUID, a DECFLOAT and every other pair key nothing here.
+     *
+     * @param first      the first column as {tableSide (0 = left, 1 = right), columnIndex}
+     * @param second     the second column, alike
+     * @param left       the left relation
+     * @param right      the right relation
+     * @param firstType  the type the comparison reads the first column as
+     * @param secondType the type the comparison reads the second column as
+     * @return the first column's reading and the second's, or null when the pair does not key
+     */
+    static JoinKeyReading[] readingsOfMixedKinds(final int[] first, final int[] second, final Table left,
+                                                 final Table right, final DataType firstType,
+                                                 final DataType secondType) {
+        final TableColumn a = columnOf(first, left, right);
+        final TableColumn b = columnOf(second, left, right);
+        if (keysAsText(a, firstType) && keysAsVariant(b, secondType)) {
+            return new JoinKeyReading[] {JoinKeyReading.TEXT_BESIDE_VARIANT, JoinKeyReading.VARIANT_BESIDE_TEXT};
+        }
+        if (keysAsVariant(a, firstType) && keysAsText(b, secondType)) {
+            return new JoinKeyReading[] {JoinKeyReading.VARIANT_BESIDE_TEXT, JoinKeyReading.TEXT_BESIDE_VARIANT};
+        }
+        if (keysAsNumber(a, firstType) && keysAsVariant(b, secondType)) {
+            return new JoinKeyReading[] {JoinKeyReading.NUMBER_BESIDE_VARIANT, JoinKeyReading.VARIANT_BESIDE_NUMBER};
+        }
+        if (keysAsVariant(a, firstType) && keysAsNumber(b, secondType)) {
+            return new JoinKeyReading[] {JoinKeyReading.VARIANT_BESIDE_NUMBER, JoinKeyReading.NUMBER_BESIDE_VARIANT};
+        }
+        if (keysAsText(a, firstType) && keysAsNumber(b, secondType)) {
+            return new JoinKeyReading[] {JoinKeyReading.TEXT_BESIDE_NUMBER, JoinKeyReading.NUMBER_BESIDE_TEXT};
+        }
+        if (keysAsNumber(a, firstType) && keysAsText(b, secondType)) {
+            return new JoinKeyReading[] {JoinKeyReading.NUMBER_BESIDE_TEXT, JoinKeyReading.TEXT_BESIDE_NUMBER};
+        }
+        return null;
+    }
+
+    /**
+     * Whether a column keys as a text beside a column of another kind: a text that is no UUID and carries no
+     * collation, by its declared type and by the type the comparison reads it as.
+     */
+    private static boolean keysAsText(final TableColumn column, final DataType compared) {
+        return column != null && isPlainText(column.getDataType()) && isPlainText(compared) && !isCollated(column);
+    }
+
+    private static boolean isPlainText(final DataType type) {
+        return type instanceof StringType && !(type instanceof UuidType);
+    }
+
+    /** Whether a column keys as a VARIANT, by its declared type and by the type the comparison reads it as. */
+    private static boolean keysAsVariant(final TableColumn column, final DataType compared) {
+        return column != null && column.getDataType() instanceof VariantType && compared instanceof VariantType;
+    }
+
+    /**
+     * Whether a column keys as a number beside a column of another kind: a NUMBER or a FLOAT, never a DECFLOAT, by
+     * its declared type and by the type the comparison reads it as.
+     */
+    private static boolean keysAsNumber(final TableColumn column, final DataType compared) {
+        return column != null && isPlainNumber(column.getDataType()) && isPlainNumber(compared);
+    }
+
+    private static boolean isPlainNumber(final DataType type) {
+        return type instanceof NumericType && !NumericType.isDecfloat(type);
     }
 
     /** Whether two types compare without converting either side; a type not known keys as before. */
