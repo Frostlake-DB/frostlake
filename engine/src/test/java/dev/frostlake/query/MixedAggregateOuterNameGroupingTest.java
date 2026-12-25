@@ -19,6 +19,7 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.function.Executable;
  * the enclosing query's value, refused beside the subquery's own, and over a grouped name the subquery is computed for
  * each group. That last cell is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MixedAggregateOuterNameGroupingTest extends BaseDatabaseTest {
 
     private static final String UNGROUPED_ID = "'FZ.ID' in select clause is neither an aggregate nor in the group by clause.";

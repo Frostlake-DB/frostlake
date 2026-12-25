@@ -78,7 +78,10 @@ public final class SemanticViewCommandHandler {
     }
 
     /**
-     * CREATE [OR REPLACE] SEMANTIC VIEW [IF NOT EXISTS].
+     * CREATE [OR REPLACE | OR ALTER] SEMANTIC VIEW [IF NOT EXISTS]. OR ALTER brings a view that is there to the
+     * written definition: what it had and the statement leaves out, its comment included, is gone, while its owner,
+     * its privileges, its tags and the moment it was created stay (documented). It takes neither IF NOT EXISTS nor
+     * COPY GRANTS.
      *
      * @param ctx         the statement
      * @param ifNotExists whether IF NOT EXISTS is written
@@ -87,14 +90,21 @@ public final class SemanticViewCommandHandler {
      */
     public Object create(final FrostlakeParser.CreateStatementContext ctx, final boolean ifNotExists,
                          final DDLCommandHandler ddl) {
+        final boolean orAlter = ctx.or_alter() != null;
+        if (orAlter && (ifNotExists || ctx.semanticViewBody().copyGrants() != null)) {
+            final Token word = ifNotExists ? ctx.if_not_exists().getStart()
+                : ctx.semanticViewBody().copyGrants().getStart();
+            throw new RuntimeException(SqlCompilationError.of(ShowScopeRefusal.syntaxErrorAt(word, word.getText())));
+        }
         final String[] parts = queryExecutor.createdNameParts(ctx);
         final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
         final String name = parts[parts.length - 1];
         ddl.checkCreatePrivilege(Privilege.CREATE_SEMANTIC_VIEW, schema);
         // Another kind holding the name is refused before OR REPLACE or IF NOT EXISTS is weighed.
         schema.rejectNameHeldByOtherKind(name, RelationKind.SEMANTIC_VIEW, false);
-        final boolean exists = schema.getSemanticViewExact(name) != null;
-        if (exists && ctx.or_replace() == null) {
+        final SemanticView standing = schema.getSemanticViewExact(name);
+        final boolean exists = standing != null;
+        if (exists && ctx.or_replace() == null && !orAlter) {
             if (ifNotExists) {
                 ConditionalDdlOutcome.createSkipped();
                 return null;
@@ -148,14 +158,25 @@ public final class SemanticViewCommandHandler {
             AccountPrivileges.requireOwnership(queryExecutor, "SEMANTIC_VIEW", schema.getSemanticViewExact(name),
                 schema.qualifiedName(name));
             schema.dropSemanticViewExact(name);
-        } else {
-            // A view under a name no semantic view holds starts with none of the privileges a dropped one left.
+        }
+        if (!exists || body.copyGrants() == null && !orAlter) {
+            // A new view starts with none of the privileges a dropped one of its name left, nor those of the one it
+            // replaces, which COPY GRANTS alone hands on (documented).
             GrantNames.created(catalog, "SEMANTIC_VIEW", schema.qualifiedName(name));
         }
         final SemanticView view = new SemanticView(name, new ArrayList<SemanticTable>(tables.values()),
             relationships, expressions, body.commentClause() != null ? ddl.extractComment(body.commentClause())
                 : null);
         view.setOwner(catalog.currentRoleForOwner());
+        if (exists && orAlter) {
+            view.setOwner(standing.getOwner());
+            view.restoreCreatedTime(standing.getCreatedTime());
+            for (final Map.Entry<String, String> tag : standing.getTagValues().entrySet()) {
+                view.setTag(tag.getKey(), tag.getValue());
+            }
+            view.markDdl(catalog.currentUserForDdl());
+            ConditionalDdlOutcome.alteredInPlace();
+        }
         schema.addSemanticView(view);
         return null;
     }
@@ -558,11 +579,16 @@ public final class SemanticViewCommandHandler {
         final String[] target = queryExecutor.resolveObjectNameParts(ctx.objectName());
         final Schema to = target.length > 1 ? catalog.requireOwningSchema(QualifiedName.of(target)) : from;
         final String newName = target[target.length - 1];
+        queryExecutor.refuseHiddenName("SEMANTIC_VIEW", to, target, false, null);
         final RelationKind holder = to.relationKindOf(newName);
         if (holder != null && holder != RelationKind.SEMANTIC_VIEW) {
             // A rename names no kind (live-verified).
             throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(newName)
                 + "' already exists."));
+        }
+        if (holder == null) {
+            // A renamed object is created under its new name, in its own schema as in another.
+            queryExecutor.requireCreatePrivilege(Privilege.CREATE_SEMANTIC_VIEW, to);
         }
         final String grantedBefore = from.qualifiedName(view.getName());
         if (to == from) {

@@ -29,6 +29,7 @@ import dev.frostlake.metastore.SystemDatabaseSight;
 import dev.frostlake.metastore.TagAssignments;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +57,19 @@ public class Database extends SqlObject {
     private boolean readOnly = false;
     /** The primary a secondary database was declared a replica of, {@code ORG.ACCOUNT.DATABASE}; null otherwise. */
     private String replicaOf;
+    /**
+     * The identities a secondary database's tables and tags took in this account, by the identities they have in
+     * the primary's: what a refresh brings again is the object it was here.
+     */
+    private Map<String, String> replicaIdentities = new HashMap<String, String>();
+    /** Set once a database of this process is made a secondary (see {@link #anySecondaryDeclared}). */
+    private static volatile boolean secondaryDeclared;
+    /** Whether replication or failover was enabled for the database, which makes it a primary. */
+    private boolean replicationPrimary;
+    /** The accounts replication is enabled to, in the order they were named. */
+    private final List<String> replicationAccounts = new ArrayList<>();
+    /** The accounts failover is enabled to, in the order they were named. */
+    private final List<String> failoverAccounts = new ArrayList<>();
 
     /** TRANSIENT, as written on the CREATE; every schema inside inherits it. */
     private boolean transientObject;
@@ -376,9 +390,65 @@ public class Database extends SqlObject {
         return replicaOf;
     }
 
+    /**
+     * The identities a secondary database's tables and tags took in this account, by the identities they have in
+     * the primary's.
+     *
+     * @return a copy of them; empty for a database no refresh has filled
+     */
+    public synchronized Map<String, String> getReplicaIdentities() {
+        return new HashMap<String, String>(replicaIdentities);
+    }
+
+    /**
+     * Keeps the identities a refresh gave what it brought, or a snapshot saved.
+     *
+     * @param identities the identities, by the primary's; null for none
+     */
+    public synchronized void setReplicaIdentities(final Map<String, String> identities) {
+        this.replicaIdentities = identities == null ? new HashMap<String, String>()
+            : new HashMap<String, String>(identities);
+    }
+
     /** Makes the database a secondary of that primary. */
     public void setReplicaOf(final String replicaOf) {
         this.replicaOf = replicaOf;
+        if (replicaOf != null) {
+            secondaryDeclared = true;
+        }
+    }
+
+    /**
+     * Whether any database of this process was ever made a secondary: until one is, no statement need look whether
+     * what it changes is a secondary database's.
+     *
+     * @return whether one was
+     */
+    public static boolean anySecondaryDeclared() {
+        return secondaryDeclared;
+    }
+
+    /**
+     * Whether the database is a primary: replication or failover was enabled for it once. It stays one when both
+     * are disabled again, for every account.
+     */
+    public boolean isReplicationPrimary() {
+        return replicationPrimary;
+    }
+
+    /** Makes the database a primary, or an ordinary database again. */
+    public void setReplicationPrimary(final boolean replicationPrimary) {
+        this.replicationPrimary = replicationPrimary;
+    }
+
+    /** The accounts a replica of this primary may be created and refreshed in, {@code ORG.ACCOUNT}, as enabled. */
+    public List<String> getReplicationAccounts() {
+        return replicationAccounts;
+    }
+
+    /** The accounts a replica of this primary may be promoted in, {@code ORG.ACCOUNT}, as enabled. */
+    public List<String> getFailoverAccounts() {
+        return failoverAccounts;
     }
 
     public boolean isReadOnly() {

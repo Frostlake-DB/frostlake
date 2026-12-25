@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * refused as an unsupported subquery. One cell, the outer row read as plain rows over the list, is the engine's own
  * answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ValuesScopeCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test

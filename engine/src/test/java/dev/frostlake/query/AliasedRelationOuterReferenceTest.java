@@ -19,6 +19,7 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.function.Executable;
  * an aggregate, is refused as no valid group by expression, and an aggregate over the outer name alone stays refused.
  * The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class AliasedRelationOuterReferenceTest extends BaseDatabaseTest {
 
     private static final String UNSUPPORTED =

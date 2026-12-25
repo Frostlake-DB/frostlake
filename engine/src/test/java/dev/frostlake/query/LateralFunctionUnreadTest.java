@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * arguments is computed for each row. The two cells of that subquery are the engine's own answer; every other cell is
  * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class LateralFunctionUnreadTest extends MeasuredCellsTestSupport {
 
     @Test

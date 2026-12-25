@@ -19,6 +19,7 @@ import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableRefresh;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
+import dev.frostlake.values.RecentTimestamps;
 import dev.frostlake.values.VariantValue;
 
 import java.math.BigDecimal;
@@ -84,7 +85,12 @@ final class DynamicTableRefreshRecorder {
      * @param last         its last refresh, in step with the rows held (see {@link #inStep})
      */
     static void unchanged(final DynamicTable dynamicTable, final DynamicTableRefresh last) {
-        dynamicTable.keepRefresh(last.again(SnapshotSequence.mark(), System.currentTimeMillis()));
+        unchanged(dynamicTable, last, now());
+    }
+
+    /** {@link #unchanged(DynamicTable, DynamicTableRefresh)} for a refresh that ran at a given moment. */
+    static void unchanged(final DynamicTable dynamicTable, final DynamicTableRefresh last, final long millis) {
+        dynamicTable.keepRefresh(last.again(SnapshotSequence.mark(), millis));
         dynamicTable.partitions();
     }
 
@@ -145,8 +151,14 @@ final class DynamicTableRefreshRecorder {
             if (at >= 0) {
                 image.set(r, before.get(at));
             }
-            values.add(shares && at >= 0 && sameValues(last.rowAt(at), read) ? last.rowAt(at)
-                : new ArrayList<>(read));
+            if (shares && at >= 0 && sameValues(last.rowAt(at), read)) {
+                values.add(last.rowAt(at));
+            } else if (at < 0 && comparedAsItIs(image.get(r), read)) {
+                // A row that comes and is compared by its own values is kept once: the list made to compare it.
+                values.add(image.get(r));
+            } else {
+                values.add(new ArrayList<>(read));
+            }
             if (known) {
                 final String id = identified.get(r).id;
                 ids.add(shares && at >= 0 && id.equals(last.rowIdAt(at)) ? last.rowIdAt(at) : id);
@@ -165,14 +177,14 @@ final class DynamicTableRefreshRecorder {
             for (int r = 0; r < count; r++) {
                 laid.add(beforePartitions.get(matched[r]));
             }
-            return new DynamicTableRefreshComputed(last, values, ids, image, laid, null, null, null);
+            return comparedWith(matched, beforePartitions, new DynamicTableRefreshComputed(last, values, ids, image, laid, null, null, null));
         }
         if (dynamicTable.refreshesFull()) {
             for (int r = 0; r < count; r++) {
                 laid.add(DynamicTableRefreshComputed.FRESH);
             }
-            return new DynamicTableRefreshComputed(last, values, ids, image, laid, new long[] {count, 0,
-                before.size(), image.isEmpty() ? 0 : 1, new LinkedHashSet<Long>(beforePartitions).size()}, null, null);
+            return comparedWith(matched, beforePartitions, new DynamicTableRefreshComputed(last, values, ids, image, laid, new long[] {count, 0,
+                before.size(), image.isEmpty() ? 0 : 1, new LinkedHashSet<Long>(beforePartitions).size()}, null, null));
         }
         long copied = 0;
         for (int r = 0; r < count; r++) {
@@ -184,8 +196,16 @@ final class DynamicTableRefreshRecorder {
                 laid.add(DynamicTableRefreshComputed.FRESH);
             }
         }
-        return new DynamicTableRefreshComputed(last, values, ids, image, laid,
-            new long[] {inserted, copied, deleted, inserted + copied > 0 ? 1 : 0, touched.size()}, null, null);
+        return comparedWith(matched, beforePartitions, new DynamicTableRefreshComputed(last, values, ids, image, laid,
+            new long[] {inserted, copied, deleted, inserted + copied > 0 ? 1 : 0, touched.size()}, null, null));
+    }
+
+    /** Keeps with a computed refresh how its rows were matched with the rows held, which its record in a log tells. */
+    private static DynamicTableRefreshComputed comparedWith(final int[] matched, final List<Long> heldPartitions,
+                                                            final DynamicTableRefreshComputed computed) {
+        computed.matched = matched;
+        computed.heldPartitions = heldPartitions;
+        return computed;
     }
 
     /**
@@ -220,9 +240,19 @@ final class DynamicTableRefreshRecorder {
      * @return the rows inserted, copied and deleted, then the partitions added and removed; null when nothing changed
      */
     static long[] publish(final DynamicTable dynamicTable, final DynamicTableRefreshComputed computed) {
+        return publish(dynamicTable, computed, now());
+    }
+
+    /** The moment a refresh is put in place: the clock's, or in a replay of a log its statement's own instant. */
+    static long now() {
+        return StatementClock.isReplay() ? StatementClock.instant().toEpochMilli() : System.currentTimeMillis();
+    }
+
+    /** {@link #publish(DynamicTable, DynamicTableRefreshComputed)} for a refresh that ran at a given moment. */
+    static long[] publish(final DynamicTable dynamicTable, final DynamicTableRefreshComputed computed,
+                          final long millis) {
         // Where the refresh falls among the snapshots is drawn before the partitions it makes are numbered.
         final long sequence = SnapshotSequence.mark();
-        final long millis = System.currentTimeMillis();
         final int held = dynamicTable.getRefreshImage() == null ? 0 : dynamicTable.getRefreshImage().size();
         if (held > 0 && (dynamicTable.getImagePartitions() == null
                 || dynamicTable.getImagePartitions().size() != held)) {
@@ -367,10 +397,32 @@ final class DynamicTableRefreshRecorder {
         return true;
     }
 
+    /**
+     * Whether a row as it is compared holds the very values the row itself does, each the same object or an equal
+     * timestamp, so that one list may stand for both.
+     *
+     * @param compared the row as {@link #normalized} made it
+     * @param values   the row's values
+     * @return whether comparing changed none of them
+     */
+    static boolean comparedAsItIs(final List<Object> compared, final List<Object> values) {
+        for (int i = 0; i < compared.size(); i++) {
+            final Object value = compared.get(i);
+            // A timestamp is compared as itself, though the one kept may be an equal one kept before.
+            if (value != values.get(i) && !(value instanceof LocalDateTime && value.equals(values.get(i)))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static List<Object> normalized(final List<Object> values) {
         final List<Object> normalized = new ArrayList<>(values.size());
         for (final Object value : values) {
-            normalized.add(value == null ? null : ValueComparisons.normalizeValueForDistinct(value));
+            // Rows read from one scan, or loaded by one batch, hold a few timestamps between them: an equal one
+            // kept a moment ago stands for this one.
+            normalized.add(value == null ? null : value instanceof LocalDateTime
+                ? RecentTimestamps.shared((LocalDateTime) value) : ValueComparisons.normalizeValueForDistinct(value));
         }
         return normalized;
     }

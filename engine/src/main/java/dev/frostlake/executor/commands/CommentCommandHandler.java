@@ -321,7 +321,10 @@ public class CommentCommandHandler implements CommandHandler {
             } else if (ctx.VIEW() != null) {
                 // COMMENT ON VIEW
                 final String viewName = QualifiedName.join(named);
-                queryExecutor.requireOnRelation(Privilege.MODIFY, viewName);
+                // A view's comment is its owner's to set, as ALTER VIEW ... SET COMMENT is.
+                if (!queryExecutor.requireOwnershipToComment("VIEW", named)) {
+                    queryExecutor.requireOnRelation(Privilege.MODIFY, viewName);
+                }
                 final View view;
                 try {
                     // Named exactly, as ALTER VIEW names it: an unquoted LX_V reaches no "lx_v".
@@ -664,7 +667,10 @@ public class CommentCommandHandler implements CommandHandler {
                 final String n = named[named.length - 1];
                 final MaskingPolicy p = home.getMaskingPolicyExact(n);
                 if (p != null) {
-                    queryExecutor.requirePrivilege(Privilege.MODIFY, "MASKING_POLICY", named, null);
+                    // A policy's comment is its owner's to set, as ALTER ... SET COMMENT is.
+                    if (!queryExecutor.requireOwnershipToComment("MASKING_POLICY", named)) {
+                        queryExecutor.requirePrivilege(Privilege.MODIFY, "MASKING_POLICY", named, null);
+                    }
                     p.setComment(comment);
                 } else if (!ifExists) {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Masking policy",
@@ -675,7 +681,10 @@ public class CommentCommandHandler implements CommandHandler {
                 final String n = named[named.length - 1];
                 final RowAccessPolicy p = home.getRowAccessPolicyExact(n);
                 if (p != null) {
-                    queryExecutor.requirePrivilege(Privilege.MODIFY, "ROW_ACCESS_POLICY", named, null);
+                    // A policy's comment is its owner's to set, as ALTER ... SET COMMENT is.
+                    if (!queryExecutor.requireOwnershipToComment("ROW_ACCESS_POLICY", named)) {
+                        queryExecutor.requirePrivilege(Privilege.MODIFY, "ROW_ACCESS_POLICY", named, null);
+                    }
                     p.setComment(comment);
                 } else if (!ifExists) {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("Row access policy",

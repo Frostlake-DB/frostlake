@@ -3,13 +3,14 @@ grammar Frostlake;
 // The word IDENTIFIER leaves the lexer as one of three tokens, the word MATCH_RECOGNIZE as its clause's opener or
 // as a name, FINAL and RUNNING inside that clause as a call's prefix or as names, the | and & as tokens of one
 // character, and the $ of a row pattern as a token there alone: see the lexer members below. The word INTERACTIVE
-// is a token of its own only where a statement names an interactive warehouse or an interactive table by it, and
-// the word FALLBACK_WAREHOUSE only where a statement on a warehouse gives the property of that name a value. The
-// reserved words ALL and ON are the token PARAMETER_WORD where one is the value a parameter documents, after that
+// is a token of its own only where a statement names an interactive warehouse, table or materialized view by it, the
+// word FALLBACK_WAREHOUSE only where a statement on a warehouse gives the property of that name a value, and the word
+// MANAGE is MANAGE_ATTACHED only where a GRANT or a REVOKE names the privilege MANAGE ATTACHED TABLES. The reserved
+// words ALL and ON are the token PARAMETER_WORD where one is the value a parameter documents, after that
 // parameter's name and its '='.
 tokens {
     KW_IDENTIFIER_REF, KW_IDENTIFIER_OPEN, MATCH_RECOGNIZE_OPEN, ROW_PATTERN_SEMANTICS, BAR, AMP, DOLLAR, TABLE_QUERY,
-    INTERACTIVE, FALLBACK_WAREHOUSE, PARAMETER_WORD
+    INTERACTIVE, FALLBACK_WAREHOUSE, PARAMETER_WORD, MANAGE_ATTACHED
 }
 
 @lexer::header {
@@ -73,6 +74,8 @@ import java.util.List;
             } else if (ParameterValueWords.documentsAWord(word) && typeAhead(0) == EQ) {
                 typeParameterWord(word);
             }
+        } else if (type == MANAGE && token instanceof WritableToken && opensAttachedTables(before)) {
+            ((WritableToken) token).setType(FrostlakeParser.MANAGE_ATTACHED);
         } else if ((type == SYSTEM_FUNC || type == SYSTEM_STREAM_HAS_DATA || type == SYSTEM_USER_TASK_CANCEL)
                 && token instanceof WritableToken && (typeAhead(0) != LPAREN || before == TABLE || before == VIEW
                     || before == INTO || before == EXISTS || before == FUNCTION || before == PROCEDURE)) {
@@ -163,17 +166,20 @@ import java.util.List;
 
     /**
      * Whether the word INTERACTIVE names a kind here: after CREATE, OR REPLACE or ALTER with WAREHOUSE or TABLE next,
-     * or after SHOW with TABLES next. Anywhere else it is a plain name, so a column, a table or a warehouse named
+     * after CREATE, OR REPLACE or SECURE with MATERIALIZED next, or after SHOW with TABLES next. Anywhere else it is a plain name, so a column, a table or a warehouse named
      * interactive reads as before.
      */
     private boolean namesInteractiveKind(final int before) {
         if (before == SHOW) {
             return typeAhead(0) == TABLES;
         }
+        final int next = typeAhead(0);
+        if (next == MATERIALIZED) {
+            return statementOpener == CREATE && (before == CREATE || before == REPLACE || before == SECURE);
+        }
         if (before != CREATE && before != REPLACE && before != ALTER) {
             return false;
         }
-        final int next = typeAhead(0);
         return next == TABLE || next == WAREHOUSE && before != ALTER;
     }
 
@@ -183,6 +189,18 @@ import java.util.List;
      * parameter's in ALTER SCHEMA … SET FALLBACK_WAREHOUSE = … among them.
      */
     private boolean warehouseStatement;
+
+    /**
+     * Whether the word MANAGE opens the privilege MANAGE ATTACHED TABLES: where a GRANT's or a REVOKE's list names a
+     * privilege, with those two words next. Anywhere else MANAGE stays the token it is, so that MANAGE GRANTS is read,
+     * and a MANAGE that names no privilege is refused, as before.
+     */
+    private boolean opensAttachedTables(final int before) {
+        return (statementOpener == GRANT || statementOpener == REVOKE)
+            && (before == GRANT || before == REVOKE || before == FOR || before == COMMA)
+            && typeAhead(0) == IDENTIFIER && typeAhead(1) == TABLES
+            && "ATTACHED".equalsIgnoreCase(tokensAhead.get(0).getText());
+    }
 
     /** The type the lexer's rules gave the token handed out last. */
     private int previousType = Token.INVALID_TYPE;
@@ -1436,6 +1454,26 @@ import java.util.List;
     }
 
     /**
+     * The word after a database's ENABLE or DISABLE: REPLICATION or FAILOVER, and any other word is refused where it
+     * stands.
+     */
+    private void refuseUnlessReplication(final ParserRuleContext action, final Token word) {
+        if (!UnmodelledKindWords.is(word, "FAILOVER") && !UnmodelledKindWords.is(word, "REPLICATION")) {
+            notifyErrorListeners(word, "unexpected '" + word.getText() + "'",
+                new RefusedWordFault(this, action, true));
+        }
+    }
+
+    /** IGNORE EDITION CHECK follows the accounts replication is enabled to, and is refused after failover's. */
+    private void refuseEditionCheckOfFailover(final ParserRuleContext action, final Token word) {
+        final Token next = _input.LT(1);
+        if (next.getType() == IGNORE && UnmodelledKindWords.is(word, "FAILOVER")) {
+            notifyErrorListeners(next, "unexpected '" + next.getText() + "'",
+                new RefusedWordFault(this, action, true));
+        }
+    }
+
+    /**
      * The word a CREATE names a connection by. FAILOVER and REPLICATION without their GROUP are refused at the word
      * that follows them, as a group's CREATE refuses them; any other word where it stands.
      */
@@ -2474,7 +2512,7 @@ createStatement
     // a property's name, so that what follows it is what is refused: CLUSTER BY (x) COPY GRANTS AS … is a syntax
     // error at GRANTS, and CLUSTER BY (x) SECURE AS … at the AS, as is a second COPY GRANTS with no column list
     // before it. The column list may follow the options instead, CLUSTER BY (a) (a, b) AS … (live-verified).
-    | CREATE or_replace? SECURE? MATERIALIZED VIEW if_not_exists? objectName copyGrants? (LPAREN viewColumnList RPAREN copyGrants?)? (commentClause | clusterByClause | viewProperty)* trailingViewColumns? tagList? AS selectStatement SEMI?
+    | CREATE or_replace? SECURE? INTERACTIVE? MATERIALIZED VIEW if_not_exists? objectName copyGrants? (LPAREN viewColumnList RPAREN copyGrants?)? (commentClause | clusterByClause | viewProperty)* trailingViewColumns? tagList? AS selectStatement SEMI?
     // COMMENT is one of the pre-AS options; a trailing COMMENT after the query is a syntax error (live-verified).
     // A clone takes the source's definition and data; only the target lag and the warehouse may be given anew.
     | CREATE or_replace? TRANSIENT? DYNAMIC TABLE if_not_exists? dynamicTableName (CLONE sourceObjectName timeTravelClause? copyGrants? dynamicTableCloneOption* | dynamicTableColumns? dynamicTableOptions (LPAREN identifierList RPAREN)? AS selectStatement) SEMI?
@@ -2512,7 +2550,7 @@ createStatement
       cortexSearchCreateOption* AS (LPAREN selectStatement RPAREN | selectStatement) SEMI?
     // A semantic view: logical tables over existing tables, and the relationships, facts, dimensions and metrics
     // defined over them. The clauses stand in this order; IF NOT EXISTS beside OR REPLACE is refused in Java.
-    | CREATE or_replace? SEMANTIC VIEW if_not_exists? createdName semanticViewBody SEMI?
+    | CREATE (or_replace | or_alter)? SEMANTIC VIEW if_not_exists? createdName semanticViewBody SEMI?
     | CREATE or_replace? (TEMPORARY | TEMP)? STAGE if_not_exists? createdName stageProperties? tagList? commentClause? SEMI?
     // A temporary clone of a stage or a file format is taken; a transient one is a syntax error at the kind
     // (live-verified).
@@ -3872,6 +3910,7 @@ globalPrivilege
     | APPLY PACKAGES POLICY
     | APPLY PASSWORD POLICY
     | APPLY PROJECTION POLICY
+    | APPLY STORAGE lifecycle=IDENTIFIER {refuseKindWord($ctx, $lifecycle, "LIFECYCLE");} POLICY
     | APPLY TAG
     | EXECUTE TASK
     | EXECUTE MANAGED TASK
@@ -3886,6 +3925,8 @@ globalPrivilege
 
 privilege
     : privilegeLead privilegeWord*
+    // The word ATTACHED follows the token (see the lexer members).
+    | MANAGE_ATTACHED IDENTIFIER TABLES
     ;
 
 // The word a privilege STARTS with is a closed set — live answers an unknown one with a syntax error on
@@ -3966,6 +4007,7 @@ securableKind
     | PACKAGES POLICY
     | PROJECTION POLICY
     | PRIVACY POLICY
+    | STORAGE lifecycle=IDENTIFIER {refuseKindWord($ctx, $lifecycle, "LIFECYCLE");} POLICY
     | CONTACT
     // A semantic view takes SELECT, REFERENCES and MONITOR (documented).
     | SEMANTIC VIEW
@@ -4696,6 +4738,17 @@ databaseAction
     | UNSET propertyName (COMMA propertyName)*
     | tagSet
     | tagUnset
+    // Database replication: a primary enabled for accounts and disabled, for all of them or for some, a secondary
+    // refreshed from its primary, and the same for failover with the promotion to primary. REPLICATION and FAILOVER
+    // are plain words to this lexer, refused where any other word stands; IGNORE EDITION CHECK belongs to ENABLE
+    // REPLICATION alone.
+    | ENABLE replicationWord=IDENTIFIER {refuseUnlessReplication($ctx, $replicationWord);} TO ACCOUNTS
+        qualifiedName (COMMA qualifiedName)* {refuseEditionCheckOfFailover($ctx, $replicationWord);}
+        (IGNORE EDITION CHECK)?
+    | DISABLE replicationWord=IDENTIFIER {refuseUnlessReplication($ctx, $replicationWord);}
+        (TO ACCOUNTS qualifiedName (COMMA qualifiedName)*)?
+    | REFRESH
+    | PRIMARY
     ;
 
 schemaAction

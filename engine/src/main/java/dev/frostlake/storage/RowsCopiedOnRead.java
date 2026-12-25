@@ -69,7 +69,8 @@ public final class RowsCopiedOnRead extends AbstractList<Row> implements RandomA
         if (held != null) {
             return held;
         }
-        final Row copy = new Row(new ArrayList<Object>(stored.get(index)));
+        // The row's own array of the stored values: the stored list is read, never kept.
+        final Row copy = Row.of(stored.get(index));
         ROWS_COPIED.get()[0]++;
         // Two readers may come to a row at once: one copy is the row for both.
         return copies.compareAndSet(index, null, copy) ? copy : copies.get(index);

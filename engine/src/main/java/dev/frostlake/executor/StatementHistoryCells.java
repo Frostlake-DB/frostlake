@@ -92,6 +92,8 @@ final class StatementHistoryCells {
         row.setQueryTypeName(kind);
         row.setTransactionId(transactionOf(transactions, lastBefore, lastAfter, kind));
         final boolean warehouse = usesWarehouse(kind, effective, executor);
+        // The statement is over: what its last select planned over is let go, whatever kind it was of.
+        executor.forgetRunBound();
         row.setWarehouseSize(warehouse ? warehouseSize(catalog) : null);
         if (!warehouse) {
             row.setRowsProduced(0L);

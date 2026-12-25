@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * list reading the outer row included; and BOOLAND_AGG or BOOLOR_AGG over a condition beside an outer name is computed
  * for each outer row. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSubqueryLimitShapeTest extends BaseDatabaseTest {
 
     @BeforeEach

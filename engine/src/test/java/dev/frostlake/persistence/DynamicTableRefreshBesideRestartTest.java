@@ -29,7 +29,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -39,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 /**
  * A refresh that computes with the engine let go is no state until it is published: a state saved while it
  * computes holds the table as its refresh before left it, and an engine restored from it refreshes the table from
- * there. An engine that keeps a write-ahead log replays a refresh where it is logged, so there a refresh holds the
- * engine while it computes, and a restart finds the rows the refresh left.
+ * there. An engine that keeps a write-ahead log keeps a refresh as what it published, so there too a refresh lets the
+ * engine go while it computes, and a restart finds the rows the refresh left.
  */
 public class DynamicTableRefreshBesideRestartTest {
 
@@ -108,7 +107,7 @@ public class DynamicTableRefreshBesideRestartTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    public void anEngineThatKeepsAWriteAheadLogHoldsTheEngineWhileARefreshComputes(final boolean parallelWrites)
+    public void anEngineThatKeepsAWriteAheadLogLetsTheEngineGoWhileARefreshComputes(final boolean parallelWrites)
             throws Exception {
         Files.createDirectories(dir.resolve("stages"));
         final String[] settings = {EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true",
@@ -122,7 +121,8 @@ public class DynamicTableRefreshBesideRestartTest {
                 RefreshBesideEngine.withoutDataTimestamp(first.say("ALTER DYNAMIC TABLE latest REFRESH")));
             first.say("INSERT INTO src VALUES (6, 'a', 60)");
             first.say("ALTER DYNAMIC TABLE latest REFRESH");
-            assertEquals(Collections.emptyList(), first.watch().events());
+            assertEquals(Arrays.asList("computing LATEST", "published LATEST", "computing LATEST",
+                "published LATEST"), first.watch().events());
             assertEquals("DELTA", first.table("LATEST").getLastRefreshPath());
             before = first.say("SELECT * FROM latest");
             history = first.say(RefreshBesideEngine.HISTORY);
@@ -136,7 +136,7 @@ public class DynamicTableRefreshBesideRestartTest {
             assertEquals(history, recovered.say(RefreshBesideEngine.HISTORY));
             recovered.say("INSERT INTO src VALUES (7, 'b', 70)");
             recovered.say("ALTER DYNAMIC TABLE latest REFRESH");
-            assertEquals(Collections.emptyList(), recovered.watch().events());
+            assertEquals(Arrays.asList("computing LATEST", "published LATEST"), recovered.watch().events());
             assertEquals("5|c|50 ;; 6|a|60 ;; 7|b|70", recovered.say(LATEST_ROWS));
         } finally {
             recovered.shutdown();

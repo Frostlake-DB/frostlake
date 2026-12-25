@@ -82,6 +82,8 @@ public class Catalog {
 
     // The account locator a fully qualified name may lead with; null until the engine sets it.
     private String accountLocator;
+    /** Who holds the channels rows are streamed by, or null where no server serves any. */
+    private volatile IngestChannels ingestChannels;
     private final Map<String, Database> databases;
     /** Whether a tag has carried a masking policy, so that a query reads the tags reaching what it reads. */
     private volatile boolean tagMasking;
@@ -1693,6 +1695,16 @@ public class Catalog {
         return out;
     }
 
+    /** Who holds the channels rows are streamed into the engine by, or null where no server serves any. */
+    public IngestChannels getIngestChannels() {
+        return ingestChannels;
+    }
+
+    /** Tells the catalog who holds the channels, for SHOW CHANNELS. */
+    public void setIngestChannels(final IngestChannels channels) {
+        this.ingestChannels = channels;
+    }
+
     /**
      * The table, schema and database versions purged with a retention of 0 that SHOW TABLES, SCHEMAS and DATABASES
      * HISTORY still list, by "TABLE:fqName", "SCHEMA:fqName" and "DATABASE:name", which UNDROP no longer finds: every
@@ -2518,6 +2530,8 @@ public class Catalog {
             to.addContact(renamed);
         }
         ContactReferences.repoint(allSchemas(), was, to.qualifiedName(renamed.getName()));
+        // The privileges granted on it go with it too (GrantNames).
+        GrantNames.renamed(this, "CONTACT", was, to.qualifiedName(renamed.getName()));
     }
 
     /**
@@ -3297,6 +3311,8 @@ public class Catalog {
         users.remove(oldName);
         user.rename(newName);
         users.put(newName, user);
+        // What is granted on the user is granted on it under its new name.
+        GrantNames.renamed(this, "USER", oldName, newName);
     }
 
     /**

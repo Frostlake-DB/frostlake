@@ -52,7 +52,9 @@ import dev.frostlake.parser.KeyContexts;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
+import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
 import dev.frostlake.values.PolicedTrait;
 import dev.frostlake.values.ValueRange;
@@ -1270,7 +1272,8 @@ final class SubqueryEvaluator {
      * The outer row's keys as a copy's prepared keys hold them: each under the collation its comparison with the inner
      * key settles on, which must be the inner key column's own (live: an explicit COLLATE or a collated outer column
      * over a plain inner one compares otherwise). Null where the copy runs for each row: the keys cannot be read, the
-     * collations cannot be combined, or they settle on another collation.
+     * collations cannot be combined, they settle on another collation, or a VARIANT among the keys does not compare as
+     * the value it holds (see {@link #comparesAsHeld}).
      */
     private List<Object> preparedProbe(final String key, final String query) {
         final List<Object> values = outerKeyValues(key);
@@ -1296,7 +1299,37 @@ final class SubqueryEvaluator {
             final CollationSpec rules = collations[i].toRules();
             probe.add(rules == null ? values.get(i) : collatedForm(values.get(i), rules));
         }
-        return probe;
+        return holdsNull(probe) || comparesAsHeld(values, collations, memo.cachedResult(query)) ? probe : null;
+    }
+
+    /**
+     * Whether an outer row's keys, some of them held by a VARIANT, compare with the key columns as the texts and
+     * numbers they are. Told by the columns' types and not by their members: a column of dates that held none of the
+     * outer keys has no member, and its comparison with a VARIANT holding a text is the cast that refuses it.
+     */
+    private static boolean comparesAsHeld(final List<Object> values, final ExpressionCollation[] collations,
+                                          final List<ResultSet> computed) {
+        boolean anyVariant = false;
+        for (final Object value : values) {
+            anyVariant |= value instanceof VariantValue;
+        }
+        if (!anyVariant) {
+            return true;
+        }
+        if (computed == null || computed.isEmpty() || computed.get(0).getColumns().size() < values.size()) {
+            return false;
+        }
+        for (int i = 0; i < values.size(); i++) {
+            final Object value = values.get(i);
+            final DataType type = computed.get(0).getColumns().get(i).getDataType();
+            final boolean text = PreparedInSet.plainText(value) != null;
+            if (!(text || value instanceof Number || PreparedInSet.exactNumber(value) != null)
+                    || !(type instanceof VariantType || (text ? type instanceof StringType : type instanceof NumericType))
+                    || value instanceof VariantValue && collations[i].toRules() != null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** A text key's form under a collation, equal for texts the collation finds equal; any other value as it is. */
@@ -1427,11 +1460,12 @@ final class SubqueryEvaluator {
         final ResultSet resultSet = results.get(0);
         if (resultSet.getRowCount() > 1) {
             // Live's own sentences, the full stop of the first included: a subquery run once is refused as the
-            // statement starts, one run for an outer row as that row yields its second.
+            // statement starts, one run for an outer row as that row yields its second. Where only the shapes the
+            // planner joins are answered, one that yields several rows had its correlation settled and ran once.
             final boolean ranOnce = visitor.lateralReadCount() == outerReads;
             throw SubqueryAhead.raised(visitor.getQueryExecutor(), expr.getSubquery(),
-                new RuntimeException(ranOnce ? "Single-row subquery returns more than one row."
-                    : "SUBQUERY EXECUTION ERROR: Produced more than one row"),
+                new RuntimeException(ranOnce || visitor.getQueryExecutor().restrictsCorrelatedSubqueries()
+                    ? "Single-row subquery returns more than one row." : "SUBQUERY EXECUTION ERROR: Produced more than one row"),
                 ranOnce);
         }
         if (!resultSet.getColumns().isEmpty() && resultSet.getColumns().get(0).isUncheckedConstant()
@@ -1485,7 +1519,7 @@ final class SubqueryEvaluator {
         if (keyed != NOT_KEYED) {
             return keyed;
         }
-        final List<ResultSet> results = executeSubquery(settledBody(expr));
+        final List<ResultSet> results = executeMembers(settledBody(expr));
 
         if (results.isEmpty()) {
             return not;
@@ -1563,11 +1597,8 @@ final class SubqueryEvaluator {
         // that does not read refuses the statement wherever the match stands: 2 IN ('02', 'x') raises for 'x'
         // (live-verified).
         final boolean convertsEvery = !(value instanceof String);
-        // A DATE, TIME, timestamp or BINARY a VARIANT holds arrives bare; beside a VARIANT or a text member it is
-        // the VARIANT it is, never equal to the string of its text (live-verified).
-        final VariantValue typedProbe = subject != null && ExpressionEvaluatorVisitor.typedVariantScalar(value)
-            && visitor.inferStaticType(subject) instanceof VariantType
-            ? ExpressionEvaluatorVisitor.asVariantValue(value) : null;
+        final VariantValue typedProbe = typedProbeOf(value, subject);
+        final boolean variantMembers = answersVariants(resultSet, 0);
         boolean anyNull = false;
         boolean anyValue = false;
         boolean matched = false;
@@ -1578,10 +1609,10 @@ final class SubqueryEvaluator {
                 continue;
             }
             anyValue = true;
-            final Object probe = typedProbe != null
-                && (subValue instanceof VariantValue || subValue instanceof CharSequence) ? typedProbe : value;
-            if (collation != null ? CollationMatching.equalUnder(collation, probe, subValue)
-                    : ExpressionArithmetic.keyEquals(probe, subValue)) {
+            final Object member = memberBeside(value, subValue, variantMembers);
+            final Object probe = probeBeside(member, value, typedProbe, subject);
+            if (collation != null ? CollationMatching.equalUnder(collation, probe, member)
+                    : ExpressionArithmetic.keyEquals(probe, member)) {
                 matched = true;
                 if (!convertsEvery) {
                     break;
@@ -1592,6 +1623,49 @@ final class SubqueryEvaluator {
             return !not;
         }
         return anyNull && !twoValued && !(nullsPassed && !anyValue) ? null : not;
+    }
+
+    /** Whether a query's column is a VARIANT. */
+    static boolean answersVariants(final ResultSet result, final int column) {
+        return column < result.getColumns().size()
+            && result.getColumns().get(column).getDataType() instanceof VariantType;
+    }
+
+    /**
+     * A subquery's member as a comparison with a subject reads it: a number a VARIANT member holds is the VARIANT it is
+     * beside a text, which is not read as a number for it.
+     *
+     * @param subject  the subject's value
+     * @param member   the member's value, or null
+     * @param variants whether the members' column is a VARIANT
+     * @return the member to compare
+     */
+    static Object memberBeside(final Object subject, final Object member, final boolean variants) {
+        return variants && member instanceof Number && subject instanceof CharSequence
+            ? ExpressionEvaluatorVisitor.asVariantValue(member) : member;
+    }
+
+    /**
+     * An IN's subject as the VARIANT it is where it is a DATE, TIME, timestamp or BINARY a VARIANT holds, which arrives
+     * bare; null for any other. Beside a VARIANT or a text member it is never equal to the string of its text
+     * (live-verified).
+     */
+    private VariantValue typedProbeOf(final Object value, final Expression subject) {
+        return subject != null && ExpressionEvaluatorVisitor.typedVariantScalar(value)
+            && visitor.inferStaticType(subject) instanceof VariantType
+            ? ExpressionEvaluatorVisitor.asVariantValue(value) : null;
+    }
+
+    /**
+     * What an IN's subject compares as beside a member: the VARIANT it is where {@link #typedProbeOf} names one, and
+     * where it is a number a VARIANT holds beside a text, which is not read as a number for it.
+     */
+    private Object probeBeside(final Object member, final Object value, final VariantValue typedProbe,
+                               final Expression subject) {
+        if (typedProbe != null && (member instanceof VariantValue || member instanceof CharSequence)) {
+            return typedProbe;
+        }
+        return subject != null ? visitor.comparisonOperand(subject, value, member) : value;
     }
 
     /**
@@ -1624,7 +1698,7 @@ final class SubqueryEvaluator {
             }
             final ExpressionCollation[] collations = keyCollations(computed, correlation.keyCount());
             members = PreparedKeyedMembers.build(collatedRows(computed.getRows(), collations), correlation.keyCount(),
-                columnCollation(computed, correlation.keyCount()));
+                columnCollation(computed, correlation.keyCount()), answersVariants(computed, correlation.keyCount()));
             memo.recordKeyedMembers(membersQuery, members);
             memo.recordKeyCollations(membersQuery, collations);
         }
@@ -1649,15 +1723,18 @@ final class SubqueryEvaluator {
         }
         final CollationSpec collation = ExpressionCollation.combine(members.collation(), subjectCollation).toRules();
         final boolean convertsEvery = !(value instanceof String);
+        final VariantValue typedProbe = typedProbeOf(value, subject);
         boolean anyNull = false;
         boolean matched = false;
-        for (final Object member : held) {
-            if (member == null) {
+        for (final Object read : held) {
+            if (read == null) {
                 anyNull = true;
                 continue;
             }
-            if (collation != null ? CollationMatching.equalUnder(collation, value, member)
-                    : ExpressionArithmetic.keyEquals(value, member)) {
+            final Object member = memberBeside(value, read, members.variants());
+            final Object probe = probeBeside(member, value, typedProbe, subject);
+            if (collation != null ? CollationMatching.equalUnder(collation, probe, member)
+                    : ExpressionArithmetic.keyEquals(probe, member)) {
                 matched = true;
                 if (!convertsEvery) {
                     break;
@@ -1760,15 +1837,19 @@ final class SubqueryEvaluator {
         final CollationSpec collation = ExpressionCollation.combine(ExpressionCollation.NONE, subjectCollation)
             .toRules();
         final boolean convertsEvery = !(value instanceof String);
+        final VariantValue typedProbe = typedProbeOf(value, subject);
         boolean anyNull = false;
         boolean matched = false;
-        for (final Object member : held) {
-            if (member == null) {
+        final boolean variantMembers = rows.itemColumns().get(memberColumn).getDataType() instanceof VariantType;
+        for (final Object read : held) {
+            if (read == null) {
                 anyNull = true;
                 continue;
             }
-            if (collation != null ? CollationMatching.equalUnder(collation, value, member)
-                    : ExpressionArithmetic.equals(value, member)) {
+            final Object member = memberBeside(value, read, variantMembers);
+            final Object probe = probeBeside(member, value, typedProbe, subject);
+            if (collation != null ? CollationMatching.equalUnder(collation, probe, member)
+                    : ExpressionArithmetic.equals(probe, member)) {
                 matched = true;
                 if (!convertsEvery) {
                     break;
@@ -2241,11 +2322,29 @@ final class SubqueryEvaluator {
      * inside it from where its own text begins.
      */
     List<ResultSet> executeSubquery(final SubqueryExpression expr) {
+        return executeSubquery(expr, false);
+    }
+
+    /**
+     * The rows an IN looks its subject up in. A query over stored tables that reads nothing of the row around it is
+     * computed once for the statement whatever it draws, every row matched against the same members: over a thousand
+     * zeros {@code n IN (SELECT UNIFORM(0, 1, RANDOM()) FROM g WHERE id = 1)} keeps all or none, where
+     * {@code n IN (SELECT UNIFORM(0, 1, RANDOM()))}, a query of no relation, draws for each row and keeps about half
+     * (both live-verified). A query over anything but stored tables is drawn for each row as well.
+     *
+     * @param expr the query
+     * @return its rows
+     */
+    List<ResultSet> executeMembers(final SubqueryExpression expr) {
+        return executeSubquery(expr, true);
+    }
+
+    private List<ResultSet> executeSubquery(final SubqueryExpression expr, final boolean members) {
         // A subquery whose values are read raises its own items' faults as it computes them (see RelationBody).
         final boolean outerBody = RelationBody.suspend();
         LateConstantRefusal.beginRowValue();
         try {
-            return positionedSubquery(expr);
+            return positionedSubquery(expr, members);
         } finally {
             LateConstantRefusal.endRowValue();
             RelationBody.end(outerBody);
@@ -2257,20 +2356,20 @@ final class SubqueryEvaluator {
         final boolean outerBody = RelationBody.begin();
         LateConstantRefusal.beginRowValue();
         try {
-            return positionedSubquery(expr);
+            return positionedSubquery(expr, false);
         } finally {
             LateConstantRefusal.endRowValue();
             RelationBody.end(outerBody);
         }
     }
 
-    private List<ResultSet> positionedSubquery(final SubqueryExpression expr) {
+    private List<ResultSet> positionedSubquery(final SubqueryExpression expr, final boolean members) {
         if (expr.getQueryPosition() == null || !ExpressionSource.hasOrigin()) {
-            return executeSubquery(expr.getSubquery(), memoKey(expr));
+            return executeSubquery(expr.getSubquery(), memoKey(expr), members);
         }
         final SourcePosition displaced = ExpressionSource.beginNested(expr.getQueryPosition());
         try {
-            return executeSubquery(expr.getSubquery(), memoKey(expr));
+            return executeSubquery(expr.getSubquery(), memoKey(expr), members);
         } finally {
             ExpressionSource.end(displaced);
         }
@@ -2552,14 +2651,16 @@ final class SubqueryEvaluator {
      * configured this is exactly the previous behaviour (build context, execute).
      */
     List<ResultSet> executeSubquery(final String subquery) {
-        return executeSubquery(subquery, subquery);
+        return executeSubquery(subquery, subquery, false);
     }
 
     /**
      * Execute a subquery, memoizing it under {@code memoKey} — the COPY, where the text alone would make
      * two copies of one text share an answer the account computes twice.
+     *
+     * @param members whether an IN reads the rows (see {@link #executeMembers})
      */
-    private List<ResultSet> executeSubquery(final String subquery, final String memoKey) {
+    private List<ResultSet> executeSubquery(final String subquery, final String memoKey, final boolean members) {
         final SubqueryMemo subqueryMemo = visitor.getSubqueryMemo();
         if (subqueryMemo != null) {
             final List<ResultSet> cached = subqueryMemo.cachedResult(memoKey);
@@ -2576,7 +2677,8 @@ final class SubqueryEvaluator {
         final long before = visitor.lateralReadCount();
         final long drawnBefore = visitor.rowDrawCount();
         final List<ResultSet> results = executeInScope(queryExecutor, subquery, context);
-        if (visitor.rowDrawCount() != drawnBefore) {
+        if (visitor.rowDrawCount() != drawnBefore && !(members && visitor.lateralReadCount() == before
+                && readsStoredTablesAlone(subquery, context))) {
             // It drew a value of its own: the next row gets another one, so no answer of its is reusable.
             subqueryMemo.recordRedrawnPerRow(memoKey);
         } else if (visitor.lateralReadCount() == before) {
@@ -2585,6 +2687,26 @@ final class SubqueryEvaluator {
             subqueryMemo.recordCorrelated(memoKey);
         }
         return results;
+    }
+
+    /**
+     * Whether a query reads stored tables and no name of the row around it. That a run of it read none does not tell: a
+     * filter that draws may keep the row whose outer name the next run reads.
+     *
+     * @param context the names around the query
+     */
+    private boolean readsStoredTablesAlone(final String subquery, final Map<String, Object> context) {
+        final QueryExecutor queryExecutor = visitor.getQueryExecutor();
+        final FrostlakeParser.SelectStatementContext parsed = queryExecutor.subqueryStatement(subquery);
+        if (parsed == null) {
+            return false;
+        }
+        final Set<String> outerNames = new HashSet<>();
+        for (final String name : context.keySet()) {
+            outerNames.add(name.toUpperCase(Locale.ROOT));
+        }
+        final CorrelatedSubqueryRule rule = new CorrelatedSubqueryRule(queryExecutor, outerNames);
+        return rule.readsStoredTables(parsed) && rule.readsNoOuterName(parsed);
     }
 
     /**

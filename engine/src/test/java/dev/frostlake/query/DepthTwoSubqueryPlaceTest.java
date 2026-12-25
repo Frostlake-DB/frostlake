@@ -16,12 +16,15 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
  * A statement holding several correlated subqueries, a WHERE's subquery whose own subquery reads the outer row beside
  * others in the select list and the ORDER BY, computes each for each outer row. The answers are the engine's own.
  */
+@AnyCorrelatedSubqueries
 public class DepthTwoSubqueryPlaceTest extends MeasuredCellsTestSupport {
 
     @Test

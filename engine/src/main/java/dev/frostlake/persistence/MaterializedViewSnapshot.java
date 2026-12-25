@@ -60,6 +60,8 @@ public class MaterializedViewSnapshot implements Serializable {
 
     /** Whether the view is secure. */
     public boolean secure;
+    /** Whether the view was created INTERACTIVE. */
+    public boolean interactive;
 
     /** The database of the source table, or null. */
     public String sourceDatabase;

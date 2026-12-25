@@ -92,7 +92,7 @@ public final class ChunkBoundsDraft {
      */
     public ChunkBounds drawn() {
         final boolean oneValue = rows > 0 && (nulls == rows || nulls == 0 && same);
-        final boolean ordered = kind == ChunkValueKind.TEXT || kind == ChunkValueKind.NUMBER;
+        final boolean ordered = kind.isOrdered();
         final boolean known = first != null && (ordered || oneValue);
         return new ChunkBounds(column, kind, known ? (ordered ? least : first) : null,
             known ? (ordered ? greatest : first) : null, nulls > 0, oneValue);

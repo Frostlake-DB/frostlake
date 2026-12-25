@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * row is read, a derived relation's NULL constant among them, makes a membership UNKNOWN whatever the query answers.
  * The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MembershipPlacementTest extends MeasuredCellsTestSupport {
 
     private static final String THREE_VALUES =

@@ -223,6 +223,8 @@ public class NewDataAlertTest {
         engine.shutdown();
         config.setProperty(EngineConfig.PROP_DURABILITY_WAL_FILE, copy.resolve("wal.log").toString());
         engine = new DatabaseEngine(config);
+        // A restart starts no scheduler: the alert watches from when the application asks for it.
+        engine.startTaskScheduler();
         engine.execute("USE SCHEMA nd_db.public");
         assertEquals(1, engine.executeQuery("SELECT * FROM src").getRowCount());
         round();

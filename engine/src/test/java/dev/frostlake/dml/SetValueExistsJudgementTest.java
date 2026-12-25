@@ -16,6 +16,7 @@
 
 package dev.frostlake.dml;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * of the target: a test of a column holding NULLs beside other values, an equality, a range, or the same filter in the
  * WHERE. The answers of the NULL tests are the engine's own; the rest is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SetValueExistsJudgementTest extends MeasuredCellsTestSupport {
 
     private static final String MERGE = "MERGE INTO tm USING (SELECT 1 q) src ON tm.a = src.q WHEN MATCHED THEN "

@@ -199,9 +199,21 @@ public class CreateTableHandler implements CommandHandler {
                 tableName = parts[2];
             }
 
+            // An interactive table takes the name of one that refreshes itself, as of any interactive table.
+            final boolean overInteractive = ctx.INTERACTIVE() != null
+                && InteractiveDynamicTables.holds(schema, tableName);
+            if (overInteractive && !orReplace) {
+                if (ifNotExists) {
+                    ConditionalDdlOutcome.createSkipped();
+                    return null;
+                }
+                DDLCommandHandler.refuseTakenName(true, true, parts);
+            }
             // A name another kind of relation holds is refused before anything is asked of the session, with OR
             // REPLACE and IF NOT EXISTS alike (live-verified).
-            schema.rejectNameHeldByOtherKind(tableName, RelationKind.TABLE, isTemporary);
+            if (!overInteractive) {
+                schema.rejectNameHeldByOtherKind(tableName, RelationKind.TABLE, isTemporary);
+            }
             // An Iceberg table and any other table are kinds of their own: neither replaces the other, and an IF NOT
             // EXISTS takes neither for the other (live-verified).
             final Table sameName = isTemporary ? null : schema.tableExact(tableName);
@@ -214,14 +226,15 @@ public class CreateTableHandler implements CommandHandler {
             // Replacing a table needs OWNERSHIP of it, asked ahead of the privilege to create one; a temporary
             // table takes a permanent one's name without replacing it.
             if (orReplace && !isTemporary) {
-                queryExecutor.requireOwnershipToReplace("TABLE", parts);
+                queryExecutor.requireOwnershipToReplace(overInteractive ? "DYNAMIC_TABLE" : "TABLE", parts);
             }
             // A temporary table needs no privilege on the schema it is named in, and a plain CREATE of a name a
             // table already holds is refused for the name ahead of the privilege (live-verified, both).
             if (isTemporary || !orReplace && !ifNotExists && schema.hasTable(tableName)) {
                 schema.requireCreatable(Privilege.CREATE_TABLE);
             } else {
-                ddl.checkCreatePrivilege(isHybrid ? Privilege.CREATE_HYBRID_TABLE : Privilege.CREATE_TABLE, schema);
+                ddl.checkCreatePrivilege(isHybrid ? Privilege.CREATE_HYBRID_TABLE
+                    : ctx.INTERACTIVE() != null ? Privilege.CREATE_INTERACTIVE_TABLE : Privilege.CREATE_TABLE, schema);
             }
             final FrostlakeParser.TagListContext orAlterTags = ctx.or_alter() == null ? null
                 : InlineTags.ownTagList(ctx.tableTailOption());
@@ -617,6 +630,9 @@ public class CreateTableHandler implements CommandHandler {
                 if (replaced != null) {
                     grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
                 }
+                if (overInteractive) {
+                    schema.dropDynamicTable(tableName);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
@@ -874,7 +890,7 @@ public class CreateTableHandler implements CommandHandler {
      *
      * @return the name whose grants COPY GRANTS set aside for the new table, or null without it
      */
-    private String dropReplaced(final String databaseName, final Schema schema, final Table replaced,
+    String dropReplaced(final String databaseName, final Schema schema, final Table replaced,
                                 final List<HeldForeignKey> heldKeys, final boolean copyGrants) {
         final ForeignKeyDependents dependents = new ForeignKeyDependents(catalog);
         dependents.drop(heldKeys != null ? heldKeys : dependents.find(databaseName, schema, replaced), databaseName,
@@ -1422,7 +1438,7 @@ public class CreateTableHandler implements CommandHandler {
      * groups. A table may carry only ONE, wherever it sits: a second clause is refused
      * (live-verified, and the refusal is specific to COMMENT — a repeated CLUSTER BY is accepted).
      */
-    private static List<FrostlakeParser.CommentClauseContext> tailComments(final FrostlakeParser.CreateStatementContext ctx) {
+    static List<FrostlakeParser.CommentClauseContext> tailComments(final FrostlakeParser.CreateStatementContext ctx) {
         final List<FrostlakeParser.CommentClauseContext> comments = new ArrayList<>(ctx.commentClause());
         int written = 0;
         for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
@@ -1450,7 +1466,7 @@ public class CreateTableHandler implements CommandHandler {
         return false;
     }
 
-    private static List<FrostlakeParser.ClusterByClauseContext> tailClusterBy(final FrostlakeParser.CreateStatementContext ctx) {
+    static List<FrostlakeParser.ClusterByClauseContext> tailClusterBy(final FrostlakeParser.CreateStatementContext ctx) {
         final List<FrostlakeParser.ClusterByClauseContext> clauses = new ArrayList<>();
         for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
             if (tail.clusterByClause() != null) {

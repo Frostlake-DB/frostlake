@@ -63,8 +63,10 @@ each set of defaulted columns its rows name). To a statement a client sends, `DA
 function that is not there outside a pipe's definition.
 
 A batch is one INSERT, however many rows it holds, committed as it ends. When the INSERT fails on a value, the batch
-is loaded again in one transaction, by statements of up to 1,000 rows and about a megabyte, and each statement that
-fails by halves, so that the rows at fault are left out and the others commit together. Rows of a default pipe that
+is loaded again in one transaction without the rows at fault, which the failed INSERT has found by judging each row
+alone, and the last of these is sent alone for the sentence the channel tells. Where the rows cannot be judged alone -
+a key two of them hold - the batch is loaded by statements of up to 1,000 rows and about a megabyte, and each that fails
+by halves. Either way the rows at fault are left out and the others commit together. Rows of a default pipe that
 name different ones of the table's defaulted columns are loaded by a statement each, in one transaction too. A
 failure that is no row's fault — the table gone, a privilege missing — fails the request and loads nothing.
 
@@ -219,8 +221,13 @@ after the batch's rows are committed; a server killed between the two has the ro
 before, and a client that opens the channel again sends that batch again. Without the log — snapshot persistence
 included — channels live as long as the server does.
 
-A channel is not dropped with its table: opened again after the table was replaced, it still answers its old offset
-token.
+A channel of a table's default pipe goes with its table: opened again after the table was dropped and created anew, or
+replaced, it starts without an offset token and with its counts at zero. A batch sent under a continuation token issued
+before still loads, and an `UNDROP` or a rename brings the table back with its channels.
+
+`SHOW CHANNELS [LIKE …] [IN ACCOUNT | DATABASE | SCHEMA | TABLE | PIPE …]` lists the channels of the server the
+statement runs on: a default pipe's under its table (`parent_domain` `TABLE`), any other under its pipe. It lists those
+whose table or pipe is there and seen by the role.
 
 ## The Java SDK
 

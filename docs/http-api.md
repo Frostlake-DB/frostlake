@@ -466,12 +466,15 @@ too. `ALTER DYNAMIC TABLE … REFRESH` refreshes a table at any time, scheduler 
 `SnowflakeEndpoint`: it spawns no timer thread until it is asked to, and creating,
 resuming or restoring a dynamic table does not ask. There the scheduler starts with `tasks.autostart=true` in the
 configuration the engine is given, with `DatabaseEngine.startTaskScheduler()`, or when a task or an alert is resumed;
-until then a dynamic table changes only by `ALTER DYNAMIC TABLE … REFRESH`, whatever its target lag.
+until then a dynamic table changes only by `ALTER DYNAMIC TABLE … REFRESH`, whatever its target lag. The same holds
+after a restart, whichever kept the engine's state: tasks and alerts come back started where they were, and run once the
+scheduler is asked for (a `RESUME` of any of them arms them all). The write-ahead log replays an earlier `RESUME` and
+starts nothing by it.
 
 A refresh that follows the change of its input holds the engine alone only to look at what changed and to publish
 what it computed; it computes holding nothing, and queries, loads and DDL of the sessions run meanwhile
-(`docs/dynamic-tables.md` has the steps, and when a refresh keeps the engine: a refresh by the table's whole query,
-an engine that keeps a write-ahead log, `dynamicTables.refreshBesideRequests=false`). A refresh that keeps the engine
+(`docs/dynamic-tables.md` has the steps, when a refresh keeps the engine - a refresh by the table's whole query,
+`dynamicTables.refreshBesideRequests=false` - and what the write-ahead log keeps of a refresh). A refresh that keeps the engine
 holds it alone, so every other statement waits for it. The scheduler takes the engine once for
 each due table - its refresh and, inside it, those of the dynamic tables it reads - and lets the statements that
 waited meanwhile run before it takes the engine for the next: a statement waits for one table's refresh, not for
@@ -538,6 +541,33 @@ FROSTLAKE_JAVA_OPTS="-XX:-ExitOnOutOfMemoryError" data/start-http-server.sh     
 
 A server started another way - `java -cp … dev.frostlake.http.DatabaseHttpServer`, a container's entrypoint - takes
 the same options on its own command line.
+
+### Heap size
+
+Every table lies in the heap, so the heap's size decides how much data a server holds, and two thresholds of the
+JVM decide how many bytes each row takes of it:
+
+- **Up to `-Xmx31g` a reference takes four bytes.** From `-Xmx32g` on the JVM switches compressed object pointers
+  off, every reference takes eight, and the same tables take about **1.44 times** the bytes (measured on tables of
+  JSON documents, which are mostly references): a server given 32 GB holds less than one given 31 GB, and a heap of
+  40 GB holds what 28 GB did.
+- **`-XX:ObjectAlignmentInBytes=16` keeps references at four bytes up to 64 GB** (`-Xmx63g`), at the price of
+  objects padded to sixteen bytes: about **1.20 times** the bytes of the small-heap layout, against 1.44 without
+  the option. Between 32 and 64 GB it is the cheaper of the two; below 32 GB leave it out.
+
+```
+FROSTLAKE_JAVA_OPTS="-Xmx31g" data/start-http-server.sh                                   # four-byte references
+FROSTLAKE_JAVA_OPTS="-Xmx60g -XX:ObjectAlignmentInBytes=16" data/start-http-server.sh     # still four bytes
+FROSTLAKE_JAVA_OPTS="-Xmx100g" data/start-http-server.sh                                  # eight bytes: 1.44 times
+```
+
+What a table of JSON documents holds for each row: the document's tree alone, no text of it; the keys of its
+objects once for all objects of the same keys; a short text read a moment ago once; and each inner object or array
+that another row's document holds alike - the same keys in the same order with the same values - as that row's own
+object. The last is found through a table of 262,144 places which by itself keeps at most 96 MB of documents alive
+and is let go when it would keep more; `-Dfrostlake.values.shareObjects=false` switches it off, should a load ever
+need to be read without it. A shared part is never written into: a function that changes a document answers a new
+one.
 
 ## The Snowflake JDBC driver
 

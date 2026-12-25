@@ -17,7 +17,9 @@
 
 package dev.frostlake.metastore.model;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 
 /**
  * A version of a table a stream reads, written by one statement, as SYSTEM$STREAM_BACKLOG lists it (live-verified):
@@ -26,6 +28,9 @@ import java.time.LocalDateTime;
  * included, an UPDATE.
  */
 public final class StreamVersion {
+
+    /** How far behind the version before it a version's time may read and still be one the clock did not tell apart. */
+    private static final Duration ONE_MOMENT = Duration.ofSeconds(1);
 
     private final String baseTable;
     private final LocalDateTime time;
@@ -53,6 +58,23 @@ public final class StreamVersion {
         this.rowsRemoved = rowsRemoved;
         this.inserted = inserted;
         this.sequence = sequence;
+    }
+
+    /**
+     * This version as one written after another of its table: a millisecond after that one where the clock did not tell
+     * the two apart, itself where it reads later. A time further back than a moment is a clock set back, or a
+     * transaction whose statement ran well before a commit it followed, and stays as it was read.
+     *
+     * @param before the version before it
+     * @return the version to list
+     */
+    StreamVersion following(final StreamVersion before) {
+        final LocalDateTime last = before.time.truncatedTo(ChronoUnit.MILLIS);
+        if (time.truncatedTo(ChronoUnit.MILLIS).isAfter(last) || time.isBefore(last.minus(ONE_MOMENT))) {
+            return this;
+        }
+        return new StreamVersion(baseTable, last.plus(1, ChronoUnit.MILLIS), kind, rowsAdded, rowsRemoved, inserted,
+            sequence);
     }
 
     public String getBaseTable() {

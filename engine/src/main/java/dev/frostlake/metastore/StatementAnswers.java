@@ -32,6 +32,9 @@ import java.util.Map;
  * it answers one value for many rows and for every statement of a block until the identity moves on. The replay
  * meets its own values in the same order and puts the first one recorded in place of the first one it meets, the
  * second in place of the second, and so on, however many times it asks.
+ *
+ * <p>The setting a statement's correlated subqueries are judged by is kept the same way, so a log written under one
+ * setting replays alike on an engine started with the other.
  */
 public final class StatementAnswers {
 
@@ -131,7 +134,7 @@ public final class StatementAnswers {
      * What an identity answers: the value it answered when the statement first ran, while the statement replays;
      * otherwise the value it has, which a recorded statement notes.
      *
-     * @param identity the identity, CURRENT_SESSION, CURRENT_TRANSACTION or LAST_QUERY_ID(n)
+     * @param identity the identity, CURRENT_SESSION, CURRENT_TRANSACTION or LAST_QUERY_ID(n), or a setting's name
      * @param value    the value it has now, or null
      * @return the value to answer, or null
      */

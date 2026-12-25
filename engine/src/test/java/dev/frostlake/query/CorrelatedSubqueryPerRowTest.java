@@ -16,6 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -29,7 +32,14 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
  * no row is NULL, a count over no row is 0, and one that yields more than one row for a row is refused as that row is
  * read. A derived table of the outer FROM still reads no row beside it.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSubqueryPerRowTest extends MeasuredCellsTestSupport {
+
+    @Override
+    protected void setupTest() {
+        Assumptions.assumeFalse(isLiveSnowflake(),
+            "an account that refuses these shapes answers as RestrictedCorrelatedSubqueryTest has it");
+    }
 
     private void seedPairs() {
         engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");

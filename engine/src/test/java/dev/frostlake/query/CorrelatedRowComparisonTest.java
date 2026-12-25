@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * pair by pair, beside a constant, for every operator, and for a pair whose operand mixes the inner and the outer row.
  * That last cell is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedRowComparisonTest extends MeasuredCellsTestSupport {
 
     @Test

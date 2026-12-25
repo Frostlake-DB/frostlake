@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * - {@code CASE WHEN id > 0 THEN (SELECT …) ELSE 1 END} over positive ids - and the branch they leave out. The cells
  * asserted as the engine's answer are its own; the cell of the branch left out is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class DecidedBranchSubqueryJudgementTest extends MeasuredCellsTestSupport {
 
     @BeforeEach

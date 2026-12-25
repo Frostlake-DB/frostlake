@@ -421,7 +421,7 @@ final class ShowSessionExecutor {
                     + "canceled if they are queued on a warehouse for longer than this amount of "
                     + "time; disabled if set to zero."},
             {"STATEMENT_TIMEOUT_IN_SECONDS",
-                String.valueOf(warehouse.getStatementTimeoutParameter()), "172800", "NUMBER",
+                String.valueOf(warehouse.getStatementTimeoutSeconds()), "172800", "NUMBER",
                 "Timeout in seconds for statements: statements are automatically canceled if they "
                     + "run for longer; if set to zero, max value (604800) is enforced."}
         };

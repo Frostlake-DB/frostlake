@@ -2375,7 +2375,9 @@ public class Schema extends SqlObject {
                 continue;
             }
             throw new RuntimeException(SqlCompilationError.of(
-                "Object '" + name + "' already exists as " + (heldEventTable ? "EVENT_TABLE" : holder.spelling())));
+                "Object '" + name + "' already exists as " + (heldEventTable ? "EVENT_TABLE"
+                    : holder == RelationKind.DYNAMIC_TABLE && getDynamicTable(name).isInteractive()
+                        ? "INTERACTIVE_TABLE" : holder.spelling())));
         }
     }
 

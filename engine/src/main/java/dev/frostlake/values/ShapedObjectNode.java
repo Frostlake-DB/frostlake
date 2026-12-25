@@ -27,8 +27,24 @@ final class ShapedObjectNode extends ObjectNode {
 
     private static final long serialVersionUID = 1L;
 
+    /** What the object hashes to among the objects rows share, once it is one of them; else 0. */
+    private transient int sharedHash;
+
     ShapedObjectNode(final JsonNodeFactory factory) {
         super(factory, new ShapedMembers());
+    }
+
+    /** The object's members. */
+    ShapedMembers members() {
+        return (ShapedMembers) _children;
+    }
+
+    int sharedHash() {
+        return sharedHash;
+    }
+
+    void sharedHash(final int hash) {
+        this.sharedHash = hash;
     }
 
     /** The shape that holds the object's keys, or null where its members are held as a plain map holds them. */

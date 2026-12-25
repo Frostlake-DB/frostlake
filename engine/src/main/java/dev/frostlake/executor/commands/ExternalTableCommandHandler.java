@@ -423,7 +423,11 @@ public final class ExternalTableCommandHandler {
         return table.getExternalMetadata() == null ? null : table;
     }
 
-    /** The rows of SHOW EXTERNAL TABLES for the external tables of some schemas, never refreshed. */
+    /**
+     * The rows of SHOW EXTERNAL TABLES for the external tables of some schemas, never refreshed. The region of the
+     * bucket is not looked up here and is an empty text: an account always names one, and its clients read the
+     * column as a text that is never NULL.
+     */
     static List<Row> rows(final List<Schema> schemas) {
         final List<Row> rows = new ArrayList<>();
         for (final Schema schema : schemas) {
@@ -436,7 +440,7 @@ public final class ExternalTableCommandHandler {
                     table.getName(), schema.getDatabaseName(), schema.getName(), "false", null, table.getOwner(),
                     ShowResultHelpers.text(table.getComment()), metadata.getStage(), metadata.getLocation(),
                     ShowResultHelpers.text(metadata.getFileFormatName()),
-                    ShowResultHelpers.text(metadata.getFileFormatType()), metadata.getCloud(), null, null, null,
+                    ShowResultHelpers.text(metadata.getFileFormatType()), metadata.getCloud(), "", null, null,
                     metadata.getTableFormat() == null ? "UNSPECIFIED" : metadata.getTableFormat(), null,
                     ShowResultHelpers.OWNER_ROLE_TYPE)));
             }

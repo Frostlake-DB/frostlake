@@ -1404,8 +1404,11 @@ public class CreateInfrastructureHandler implements CommandHandler {
         service.setPrimaryKeyColumns(primaryKey);
         service.setInheritDataGovernancePolicies(inheritPolicies);
         service.setRefreshMode(refreshMode);
-        if (ctx.or_replace() != null && serviceSchema.hasCortexSearchServiceExact(ownName)) {
+        if (serviceSchema.hasCortexSearchServiceExact(ownName)) {
             serviceSchema.dropCortexSearchServiceExact(ownName);
+        } else {
+            // A service under a name no service holds starts with none of the privileges a dropped one left.
+            GrantNames.created(catalog, "CORTEX_SEARCH_SERVICE", serviceSchema.qualifiedName(ownName));
         }
         serviceSchema.addCortexSearchService(service);
         logger.trace("Created Cortex search service: {}", serviceName);

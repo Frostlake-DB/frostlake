@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Test;
  * aggregates by the extreme or the sum they are. An argument of a type the call does not take is refused for
  * that, at the call, before the subquery's place is judged. Every answer is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedAggregatePlanEchoTest extends MeasuredCellsTestSupport {
 
     @Test

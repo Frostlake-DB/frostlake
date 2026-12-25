@@ -16,6 +16,9 @@
 
 package dev.frostlake.http.streaming;
 
+import dev.frostlake.metastore.IngestChannel;
+import dev.frostlake.metastore.IngestChannels;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -34,6 +37,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -46,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * the client that opens the channel again sends that batch again. Without the log the channels live as long as the
  * server does.
  */
-public final class StreamingChannels {
+public final class StreamingChannels implements IngestChannels {
 
     /** The file the channels are kept in, in the engine's data directory. */
     public static final String FILE_NAME = "streaming-channels.json";
@@ -91,6 +96,18 @@ public final class StreamingChannels {
      */
     public StreamingChannel find(final String key) {
         return channels.get(key);
+    }
+
+    @Override
+    public List<IngestChannel> opened() {
+        final List<IngestChannel> opened = new ArrayList<>();
+        for (final StreamingChannel channel : channels.values()) {
+            // The channel that is never opened is its pipe's, and is none a client made.
+            if (!StreamingNames.ELASTIC.equals(channel.name())) {
+                opened.add(channel.listed());
+            }
+        }
+        return opened;
     }
 
     /**

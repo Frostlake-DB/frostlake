@@ -16,6 +16,7 @@
 
 package dev.frostlake.udf;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * qualified by a lone relation's alias, in a correlated subquery as at the top level, chooses as a bare one does
  *.
  */
+@AnyCorrelatedSubqueries
 public class ScalarBesideAggregateOverloadTest extends MeasuredCellsTestSupport {
 
     @Test

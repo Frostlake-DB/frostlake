@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * value the subquery answers. A QUALIFY with no window function is reported ahead of any correlated subquery, whichever
  * clause holds that. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedHavingQualifyPlacementTest extends BaseDatabaseTest {
 
     private static final String NO_WINDOW = "found QUALIFY clause but no window function.";

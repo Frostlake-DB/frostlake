@@ -90,17 +90,6 @@ public final class IsoTemporalText {
         return time != null && pos[0] == text.length() ? LocalDateTime.of(date, time) : null;
     }
 
-    /**
-     * The time a formatter of the pattern {@code HH:mm} reads that {@link #time} does not: {@code 24:00}, the end of
-     * the day, read as midnight.
-     *
-     * @param text the text
-     * @return midnight for that text, or null
-     */
-    public static LocalTime endOfDay(final String text) {
-        return "24:00".equals(text) ? LocalTime.MIDNIGHT : null;
-    }
-
     /** The date at {@code pos}, stepping over it; null when no date stands there. */
     private static LocalDate dateAt(final String s, final int[] pos) {
         final int length = s.length();

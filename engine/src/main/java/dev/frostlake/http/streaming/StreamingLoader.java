@@ -16,6 +16,9 @@
 
 package dev.frostlake.http.streaming;
 
+import dev.frostlake.executor.commands.FailureCode;
+import dev.frostlake.executor.copy.RowsAtFault;
+
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -38,9 +41,12 @@ import java.util.Map;
  *
  * <p>The service loads with {@code ON_ERROR = CONTINUE} (documented): a row that cannot be loaded is counted and
  * left out, and the others are loaded. A line that is no JSON object is such a row. Where the INSERT fails on a
- * value, the batch is loaded again in one transaction, by statements of up to a thousand rows and about a megabyte,
- * and each statement that fails by halves: a half that fails is halved again until the rows at fault stand alone
- * and are left out, and the transaction commits the others together. Rows that name different ones of the table's
+ * value, the engine has judged every row of it alone (see {@link RowsAtFault}): the batch is loaded again in one
+ * transaction without the rows at fault, the last of which is loaded alone for the sentence the channel tells. Where
+ * the rows could not be judged, or the others do not load without them - two of them hold one key -, the batch is
+ * loaded by statements of up to a thousand rows and about a megabyte, and each statement that fails by halves: a half
+ * that fails is halved again until the rows at fault stand alone and are left out. The transaction commits the others
+ * together. Rows that name different ones of the table's
  * defaulted columns are loaded by a statement each, in one transaction as well. A statement refused for anything
  * but a row's value - the table gone, a privilege missing - fails the request and loads nothing.
  */
@@ -102,6 +108,7 @@ public final class StreamingLoader {
         if (byShape.isEmpty()) {
             return result;
         }
+        RowsAtFault atFault = null;
         if (byShape.size() == 1) {
             // The usual batch: its rows load alike, by one statement, which is the request's one wait for the
             // engine.
@@ -118,6 +125,7 @@ public final class StreamingLoader {
                     result.rejected(failed.getMessage());
                     return result;
                 }
+                atFault = failed.rowsAtFault();
             }
         }
         // Rows of one shape go in statements of a bounded size, so a statement that fails is a small one to halve.
@@ -136,6 +144,9 @@ public final class StreamingLoader {
         }
         sql.run("BEGIN");
         try {
+            if (atFault != null && leavesOut(byShape.values().iterator().next(), atFault)) {
+                statements.clear();
+            }
             for (final List<StreamingRow> rows : statements) {
                 if (statements.size() == 1) {
                     // The whole is known to fail: its halves are tried.
@@ -168,7 +179,52 @@ public final class StreamingLoader {
         return pipe.row((ObjectNode) parsed);
     }
 
-    /** Loads rows inside the transaction: together where they load, else by halves. */
+    /**
+     * Loads rows inside the transaction without those the engine found at fault, and counts these as rejected.
+     *
+     * @param atFault the rows at fault, or null where the engine did not judge every row
+     * @return false where nothing was loaded and the rows at fault are to be found by loading
+     */
+    private boolean leavesOut(final List<StreamingRow> rows, final RowsAtFault atFault) {
+        if (atFault == null || atFault.positions().isEmpty()) {
+            return false;
+        }
+        for (final String sentence : atFault.sentences()) {
+            final FailureCode family = FailureCode.ofClientMessage(sentence);
+            if (family == null || !StreamingStatementFailure.isRowFault(family.state())) {
+                return false;
+            }
+        }
+        final List<Integer> positions = atFault.positions();
+        final List<StreamingRow> others = new ArrayList<>(rows.size());
+        int next = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            if (next < positions.size() && positions.get(next).intValue() == i) {
+                next++;
+            } else {
+                others.add(rows.get(i));
+            }
+        }
+        if (!others.isEmpty()) {
+            try {
+                sql.load(pipe.insert(rows.get(0).shape()), others);
+            } catch (final StreamingStatementFailure failed) {
+                if (!failed.isRowFault()) {
+                    throw failed;
+                }
+                return false;
+            }
+            result.took(others.size());
+        }
+        final int last = positions.size() - 1;
+        for (int i = 0; i < last; i++) {
+            result.rejected(atFault.sentences().get(i));
+        }
+        place(rows.subList(positions.get(last).intValue(), positions.get(last).intValue() + 1));
+        return true;
+    }
+
+    /** Loads rows inside the transaction: together where they load, else without those at fault. */
     private void place(final List<StreamingRow> rows) {
         try {
             sql.load(pipe.insert(rows.get(0).shape()), rows);
@@ -179,7 +235,7 @@ public final class StreamingLoader {
             }
             if (rows.size() == 1) {
                 result.rejected(failed.getMessage());
-            } else {
+            } else if (!leavesOut(rows, failed.rowsAtFault())) {
                 halves(rows);
             }
         }

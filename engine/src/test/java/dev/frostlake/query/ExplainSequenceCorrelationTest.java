@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Test;
  * NEXTVAL would draw, so the sequence does not move, and the run draws one value for each row. The plans and the run's
  * answer are the engine's own; the value the sequence gives next is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ExplainSequenceCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test

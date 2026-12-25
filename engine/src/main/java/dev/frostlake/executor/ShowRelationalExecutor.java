@@ -280,7 +280,7 @@ final class ShowRelationalExecutor {
     /**
      * One SHOW DATABASES row; with {@code history}, followed by its {@code dropped_on}. The SNOWFLAKE database is the
      * application its ACCOUNT_USAGE share comes from: of origin {@code SNOWFLAKE.ACCOUNT_USAGE}, owned by no role,
-     * retained for no day (live-verified).
+     * retained for no day (live-verified). A secondary database's origin is its primary.
      */
     private Row databaseRow(final Database db, final boolean current, final boolean history,
                             final Instant droppedOn) {
@@ -290,7 +290,7 @@ final class ShowRelationalExecutor {
                 db.getName(),
                 "N",
                 current ? "Y" : "N",
-                system ? SystemDatabase.ORIGIN : "",
+                system ? SystemDatabase.ORIGIN : db.getReplicaOf() != null ? db.getReplicaOf() : "",
                 system ? "" : db.getOwner(),
                 ShowResultHelpers.text(db.getComment()),
                 // options is where SHOW spells transience: the word TRANSIENT, or nothing at all for
@@ -647,7 +647,7 @@ final class ShowRelationalExecutor {
                         // refresh that keeps it current is what reads them.
                         "ON",
                         "OFF", null, null,
-                        "N", "N", "ROLE", "N", "N", "N", "Y", "N", "N", "OFF", "OFF"
+                        "N", "N", "ROLE", "N", "N", "N", "Y", "N", dt.isInteractive() ? "Y" : "N", "OFF", "OFF"
                     )));
                 }
             }

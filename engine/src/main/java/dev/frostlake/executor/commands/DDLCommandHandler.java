@@ -289,6 +289,9 @@ public class DDLCommandHandler implements CommandHandler {
             } else if (ctx.DYNAMIC() != null && ctx.TABLE() != null
                     && (ctx.dynamicTableOptions() != null || ctx.CLONE() != null)) {
                 return relationalHandler.handleCreateDynamicTable(ctx, ifNotExists);
+            } else if (InteractiveDynamicTables.createsOne(ctx)) {
+                return new InteractiveDynamicTables(this, relationalHandler, createTableHandler, queryExecutor)
+                    .create(ctx, ifNotExists);
             } else if (ctx.TABLE() != null) {
                 return createTableHandler.handleCreateTable(ctx, ifNotExists);
             } else if (ctx.VIEW() != null && ctx.MATERIALIZED() == null) {
@@ -706,6 +709,9 @@ public class DDLCommandHandler implements CommandHandler {
                 throw new RuntimeException(SqlCompilationError.doesNotExist("Dynamic table", sourceQualified));
             }
             sourceDynamicTable = sourceSchema.getDynamicTable(sourceObjectName);
+            if (sourceDynamicTable.isInteractive()) {
+                throw new RuntimeException(InteractiveTables.refusal("CREATE STREAM", sourceObjectName));
+            }
             // A table its every refresh rewrites whole has no changes to track, append-only or not (live-verified).
             if (sourceDynamicTable.refreshesFull()) {
                 throw new RuntimeException("Change tracking is not supported on dynamic tables with 'FULL' REFRESH_MODE"
@@ -717,6 +723,10 @@ public class DDLCommandHandler implements CommandHandler {
         } else if (sourceType == StreamSourceType.TABLE) {
             if (kind.EVENT() != null && !sourceSchema.hasTable(sourceObjectName)) {
                 throw new RuntimeException(SqlCompilationError.doesNotExist("Event table", sourceQualified));
+            }
+            if (!sourceSchema.hasTable(sourceObjectName)
+                    && InteractiveDynamicTables.holds(sourceSchema, sourceObjectName)) {
+                throw new RuntimeException(InteractiveTables.refusal("CREATE STREAM", sourceObjectName));
             }
             if (!sourceSchema.hasTable(sourceObjectName) && sourceSchema.hasDynamicTable(sourceObjectName)) {
                 throw new RuntimeException(SqlCompilationError.objectOfOtherType("DYNAMIC_TABLE", "TABLE"));
@@ -1381,8 +1391,8 @@ public class DDLCommandHandler implements CommandHandler {
         final String newName = target[target.length - 1];
         final Schema destination = catalog.getDatabase(targetDatabase).getSchema(targetSchema);
         queryExecutor.refuseHiddenName("DYNAMIC_TABLE", destination, target, false, null);
-        queryExecutor.requireCreatePrivilege(Privilege.CREATE_DYNAMIC_TABLE, "SCHEMA",
-            new String[] {targetDatabase, targetSchema});
+        queryExecutor.requireCreatePrivilege(dt.isInteractive() ? Privilege.CREATE_INTERACTIVE_TABLE
+            : Privilege.CREATE_DYNAMIC_TABLE, "SCHEMA", new String[] {targetDatabase, targetSchema});
         if (destination.relationKindOf(newName) != null) {
             throw namedAsWritten(new NameTakenException(SqlCompilationError.of(
                 "Object '" + SqlIdentifiers.spellCanonical(newName) + "' already exists.")), target);
@@ -1497,6 +1507,9 @@ public class DDLCommandHandler implements CommandHandler {
     }
 
     public void alterDynamicTableAsTable(final DynamicTable dt, final FrostlakeParser.TableActionContext action) {
+        if (dt.isInteractive()) {
+            InteractiveTables.refuseColumnChange(dt.getName(), action);
+        }
         if (action.SWAP() != null) {
             throw new RuntimeException(SqlCompilationError.objectOfOtherType("TABLE", "DYNAMIC_TABLE"));
         }
@@ -1520,7 +1533,8 @@ public class DDLCommandHandler implements CommandHandler {
             throw new RuntimeException("Cannot rename column '" + SqlIdentifiers.canonical(action.identifier(0))
                 + "' which belongs to a clustering key\n");
         } else {
-            throw new RuntimeException(SqlCompilationError.objectOfOtherType("DYNAMIC_TABLE", "TABLE"));
+            throw new RuntimeException(SqlCompilationError.objectOfOtherType(
+                dt.isInteractive() ? "INTERACTIVE_TABLE" : "DYNAMIC_TABLE", "TABLE"));
         }
         dt.markDdl(catalog.currentUserForDdl());
     }
@@ -1561,6 +1575,10 @@ public class DDLCommandHandler implements CommandHandler {
             throw new RuntimeException(SqlCompilationError.objectOfOtherType("TABLE", "DYNAMIC_TABLE"));
         }
         final DynamicTable dt = schema.getDynamicTable(dtName);
+        if (dt.isInteractive()) {
+            // An interactive table that refreshes itself is altered under its own kind.
+            throw new RuntimeException(SqlCompilationError.objectOfOtherType("INTERACTIVE_TABLE", "DYNAMIC_TABLE"));
+        }
 
         if (action.RECLUSTER() != null) {
             // Only a table with a clustering key reclusters, as for a plain table.
@@ -1580,23 +1598,13 @@ public class DDLCommandHandler implements CommandHandler {
             swapDynamicTables(schema, dt, action.qualifiedName());
             logger.trace("Swapped dynamic table {} with {}", qn, getText(action.qualifiedName()));
         } else if (action.SUSPEND() != null) {
-            dt.setState(State.SUSPENDED);
-            dt.setSchedulingState("SUSPENDED");
-            dt.setLastSuspendedOn(StatementClock.instant());
+            schedule(dt, false);
             logger.trace("Suspended dynamic table: {}", qn);
         } else if (action.RESUME() != null) {
-            dt.setState(State.RUNNING);
-            dt.setSchedulingState("ACTIVE");
-            dt.setLastSuspendedOn(null);
+            schedule(dt, true);
             logger.trace("Resumed dynamic table: {}", qn);
         } else if (action.REFRESH() != null) {
-            // What the refresh holds is what a listing counts from now on, and what the next refresh compares.
-            final DynamicTableRefreshOutcome outcome = queryExecutor.refreshDynamicTableManually(schema, dt);
-            final long[] changed = outcome.getChanged();
-            logger.trace("Refreshed dynamic table: {}", qn);
-            // The table refreshed is the one the statement names, which a swap may have made another meanwhile.
-            return refreshResult(schema.qualifiedName(outcome.getRefreshed().getName()), changed,
-                outcome.getRefreshedCount(), outcome.getRefreshed().getLastRefreshedTime());
+            return refresh(schema, dt);
         } else if (action.SET() != null) {
             for (final FrostlakeParser.DynamicTableSettingContext setting : action.dynamicTableSetting()) {
                 applyDynamicTableSetting(dt, setting);
@@ -1607,6 +1615,29 @@ public class DDLCommandHandler implements CommandHandler {
             }
         }
         return null;
+    }
+
+    /** Resumes or suspends a dynamic table's refreshes on the schedule. */
+    void schedule(final DynamicTable dt, final boolean resumed) {
+        dt.setState(resumed ? State.RUNNING : State.SUSPENDED);
+        dt.setSchedulingState(resumed ? "ACTIVE" : "SUSPENDED");
+        dt.setLastSuspendedOn(resumed ? null : StatementClock.instant());
+    }
+
+    /**
+     * Refreshes a dynamic table by hand, the tables it reads first, and answers what the statement does.
+     *
+     * @param schema the table's schema
+     * @param dt     the table
+     * @return the statement's row (see {@link #refreshResult})
+     */
+    ResultSet refresh(final Schema schema, final DynamicTable dt) {
+        // What the refresh holds is what a listing counts from now on, and what the next refresh compares.
+        final DynamicTableRefreshOutcome outcome = queryExecutor.refreshDynamicTableManually(schema, dt);
+        logger.trace("Refreshed dynamic table: {}", dt.getName());
+        // The table refreshed is the one the statement names, which a swap may have made another meanwhile.
+        return refreshResult(schema.qualifiedName(outcome.getRefreshed().getName()), outcome.getChanged(),
+            outcome.getRefreshedCount(), outcome.getRefreshed().getLastRefreshedTime());
     }
 
     /**
@@ -1979,33 +2010,8 @@ public class DDLCommandHandler implements CommandHandler {
             }
             throw new RuntimeException("Unsupported feature 'UNDROP not supported for objects of type ALERT'.");
         }
-        if (ctx.DYNAMIC() != null) {
-            final String[] parts = undroppedParts(ctx);
-            final String name = QualifiedName.join(parts);
-            final String databaseName = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
-            final Schema schema = undropSchema(parts);
-            final String tableName = parts[parts.length - 1];
-            if (schema.hasDynamicTable(tableName)) {
-                throw new RuntimeException(SqlCompilationError.of(
-                    "Object '" + SqlIdentifiers.spellCanonical(tableName) + "' already exists."));
-            }
-            final String key = "DYNAMIC TABLE:" + QualifiedName.key(databaseName, schema.getName(), tableName);
-            final DroppedObject dropped = catalog.takeDropped(key);
-            if (dropped == null || dropped.getObject() == null) {
-                throw new RuntimeException("Dynamic_table " + tableName + " did not exist or was purged.");
-            }
-            requireRestorable("DYNAMIC_TABLE", (DynamicTable) dropped.getObject(), schema.qualifiedName(tableName),
-                key, dropped, schema, Privilege.CREATE_DYNAMIC_TABLE);
-            try {
-                schema.addDynamicTable((DynamicTable) dropped.getObject());
-            } catch (final RuntimeException taken) {
-                // Another kind holds the name: the dropped version stays for a later UNDROP.
-                catalog.recordDropped(key, dropped);
-                throw taken;
-            }
-            // UNDROP is a DDL: LAST_DDL and LAST_DDL_BY move to it.
-            ((DynamicTable) dropped.getObject()).markDdl(catalog.currentUserForDdl());
-            logger.trace("Undropped dynamic table: {}", name);
+        if (ctx.DYNAMIC() != null || ctx.TABLE() != null && ctx.ICEBERG() == null && restoresInteractive(ctx)) {
+            undropDynamicTable(undroppedParts(ctx), ctx.DYNAMIC() == null);
         } else if (ctx.TABLE() != null) {
             final String[] parts = undroppedParts(ctx);
             final String name = QualifiedName.join(parts);
@@ -2144,6 +2150,71 @@ public class DDLCommandHandler implements CommandHandler {
             logger.trace("Undropped database: {}", name);
         }
         return null;
+    }
+
+    /**
+     * UNDROP DYNAMIC TABLE, and UNDROP TABLE of an interactive table that refreshes itself.
+     *
+     * @param parts       the name's parts
+     * @param interactive whether the statement restores an interactive table
+     */
+    private void undropDynamicTable(final String[] parts, final boolean interactive) {
+        final String name = QualifiedName.join(parts);
+        final String databaseName = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
+        final Schema schema = undropSchema(parts);
+        final String tableName = parts[parts.length - 1];
+        if (schema.hasDynamicTable(tableName)) {
+            throw new RuntimeException(SqlCompilationError.of(
+                "Object '" + SqlIdentifiers.spellCanonical(tableName) + "' already exists."));
+        }
+        final String key = "DYNAMIC TABLE:" + QualifiedName.key(databaseName, schema.getName(), tableName);
+        if (!interactive && newestInteractive(key) != null) {
+            // An interactive table is restored as a table is, by UNDROP TABLE.
+            throw new RuntimeException("Dynamic_table " + tableName + " did not exist or was purged.");
+        }
+        final DroppedObject dropped = catalog.takeDropped(key);
+        if (dropped == null || dropped.getObject() == null) {
+            throw new RuntimeException("Dynamic_table " + tableName + " did not exist or was purged.");
+        }
+        requireRestorable("DYNAMIC_TABLE", (DynamicTable) dropped.getObject(), schema.qualifiedName(tableName),
+            key, dropped, schema, interactive ? Privilege.CREATE_INTERACTIVE_TABLE
+                : Privilege.CREATE_DYNAMIC_TABLE);
+        try {
+            schema.addDynamicTable((DynamicTable) dropped.getObject());
+        } catch (final RuntimeException taken) {
+            // Another kind holds the name: the dropped version stays for a later UNDROP.
+            catalog.recordDropped(key, dropped);
+            throw taken;
+        }
+        // UNDROP is a DDL: LAST_DDL and LAST_DDL_BY move to it.
+        ((DynamicTable) dropped.getObject()).markDdl(catalog.currentUserForDdl());
+        logger.trace("Undropped dynamic table: {}", name);
+    }
+
+    /** The version of a dropped dynamic table an UNDROP would bring back, where it is an interactive table; or null. */
+    private DroppedObject newestInteractive(final String key) {
+        final List<DroppedObject> versions = catalog.droppedVersions().get(key);
+        final DroppedObject newest = versions == null || versions.isEmpty() ? null : versions.get(versions.size() - 1);
+        return newest != null && newest.getObject() instanceof DynamicTable
+            && ((DynamicTable) newest.getObject()).isInteractive() ? newest : null;
+    }
+
+    /**
+     * Whether an UNDROP TABLE brings back an interactive table that refreshes itself: the version of the name dropped
+     * last, among the tables' and these.
+     */
+    private boolean restoresInteractive(final FrostlakeParser.UndropStatementContext ctx) {
+        final String[] parts = undroppedParts(ctx);
+        final String databaseName = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
+        final Schema schema = undropSchema(parts);
+        final String key = QualifiedName.key(databaseName, schema.getName(), parts[parts.length - 1]);
+        final DroppedObject interactive = newestInteractive("DYNAMIC TABLE:" + key);
+        if (interactive == null) {
+            return false;
+        }
+        final List<DroppedObject> tables = catalog.droppedVersions().get("TABLE:" + key);
+        return tables == null || tables.isEmpty()
+            || interactive.getDroppedOn().isAfter(tables.get(tables.size() - 1).getDroppedOn());
     }
 
     /**

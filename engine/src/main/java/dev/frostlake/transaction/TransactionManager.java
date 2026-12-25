@@ -998,8 +998,17 @@ public class TransactionManager {
         scopeDepth.set(Integer.valueOf(aside.scopeDepth()));
     }
 
+    /**
+     * Whether this thread runs in a transaction: one it is bound to that is open, or was aborted and waits for its
+     * session to acknowledge it. One another thread committed or rolled back meanwhile is over, though the thread's
+     * binding to it is dropped only as its next statement begins (see {@link #dropEndedBinding}).
+     *
+     * @return whether a transaction is active
+     */
     public boolean hasActiveTransaction() {
-        return currentTransaction.get() != null;
+        final Transaction txn = currentTransaction.get();
+        return txn != null && (activeTransactions.get(txn.getId()) == txn
+            || abortedTransactions.get(txn.getId()) == txn);
     }
 
     /**

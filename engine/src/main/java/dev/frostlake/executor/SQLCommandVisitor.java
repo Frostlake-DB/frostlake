@@ -368,6 +368,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (catalog != null) {
                 SharedDatabaseCreates.refuse(ctx, catalog);
                 SharedDatabaseCreates.refuseChange(ctx, catalog);
+                SecondaryDatabaseWrites.refuse(ctx, queryExecutor);
             }
             CreateNamespaceHandler.refuseOrAlterSchemaTags(ctx);
             TagValues.requireAll(ctx, queryExecutor);

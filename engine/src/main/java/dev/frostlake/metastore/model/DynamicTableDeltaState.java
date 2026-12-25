@@ -25,7 +25,7 @@ import java.util.Map;
  * of reading its query whole: the input's rows as the last refresh read them - a table's lists of rows, which share
  * every row with the table, or a dynamic table's refresh - and, once a refresh by change has run, where the rows
  * each input row answered stand among the table's own. Kept in memory alone: an engine that starts again refreshes
- * each table by its query once.
+ * each table by its query once, but for a table whose last refresh its write-ahead log put back.
  */
 public final class DynamicTableDeltaState {
 

@@ -153,6 +153,10 @@ public final class ValueComparisons {
         if (!(value instanceof Number)) {
             return value;
         }
+        if (value instanceof Long) {
+            // A whole number of this size is its own canonical form: the very object, none made anew.
+            return value;
+        }
         if (value instanceof Double && (((Double) value).isNaN() || ((Double) value).isInfinite())) {
             return value;
         }

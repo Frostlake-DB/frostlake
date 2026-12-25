@@ -134,9 +134,12 @@ public class IcebergExternalCatalogTableTest extends MeasuredCellsTestSupport {
         assertEngineAnswer(refused, "SELECT a FROM ix_plain WHERE a IN (SELECT 1 FROM ix_glue_t)");
         assertEngineAnswer(refused, "WITH c AS (SELECT * FROM ix_glue_t) SELECT COUNT(*) FROM c");
         assertEngineAnswer(refused, "CREATE TABLE ix_copy AS SELECT * FROM ix_glue_t");
-        // A view over it is a definition, and is refused when it is read.
-        assertEngineAnswer("View IX_VIEW successfully created.", "CREATE VIEW ix_view AS SELECT * FROM ix_glue_t");
-        assertEngineAnswer(refused, "SELECT * FROM ix_view");
+        // A view over it would have no columns to tell: it is refused as it is created, and the view there stands.
+        assertEngineAnswer(refused, "CREATE VIEW ix_view AS SELECT * FROM ix_glue_t");
+        assertEngineAnswer(refused, "CREATE VIEW ix_view (n) AS SELECT COUNT(*) FROM ix_glue_t");
+        assertEngineAnswer("View IX_VIEW successfully created.", "CREATE VIEW ix_view AS SELECT a FROM ix_plain");
+        assertEngineAnswer(refused, "CREATE OR REPLACE VIEW ix_view AS SELECT p.a FROM ix_plain p JOIN ix_glue_t ON TRUE");
+        assertEngineAnswer("1", "SELECT * FROM ix_view");
         assertEngineAnswer(refused, "INSERT INTO ix_plain SELECT 1 FROM ix_glue_t");
         assertEngineAnswer(refused, "INSERT INTO ix_glue_t VALUES (1)");
         assertEngineAnswer(refused, "INSERT OVERWRITE INTO ix_glue_t SELECT a FROM ix_plain");

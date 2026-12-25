@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * subquery is computed for each outer row. Those four cells are the engine's own answer; every other cell is
  * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class GreatestBetweenNullFoldTest extends MeasuredCellsTestSupport {
 
     @Test

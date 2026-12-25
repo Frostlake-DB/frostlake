@@ -5,6 +5,9 @@ the scheduler's sweep for a table whose target lag has passed, or the one a `CRE
 What a refresh answers, what `DYNAMIC_TABLE_REFRESH_HISTORY` records and what a stream on the table reads are the
 same whichever way the refresh takes; the ways differ in what they cost.
 
+An interactive table created with a TARGET_LAG is a dynamic table here in all that follows, but for one thing: `ALTER
+INTERACTIVE TABLE … REFRESH` sent for itself holds the engine alone from its look to its publication.
+
 ## The three steps
 
 1. **Look.** Did anything the table reads change, and which way does the refresh take? Nothing is computed.
@@ -71,8 +74,10 @@ Everything else holds the engine alone from its look to its publication, as befo
 - a refresh in a session's open transaction (it reads the transaction's changes), inside a block or a procedure
   that takes its locks statement by statement, inside a task's scheduled run, and the first refresh `CREATE
   DYNAMIC TABLE` runs;
-- every refresh on an engine that keeps a **write-ahead log** (`durability.walEnabled=true`): a logged refresh is
-  replayed where it was logged, from the rows committed up to there, so it must have computed from exactly those;
+- on an engine that keeps a **write-ahead log** (`durability.walEnabled=true`), a refresh a block, a procedure, a
+  task's body or a request of several statements runs: the log holds the statement that carries it, whose replay
+  computes the refresh again from the rows committed up to there, so it must have computed from exactly those
+  ("With the write-ahead log", below, has the refreshes that are logged for themselves);
 - every refresh on an engine nothing serves requests beside (statements sent to an embedded engine one at a time);
 - every refresh with `dynamicTables.refreshBesideRequests=false`.
 
@@ -154,7 +159,8 @@ A table that follows the rule still reads its whole query at a refresh where
 
 - it is the table's first refresh, or the table is reinitialized;
 - the engine has started again since the last refresh (what the refresh follows is kept in memory; an engine
-  recovered from its write-ahead log ran its statements again and follows the change at once);
+  recovered from its write-ahead log follows the change at once where the log holds the table's last refresh and
+  the place its inputs stood at - see "With the write-ahead log");
 - a view or a table's column list the query reads changed, or the input was replaced;
 - the input held no row at the last refresh, or no row it held then is left (`TRUNCATE`, `INSERT OVERWRITE`);
 - the refresh runs under other session parameters than the last one (a time zone, an output format: values the
@@ -194,6 +200,60 @@ item), over the input as the earlier refresh read it.
   read of a dynamic table;
 - one number per input row (where its rows stand among the table's) and one per row of the table (a hash);
 - for a keyed query, each key with the identities of its input rows.
+
+Beside that the table holds its rows once: the rows its next refresh is compared with are the lists its last
+refresh holds, row for row, and a list of their own only for a row that is compared another way than it reads (a
+whole number of a small class, a decimal, a floating-point number or a timestamp with a zone among its values).
+Rows that hold an equal timestamp without a zone - the moment of their batch, the moment a scan saw them - hold
+one object for it between them.
+
+## With the write-ahead log
+
+With `durability.walEnabled=true` a refresh of the schedule, and an `ALTER DYNAMIC TABLE … REFRESH` sent as a request
+of its own, are logged **as what they published**, a record for each table refreshed - not as the statement, and with
+no checkpoint. A record holds the rows that came, which of the rows held before stay, each row's identity and
+micro-partition where they are not what they were, the refresh's row of the history, its data timestamp, and the
+names of its inputs with the place in the log at which it read them. It costs what the refresh changed: a few hundred
+bytes for a refresh that found nothing new. Up to 64 KB of rows lie in the record; more lie in a file in
+`wal-refreshes/` beside the log, which the record names and the next checkpoint removes. The refresh is durable once
+its record is, before anything can read it.
+
+A refresh by the change of its input computes with the engine let go on such an engine as on any other, and writes
+its rows out before it takes the engine again: what is written holding the engine is the short record.
+A refresh by the whole query runs its query holding the engine, as without the log; one that leaves 1,000 new rows or
+more then lets the engine go once to write them out, and is published if no table it read was replaced and no other
+refresh of the table was published meanwhile (rows its inputs took are the next refresh's). Otherwise it is computed
+again and written out holding the engine.
+
+**A restart** puts each refresh back at its own place among the transactions, without running the table's query and
+without reading its inputs. What it brings back is what was there: the rows in their order, their identities and
+micro-partitions, the refreshes kept for time travel with their times, `DYNAMIC_TABLE_REFRESH_HISTORY` (a refresh that
+failed included), the changes pending in the streams on the table. The table's next refresh goes on by the change of
+its input, from where the logged one looked, after one pass over the input that maps the table's rows. It reads its
+whole query instead - and lists every input as changed - where the log cannot say what the refresh read:
+
+- a checkpoint was written after the table's last refresh, or between that refresh's look and its publication: a
+  snapshot keeps the table's rows and not what the next refresh follows;
+- work the log did not hold yet was applied when the refresh looked or was published: a task's run whose checkpoint
+  waits for another session's transaction;
+- the replay did not store the rows the engine first stored (it tells by the number of rows stored, each input's
+  row count and a few of its rows), or could not re-apply something the log holds.
+
+What differs after a restart: the first refresh, the one `CREATE DYNAMIC TABLE` ran, is run again by the replay of the
+CREATE, as one inside a block is by the replay of the block: its times in the history are those of the statement's
+start, its `QUERY_ID` is another. A refresh whose file is gone or unreadable is listed by
+`DatabaseEngine.getWalReplayFailures()`; its table keeps the rows of the refresh before.
+
+A process that ends while a refresh computes, or before its record is whole, leaves the table as the refresh before
+left it; what it had written out is removed at the next start.
+
+An engine of a version that does not know these records stops its replay at the first of them, keeps the log as it
+was in a copy beside it and says so (`durability.walReplayStrict=true` refuses to start), as with any record it does
+not know. Write a checkpoint before going back to such a version.
+
+The log grows by what refreshes change until a checkpoint is written: the schedule's refreshes no longer write one
+each, so set `durability.checkpointInterval` on an engine that runs for long. A refresh counts towards it as a
+transaction does.
 
 ## A clustering key: the rows grouped for the reads on the key
 
@@ -239,6 +299,12 @@ of its values with no ORDER BY comes value by value from the grouped list and in
 | `dynamicTables.verifyDelta` | `false` | On, every refresh by change is also computed from the whole query and compared - rows and their kinds, order, identities, statistics, micro-partitions; a difference fails the refresh and names the first one. Costs the whole query at each refresh: for a test environment. |
 
 `storage.clustering=false` switches the chunk statistics, the skipping and the grouped list off together.
+
+`storage.sharedCells=true` (an experiment, off by default) stores the rows a refresh adds - and the rows written
+to a table - through a small table per column of the values written lately: a cell whose value equals one of them
+is kept as that value's object, so a column of a few hundred distinct timestamps or short texts keeps a few
+hundred objects. A row the refresh keeps from the one before it stays the object it was, and what a read answers
+is the same either way.
 
 An embedding program can ask a table which way its last refresh took: `DynamicTable.getLastRefreshPath()` answers
 `DELTA`, `UNCHANGED` or `FULL: <the reason>`, and `getLastRefreshRowsRead()`, `getLastRefreshKeys()` and

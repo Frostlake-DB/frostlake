@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -22,6 +24,7 @@ import org.junit.jupiter.api.Test;
  * outer name in it correlates nothing, and the subquery is answered. A condition of an IFF they leave open is
  * computed row by row, and the subquery is answered as well (live-verified).
  */
+@AnyCorrelatedSubqueries
 public class SettledConditionInAggregateTest extends MeasuredCellsTestSupport {
 
     @Test

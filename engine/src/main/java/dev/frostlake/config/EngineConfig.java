@@ -92,6 +92,27 @@ public class EngineConfig {
     public static final String PROP_ACCOUNT_NAME = "account.name";
     public static final String PROP_ORGANIZATION_NAME = "organization.name";
     public static final String PROP_SNOWFLAKE_REGION = "snowflake.region";
+    /**
+     * Whether the engine makes itself findable to the other engines of its process as the account of its
+     * organization and account name, for database replication: {@code true} unless set otherwise.
+     */
+    public static final String PROP_REPLICATION_REGISTER = "replication.register";
+    /**
+     * The prefix of the properties that place another account at a server: {@code replication.peer.<ORG>.<ACCOUNT>}
+     * holds its URL, the names in upper case, and the same key with {@code .user} and {@code .password} who to log
+     * in as.
+     */
+    public static final String PROP_REPLICATION_PEER_PREFIX = "replication.peer.";
+    /**
+     * What a replication statement does with an account the engine knows no peer for: {@code accept}, the default,
+     * keeps what the statement declares; {@code refuse} answers that the account does not exist.
+     */
+    public static final String PROP_REPLICATION_UNKNOWN_ACCOUNTS = "replication.unknownAccounts";
+    /**
+     * What the statement timeout of an interactive warehouse does: {@code enforce}, the default, cancels a statement
+     * that outlives it where no fallback warehouse takes it over; {@code report} only shows it in SHOW PARAMETERS.
+     */
+    public static final String PROP_INTERACTIVE_STATEMENT_TIMEOUT = "interactiveWarehouse.statementTimeout";
     public static final String PROP_CONSTRAINTS_ENFORCE_PRIMARY_KEY = "constraints.enforce.primaryKey";
     public static final String PROP_CONSTRAINTS_ENFORCE_UNIQUE_KEY = "constraints.enforce.uniqueKey";
     public static final String PROP_CONSTRAINTS_ENFORCE_TYPES = "constraints.enforce.types";
@@ -134,6 +155,11 @@ public class EngineConfig {
      * nothing reads it.
      */
     public static final String PROP_STORAGE_CLUSTERING = "storage.clustering";
+    /**
+     * Whether a table and a dynamic table keep one object for the equal plain values the rows written to them hold
+     * in a column (see {@link dev.frostlake.storage.SharedCells}). Answers are the same either way; off unless set.
+     */
+    public static final String PROP_STORAGE_SHARED_CELLS = "storage.sharedCells";
     public static final String PROP_PERSISTENCE_ENABLED = "persistence.enabled";
     public static final String PROP_PERSISTENCE_DIRECTORY = "persistence.directory";
     public static final String PROP_DURABILITY_WAL_ENABLED = "durability.walEnabled";
@@ -154,9 +180,23 @@ public class EngineConfig {
      * limit. A statement that builds more is refused, and the sessions beside it go on.
      */
     public static final String PROP_QUERY_MEMORY_LIMIT_MB = "query.memory.limitMb";
+    /**
+     * Which correlated subqueries are answered: {@code restricted}, the default, refuses the shapes an account
+     * refuses, and {@code any} computes a correlated subquery for each outer row whatever its shape. The setting
+     * also decides whether a LEFT or a FULL JOIN of a lateral subquery written without ON keeps the rows to its left
+     * the subquery answers none for: dropped under {@code restricted}, kept under {@code any}.
+     */
+    public static final String PROP_QUERY_CORRELATED_SUBQUERIES = "query.correlatedSubqueries";
     public static final String PROP_QUERY_RESULT_CACHE_SIZE = "query.result.cache.size";
     /** How many cells (values, over every row) the results kept for RESULT_SCAN may hold together. */
     public static final String PROP_QUERY_RESULT_CACHE_CELLS = "query.result.cache.cells";
+    /**
+     * How many megabytes the results kept for RESULT_SCAN may hold together, by an estimate of their size, before the
+     * oldest are let go; 0 for no limit.
+     */
+    public static final String PROP_QUERY_RESULT_CACHE_LIMIT_MB = "query.result.cache.limitMb";
+    /** The megabytes the results kept for RESULT_SCAN may hold when the configuration names none. */
+    public static final int DEFAULT_QUERY_RESULT_CACHE_LIMIT_MB = 256;
     /** The cell budget of the results kept for RESULT_SCAN when the configuration names none. */
     public static final int DEFAULT_QUERY_RESULT_CACHE_CELLS = 2_000_000;
     public static final String PROP_STAGE_S3_LOCAL_ROOT = "stage.s3.localRoot";
@@ -313,6 +353,7 @@ public class EngineConfig {
         properties.setProperty(PROP_QUERY_HISTORY_SIZE, "10000");
         properties.setProperty(PROP_QUERY_RESULT_CACHE_SIZE, "500");
         properties.setProperty(PROP_QUERY_RESULT_CACHE_CELLS, String.valueOf(DEFAULT_QUERY_RESULT_CACHE_CELLS));
+        properties.setProperty(PROP_QUERY_RESULT_CACHE_LIMIT_MB, String.valueOf(DEFAULT_QUERY_RESULT_CACHE_LIMIT_MB));
         properties.setProperty(PROP_STAGE_S3_LOCAL_ROOT, DEFAULT_STAGE_S3_LOCAL_ROOT);
         properties.setProperty(PROP_STAGE_S3_LOCAL_MAPPINGS, "");
         properties.setProperty(PROP_STAGE_S3_FETCH, "false");
@@ -501,6 +542,47 @@ public class EngineConfig {
         return getProperty(PROP_ORGANIZATION_NAME, DEFAULT_ORGANIZATION_NAME).toUpperCase(Locale.ROOT);
     }
 
+    /** Whether the engine registers itself as an account the other engines of its process can replicate from. */
+    public boolean isReplicationRegistered() {
+        return getBooleanProperty(PROP_REPLICATION_REGISTER, true);
+    }
+
+    /**
+     * Whether the statement timeout of an interactive warehouse ends a statement.
+     *
+     * @return true for {@code interactiveWarehouse.statementTimeout=enforce}, the default; false for {@code report}
+     * @throws IllegalArgumentException for any other value
+     */
+    public boolean endsInteractiveStatements() {
+        final String value = getProperty(PROP_INTERACTIVE_STATEMENT_TIMEOUT, "enforce").trim();
+        if ("enforce".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("report".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalArgumentException(PROP_INTERACTIVE_STATEMENT_TIMEOUT + " is 'enforce' or 'report', not '"
+            + value + "'");
+    }
+
+    /**
+     * Whether a replication statement that names an account the engine knows no peer for is refused.
+     *
+     * @return true for {@code replication.unknownAccounts=refuse}; false for {@code accept}, the default
+     * @throws IllegalArgumentException for any other value
+     */
+    public boolean refusesUnknownReplicationAccounts() {
+        final String value = getProperty(PROP_REPLICATION_UNKNOWN_ACCOUNTS, "accept").trim();
+        if ("accept".equalsIgnoreCase(value)) {
+            return false;
+        }
+        if ("refuse".equalsIgnoreCase(value)) {
+            return true;
+        }
+        throw new IllegalArgumentException(PROP_REPLICATION_UNKNOWN_ACCOUNTS + " is 'accept' or 'refuse', not '"
+            + value + "'");
+    }
+
     public boolean isEnforcePrimaryKey() {
         return getBooleanProperty(PROP_CONSTRAINTS_ENFORCE_PRIMARY_KEY, false);
     }
@@ -597,6 +679,25 @@ public class EngineConfig {
     /** The megabytes a statement's intermediate results may hold together; 0 for no limit. */
     public long getQueryMemoryLimitMb() {
         return Math.max(0, getIntProperty(PROP_QUERY_MEMORY_LIMIT_MB, 0));
+    }
+
+    /**
+     * Whether a correlated subquery is refused for its shape, and a lateral subquery joined LEFT or FULL without ON
+     * drops the rows it answers none for (see {@link #PROP_QUERY_CORRELATED_SUBQUERIES}).
+     *
+     * @return true for {@code query.correlatedSubqueries=restricted}, the default; false for {@code any}
+     * @throws IllegalArgumentException for any other value
+     */
+    public boolean isCorrelatedSubqueriesRestricted() {
+        final String value = getProperty(PROP_QUERY_CORRELATED_SUBQUERIES, "restricted").trim();
+        if ("restricted".equalsIgnoreCase(value)) {
+            return true;
+        }
+        if ("any".equalsIgnoreCase(value)) {
+            return false;
+        }
+        throw new IllegalArgumentException(PROP_QUERY_CORRELATED_SUBQUERIES + " is 'restricted' or 'any', not '"
+            + value + "'");
     }
 
     public String getSecretsKeyFile() {
@@ -755,6 +856,16 @@ public class EngineConfig {
     }
 
     /**
+     * How many bytes the results kept for RESULT_SCAN may hold together, by an estimate, before the oldest are let go.
+     *
+     * @return the budget, {@link Long#MAX_VALUE} for no limit
+     */
+    public long getQueryResultCacheBytes() {
+        final long megabytes = getIntProperty(PROP_QUERY_RESULT_CACHE_LIMIT_MB, DEFAULT_QUERY_RESULT_CACHE_LIMIT_MB);
+        return megabytes <= 0 ? Long.MAX_VALUE : megabytes * 1024L * 1024L;
+    }
+
+    /**
      * Local filesystem base for resolving {@code s3://bucket/key} references (an unmapped key resolves to
      * {@code <root>/bucket/key}). Lets JARs that live in S3-backed stages in production be loaded from local
      * disk for local/CI testing. Defaults to {@code ~/.frostlake_stages/s3}. See {@link S3PathResolver}.
@@ -861,6 +972,16 @@ public class EngineConfig {
      */
     public boolean isStorageClustering() {
         return getBooleanProperty(PROP_STORAGE_CLUSTERING, true);
+    }
+
+    /**
+     * Whether stored rows share the objects of equal plain values (see {@link #PROP_STORAGE_SHARED_CELLS}); off
+     * unless set.
+     *
+     * @return whether rows are stored through the shared values of their columns
+     */
+    public boolean isStorageSharedCells() {
+        return getBooleanProperty(PROP_STORAGE_SHARED_CELLS, false);
     }
 
     /**

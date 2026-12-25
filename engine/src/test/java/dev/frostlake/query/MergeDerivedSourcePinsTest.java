@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * aggregate under a WHERE that drops rows. The cells over a varying column are the engine's own answer; every other
  * cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
 
     @BeforeEach

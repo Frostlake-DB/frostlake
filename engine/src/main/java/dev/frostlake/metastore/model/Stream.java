@@ -124,6 +124,8 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
     private List<List<Object>> refreshImage;
     /** The identities of {@link #refreshImage}'s rows, in its order, or null when not known. */
     private List<String> refreshImageIds;
+    /** The number given last to a change of a source no DML writes (see {@link #getChangesNumbered}). */
+    private long changesNumbered;
 
     public Stream(final String name, final String sourceTableName, final StreamType streamType) {
         this(name, sourceTableName, StreamSourceType.TABLE, streamType, false);
@@ -500,12 +502,20 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
     }
 
     /**
-     * Notes a version a commit wrote of a table the stream reads.
+     * Notes a version a commit wrote of a table the stream reads. Each version of a table is a moment of its own: one
+     * whose statement started in the millisecond of the version before it is a millisecond after that one, so that a
+     * listing ordered by the time tells the versions in the order they were written.
      *
      * @param version the version
      */
     public synchronized void addVersion(final StreamVersion version) {
         changeCount++;
+        for (int i = versions.size() - 1; i >= 0; i--) {
+            if (versions.get(i).getBaseTable().equals(version.getBaseTable())) {
+                versions.add(version.following(versions.get(i)));
+                return;
+            }
+        }
         versions.add(version);
     }
 
@@ -1043,6 +1053,22 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
         return refreshImage;
     }
 
+    /**
+     * The number the stream's last change of a source no DML writes was given: a refresh of a dynamic table whose rows
+     * are not known by identity, or of a stage's directory, numbers its changes, and a change of the same number would
+     * be taken for the same row. An engine that restores the stream goes on from here.
+     *
+     * @return the number, or 0 where none was given
+     */
+    public synchronized long getChangesNumbered() {
+        return changesNumbered;
+    }
+
+    /** Keeps the number given last (see {@link #getChangesNumbered}). */
+    public synchronized void setChangesNumbered(final long number) {
+        this.changesNumbered = number;
+    }
+
     public void setRefreshImage(final List<List<Object>> refreshImage) {
         this.refreshImage = refreshImage;
         this.refreshImageIds = null;
@@ -1103,6 +1129,7 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
         initialRecords = source.initialRecords == null ? null : new ArrayList<>(source.initialRecords);
         refreshImage = source.refreshImage == null ? null : new ArrayList<>(source.refreshImage);
         refreshImageIds = source.refreshImageIds == null ? null : new ArrayList<>(source.refreshImageIds);
+        changesNumbered = source.changesNumbered;
         lastConsumedAt = source.lastConsumedAt;
     }
 

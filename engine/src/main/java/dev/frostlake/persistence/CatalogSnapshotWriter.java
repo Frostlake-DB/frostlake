@@ -256,6 +256,13 @@ final class CatalogSnapshotWriter {
         dbSnapshot.owner = db.getOwner();
         dbSnapshot.readOnly = db.isReadOnly();
         dbSnapshot.replicaOf = db.getReplicaOf();
+        dbSnapshot.replicaIdentities = db.getReplicaIdentities().isEmpty() ? null
+            : new HashMap<>(db.getReplicaIdentities());
+        dbSnapshot.replicationPrimary = db.isReplicationPrimary();
+        dbSnapshot.replicationAccounts = db.getReplicationAccounts().isEmpty() ? null
+            : new ArrayList<String>(db.getReplicationAccounts());
+        dbSnapshot.failoverAccounts = db.getFailoverAccounts().isEmpty() ? null
+            : new ArrayList<String>(db.getFailoverAccounts());
         RestCatalogSnapshots.saveDatabase(db, dbSnapshot);
 
         // Save schemas
@@ -558,6 +565,7 @@ final class CatalogSnapshotWriter {
                     streamSnapshot.initialRecords.add(recordSnapshot(rec));
                 }
             }
+            streamSnapshot.changesNumbered = stream.getChangesNumbered();
             if (stream.getRefreshImage() != null) {
                 streamSnapshot.refreshImage = new ArrayList<>();
                 for (final List<Object> row : stream.getRefreshImage()) {
@@ -902,6 +910,8 @@ final class CatalogSnapshotWriter {
                 }
             }
             dtSnapshot.transientTable = dt.isTransient();
+            dtSnapshot.interactive = dt.isInteractive();
+            dtSnapshot.initializationWarehouse = dt.getInitializationWarehouse();
             dtSnapshot.createText = dt.getCreateText();
             if (dt.getCreateNameFrom() >= 0) {
                 dtSnapshot.createNameFrom = Integer.valueOf(dt.getCreateNameFrom());

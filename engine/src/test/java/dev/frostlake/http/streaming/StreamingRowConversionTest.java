@@ -139,6 +139,36 @@ public class StreamingRowConversionTest extends StreamingEndpointTestBase {
     }
 
     @Test
+    public void theRowsAtFaultAreFoundTogetherAndNotByLoadingHalves() throws Exception {
+        sql("CREATE OR REPLACE TABLE SDB.PUBLIC.F (ID NUMBER(10,0) NOT NULL, NAME VARCHAR(5))");
+        final String token = open("F-STREAMING", "C");
+        final String[] batch = new String[3000];
+        int bad = 0;
+        for (int i = 0; i < batch.length; i++) {
+            final boolean faulty = i % 111 == 17;
+            // By turns a text that is no number, a text too long and a missing key.
+            final String row = !faulty ? "{\"id\":" + i + "}" : bad % 3 == 0 ? "{\"id\":\"bad " + i + "\"}"
+                : bad % 3 == 1 ? "{\"id\":" + i + ",\"name\":\"too long " + i + "\"}" : "{\"name\":\"n\"}";
+            bad += faulty ? 1 : 0;
+            batch[i] = row;
+        }
+        assertEquals(27, bad);
+        append("F-STREAMING", "C", token, "3000", batch);
+        assertEquals(Arrays.asList("2973|2973"), rows("SELECT COUNT(*), COUNT(DISTINCT ID) FROM SDB.PUBLIC.F"));
+        final JsonNode status = status("F-STREAMING", "C");
+        assertEquals(3000L, status.path("rows_parsed").asLong(), status.toString());
+        assertEquals(2973L, status.path("rows_inserted").asLong(), status.toString());
+        assertEquals(27L, status.path("rows_error_count").asLong(), status.toString());
+        assertEquals("3000", status.path("last_committed_offset_token").asString());
+        assertEquals("DML operation to table SDB.PUBLIC.F failed on column ID with error: NULL result in a non-nullable"
+            + " column", status.path("last_error_message").asString());
+        // The channel's opening loads no row; then the batch whole, the others without the rows at fault, and the last of these alone for its sentence.
+        assertEquals(Arrays.asList("2|2"), rows("SELECT COUNT_IF(EXECUTION_STATUS LIKE 'FAILED%'),"
+            + " COUNT_IF(EXECUTION_STATUS = 'SUCCESS') FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY(RESULT_LIMIT => 1000))"
+            + " WHERE QUERY_TEXT LIKE 'INSERT INTO \"SDB\".\"PUBLIC\".\"F\"%'"));
+    }
+
+    @Test
     public void aLargeBatchWithRowsAtFaultLoadsTheOthersInOneCommit() throws Exception {
         sql("CREATE OR REPLACE TABLE SDB.PUBLIC.L (ID NUMBER(10,0), PAD VARCHAR)",
             "CREATE OR REPLACE STREAM SDB.PUBLIC.LS ON TABLE SDB.PUBLIC.L");

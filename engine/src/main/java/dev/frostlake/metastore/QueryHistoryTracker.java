@@ -16,14 +16,18 @@
 
 package dev.frostlake.metastore;
 
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -38,6 +42,12 @@ public class QueryHistoryTracker {
     private final ConcurrentLinkedQueue<QueryHistory> running = new ConcurrentLinkedQueue<>();
     /** The replays of a former engine's logged statements, by the query ID each first answered with. */
     private final Map<String, QueryHistory> anchors = new ConcurrentHashMap<>();
+    /**
+     * The refreshes of dynamic tables the write-ahead log holds, oldest first and as many as the history keeps: each a
+     * place the log's replay passes, by the ID of its row of the refresh history. No statement point names them.
+     */
+    private final Deque<QueryHistory> loggedRefreshes = new ConcurrentLinkedDeque<>();
+    private final AtomicInteger heldRefreshes = new AtomicInteger();
     private final int maxHistorySize;
     private static final int DEFAULT_MAX_HISTORY_SIZE = 10000;
 
@@ -164,7 +174,42 @@ public class QueryHistoryTracker {
         for (final QueryHistory query : anchors.values()) {
             last = laterLogged(last, query, sequence);
         }
+        // So do the refreshes the log holds as what they published, whose statement it does not hold.
+        for (final QueryHistory refresh : loggedRefreshes) {
+            last = laterLogged(last, refresh, sequence);
+        }
         return last;
+    }
+
+    /**
+     * Notes a refresh of a dynamic table the write-ahead log holds as what it published, by this engine or by the
+     * replay: a point between two logged statements is mapped through it as through one of them.
+     *
+     * @param id       the ID of its row of the refresh history, which is the same after a replay
+     * @param sequence the place from which on the refresh is visible
+     */
+    public void noteLoggedRefresh(final String id, final long sequence) {
+        final LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        loggedRefreshes.addLast(QueryHistory.restoredPoint(id, StatementKind.ALTER.name(), now, now, now, sequence,
+            sequence, true, id));
+        if (heldRefreshes.incrementAndGet() > maxHistorySize && loggedRefreshes.pollFirst() != null) {
+            heldRefreshes.decrementAndGet();
+        }
+    }
+
+    /**
+     * The place a logged refresh is visible from (see {@link #noteLoggedRefresh}).
+     *
+     * @param id the ID it was noted by
+     * @return the place, or -1 for an ID no refresh was noted by
+     */
+    public long loggedRefreshVisibleFrom(final String id) {
+        for (final QueryHistory refresh : loggedRefreshes) {
+            if (refresh.getQueryId().equals(id)) {
+                return refresh.getVisibleSequence();
+            }
+        }
+        return -1L;
     }
 
     /** The later of two logged statements visible by a place, the first kept where the second is no such statement. */

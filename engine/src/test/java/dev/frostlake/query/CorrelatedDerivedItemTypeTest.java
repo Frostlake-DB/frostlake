@@ -15,6 +15,7 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Test;
  * NUMBER(38,0), a decimal operand NUMBER(38,1); a FROM-less item, an aliased derived table and a text item keep their
  * types. The value of the one item of plain rows is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedDerivedItemTypeTest extends MeasuredCellsTestSupport {
 
     /** Each query and its columns, and the values one of them answers. */

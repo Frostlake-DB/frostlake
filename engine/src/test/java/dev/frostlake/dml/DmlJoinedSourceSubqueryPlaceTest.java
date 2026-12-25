@@ -16,6 +16,7 @@
 
 package dev.frostlake.dml;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * answers, and one answering several rows fails the statement, {@code SUBQUERY EXECUTION ERROR: Produced more than one
  * row}. The answers are the engine's own.
  */
+@AnyCorrelatedSubqueries
 public class DmlJoinedSourceSubqueryPlaceTest extends MeasuredCellsTestSupport {
 
     @Test

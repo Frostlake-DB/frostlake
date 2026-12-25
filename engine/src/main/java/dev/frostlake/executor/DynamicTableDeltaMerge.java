@@ -77,6 +77,7 @@ final class DynamicTableDeltaMerge {
         final int held = before.size();
         final int coming = addedAt.length;
         final List<List<Object>> addedImage = new ArrayList<>(coming);
+        final boolean[] comparedAsItIs = new boolean[coming];
         final int[] addedHash = new int[coming];
         final Map<RefreshRowKey, DeltaRowClass> classes = new HashMap<>();
         final RefreshHashSet touchedHashes = new RefreshHashSet(removed.length + coming);
@@ -88,7 +89,10 @@ final class DynamicTableDeltaMerge {
             touchedHashes.add(hashes[place]);
         }
         for (int a = 0; a < coming; a++) {
+            // A row that is compared by its own values is held once: the list it is compared by stands for the
+            // row too.
             final List<Object> row = DynamicTableRefreshRecorder.normalized(addedValues.get(a));
+            comparedAsItIs[a] = DynamicTableRefreshRecorder.comparedAsItIs(row, addedValues.get(a));
             addedImage.add(row);
             addedHash[a] = DynamicTableRefreshRecorder.plainHash(row);
             final RefreshRowKey key = new RefreshRowKey(row, addedHash[a]);
@@ -181,7 +185,7 @@ final class DynamicTableDeltaMerge {
         for (int place = 0; place <= held; place++) {
             while (a < coming && addedAt[a] == at) {
                 final int source = addedMatch[a];
-                final List<Object> read = addedValues.get(a);
+                final List<Object> read = comparedAsItIs[a] ? addedImage.get(a) : addedValues.get(a);
                 // A row that comes is the caller's own list, handed over: it is kept as it is.
                 values.add(source >= 0 && DynamicTableRefreshRecorder.sameValues(last.rowAt(source), read)
                     ? last.rowAt(source) : read);
@@ -242,6 +246,7 @@ final class DynamicTableDeltaMerge {
             changes ? new long[] {inserted, copied, deleted, inserted + copied > 0 ? 1 : 0, touched.size()} : null,
             removed, addedAt);
         computed.hashes = newHashes;
+        computed.heldPartitions = partitions;
         return computed;
     }
 

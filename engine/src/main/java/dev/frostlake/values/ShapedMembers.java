@@ -51,9 +51,45 @@ final class ShapedMembers implements Map<String, JsonNode> {
     /** The members where no shape holds their keys, and then all of them; else null. */
     private LinkedHashMap<String, JsonNode> plain;
 
-    /** The shape that holds the keys, or null where a plain map holds the members. */
+    /** The shape that holds the keys, as the keys were learned, or null where a plain map holds the members. */
     ObjectShape shape() {
-        return plain == null ? shape : null;
+        return plain == null ? shape.thawed() : null;
+    }
+
+    /** The values in the order of the shape's keys; the first {@link #size()} of them are the members'. */
+    JsonNode[] heldValues() {
+        return values;
+    }
+
+    /** Whether the members no longer change (see {@link #freeze()}). */
+    boolean isFrozen() {
+        return shape.isFrozen();
+    }
+
+    /**
+     * Ends every change of the members: the object is about to be held by more rows than one, each of which reads
+     * what the others read. From now on what would set, replace or remove a member is refused; reading is as it
+     * was. Members a plain map holds are not frozen, and such an object is never shared.
+     *
+     * @return whether the members are frozen now
+     */
+    boolean freeze() {
+        if (plain != null) {
+            return false;
+        }
+        if (values.length != shape.size()) {
+            values = Arrays.copyOf(values, shape.size());
+        }
+        shape = shape.frozen();
+        return true;
+    }
+
+    /** Refuses a change of members that no longer change. */
+    private void requireChangeable() {
+        if (shape.isFrozen()) {
+            throw new IllegalStateException(
+                "An object that rows share is read alone: a change is made in a copy of it");
+        }
     }
 
     @Override
@@ -101,6 +137,7 @@ final class ShapedMembers implements Map<String, JsonNode> {
 
     @Override
     public JsonNode put(final String key, final JsonNode value) {
+        requireChangeable();
         if (plain != null) {
             return plain.put(key, value);
         }
@@ -147,6 +184,7 @@ final class ShapedMembers implements Map<String, JsonNode> {
 
     @Override
     public JsonNode remove(final Object key) {
+        requireChangeable();
         if (plain != null) {
             return plain.remove(key);
         }
@@ -158,6 +196,7 @@ final class ShapedMembers implements Map<String, JsonNode> {
     }
 
     private JsonNode removeAt(final int index) {
+        requireChangeable();
         final JsonNode before = values[index];
         final int held = shape.size();
         final ObjectShape shorter = shape.without(index);
@@ -169,6 +208,7 @@ final class ShapedMembers implements Map<String, JsonNode> {
 
     @Override
     public void putAll(final Map<? extends String, ? extends JsonNode> members) {
+        requireChangeable();
         for (final Map.Entry<? extends String, ? extends JsonNode> member : members.entrySet()) {
             put(member.getKey(), member.getValue());
         }
@@ -176,6 +216,7 @@ final class ShapedMembers implements Map<String, JsonNode> {
 
     @Override
     public void clear() {
+        requireChangeable();
         plain = null;
         shape = ObjectShape.empty();
         values = NONE;
@@ -444,7 +485,7 @@ final class ShapedMembers implements Map<String, JsonNode> {
         if (that.size() != held) {
             return false;
         }
-        if (that instanceof ShapedMembers && ((ShapedMembers) that).shape() == shape) {
+        if (that instanceof ShapedMembers && ((ShapedMembers) that).shape() == shape.thawed()) {
             final JsonNode[] theirs = ((ShapedMembers) that).values;
             for (int i = 0; i < held; i++) {
                 if (values[i] != theirs[i] && (values[i] == null || !values[i].equals(theirs[i]))) {

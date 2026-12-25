@@ -16,12 +16,15 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
  * A NOT over a HAVING aggregate of a per-group subquery is the anti join it decorrelates into: a group the
  * subquery finds nothing for passes it (all live-verified).
  */
+@AnyCorrelatedSubqueries
 public class HavingNotPerGroupSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test

@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * FALSE for a NULL subject. The cells asserted as the engine's answer, an outer column compared with itself and an item
  * that is the outer row's, are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SettledCorrelationMembershipTest extends MeasuredCellsTestSupport {
 
     @Test

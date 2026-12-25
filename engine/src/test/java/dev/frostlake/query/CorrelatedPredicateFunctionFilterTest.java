@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * other call over the outer row (a call of one argument, IFNULL, IFF, BOOLAND). The cells asserted as the engine's
  * answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupport {
 
     private void tables() {

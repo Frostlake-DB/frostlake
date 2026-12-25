@@ -36,7 +36,9 @@ import java.util.Set;
  *
  * <p>It answers only a probe of the kind every member is, where hashing is the comparison's own: two Numbers
  * compare numerically and scale-insensitively (like {@code BigDecimal.compareTo} — so {@code 5}, {@code 5L},
- * {@code 5.0} are equal), and two texts by their characters. Any other pair converts as {@code value = member}
+ * {@code 5.0} are equal, and a FLOAT beside an exact number meets it as the nearest double, so
+ * {@code 1234567890123456789::FLOAT} is among exact members holding 1234567890123456768), and two texts by their
+ * characters. Any other pair converts as {@code value = member}
  * converts — a number against text reads the text as a number — so {@link #answers} turns such a probe back to
  * the caller's scan. The three-valued NULL rules live in the CALLER: it never probes a NULL, and turns a miss
  * into UNKNOWN when {@link #hasNull()} says the set held a NULL member.
@@ -49,7 +51,12 @@ import java.util.Set;
  */
 public class PreparedInSet {
 
+    /** The exact members, by value. */
     private final Set<String> numericKeys = new HashSet<>();
+    /** The FLOAT members. */
+    private final Set<Double> floatKeys = new HashSet<>();
+    /** The exact members as doubles, made for the first FLOAT probe. */
+    private volatile Set<Double> exactAsDoubles;
     private final Set<String> stringKeys = new HashSet<>();
     private boolean containsNull;
     /** Whether every member that is not NULL is a Number. */
@@ -73,11 +80,10 @@ public class PreparedInSet {
             set.onlyNumbers = set.onlyNumbers && v instanceof Number;
             set.onlyTexts = set.onlyTexts && text != null;
             set.onlyExactNumbers = set.onlyExactNumbers && exact != null;
-            if (v instanceof Number || exact != null) {
-                final String key = numericKey(exact != null ? exact : v);
-                if (key != null) {
-                    set.numericKeys.add(key);
-                }
+            if (exact != null) {
+                set.numericKeys.add(numericKey(exact));
+            } else if (v instanceof Number) {
+                set.floatKeys.add(floatKey((Number) v));
             }
         }
         return set;
@@ -121,17 +127,19 @@ public class PreparedInSet {
             return stringKeys.contains(text != null ? text : value.toString());
         }
         if (value instanceof Number) {
-            final String key = numericKey(value);
-            if (key != null && numericKeys.contains(key)) {
-                return true;
+            final Number exact = exactNumber(value);
+            if (exact != null) {
+                return numericKeys.contains(numericKey(exact))
+                    || !floatKeys.isEmpty() && floatKeys.contains(floatKey(exact));
             }
-            return stringKeys.contains(value.toString());
+            final Double probe = floatKey((Number) value);
+            return floatKeys.contains(probe) || !numericKeys.isEmpty() && exactAsDoubles().contains(probe);
         }
         return stringKeys.contains(value.toString());
     }
 
     /** The text of a text or of a VARIANT holding a plain string; null for any other value. */
-    private static String plainText(final Object value) {
+    static String plainText(final Object value) {
         if (value instanceof String) {
             return (String) value;
         }
@@ -144,7 +152,7 @@ public class PreparedInSet {
     }
 
     /** The number of an exact number or of a VARIANT holding one; null for a FLOAT and any other value. */
-    private static Number exactNumber(final Object value) {
+    static Number exactNumber(final Object value) {
         if (value instanceof Long || value instanceof Integer || value instanceof Short || value instanceof Byte
                 || value instanceof BigDecimal || value instanceof BigInteger) {
             return (Number) value;
@@ -156,12 +164,26 @@ public class PreparedInSet {
         return node != null && node.isNumber() && !node.isDouble() && !node.isFloat() ? node.decimalValue() : null;
     }
 
-    /** Canonical key for numeric equality, or null for values BigDecimal can't parse (NaN/Infinity). */
-    private static String numericKey(final Object number) {
-        try {
-            return DecimalText.parse(number.toString()).stripTrailingZeros().toPlainString();
-        } catch (final NumberFormatException e) {
-            return null;
+    private Set<Double> exactAsDoubles() {
+        Set<Double> doubles = exactAsDoubles;
+        if (doubles == null) {
+            doubles = new HashSet<>();
+            for (final String key : numericKeys) {
+                doubles.add(floatKey(DecimalText.parse(key)));
+            }
+            exactAsDoubles = doubles;
         }
+        return doubles;
+    }
+
+    /** The key two exact numbers of one value share. */
+    private static String numericKey(final Number number) {
+        return DecimalText.parse(number.toString()).stripTrailingZeros().toPlainString();
+    }
+
+    /** The key a number has beside a FLOAT: its double, the two zeros one. */
+    private static Double floatKey(final Number number) {
+        final double value = number.doubleValue();
+        return Double.valueOf(value == 0 ? 0.0 : value);
     }
 }

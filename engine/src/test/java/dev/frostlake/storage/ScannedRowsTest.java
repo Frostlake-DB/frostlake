@@ -194,8 +194,12 @@ public class ScannedRowsTest {
     @Test
     public void valuesOfNoOrderHereOrOfSeveralKindsHaveBoundsOnlyWhereTheyAreOneValue() {
         final LocalDate day = LocalDate.of(2024, 2, 29);
-        assertEquals("OTHER 2024-02-29..2024-02-29 one", drawn(day, LocalDate.of(2024, 2, 29)));
-        assertEquals("OTHER null..null", drawn(day, LocalDate.of(2024, 3, 1)));
+        assertEquals("DATE 2024-02-29..2024-02-29 one", drawn(day, LocalDate.of(2024, 2, 29)));
+        assertEquals("DATE 2024-02-29..2024-03-01", drawn(LocalDate.of(2024, 3, 1), day));
+        assertEquals("TIMESTAMP 2024-02-29T00:00..2024-03-01T00:00",
+            drawn(day.atStartOfDay(), LocalDate.of(2024, 3, 1).atStartOfDay()));
+        assertEquals("OTHER null..null", drawn(day, LocalDate.of(10000, 1, 1)), "a year of five digits compares as text");
+        assertEquals("OTHER null..null", drawn(day, day.atStartOfDay()));
         assertEquals("OTHER null..null", drawn("a", Long.valueOf(1)));
         assertEquals("OTHER null..null", drawn(Long.valueOf(1), "a", "a"));
         assertEquals("OTHER null..null", drawn(Double.valueOf(1.0), Double.valueOf(2.0)));

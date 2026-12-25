@@ -77,6 +77,14 @@ public class InteractiveObjectsRestartTest {
             "INSERT INTO io_db.public.src VALUES (1, 'eu'), (2, 'us')",
             "CREATE WAREHOUSE io_fallback",
             "CREATE INTERACTIVE TABLE io_db.public.served CLUSTER BY (id) AS SELECT id, region FROM io_db.public.src",
+            "CREATE INTERACTIVE TABLE io_db.public.kept CLUSTER BY (id) TARGET_LAG = '1 day' WAREHOUSE = io_fallback"
+                + " INITIALIZATION_WAREHOUSE = io_fallback COMMENT = 'refreshed' AS SELECT id, region FROM"
+                + " io_db.public.src",
+            "CREATE INTERACTIVE MATERIALIZED VIEW io_db.public.regions AS SELECT region, COUNT(*) AS n FROM"
+                + " io_db.public.served GROUP BY region",
+            "INSERT INTO io_db.public.src VALUES (3, 'ap')",
+            "ALTER INTERACTIVE TABLE io_db.public.kept REFRESH",
+            "ALTER INTERACTIVE TABLE io_db.public.kept SUSPEND",
             "CREATE INTERACTIVE WAREHOUSE io_wh TABLES (io_db.public.served) WAREHOUSE_SIZE = 'SMALL'"
                 + " AUTO_SUSPEND = 86400 AUTO_RESUME = TRUE FALLBACK_WAREHOUSE = io_fallback",
             "ALTER WAREHOUSE io_wh ADD TABLES (io_db.public.src)",
@@ -122,10 +130,19 @@ public class InteractiveObjectsRestartTest {
             cells(engine, "SHOW PARAMETERS LIKE 'FALLBACK_WAREHOUSE' FOR WAREHOUSE io_wh", "value", "level"));
         assertEquals("5", cells(engine, "SHOW PARAMETERS LIKE 'STATEMENT_TIMEOUT_IN_SECONDS' FOR WAREHOUSE io_wh",
             "value"));
-        assertEquals(0, engine.getCatalog().getWarehouse("IO_WH").getStatementTimeoutSeconds());
         assertEquals("STANDARD|null", cells(engine, "SHOW WAREHOUSES LIKE 'IO_FALLBACK'", "type", "tables"));
-        assertEquals("SERVED|(id)|2", cells(engine, "SHOW INTERACTIVE TABLES IN ACCOUNT", "name", "cluster_by",
+        assertEquals("SERVED|(id)|2", cells(engine, "SHOW INTERACTIVE TABLES LIKE 'SERVED' IN ACCOUNT", "name", "cluster_by",
             "rows"));
+        assertEquals("KEPT|(id)|3|1 day|IO_FALLBACK|refreshed|SUSPENDED|SUCCEEDED", cells(engine, "SHOW INTERACTIVE"
+            + " TABLES LIKE 'KEPT' IN ACCOUNT", "name", "cluster_by", "rows", "target_lag", "refresh_warehouse",
+            "comment", "scheduling_state", "last_completed_refresh_state"));
+        assertEquals("create or replace INTERACTIVE TABLE IO_DB.PUBLIC.KEPT cluster by (id) target_lag = '1 day'"
+            + " warehouse = IO_FALLBACK initialization_warehouse = IO_FALLBACK COMMENT='refreshed'\n as SELECT id,"
+            + " region FROM io_db.public.src;", cells(engine, "SELECT GET_DDL('TABLE', 'io_db.public.kept', TRUE) AS d",
+            "D"));
+        assertEquals("create or replace interactive materialized view IO_DB.PUBLIC.REGIONS(\n\tREGION,\n\tN\n) as"
+            + " SELECT region, COUNT(*) AS n FROM io_db.public.served GROUP BY region;",
+            cells(engine, "SELECT GET_DDL('VIEW', 'io_db.public.regions', TRUE) AS d", "D"));
         assertEquals("SQL compilation error:\nInvalid operation DELETE on table 'SERVED': it is an interactive table.",
             refusal(engine, "DELETE FROM io_db.public.served"));
         assertEquals("2", cells(engine, "SELECT COUNT(*) AS n FROM io_db.public.served", "N"));

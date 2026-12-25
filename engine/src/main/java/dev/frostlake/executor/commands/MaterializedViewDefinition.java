@@ -101,6 +101,8 @@ final class MaterializedViewDefinition {
     private final Set<String> joinTypes = new LinkedHashSet<>();
     private int relationsWithoutTable;
     private boolean unreadSource;
+    /** Whether the view reads an interactive table that refreshes itself. */
+    private boolean refreshingRead;
     private boolean inSubquery;
     private Token subquery;
     private Token timeTravel;
@@ -167,6 +169,9 @@ final class MaterializedViewDefinition {
             if (schema.hasMaterializedView(name)) {
                 // A materialized view is read together with the table it keeps.
                 sources++;
+            } else if (create.INTERACTIVE() != null && InteractiveDynamicTables.holds(schema, name)) {
+                // An interactive table that refreshes itself holds rows of its own, as a table does.
+                refreshingRead = true;
             } else if (schema.hasViewExact(name) || schema.hasDynamicTable(name)) {
                 if (viewRead == null) {
                     viewRead = name;
@@ -194,6 +199,10 @@ final class MaterializedViewDefinition {
         if (!joinTypes.isEmpty()) {
             refuse(SqlCompilationError.at(0, -1, DEFINITION + "Join types [" + String.join(", ", joinTypes)
                 + "] not allowed in view definition."));
+        }
+        if (refreshingRead) {
+            // Its query was judged when the interactive table was made, and its columns are the compilation's to find.
+            return;
         }
         if (viewRead != null) {
             refuse(at(viewReadAt, DEFINITION + "'" + SqlIdentifiers.spellCanonical(viewRead) + "' should be a table."));

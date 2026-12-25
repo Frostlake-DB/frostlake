@@ -19,12 +19,17 @@ import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.expressions.BetweenExpression;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
 import dev.frostlake.executor.expressions.BinaryOperator;
+import dev.frostlake.executor.expressions.CastExpression;
 import dev.frostlake.executor.expressions.ColumnReferenceExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.InExpression;
+import dev.frostlake.executor.expressions.IntervalExpression;
+import dev.frostlake.executor.expressions.IsNullExpression;
 import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
+import dev.frostlake.executor.expressions.UnaryOperationExpression;
+import dev.frostlake.executor.expressions.UnaryOperator;
 import dev.frostlake.storage.ChunkBounds;
 import dev.frostlake.storage.ChunkBoundsDraft;
 import dev.frostlake.storage.ChunkDescribed;
@@ -45,7 +50,9 @@ import java.util.List;
  * <p><b>Which rows are left unevaluated.</b> An AND answers FALSE as soon as its left operand is FALSE and
  * evaluates nothing after it, so a row whose first conjunct is FALSE is answered by that conjunct alone. The
  * conjuncts judged are therefore the leading ones, in the order the row would evaluate them, and only those that
- * read one column of the relation and literals ({@link KeyConjunct}). For a chunk, each is judged in turn: FALSE
+ * read one column of the relation and constants ({@link KeyConjunct}); one that stands behind others is judged too
+ * where none of those can fault for any row - a column of BOOLEANs, a NULL test of a column, a comparison of columns
+ * and constants of one kind -, for the AND is FALSE then whatever they answer. For a chunk, each is judged in turn: FALSE
  * for every row - the chunk is skipped; holding for some row but evaluated without a fault for each - the next is
  * judged; anything else - the chunk is read. A row skipped is a row the filter would have answered FALSE having
  * evaluated nothing but those comparisons.
@@ -55,8 +62,9 @@ import java.util.List;
  *   <li>The column holds one value over the chunk: the filter's own evaluator answers the conjunct for the chunk's
  *       first row, and that is the answer for every row, whatever the comparison does with the value - a
  *       collation, a conversion, a VARIANT.</li>
- *   <li>The column holds several values, all texts or all exact numbers and none NULL, and the conjunct is
- *       {@code =}, {@code <}, {@code <=}, {@code >} or {@code >=} against a literal of that kind, ordered plainly
+ *   <li>The column holds several values, all texts, all exact numbers, all dates or all timestamps with no zone and
+ *       none NULL, and the conjunct is {@code =}, {@code <}, {@code <=}, {@code >} or {@code >=} against a literal of
+ *       that kind or a constant made of literals by casts, signs and sums, ordered plainly
  *       (see {@link ExpressionEvaluator#plainOrderOf}): by the chunk's least and greatest value.</li>
  * </ul>
  * Which column a name reads is asked of the evaluator too: it reads the name over a row of marks, one for each
@@ -133,18 +141,20 @@ public final class ChunkSkipping {
         final List<KeyConjunct> leading = new ArrayList<KeyConjunct>();
         Row marks = null;
         for (final Expression leaf : leaves) {
-            final KeyConjunct conjunct = read(leaf, typer);
-            if (conjunct == null) {
-                break;
-            }
             if (marks == null) {
                 marks = marks(rows.get(0).size());
             }
-            conjunct.column = columnRead(conjunct.reference, marks, evaluator);
-            if (conjunct.column < 0 || !scan.describes(conjunct.column)) {
+            final KeyConjunct conjunct = read(leaf, typer, evaluator, marks);
+            if (conjunct != null) {
+                conjunct.column = columnRead(conjunct.reference, marks, evaluator);
+                if (conjunct.column >= 0 && scan.describes(conjunct.column)) {
+                    leading.add(conjunct);
+                    continue;
+                }
+            }
+            if (!neverFaults(leaf, typer, evaluator, marks)) {
                 break;
             }
-            leading.add(conjunct);
         }
         return leading.isEmpty() ? null : new ChunkSkipping(rows, predicate, evaluator, leading);
     }
@@ -159,7 +169,7 @@ public final class ChunkSkipping {
     public static String leadingColumn(final Expression predicate) {
         final List<Expression> leaves = new ArrayList<Expression>();
         collect(predicate, leaves);
-        final KeyConjunct first = leaves.isEmpty() ? null : read(leaves.get(0), null);
+        final KeyConjunct first = leaves.isEmpty() ? null : read(leaves.get(0), null, null, null);
         return first == null || first.reference.isQualified() ? null : first.reference.getColumnName();
     }
 
@@ -215,7 +225,7 @@ public final class ChunkSkipping {
         if (conjunct.ordering == null || bounds.kind() != conjunct.kind || bounds.least() == null) {
             return ChunkVerdict.UNKNOWN;
         }
-        // A plain comparison of texts or of exact numbers faults for no value, and is NULL for a NULL.
+        // A plain comparison faults for no value, and is NULL for a NULL.
         if (bounds.holdsNull()) {
             return ChunkVerdict.HARMLESS;
         }
@@ -282,8 +292,63 @@ public final class ChunkSkipping {
         into.add(condition);
     }
 
-    /** A conjunct that reads one column and literals, or null for any other. */
-    private static KeyConjunct read(final Expression leaf, final ExpressionEvaluator typer) {
+    /** Whether a conjunct on no key answers for every row without a fault (see {@link ExpressionEvaluator#neverFaults}). */
+    private static boolean neverFaults(final Expression leaf, final ExpressionEvaluator typer,
+                                       final RowExpressionEvaluator evaluator, final Row marks) {
+        if (leaf instanceof IsNullExpression) {
+            return isColumn(((IsNullExpression) leaf).getOperand());
+        }
+        if (typer == null) {
+            return false;
+        }
+        if (isColumn(leaf)) {
+            return typer.neverFaults(leaf);
+        }
+        if (!(leaf instanceof BinaryOperationExpression)) {
+            return false;
+        }
+        final BinaryOperationExpression comparison = (BinaryOperationExpression) leaf;
+        return readsPlainly(comparison.getLeft(), evaluator, marks) && readsPlainly(comparison.getRight(), evaluator, marks)
+            && typer.neverFaults(comparison);
+    }
+
+    private static boolean readsPlainly(final Expression operand, final RowExpressionEvaluator evaluator,
+                                        final Row marks) {
+        return isColumn(operand) || operand instanceof LiteralExpression
+            || isConstant(operand) && valueOf(operand, evaluator, marks) != null;
+    }
+
+    /** Whether an operand is made of literals by casts, signs, additions and subtractions alone. */
+    private static boolean isConstant(final Expression operand) {
+        if (operand instanceof CastExpression) {
+            return isConstant(((CastExpression) operand).getExpression());
+        }
+        if (operand instanceof UnaryOperationExpression) {
+            final UnaryOperationExpression signed = (UnaryOperationExpression) operand;
+            return (signed.getOperator() == UnaryOperator.NEGATE || signed.getOperator() == UnaryOperator.PLUS)
+                && isConstant(signed.getOperand());
+        }
+        if (operand instanceof BinaryOperationExpression) {
+            final BinaryOperationExpression shifted = (BinaryOperationExpression) operand;
+            return (shifted.getOperator() == BinaryOperator.ADD || shifted.getOperator() == BinaryOperator.SUBTRACT)
+                && isConstant(shifted.getLeft()) && isConstant(shifted.getRight());
+        }
+        return operand instanceof LiteralExpression || operand instanceof IntervalExpression;
+    }
+
+    /** A constant's value, or null where it is NULL or cannot be computed. */
+    private static Object valueOf(final Expression constant, final RowExpressionEvaluator evaluator, final Row marks) {
+        try {
+            return evaluator.evaluate(constant, marks);
+        } catch (final RuntimeException faulted) {
+            // The rows are read, and the first that reaches it raises it.
+            return null;
+        }
+    }
+
+    /** A conjunct that reads one column and constants, or null for any other. */
+    private static KeyConjunct read(final Expression leaf, final ExpressionEvaluator typer,
+                                    final RowExpressionEvaluator evaluator, final Row marks) {
         if (leaf instanceof InExpression) {
             final InExpression list = (InExpression) leaf;
             if (list.hasSubquery() || list.getValues() == null || !isColumn(list.getValue())) {
@@ -311,24 +376,31 @@ public final class ChunkSkipping {
         if (mirrored == null && written != BinaryOperator.NOT_EQUAL) {
             return null;
         }
-        final boolean columnLeft = isColumn(comparison.getLeft()) && comparison.getRight() instanceof LiteralExpression;
-        final boolean columnRight = isColumn(comparison.getRight()) && comparison.getLeft() instanceof LiteralExpression;
+        final boolean columnLeft = isColumn(comparison.getLeft()) && isRead(comparison.getRight(), typer);
+        final boolean columnRight = isColumn(comparison.getRight()) && isRead(comparison.getLeft(), typer);
         if (!columnLeft && !columnRight) {
             return null;
         }
         final KeyConjunct conjunct = new KeyConjunct(leaf,
             (ColumnReferenceExpression) (columnLeft ? comparison.getLeft() : comparison.getRight()));
         final Expression other = columnLeft ? comparison.getRight() : comparison.getLeft();
-        final Object literal = other.getClass() == LiteralExpression.class ? ((LiteralExpression) other).getValue() : null;
-        if (typer != null && mirrored != null && literal != null) {
+        if (typer != null && mirrored != null) {
             final ChunkValueKind kind = typer.plainOrderOf(comparison);
-            if (kind != null && ChunkBounds.kindOf(literal) == kind) {
+            final Object literal = kind == null ? null
+                : other.getClass() == LiteralExpression.class ? ((LiteralExpression) other).getValue()
+                : valueOf(other, evaluator, marks);
+            if (kind != null && literal != null && ChunkBounds.kindOf(literal) == kind) {
                 conjunct.ordering = columnLeft ? written : mirrored;
                 conjunct.kind = kind;
                 conjunct.literal = literal;
             }
         }
         return conjunct;
+    }
+
+    /** Whether a comparison's other operand is one a chunk of one value is judged beside: a literal, or a constant. */
+    private static boolean isRead(final Expression operand, final ExpressionEvaluator typer) {
+        return operand instanceof LiteralExpression || typer != null && isConstant(operand);
     }
 
     /** The comparison that holds of (b, a) where the given one holds of (a, b); null for no ordering comparison. */

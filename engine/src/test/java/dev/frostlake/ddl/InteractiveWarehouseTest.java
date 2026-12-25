@@ -16,6 +16,10 @@
  */
 package dev.frostlake.ddl;
 
+import dev.frostlake.DatabaseEngine;
+import dev.frostlake.config.EngineConfig;
+import dev.frostlake.executor.QueryExecutor;
+import dev.frostlake.executor.commands.InteractiveWarehouses;
 import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 import dev.frostlake.storage.ResultSet;
@@ -32,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Interactive warehouses, as documented: CREATE [OR REPLACE] INTERACTIVE WAREHOUSE [IF NOT EXISTS] with its TABLES
  * list, properties, tags and parameters, ALTER WAREHOUSE … ADD | DROP TABLES and … SET | UNSET FALLBACK_WAREHOUSE,
  * the INTERACTIVE type and the tables SHOW WAREHOUSES lists, and what such a warehouse refuses. The engine has no
- * compute, so a warehouse is what the catalog records of it: nothing here waits on one. No account ran these
+ * compute, so a warehouse is what the catalog records of it, beside the timeout it holds a statement to. No account ran these
  * statements: every answer is the engine's own, held to the documentation.
  */
 public class InteractiveWarehouseTest extends MeasuredCellsTestSupport {
@@ -404,13 +408,66 @@ public class InteractiveWarehouseTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void theFiveSecondsAreReportedAndHoldNoStatement() {
+    public void aStatementIsHeldToTheFiveSecondsUnlessTheFallbackWarehouseTakesItOver() {
         engine.execute("CREATE INTERACTIVE WAREHOUSE iw_wh");
         final Warehouse warehouse = engine.getCatalog().getWarehouse("IW_WH");
-        assertEquals(5, warehouse.getStatementTimeoutParameter());
-        // No statement is cancelled for them: past them an account runs the statement on the fallback warehouse.
-        assertEquals(0, warehouse.getStatementTimeoutSeconds());
-        assertEquals(172800, engine.getCatalog().getWarehouse("IW_FALLBACK").getStatementTimeoutSeconds());
+        final QueryExecutor executor = engine.getExecutor();
+        assertEquals(5L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+        // Five is the most it holds, and zero, the longest timeout there is, is five here.
+        engine.execute("ALTER WAREHOUSE iw_wh SET STATEMENT_TIMEOUT_IN_SECONDS = 60");
+        assertEquals(5L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+        engine.execute("ALTER WAREHOUSE iw_wh SET STATEMENT_TIMEOUT_IN_SECONDS = 0");
+        assertEquals(5L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+        engine.execute("ALTER WAREHOUSE iw_wh SET STATEMENT_TIMEOUT_IN_SECONDS = 1");
+        assertEquals(1L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+        // The fallback warehouse runs the statement again under its own timeout (documented).
+        engine.execute("ALTER WAREHOUSE iw_wh SET FALLBACK_WAREHOUSE = iw_fallback");
+        assertEquals(172800L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+        engine.execute("ALTER WAREHOUSE iw_fallback SET STATEMENT_TIMEOUT_IN_SECONDS = 7");
+        assertEquals(7L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+        // One that is suspended and does not resume by itself takes no statement (documented).
+        engine.execute("ALTER WAREHOUSE iw_fallback SET AUTO_RESUME = FALSE");
+        assertEquals(7L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+        engine.execute("ALTER WAREHOUSE iw_fallback SUSPEND");
+        assertEquals(1L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, executor));
+    }
+
+    @Test
+    public void aStatementThatOutlivesTheTimeoutIsCanceled() {
+        engine.execute("CREATE INTERACTIVE WAREHOUSE iw_wh STATEMENT_TIMEOUT_IN_SECONDS = 1");
+        assertEngineAnswer("REFUSED Statement reached its statement or warehouse timeout of 1 second(s) and was"
+            + " canceled.", "SELECT SYSTEM$WAIT(3600)");
+        engine.execute("ALTER WAREHOUSE iw_wh SET FALLBACK_WAREHOUSE = iw_fallback");
+        assertEngineAnswer("waited 2 seconds", "SELECT SYSTEM$WAIT(2)");
+        standInSessionWarehouse();
+    }
+
+    @Test
+    public void aConfigurationThatOnlyReportsTheTimeoutCancelsNothing() {
+        final EngineConfig config = new EngineConfig();
+        config.setProperty(EngineConfig.PROP_INTERACTIVE_STATEMENT_TIMEOUT, "report");
+        final DatabaseEngine reporting = new DatabaseEngine(config);
+        try {
+            reporting.execute("CREATE INTERACTIVE WAREHOUSE iw_wh");
+            final Warehouse warehouse = reporting.getCatalog().getWarehouse("IW_WH");
+            assertEquals(5, warehouse.getStatementTimeoutSeconds());
+            assertEquals(0L, InteractiveWarehouses.statementTimeoutSeconds(warehouse, reporting.getExecutor()));
+        } finally {
+            reporting.shutdown();
+        }
+    }
+
+    @Test
+    public void aRefusedResizeCarriesItsDocumentedCode() {
+        engine.execute("CREATE INTERACTIVE WAREHOUSE iw_wh");
+        assertEngineAnswer("90094|Unable to perform warehouse operation.", """
+            BEGIN
+              ALTER WAREHOUSE iw_wh SET WAREHOUSE_SIZE = 'LARGE';
+              RETURN 'resized';
+            EXCEPTION
+              WHEN OTHER THEN
+                RETURN SQLCODE || '|' || SQLERRM;
+            END""");
     }
 
     @Test

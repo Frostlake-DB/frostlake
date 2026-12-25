@@ -60,6 +60,17 @@ public final class StatementCanceledException extends RuntimeException {
     }
 
     /**
+     * Whether a failure ends the statement wherever it was raised - a cancel, a timeout, or the statement running out
+     * of memory - and is no answer of the expression or relation that was being computed.
+     *
+     * @param failure what was raised
+     * @return whether it is the statement's own end
+     */
+    public static boolean endsStatement(final Throwable failure) {
+        return failure instanceof StatementCanceledException || failure instanceof QueryMemoryExceededException;
+    }
+
+    /**
      * The vendor code a refusal's text carries when it is a cancellation's, for a driver that has only the text.
      *
      * @param message the refusal's text

@@ -325,17 +325,32 @@ public class ExpressionEvaluator {
     }
 
     /**
-     * How a comparison orders its operands where it orders them plainly, as texts or as exact numbers (see
+     * How a comparison orders its operands where it orders them plainly, as texts, as exact numbers or in time (see
      * {@link ExpressionEvaluatorVisitor#plainOrderOf}).
      *
      * @param comparison a comparison of two operands
-     * @return TEXT or NUMBER, or null where the comparison converts an operand or orders it another way
+     * @return its kind, or null where the comparison converts an operand or orders it another way
      */
     public ChunkValueKind plainOrderOf(final BinaryOperationExpression comparison) {
         try {
             return preparedVisitor().plainOrderOf(comparison);
         } catch (final RuntimeException untyped) {
             return null;
+        }
+    }
+
+    /**
+     * Whether a column, or a comparison of columns and constants, answers for every row without a fault (see
+     * {@link ExpressionEvaluatorVisitor#neverFaults}).
+     *
+     * @param condition the column or the comparison
+     * @return whether no row can fault in it
+     */
+    public boolean neverFaults(final Expression condition) {
+        try {
+            return preparedVisitor().neverFaults(condition);
+        } catch (final RuntimeException untyped) {
+            return false;
         }
     }
 

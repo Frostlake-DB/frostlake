@@ -44,13 +44,16 @@ public class ArrayAppend extends VariantAccessorFunction {
         if (args.get(0) == null) return null;
         // A VARIANT that holds no array is read as a one-element array of it (see parseArrayOrSingle).
         final ArrayNode single = ArrayFunctionHelper.singleOf(args.get(0));
-        final String arrayStr = single != null ? single.toString() : args.get(0).toString().trim();
+        // An array is read from what it holds: its text spells an infinite or a NaN member as no JSON does.
+        final ArrayNode held = single != null ? single
+            : args.get(0) instanceof VariantValue ? ArrayFunctionHelper.parseArray(args.get(0)) : null;
         final Object value = args.get(1);
 
         try {
             // The source array may already hold a VARIANT `undefined` element, whose canonical text is the
             // bare token no JSON parser accepts on its own — see VariantUndefined.
-            final ArrayNode array = (ArrayNode) VariantUndefined.readTree(MAPPER, arrayStr);
+            final ArrayNode array = held != null ? MAPPER.createArrayNode().addAll(held)
+                : (ArrayNode) VariantUndefined.readTree(MAPPER, args.get(0).toString().trim());
             // The appended value converts exactly as an ARRAY_CONSTRUCT element does (live-verified): a SQL NULL
             // is `undefined` (ARRAY_APPEND([1], NULL) is [1,undefined]), a VARIANT keeps its own type (a JSON
             // number, boolean or null stays one), a DATE or BINARY keeps its type, and a VARCHAR stays a STRING

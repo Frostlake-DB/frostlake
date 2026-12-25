@@ -17,6 +17,8 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.executor.commands.MultiTableInsertShape;
+import dev.frostlake.executor.copy.RowsAtFault;
+import dev.frostlake.executor.copy.StreamedBatch;
 import dev.frostlake.executor.expressions.AnonymousCallWalk;
 import dev.frostlake.executor.expressions.CastExpression;
 import dev.frostlake.executor.expressions.DefaultMarkerExpression;
@@ -56,6 +58,7 @@ import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
 import dev.frostlake.types.VectorType;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -386,7 +389,70 @@ final class InsertExecutor {
         } catch (final SecurityException e) {
             throw e; // Let security exceptions propagate
         } catch (final Exception e) {
+            if (StreamedBatch.handed() != null) {
+                StreamedBatch.refused(judgedRows(ctx, StreamedBatch.handed().getRows().size()));
+            }
             throw StatementErrors.propagate(e);
+        }
+    }
+
+    /**
+     * Which rows of a streamed batch its load refuses, once the load failed: the source query is computed again with
+     * each row's fault waiting in its cell, and each row converted to the table's columns as the load converts it.
+     * Nothing is stored. What only storing a row refuses - a key another row holds - is not found here.
+     *
+     * @param sent how many rows the batch holds
+     * @return the rows refused, or null where the load is refused for something else than its rows
+     */
+    private RowsAtFault judgedRows(final FrostlakeParser.InsertStatementContext ctx, final int sent) {
+        try {
+            final String tableName = executor.searchPathQualified(ctx.objectName().qualifiedName() == null
+                ? executor.resolveObjectName(ctx.objectName())
+                : executor.getQualifiedName(ctx.objectName().qualifiedName()));
+            final Table table = executor.getCatalog().resolveTableAsWritten(tableName, "Table");
+            List<String> columnNames = VirtualColumns.writtenNames(table);
+            if (ctx.insertColumnList() != null) {
+                columnNames = new ArrayList<>();
+                for (final FrostlakeParser.InsertColumnItemContext item : ctx.insertColumnList().insertColumnItem()) {
+                    columnNames.add(ParseTreeText.namePartText(item.namePart(item.namePart().size() - 1)));
+                }
+            }
+            final ResultSet source;
+            final boolean outerBody = RelationBody.begin();
+            try {
+                source = executor.executeExportedSelect(ctx.selectStatement(), null);
+            } finally {
+                RelationBody.end(outerBody);
+            }
+            if (source.getRows().size() != sent) {
+                return null;
+            }
+            final boolean[] fit = fitByDeclaredWidth(table, columnNames, source.getColumns());
+            final boolean[] nullable = nullableSources(table, columnNames, source.getColumns());
+            final boolean[] folded = FoldedAggregateSources.query(executor, table, ctx.selectStatement());
+            final DataType[] decfloatMembers = decfloatIntoVariant(table, columnNames, source.getColumns());
+            final int[] valueIndexes = insertValueIndexes(table, columnNames);
+            final String fullyQualifiedName = executor.getFullyQualifiedTableName(tableName);
+            final RowsAtFault atFault = new RowsAtFault();
+            for (int i = 0; i < sent; i++) {
+                final Row read = source.getRows().get(i);
+                boolean isRead = false;
+                try {
+                    DeferredFault.requireNone(Collections.singletonList(read));
+                    isRead = true;
+                    executor.enforceColumnConstraintsForDml(table, buildInsertRow(table, fullyQualifiedName,
+                        columnNames, valueIndexes, asDecfloatMembers(read.getValues(), decfloatMembers), null),
+                        false, tableName, null, fit, nullable, folded);
+                } catch (final StatementCanceledException ended) {
+                    return null;
+                } catch (final RuntimeException refused) {
+                    atFault.add(i, String.valueOf((isRead ? refused
+                        : sourceQueryFailure(tableName, table, columnNames, refused)).getMessage()));
+                }
+            }
+            return atFault;
+        } catch (final RuntimeException refused) {
+            return null;
         }
     }
 

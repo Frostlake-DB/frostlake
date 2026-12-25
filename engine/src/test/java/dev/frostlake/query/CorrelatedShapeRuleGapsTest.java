@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * row fails, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}. The cells asserted as the engine's answer
  * are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedShapeRuleGapsTest extends BaseDatabaseTest {
 
     @BeforeEach

@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
  * aggregate over both the subquery's row and the outer one is the subquery's own, computed for each outer row. The
  * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class OuterAggregateStatisticsTest extends MeasuredCellsTestSupport {
 
     @BeforeEach

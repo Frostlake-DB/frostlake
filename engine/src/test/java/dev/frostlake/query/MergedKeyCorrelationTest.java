@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * reads the merged key and refuses a name an ON join shares. One cell, a subquery two levels down, is the engine's own
  * answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MergedKeyCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test

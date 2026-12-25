@@ -945,6 +945,10 @@ final class ShowPipelineExecutor {
     private void appendDynamicTableRows(final String dbName, final Schema schema, final List<Row> rows) {
         final String scName = schema.getName();
         for (final DynamicTable dt : schema.getDynamicTables()) {
+            // An interactive table that refreshes itself is listed by SHOW INTERACTIVE TABLES.
+            if (dt.isInteractive()) {
+                continue;
+            }
             if (!seen("DYNAMIC_TABLE", schema, dt.getName(), dt.getOwner())) {
                 continue;
             }
@@ -962,7 +966,7 @@ final class ShowPipelineExecutor {
                 dt.getFullRefreshReason(),
                 dt.getWarehouse(),
                 ShowResultHelpers.text(dt.getComment()),
-                dynamicTableText(dt),
+                dt.listedText(),
                 clusterBy == null || dt.isReclusterSuspended() ? "OFF" : "ON",
                 dt.getSchedulingState(),
                 ShowResultHelpers.createdOn(dt.getLastSuspendedOn()), dt.isClone() ? "true" : "false", "false",
@@ -973,19 +977,6 @@ final class ShowPipelineExecutor {
                 dt.getRefreshMode().name()
             )));
         }
-    }
-
-    /**
-     * A dynamic table's {@code text} as live re-prints its CREATE (live-verified): the words through the
-     * name as written, with a column list and the COMMENT it was created with, then the options from the
-     * table's current settings, lowercase and in this order, then the AS and the query exactly as written.
-     * An ALTER of the lag or the warehouse shows here; a later COMMENT ON does not.
-     */
-    private static String dynamicTableText(final DynamicTable dt) {
-        final String head = dt.getCreateText() != null ? dt.getCreateText() : "CREATE DYNAMIC TABLE " + dt.getName();
-        final String body = dt.getBodyText() != null ? dt.getBodyText() : "AS " + dt.getQuery();
-        return head + " lag = '" + dt.getTargetLag() + "' refresh_mode = '" + dt.getRefreshMode().name()
-            + "' initialize = '" + dt.getInitialize().name() + "' warehouse = " + dt.getWarehouse() + " " + body;
     }
 
     /**

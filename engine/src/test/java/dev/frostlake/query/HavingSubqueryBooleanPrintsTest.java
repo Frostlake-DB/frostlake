@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * cast names, and is cast to its own type once more in arithmetic, as an AND, an OR, a NOT, an IN and a BETWEEN of
  * comparisons are. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class HavingSubqueryBooleanPrintsTest extends MeasuredCellsTestSupport {
 
     @Test

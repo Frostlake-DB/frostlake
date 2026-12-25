@@ -141,9 +141,10 @@ These resources fail at this provider version, each at the statement or the read
 | `grant_privileges_to_share`, `shared_database`, `listing`, `managed_account` | a grant to a share does not find the share; `CREATE DATABASE … FROM SHARE`, `CREATE EXTERNAL LISTING` and `DROP MANAGED ACCOUNT IF EXISTS` are not read |
 | `replication_group` | the provider leaves `COMMENT` out of `CREATE REPLICATION GROUP` and sets it only when it changes, so a group declared with a comment plans a change after its first apply, as it would against Snowflake |
 | `primary_connection`, `secondary_connection` | the provider looks a connection up by the `account_locator` and `is_primary` columns of `SHOW CONNECTIONS`, which the measured account's listing does not have (it answers `snowflake_region`, `created_on`, `account_name`, `name`, `comment`, `primary`, `replication_group`, `external_id`, `connection_url`), so a created connection is not found again |
-| `iceberg_table` and the four `iceberg_table_from_*` | the provider's quoted external volume name inside a string is not found; `CREATE ICEBERG TABLE` without columns is not read |
-| `warehouse_interactive`, `service`, `job_service`, `cortex_agent`, `mcp_server`, `code_bundle`, `grant_application_role`, `backup_policy`, `user_programmatic_access_token`, `postgres_*`, `openflow_*`, `current_account`, `current_organization_account` | the kind is not modelled |
-| `semantic_view` | `CREATE SEMANTIC VIEW` is not read |
+| `iceberg_table` and the four `iceberg_table_from_*` | not run again since the provider's quoted external volume name inside a string and `CREATE ICEBERG TABLE` without columns are read |
+| `warehouse_interactive` | not run again since interactive warehouses, their attached tables and their fallback warehouse are read |
+| `service`, `job_service`, `cortex_agent`, `mcp_server`, `code_bundle`, `grant_application_role`, `backup_policy`, `user_programmatic_access_token`, `postgres_*`, `openflow_*`, `current_account`, `current_organization_account` | the kind is not modelled |
+| `semantic_view` | not run again since `CREATE [OR ALTER] SEMANTIC VIEW` is read |
 
 `account` works when the provider's role is ORGADMIN.
 
@@ -159,9 +160,12 @@ These resources fail at this provider version, each at the statement or the read
   Cloudflare R2, DigitalOcean Spaces or Backblaze B2 host); any other host is refused, `Endpoint … not allowed.`, as
   on Snowflake.
 - **Some objects are a catalog entry and nothing more.** A resource monitor, a share, a failover or replication
-  group, a connection and a secondary database are stored and listed; no credit is counted and nothing is shared
-  or replicated. An external table is created and listed, and reads no rows. These objects are not written to a
-  persistence snapshot.
+  group and a connection are stored and listed; no credit is counted and nothing is shared or replicated by them. An
+  external table is created and listed, and reads no rows.
+- **A database's `replication` block and a secondary database** are database replication, which runs between the
+  engines of one process ([replication.md](replication.md)). Against one server the accounts a database is enabled
+  for are kept and listed, and a secondary database of an account that server does not know is declared, read-only
+  and never refreshed.
 - **`snowflake_git_repository`** is refused unless the server can reach the repository's origin.
 - **Two resources that manage one attribute drift on Frostlake as they do on Snowflake**: a stream or a dynamic
   table turns a table's `change_tracking` on, so declare `change_tracking = true` on the table.

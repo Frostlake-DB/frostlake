@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * comparison with another outer name, and a MIN or MAX over an interval argument. The cells asserted as the engine's
  * answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedIntervalOuterColumnTest extends BaseDatabaseTest {
 
     @BeforeEach

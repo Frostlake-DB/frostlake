@@ -58,12 +58,17 @@ final class ObjectShape {
     private volatile ConcurrentHashMap<String, ObjectShape> others;
     /** The most keys an object that took this shape went on to hold, as far as seen: what its values are sized for. */
     private int reach;
+    /** The shape this one stands for in an object that no longer changes; null for any other shape. */
+    private final ObjectShape thawed;
+    /** This shape as an object that no longer changes holds it, once one does. */
+    private volatile ObjectShape frozen;
 
     private ObjectShape(final ObjectShape parent, final String[] keys, final boolean shared) {
         this.parent = parent;
         this.keys = keys;
         this.shared = shared;
         this.reach = keys.length;
+        this.thawed = null;
         if (keys.length <= LINEAR) {
             this.slots = null;
         } else {
@@ -81,6 +86,51 @@ final class ObjectShape {
             }
             this.slots = table;
         }
+    }
+
+    /** The shape of an object that no longer changes: the keys of {@code thawed}, which nothing follows. */
+    private ObjectShape(final ObjectShape thawed) {
+        this.parent = null;
+        this.keys = thawed.keys;
+        this.slots = thawed.slots;
+        this.shared = false;
+        this.reach = thawed.keys.length;
+        this.thawed = thawed;
+    }
+
+    /**
+     * Whether an object of this shape no longer changes: it is held by more rows than one, and what would change
+     * it is refused.
+     */
+    boolean isFrozen() {
+        return thawed != null;
+    }
+
+    /**
+     * This shape as an object that no longer changes holds it: the same keys, one shape for every such object.
+     *
+     * @return the shape, which answers {@link #isFrozen()} with true
+     */
+    ObjectShape frozen() {
+        if (thawed != null) {
+            return this;
+        }
+        ObjectShape twin = frozen;
+        if (twin == null) {
+            synchronized (this) {
+                twin = frozen;
+                if (twin == null) {
+                    twin = new ObjectShape(this);
+                    frozen = twin;
+                }
+            }
+        }
+        return twin;
+    }
+
+    /** The shape the keys were learned as: this shape, or the one it stands for in an object that no longer changes. */
+    ObjectShape thawed() {
+        return thawed != null ? thawed : this;
     }
 
     /** The shape of an object that holds nothing. */
@@ -218,6 +268,14 @@ final class ObjectShape {
             others.put(key, made);
         }
         return made;
+    }
+
+    /**
+     * Lets go of every shape the engine has learned, as it does by itself once there are too many: for a test that
+     * counts shared objects, since a shape some earlier documents gave sixteen followers takes no other.
+     */
+    static void forgetAll() {
+        EMPTY.letGo();
     }
 
     /** Lets go of every shape that follows this one: of all shapes, as only the empty shape is asked. */

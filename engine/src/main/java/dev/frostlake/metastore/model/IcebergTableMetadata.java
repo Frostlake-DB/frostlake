@@ -68,7 +68,7 @@ public final class IcebergTableMetadata {
     public static void requireReadable(final Table table) {
         final IcebergTableMetadata metadata = table.getIcebergMetadata();
         if (metadata != null && !metadata.isManaged()) {
-            throw new RuntimeException("Unsupported feature 'reading Iceberg table " + table.getName()
+            throw new ExternalIcebergTableRefusal("Unsupported feature 'reading Iceberg table " + table.getName()
                 + "': the catalog integration " + metadata.getCatalog()
                 + " manages its data and metadata outside, which Frostlake does not read.");
         }

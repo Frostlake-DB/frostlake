@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * down or more stays refused, at the first-level subquery in a select list or a HAVING. The cells asserted as the
  * engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
 
     @BeforeEach

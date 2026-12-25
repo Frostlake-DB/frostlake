@@ -349,4 +349,26 @@ public class SnowflakeLoginParametersTest {
         }
         return failed;
     }
+
+    @Test
+    public void whatALoginSetsIsNoStatementOfTheSession() throws SQLException {
+        final Properties properties = login();
+        properties.put("WEEK_START", "3");
+        properties.put("db", "no_such_database");
+        properties.put("schema", "no_such_schema");
+        properties.put("warehouse", "no_such_warehouse");
+        try (Connection connection = DriverManager.getConnection(url, properties);
+             Statement statement = connection.createStatement()) {
+            assertEquals("WEEK_START|3|0|SESSION|NUMBER", shown(statement, "WEEK_START"));
+            statement.execute("CREATE DATABASE login_history");
+            final List<String> ran = new ArrayList<String>();
+            try (ResultSet rs = statement.executeQuery("SELECT query_text FROM"
+                    + " TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION()) ORDER BY start_time")) {
+                while (rs.next()) {
+                    ran.add(rs.getString(1).split(" ")[0]);
+                }
+            }
+            assertEquals("SHOW, CREATE, SELECT", String.join(", ", ran));
+        }
+    }
 }

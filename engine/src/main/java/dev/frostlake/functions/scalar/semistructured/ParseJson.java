@@ -73,7 +73,7 @@ public class ParseJson extends BuiltInFunction {
             throw new RuntimeException(fault != null
                 ? "Error parsing JSON: " + fault : "Invalid JSON: " + args.get(0));
         }
-        return ArrayFunctionHelper.toCanonicalVariant(node);
+        return ArrayFunctionHelper.toKeptVariant(node);
     }
 
     /** A VECTOR is refused by its argument type, in every position (live-verified). */

@@ -802,7 +802,7 @@ public class CreateRelationalHandler implements CommandHandler {
      * is initialized ON_SCHEDULE, run as its first refresh. A value that faults there refuses in the
      * refresh's own sentence, which carries the refresh's data timestamp (live-verified).
      */
-    private void initialRefresh(final FrostlakeParser.CreateStatementContext ctx, final DynamicTable dt,
+    void initialRefresh(final FrostlakeParser.CreateStatementContext ctx, final DynamicTable dt,
                                 final Schema schema, final String query, final Initialize initialize) {
         final SourcePosition displaced = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
         try {
@@ -814,6 +814,9 @@ public class CreateRelationalHandler implements CommandHandler {
         // refused (live-verified).
         if (!ChangeTrackedQuery.readsBaseTable(ctx.selectStatement())) {
             throw new RuntimeException(SqlCompilationError.inline("Dynamic Tables must have at least one base table."));
+        }
+        if (!dt.isInteractive()) {
+            InteractiveTables.refuseAsSource("CREATE DYNAMIC TABLE", catalog, ctx.selectStatement());
         }
         // An INCREMENTAL table is refused a query its incremental refresh does not follow, and an AUTO one settles on
         // FULL for it, before its first refresh runs (live-verified).
@@ -832,6 +835,9 @@ public class CreateRelationalHandler implements CommandHandler {
         // columns are kept as they resolved, for the listings that tell them.
         dt.setResolvedColumns(queryExecutor.dynamicTableColumns(schema, dt));
         DynamicTableColumnClauses.apply(ctx.dynamicTableColumns(), dt.getResolvedColumns(), catalog, queryExecutor);
+        if (dt.isInteractive()) {
+            InteractiveDynamicTables.requireKey(ctx, dt);
+        }
         if (initialize == Initialize.ON_SCHEDULE) {
             return;
         }
@@ -842,7 +848,7 @@ public class CreateRelationalHandler implements CommandHandler {
         final boolean outer = queryExecutor.beginDynamicTableRefresh();
         try {
             queryExecutor.refreshUpstreamOf(schema, dt);
-            final Instant start = Instant.now();
+            final Instant start = queryExecutor.getCatalog().getDynamicTableRefreshHistory().startOfNext(Instant.now());
             List<Row> rows;
             try {
                 rows = queryExecutor.executeSelectFromContext(ctx.selectStatement()).getRows();
@@ -1011,13 +1017,20 @@ public class CreateRelationalHandler implements CommandHandler {
             rejectFromLessMaterializedView(ctx.selectStatement());
             // What a materialized view's definition may not hold is refused before the body compiles.
             // The body's bare names are read in the view's own schema, as a view's are, whatever the session's.
+            final DynamicTable refreshingSource;
             final String[] source;
             final String sessionDatabase = catalog.heldDatabaseName();
             final String sessionSchema = catalog.heldSchemaName();
             catalog.restoreContext(schemaDatabaseName(parts), schema.getName());
             try {
                 new MaterializedViewDefinition(catalog, queryExecutor.getFunctionRegistry(), ctx).validate();
-                source = sourceRelation(ctx.selectStatement());
+                if (ctx.INTERACTIVE() == null) {
+                    InteractiveTables.refuseAsSource("CREATE MATERIALIZED VIEW", catalog, ctx.selectStatement());
+                } else {
+                    InteractiveTables.requireInteractiveSource(catalog, ctx.selectStatement());
+                }
+                refreshingSource = InteractiveTables.refreshingSource(catalog, ctx.selectStatement());
+                source = refreshingSource != null ? null : sourceRelation(ctx.selectStatement());
             } finally {
                 catalog.restoreContext(sessionDatabase, sessionSchema);
             }
@@ -1040,11 +1053,15 @@ public class CreateRelationalHandler implements CommandHandler {
             }
 
             if (ctx.SECURE() != null) mv.setSecure(true);
+            mv.setInteractive(ctx.INTERACTIVE() != null);
             mv.setListedText(listedText(ctx));
             if (source != null) {
                 mv.setSource(source[0], source[1], source[2]);
                 mv.bindBaseTable(MaterializedViewValidity.tableNamed(catalog, mv));
                 mv.setMaterializedAsOf(MaterializedViewRefresh.lastWrite(catalog, source[0], source[1], source[2]));
+            } else if (refreshingSource != null) {
+                // A view over an interactive table that refreshes itself is of that table's last refresh.
+                mv.setMaterializedAsOf(refreshingSource.getLastRefreshedTime());
             }
 
             if (ctx.commentClause().size() > 1) {
@@ -1207,6 +1224,11 @@ public class CreateRelationalHandler implements CommandHandler {
             // A name another kind holds is refused before the warehouse, the body or the base table is weighed
             // (live-verified), whatever OR REPLACE and IF NOT EXISTS say.
             schema.rejectNameHeldByOtherKind(dtName, RelationKind.DYNAMIC_TABLE, false);
+            if (InteractiveDynamicTables.holds(schema, dtName)) {
+                // An interactive table that refreshes itself is none a dynamic table replaces.
+                throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(dtName)
+                    + "' already exists as INTERACTIVE_TABLE"));
+            }
 
             // Parse options
             String targetLag = "1 minute";
@@ -1356,6 +1378,9 @@ public class CreateRelationalHandler implements CommandHandler {
             throw new RuntimeException(SqlCompilationError.of(
                 "Invalid operation Cannot clone a dynamic table from a table."));
         }
+        if (InteractiveDynamicTables.holds(sourceSchema, sourceName)) {
+            throw new RuntimeException(SqlCompilationError.objectOfOtherType("INTERACTIVE_TABLE", "DYNAMIC_TABLE"));
+        }
         if (!sourceSchema.hasDynamicTable(sourceName)) {
             // A missing source is named as an object: bare when it was written bare, else by its full path.
             throw new RuntimeException(SqlCompilationError.doesNotExist("Object", sourceParts.length == 1
@@ -1365,6 +1390,10 @@ public class CreateRelationalHandler implements CommandHandler {
         final DynamicTable source = sourceSchema.getDynamicTable(sourceName);
         final Schema schema = dynamicTableSchema(parts);
         final String dtName = parts[parts.length - 1];
+        if (InteractiveDynamicTables.holds(schema, dtName)) {
+            throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(dtName)
+                + "' already exists as INTERACTIVE_TABLE"));
+        }
         ddl.checkCreatePrivilege(Privilege.CREATE_DYNAMIC_TABLE, schema);
         if (schema.hasDynamicTable(dtName) && ctx.or_replace() == null) {
             if (ifNotExists) {

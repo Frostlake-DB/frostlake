@@ -23,6 +23,7 @@ import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.DecimalOriginNode;
 import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.ScaledDecimalNode;
+import dev.frostlake.values.SharedObjects;
 import dev.frostlake.values.TypedScalarNode;
 import dev.frostlake.values.TypedVectorNode;
 import dev.frostlake.values.UuidTextNode;
@@ -297,7 +298,7 @@ public final class ArrayFunctionHelper {
             if (value.scale() > 0) {
                 return new DecimalOriginNode(stripped.setScale(0), value.scale());
             }
-            return mapper.getNodeFactory().numberNode(stripped.toBigInteger());
+            return wholeNode(mapper, stripped.toBigInteger());
         }
         // The scale the value's type gives it is kept for the one reader that shows it (see ScaledDecimalNode).
         return value.scale() > stripped.scale() ? new ScaledDecimalNode(stripped, value.scale())
@@ -378,11 +379,23 @@ public final class ArrayFunctionHelper {
             }
             final BigDecimal stripped = DecimalText.parse(node.asText()).stripTrailingZeros();
             if (stripped.scale() <= 0) {
-                return MAPPER.getNodeFactory().numberNode(stripped.toBigInteger());
+                return wholeNode(MAPPER, stripped.toBigInteger());
             }
             return MAPPER.getNodeFactory().numberNode(stripped);
         }
         return node;
+    }
+
+    /**
+     * A whole number's node, of the class a reader of its text gives it: a value handed out before and after the
+     * text was written and read again - a checkpoint, a snapshot - is of one class.
+     */
+    private static JsonNode wholeNode(final ObjectMapper mapper, final BigInteger value) {
+        if (value.bitLength() < Integer.SIZE) {
+            return mapper.getNodeFactory().numberNode(value.intValue());
+        }
+        return value.bitLength() < Long.SIZE ? mapper.getNodeFactory().numberNode(value.longValue())
+            : mapper.getNodeFactory().numberNode(value);
     }
 
     /** Canonical JSON text for an object/array value — see {@link #canonicalize(JsonNode)}. */
@@ -396,5 +409,18 @@ public final class ArrayFunctionHelper {
      */
     public static VariantValue toCanonicalVariant(final JsonNode node) {
         return VariantValue.ofNode(canonicalize(node));
+    }
+
+    /**
+     * The canonical value of a document that is read to be kept - a staged file's record, a text PARSE_JSON reads -
+     * as {@link #toCanonicalVariant(JsonNode)} makes it, holding the objects and arrays another document kept
+     * before holds alike as that document's own (see {@link SharedObjects}). Such a part is read alone from then
+     * on; a value built from the document is built as a new one.
+     *
+     * @param node the document's tree
+     * @return the value
+     */
+    public static VariantValue toKeptVariant(final JsonNode node) {
+        return VariantValue.ofNode(SharedObjects.kept(canonicalize(node)));
     }
 }

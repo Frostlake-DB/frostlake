@@ -1,0 +1,174 @@
+{
+  "suite": "features-replication-statements",
+  "description": "The statements of database replication one account can run alone: SHOW REPLICATION DATABASES with a LIKE and WITH PRIMARY, and the refusals of a refresh and a promotion of a database that is no secondary. What needs a second account is not here.",
+  "tags": [
+    "features",
+    "replication"
+  ],
+  "tests": [
+    {
+      "name": "listing-columns-and-no-row-for-a-name-that-takes-no-part",
+      "steps": [
+        {
+          "sql": "SHOW REPLICATION DATABASES LIKE 'no_such_replicated_database'",
+          "expect": {
+            "rowCount": 0,
+            "columns": [
+              "snowflake_region",
+              "created_on",
+              "account_name",
+              "name",
+              "comment",
+              "is_primary",
+              "primary",
+              "replication_allowed_to_accounts",
+              "failover_allowed_to_accounts",
+              "organization_name",
+              "account_locator"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "an-ordinary-database-is-not-listed",
+      "steps": [
+        {
+          "sql": "SHOW REPLICATION DATABASES LIKE 'TEST_DB'",
+          "expect": {
+            "rowCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "with-primary-of-an-unknown-account-lists-nothing",
+      "steps": [
+        {
+          "sql": "SHOW REPLICATION DATABASES WITH PRIMARY nosuchorg.nosuchacct.nosuchdb",
+          "expect": {
+            "rowCount": 0
+          }
+        },
+        {
+          "sql": "SHOW REPLICATION DATABASES LIKE 'X' WITH PRIMARY a.b.c",
+          "expect": {
+            "rowCount": 0
+          }
+        },
+        {
+          "sql": "SHOW REPLICATION DATABASES WITH PRIMARY \"a b\".\"c\".\"d\"",
+          "expect": {
+            "rowCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "with-primary-stands-last-and-needs-its-name",
+      "steps": [
+        {
+          "sql": "SHOW REPLICATION DATABASES WITH PRIMARY a.b.c LIKE 'X'",
+          "expect": {
+            "error": {
+              "messageContains": "syntax error line 1 at position 46 unexpected 'LIKE'.",
+              "code": "001003"
+            }
+          }
+        },
+        {
+          "sql": "SHOW REPLICATION DATABASES WITH PRIMARY a.b.c LIMIT 1",
+          "expect": {
+            "error": {
+              "messageContains": "syntax error line 1 at position 46 unexpected 'LIMIT'.",
+              "code": "001003"
+            }
+          }
+        },
+        {
+          "sql": "SHOW REPLICATION DATABASES WITH PRIMARY",
+          "expect": {
+            "error": {
+              "messageContains": "syntax error line 1 at position 39 unexpected '<EOF>'.",
+              "code": "001003"
+            }
+          }
+        },
+        {
+          "sql": "SHOW REPLICATION DATABASES WITH PRIMARY 'a'",
+          "expect": {
+            "error": {
+              "messageContains": "syntax error line 1 at position 40 unexpected ''a''.",
+              "code": "001003"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "replication-accounts-read-no-primary",
+      "steps": [
+        {
+          "sql": "SHOW REPLICATION ACCOUNTS WITH PRIMARY a.b.c",
+          "expect": {
+            "error": {
+              "messageContains": "syntax error line 1 at position 31 unexpected 'PRIMARY'.",
+              "code": "001003"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-database-that-is-no-secondary-is-not-refreshed",
+      "tags": [
+        "any-refusal"
+      ],
+      "steps": [
+        {
+          "sql": "ALTER DATABASE test_db REFRESH",
+          "expect": {
+            "error": {}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-database-that-is-no-secondary-is-not-promoted",
+      "tags": [
+        "any-refusal"
+      ],
+      "steps": [
+        {
+          "sql": "ALTER DATABASE test_db PRIMARY",
+          "expect": {
+            "error": {}
+          }
+        }
+      ]
+    },
+    {
+      "name": "a-replication-word-stays-a-name",
+      "steps": [
+        {
+          "sql": "CREATE TABLE replica (refresh INTEGER, replication INTEGER, failover INTEGER)"
+        },
+        {
+          "sql": "INSERT INTO replica VALUES (1, 2, 3)"
+        },
+        {
+          "sql": "SELECT refresh, replication, failover FROM replica",
+          "expect": {
+            "rows": [
+              [
+                "1",
+                "2",
+                "3"
+              ]
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

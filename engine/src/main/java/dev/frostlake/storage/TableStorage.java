@@ -52,6 +52,8 @@ public class TableStorage implements RowsLocked {
     private final List<Row> rows;
     /** The rows' own list under {@link #rows}' lock, which knows where it was changed since the last snapshot. */
     private final TrackedList<Row> trackedRows = new TrackedList<Row>();
+    /** The values the columns were written lately, one object for each (see {@link #sharing}). */
+    private final SharedCells sharedCells = new SharedCells();
     /** The row identities' own list, as {@link #trackedRows} is the rows'. */
     private final TrackedIds trackedIds = new TrackedIds();
     /** The lists last taken of the rows - by a snapshot, a look or a scan - which the next shares what has not changed since with. */
@@ -466,6 +468,40 @@ public class TableStorage implements RowsLocked {
     }
 
     /**
+     * Fills this storage, which holds no row yet, with the rows another table's storage held at one moment, the row
+     * objects themselves and their identities there: what a secondary database's table takes of its primary's at a
+     * refresh. A stored row is never changed in place (see {@link #replaceRow}), so the two tables share each row
+     * for good; only the lists that order them are this storage's own. The rows are in the table's declared carriers
+     * and were judged against its keys where they were written, so neither is done again; nothing is stamped as a
+     * write of this table's and no snapshot is scheduled.
+     *
+     * @param shared the rows, as wide as the table
+     * @param ids    their identities, index-aligned
+     */
+    public void adopt(final List<Row> shared, final List<Long> ids) {
+        if (shared.size() != ids.size()) {
+            throw new IllegalArgumentException("Rows and identities differ in number");
+        }
+        writing();
+        long highest = -1;
+        synchronized (rows) {
+            synchronized (rowIds) {
+                trackedRows.addAll(shared);
+                for (int i = 0; i < ids.size(); i++) {
+                    final long id = ids.get(i).longValue();
+                    trackedIds.addLong(id);
+                    highest = Math.max(highest, id);
+                }
+            }
+        }
+        if (highest >= 0) {
+            engine.advanceRowIdsPast(highest);
+        }
+        rebuildPrimaryKeyIndex();
+        writes.incrementAndGet();
+    }
+
+    /**
      * Stores a restored row under the identity it had: a row's METADATA$ROW_ID is the same after a restart from a
      * snapshot as before it, as an immutable row id is on the account, and a stream's pending change still names it.
      *
@@ -492,7 +528,7 @@ public class TableStorage implements RowsLocked {
     private void insertAs(final Row written, final long id, final boolean judged) {
         writing();
         requireWidth(written);
-        final Row row = inDeclaredCarriers(written);
+        final Row row = sharing(inDeclaredCarriers(written));
         indexCurrentKey();
         if (judged) {
             requireNewKeys(row);
@@ -618,7 +654,7 @@ public class TableStorage implements RowsLocked {
         if (rowIndex < 0 || rowIndex >= rows.size()) {
             throw new RuntimeException("Invalid row index: " + rowIndex);
         }
-        final Row newRow = inDeclaredCarriers(written);
+        final Row newRow = sharing(inDeclaredCarriers(written));
         indexCurrentKey();
         final Object oldPk = primaryKeyOf(rows.get(rowIndex));
         final Object newPk = primaryKeyOf(newRow);
@@ -1151,6 +1187,23 @@ public class TableStorage implements RowsLocked {
             }
         }
         return stored;
+    }
+
+    /**
+     * The row as it is stored where the engine shares cell values (see {@link SharedCells}): each plain cell holds
+     * the object of an equal value the column was written lately. The row is copied before a cell is replaced.
+     */
+    private Row sharing(final Row row) {
+        return engine.sharesCells() ? sharedCells.shared(row) : row;
+    }
+
+    /**
+     * How many cells this table stored with the object of an equal value written before.
+     *
+     * @return the count; 0 where the engine does not share cell values
+     */
+    public long sharedCells() {
+        return sharedCells.sharedCells();
     }
 
     /**

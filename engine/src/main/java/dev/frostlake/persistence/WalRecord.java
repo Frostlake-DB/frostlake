@@ -28,7 +28,9 @@ import java.util.List;
  * statements of a single committed transaction (replayed together, as a unit); a
  * {@link WalRecordType#CHECKPOINT} record carries the reference of a durable state snapshot that supersedes
  * every record written before it; a {@link WalRecordType#COUNTERS} record carries where counters stood once a
- * statement drew from them (see {@link CounterMark}). See {@link WriteAheadLog}.
+ * statement drew from them (see {@link CounterMark}); a {@link WalRecordType#REPLICA_REFRESH} record names the file
+ * that holds what a refresh gave a secondary database; a {@link WalRecordType#DYNAMIC_TABLE_REFRESH} record carries what
+ * a refresh of a dynamic table published (see {@link LoggedRefreshRecord}). See {@link WriteAheadLog}.
  */
 public final class WalRecord {
 
@@ -38,22 +40,24 @@ public final class WalRecord {
     private final List<Instant> statementInstants;
     private final List<WalStatementContext> statementContexts;
     private final List<CounterMark> counterMarks;
+    private final LoggedRefreshRecord refresh;
 
     private WalRecord(final WalRecordType type, final List<String> statements, final String checkpointRef,
                       final List<Instant> statementInstants, final List<WalStatementContext> statementContexts) {
         this(type, statements, checkpointRef, statementInstants, statementContexts,
-            Collections.<CounterMark>emptyList());
+            Collections.<CounterMark>emptyList(), null);
     }
 
     private WalRecord(final WalRecordType type, final List<String> statements, final String checkpointRef,
                       final List<Instant> statementInstants, final List<WalStatementContext> statementContexts,
-                      final List<CounterMark> counterMarks) {
+                      final List<CounterMark> counterMarks, final LoggedRefreshRecord refresh) {
         this.type = type;
         this.statements = statements;
         this.checkpointRef = checkpointRef;
         this.statementInstants = statementInstants;
         this.statementContexts = statementContexts;
         this.counterMarks = counterMarks;
+        this.refresh = refresh;
     }
 
     /** A committed-transaction record holding the given statements (in execution order). */
@@ -102,7 +106,48 @@ public final class WalRecord {
      */
     public static WalRecord counters(final List<CounterMark> marks) {
         return new WalRecord(WalRecordType.COUNTERS, Collections.<String>emptyList(), null,
-            Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList(), new ArrayList<>(marks));
+            Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList(), new ArrayList<>(marks),
+            null);
+    }
+
+    /**
+     * A record of what one refresh of a dynamic table published.
+     *
+     * @param refresh the refresh
+     * @return the record
+     */
+    public static WalRecord dynamicTableRefresh(final LoggedRefreshRecord refresh) {
+        return new WalRecord(WalRecordType.DYNAMIC_TABLE_REFRESH, Collections.<String>emptyList(), null,
+            Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList(),
+            Collections.<CounterMark>emptyList(), refresh);
+    }
+
+    /** What a {@link WalRecordType#DYNAMIC_TABLE_REFRESH} record keeps; null for any other record. */
+    public LoggedRefreshRecord getRefresh() {
+        return refresh;
+    }
+
+    /**
+     * A record of a refresh of a secondary database: the content it was given lies in a file beside the log, so a
+     * replay applies it without asking the primary's account for anything.
+     *
+     * @param database the secondary database's stored name
+     * @param ref      the name of the file that holds the applied content
+     * @return the record
+     */
+    public static WalRecord replicaRefresh(final String database, final String ref) {
+        return new WalRecord(WalRecordType.REPLICA_REFRESH, Collections.singletonList(database), ref,
+            Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList());
+    }
+
+    /** The secondary database of a {@link WalRecordType#REPLICA_REFRESH} record; null for any other record. */
+    public String getReplicaDatabase() {
+        return type == WalRecordType.REPLICA_REFRESH ? statements.get(0) : null;
+    }
+
+    /** The file that holds what a {@link WalRecordType#REPLICA_REFRESH} record applied; null for any other record. */
+    public String getReplicaRef() {
+        return type == WalRecordType.REPLICA_REFRESH ? checkpointRef : null;
     }
 
     /** The marks of a {@link WalRecordType#COUNTERS} record; empty for any other record. */

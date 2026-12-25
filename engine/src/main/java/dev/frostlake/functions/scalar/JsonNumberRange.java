@@ -36,7 +36,7 @@ import java.util.Map;
 public final class JsonNumberRange {
 
     /** The digits of the longest number text that can still be held exactly whatever it spells. */
-    private static final int MAX_DIGITS = 38;
+    static final int MAX_DIGITS = 38;
 
     /** The largest scale a NUMBER takes. */
     private static final int MAX_SCALE = 37;

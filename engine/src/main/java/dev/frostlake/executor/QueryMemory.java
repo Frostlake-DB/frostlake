@@ -17,6 +17,7 @@ package dev.frostlake.executor;
 
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.storage.Row;
+import dev.frostlake.values.VariantValue;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -201,6 +202,36 @@ public final class QueryMemory {
         return new QueryMemoryExceededException("Query exceeded its memory budget: its intermediate results hold"
             + " about " + Math.max(held, limit) / BYTES_PER_MB + " MB, and " + EngineConfig.PROP_QUERY_MEMORY_LIMIT_MB
             + " allows a statement " + limit / BYTES_PER_MB + " MB.");
+    }
+
+    /**
+     * The bytes a list of rows holds that is kept after its statement, from a sample of its rows: as
+     * {@link #estimate}, but with every semi-structured value read for its own size, which for a list of documents is
+     * nearly all of it.
+     *
+     * @param rows the rows
+     * @return the bytes, about
+     */
+    static long keptBytes(final List<Row> rows) {
+        final int size = rows.size();
+        if (size == 0) {
+            return 0;
+        }
+        final int step = Math.max(1, size / SAMPLE);
+        long sampled = 0;
+        int read = 0;
+        for (int i = 0; i < size; i += step) {
+            final Row row = rows.get(i);
+            sampled += bytesOf(row);
+            for (int c = 0; row != null && c < row.getValues().size(); c++) {
+                final Object value = row.getValues().get(c);
+                if (value instanceof VariantValue) {
+                    sampled += ((VariantValue) value).heldBytes();
+                }
+            }
+            read++;
+        }
+        return REFERENCE_BYTES * size + sampled / read * size;
     }
 
     /** The bytes a list of rows holds, from a sample of its rows. */

@@ -183,7 +183,7 @@ final class StageQueryExecutor {
                         // them (a number written with an exponent stays a DOUBLE, see JsonStageReader).
                         fieldRows.add(new ArrayList<>(Arrays.asList("XML".equals(fileFormat)
                             ? (Object) ArrayFunctionHelper.toCanonicalVariant(record)
-                            : (Object) ArrayFunctionHelper.toCanonicalVariant(keysSorted(record)))));
+                            : (Object) ArrayFunctionHelper.toKeptVariant(keysSorted(record)))));
                         fileMetadata.add(metadata);
                         rowNumbers.add(++rowNumber);
                     }

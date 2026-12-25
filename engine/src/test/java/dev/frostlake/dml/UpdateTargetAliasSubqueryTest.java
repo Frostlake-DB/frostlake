@@ -16,6 +16,7 @@
 
 package dev.frostlake.dml;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * one of the WHERE does, and the table's own name names nothing once the alias replaced it. The update through a
  * subquery of plain rows is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class UpdateTargetAliasSubqueryTest extends BaseDatabaseTest {
 
     @Override

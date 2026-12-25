@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * WHERE alike, and over a derived set operation carrying the outer row. The cells asserted as the engine's answer are
  * its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ExistsValueJudgementEdgesTest extends MeasuredCellsTestSupport {
 
     private static final String NULL_KEY = "EXISTS (SELECT 1 FROM i WHERE tm.k IS NULL)";

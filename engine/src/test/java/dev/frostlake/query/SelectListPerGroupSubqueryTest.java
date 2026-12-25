@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * with an aggregate of its own is refused as nested aggregates. The cells of the aggregate standing bare or under
  * arithmetic are the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SelectListPerGroupSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test

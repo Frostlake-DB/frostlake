@@ -95,10 +95,41 @@ public class ChunkSkippingCostTest extends BaseDatabaseTest {
         assertEquals("143 read=2 skipped=8 rows=2048", cost("SELECT COUNT(*) FROM t WHERE k = 3 AND v = 1"));
         assertEquals("143 read=2 skipped=8 rows=2048",
             cost("SELECT COUNT(*) FROM t WHERE k = 3 AND name = 'n03' AND v = 1"));
-        // A conjunct that is not on the key comes first: every row evaluates it.
-        assertEquals("143 read=0 skipped=0 rows=10240", cost("SELECT COUNT(*) FROM t WHERE v = 1 AND k = 3"));
+        // A conjunct that is not on the key comes first and may fault for a row: every row evaluates it.
+        assertEquals("143 read=0 skipped=0 rows=10240", cost("SELECT COUNT(*) FROM t WHERE 7 / (v + 1) = 3.5 AND k = 3"));
+        assertEquals("143 read=0 skipped=0 rows=10240", cost("SELECT COUNT(*) FROM t WHERE v = '1' AND k = 3"));
+        assertEquals("143 read=0 skipped=0 rows=10240", cost("SELECT COUNT(*) FROM t WHERE MOD(id, 7) = 1 AND k = 3"));
         assertEquals("2320 read=0 skipped=0 rows=10240", cost("SELECT COUNT(*) FROM t WHERE k = 3 OR v = 1"));
         assertEquals("1000 read=0 skipped=0 rows=10240", cost("SELECT COUNT(*) FROM t WHERE k + 0 = 3"));
+    }
+
+    @Test
+    public void aConjunctOnTheKeyBehindOnesThatFaultForNoRowSkips() {
+        assertEquals("143 read=2 skipped=8 rows=2048", cost("SELECT COUNT(*) FROM t WHERE v = 1 AND k = 3"));
+        assertEquals("143 read=2 skipped=8 rows=2048",
+            cost("SELECT COUNT(*) FROM t WHERE id IS NOT NULL AND v < 2 AND 0 < v AND k = 3"));
+    }
+
+    @Test
+    public void aDateOrATimestampKeyThatGrowsIsJudgedByItsBounds() {
+        engine.execute("CREATE TABLE days (id INT, d DATE, ts TIMESTAMP_NTZ, tz TIMESTAMP_TZ) CLUSTER BY (d, ts, tz)");
+        // 100 rows a day: a chunk holds ten or eleven days.
+        engine.execute("INSERT INTO days SELECT SEQ4(), DATEADD(day, FLOOR(SEQ4() / 100), '2026-01-01'::DATE),"
+            + " DATEADD(minute, SEQ4(), '2026-01-01'::TIMESTAMP_NTZ),"
+            + " DATEADD(minute, SEQ4(), '2026-01-01 00:00:00 +0000'::TIMESTAMP_TZ)"
+            + " FROM TABLE(GENERATOR(ROWCOUNT => " + ROWS + "))");
+        assertEquals("100 read=1 skipped=9 rows=1024", cost("SELECT COUNT(*) FROM days WHERE d = '2026-01-02'::DATE"));
+        assertEquals("240 read=1 skipped=9 rows=1024",
+            cost("SELECT COUNT(*) FROM days WHERE d > '2026-04-12'::DATE - INTERVAL '2 day'"));
+        assertEquals("1000 read=1 skipped=9 rows=1024",
+            cost("SELECT COUNT(*) FROM days WHERE ts < '2026-01-01 16:40:00'::TIMESTAMP_NTZ"));
+        assertEquals("100 read=1 skipped=9 rows=1024", cost("SELECT COUNT(*) FROM days WHERE id > -1"
+            + " AND ts >= CAST('2026-01-01 03:00:00' AS TIMESTAMP_NTZ) - INTERVAL '1 HOUR'"
+            + " AND ts < '2026-01-01 03:40:00'::TIMESTAMP_NTZ"));
+        // A text and a zoned timestamp are converted by the comparison, and are read.
+        assertEquals("100 read=10 skipped=0 rows=10240", cost("SELECT COUNT(*) FROM days WHERE d = '2026-01-02'"));
+        assertEquals("60 read=10 skipped=0 rows=10240",
+            cost("SELECT COUNT(*) FROM days WHERE tz < '2026-01-01 01:00:00 +0000'::TIMESTAMP_TZ"));
     }
 
     @Test

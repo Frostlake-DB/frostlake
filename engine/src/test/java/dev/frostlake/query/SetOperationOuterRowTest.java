@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * subquery is refused under the function's name, {@code Unsupported subquery type cannot be evaluated inside Function
  * object}. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SetOperationOuterRowTest extends MeasuredCellsTestSupport {
 
     @Test

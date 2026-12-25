@@ -547,7 +547,7 @@ final class RestCatalogSnapshots {
         snapshot.initiallySuspended = wh.isInitiallySuspended();
         snapshot.maxConcurrencyLevel = wh.getMaxConcurrencyLevel();
         snapshot.statementQueuedTimeoutSeconds = wh.getStatementQueuedTimeoutSeconds();
-        snapshot.statementTimeoutSeconds = wh.getStatementTimeoutParameter();
+        snapshot.statementTimeoutSeconds = wh.getStatementTimeoutSeconds();
         snapshot.enableQueryAcceleration = wh.isEnableQueryAcceleration();
         snapshot.enableQueryAccelerationSet = wh.getEnableQueryAccelerationSetting();
         snapshot.queryAccelerationMaxScaleFactor = wh.getQueryAccelerationMaxScaleFactor();
@@ -1104,6 +1104,7 @@ final class RestCatalogSnapshots {
         saved.resumedWhileInvalid = view.isResumedWhileInvalid();
         saved.baseReshaped = view.isBaseReshaped();
         saved.secure = view.isSecure();
+        saved.interactive = view.isInteractive();
         saved.sourceDatabase = view.getSourceDatabase();
         saved.sourceSchema = view.getSourceSchema();
         saved.sourceTable = view.getSourceTable();
@@ -1134,6 +1135,7 @@ final class RestCatalogSnapshots {
         view.setResumedWhileInvalid(saved.resumedWhileInvalid);
         view.setBaseReshaped(saved.baseReshaped);
         view.setSecure(saved.secure);
+        view.setInteractive(saved.interactive);
         if (saved.sourceTable != null) {
             view.setSource(saved.sourceDatabase, saved.sourceSchema, saved.sourceTable);
         }

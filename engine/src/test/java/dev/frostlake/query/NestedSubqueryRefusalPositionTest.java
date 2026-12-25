@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * reference, counted from the statement's start. The answers of the nested subqueries are the engine's own; the
  * identifier refusals are live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedSubqueryRefusalPositionTest extends MeasuredCellsTestSupport {
 
     @Test

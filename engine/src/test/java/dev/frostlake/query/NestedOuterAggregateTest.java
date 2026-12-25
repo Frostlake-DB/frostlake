@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * window or an aggregate over the outer row in a place of its own is refused with its own sentence and code. One cell
  * is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedOuterAggregateTest extends MeasuredCellsTestSupport {
 
     @Test

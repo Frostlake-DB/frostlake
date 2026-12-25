@@ -113,6 +113,7 @@ import dev.frostlake.functions.window.WindowFunctionNames;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StreamSources;
+import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.JoinedRelations;
 import dev.frostlake.metastore.model.Parameter;
@@ -126,6 +127,7 @@ import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.metastore.model.UdfLanguage;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.replication.ReplicationRefusals;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ChunkValueKind;
 import dev.frostlake.storage.ColumnSource;
@@ -269,6 +271,21 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /** Each reference's name among joined relations (see joinedReferenceNameOf). */
     private final Map<ColumnReferenceExpression, String> joinedReferenceNames =
         new LazyIdentityMap<ColumnReferenceExpression, String>();
+    /** The calls of {@link #STATICALLY_JUDGED} whose arguments passed every check of their static types for a row. */
+    private final Map<FunctionCallExpression, Boolean> judgedCalls =
+        new LazyIdentityMap<FunctionCallExpression, Boolean>();
+    /**
+     * The functions whose call is judged, before and after its arguments are read, by its node and their static types
+     * alone: once it has passed for a row it passes for each row after it. A function one of whose checks computes a
+     * constant, reads the catalog or a block's variable is none of them, and is judged for every row.
+     */
+    private static final Set<String> STATICALLY_JUDGED = Set.of("UPPER", "LOWER", "TRIM", "LTRIM", "RTRIM", "LENGTH",
+        "LEN", "SUBSTR", "SUBSTRING", "LEFT", "RIGHT", "CONCAT", "CONCAT_WS", "REPLACE", "LPAD", "RPAD", "CONTAINS",
+        "STARTSWITH", "ENDSWITH", "CHARINDEX", "POSITION", "REVERSE", "REPEAT", "INITCAP", "ABS", "SIGN", "FLOOR",
+        "CEIL", "ROUND", "MOD", "SQRT", "POWER", "DATEADD", "DATEDIFF", "DATE_TRUNC", "DATE_PART", "YEAR", "MONTH",
+        "DAY", "HOUR", "MINUTE", "SECOND", "TO_VARCHAR", "TO_CHAR", "TO_NUMBER", "TO_DOUBLE", "TO_DATE",
+        "TO_TIMESTAMP", "TO_TIMESTAMP_NTZ", "TO_VARIANT", "TYPEOF", "ARRAY_CONTAINS", "ARRAY_SIZE", "GET",
+        "OBJECT_CONSTRUCT", "ARRAY_CONSTRUCT", "PARSE_JSON", "TRY_PARSE_JSON", "MD5", "HASH", "UNIFORM");
     /** The names held in the two maps together, at most MAX_NODE_FACTS before both start afresh. */
     private int qualifiedNamesHeld;
     /** Where each column reference reads its value, settled once for its node (see SettledColumnRead). */
@@ -718,6 +735,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         factsComparison = null;
         factsOfComparison = null;
         castFacts.clear();
+        judgedCalls.clear();
         factsCast = null;
         factsOfCast = null;
         settledReads.clear();
@@ -2803,6 +2821,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                     }
                     // A request a client asked to only read moves no sequence, whatever body draws it.
                     ReadOnlyRequest.requireNoSequenceMove();
+                    if (Database.anySecondaryDeclared()) {
+                        requireNoSecondarySequence(expr.getTableName());
+                    }
                     return sequence.nextVal();
                 }
             }
@@ -2879,6 +2900,26 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         knownSequence = sequence;
         return sequence;
+    }
+
+    /**
+     * Refuses a NEXTVAL that would move a sequence of a secondary database, which is read-only: its sequences stand
+     * where its primary's stood at the last refresh.
+     */
+    private void requireNoSecondarySequence(final String name) {
+        final Catalog cat = catalog != null ? catalog : queryExecutor != null ? queryExecutor.getCatalog() : null;
+        if (cat == null) {
+            return;
+        }
+        final String database;
+        try {
+            database = sequenceHome(cat, QualifiedName.parse(name).parts()).getDatabaseName();
+        } catch (final RuntimeException unresolved) {
+            return;
+        }
+        if (cat.hasDatabaseExact(database) && cat.databaseExact(database).getReplicaOf() != null) {
+            throw ReplicationRefusals.readOnly(database);
+        }
     }
 
     /** The schema a sequence's name reaches it in: along the session's SEARCH_PATH where the name is unqualified. */
@@ -4987,6 +5028,29 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         return bound.accept(this);
     }
 
+    /**
+     * Notes that a call has passed the checks of its arguments' static types, where nothing but its node and those
+     * types is asked (see {@link #STATICALLY_JUDGED}): not over a subquery, whose shape is read where it stands, a
+     * star or a spread, nor with ROUND's mode, which is computed.
+     */
+    private void settleJudged(final String funcName, final FunctionCallExpression written,
+                              final FunctionCallExpression judged) {
+        if (written != judged || judged.isStar() || judged.getNameExpression() != null
+                || !typeInferencer.typesAreFixed() || !STATICALLY_JUDGED.contains(funcName)
+                || "ROUND".equals(funcName) && judged.getArguments().size() > 2) {
+            return;
+        }
+        for (final Expression argument : judged.getArguments()) {
+            if (argument instanceof SubqueryExpression || argument instanceof SpreadExpression) {
+                return;
+            }
+        }
+        if (++nodeFactsHeld > MAX_NODE_FACTS) {
+            forgetNodeFacts();
+        }
+        judgedCalls.put(judged, Boolean.TRUE);
+    }
+
     private Object evaluateFunctionCall(final FunctionCallExpression written) {
         if (written instanceof RowExpression && !(written instanceof ArgumentRowExpression)) {
             // A ROW value reaches evaluation only where a function reads its values one by one, as an array.
@@ -5213,17 +5277,23 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (stageFunction != null) {
             StageFunctionArguments.judge(funcName, expr, this);
         }
-        rejectUnsupportedNamedArguments(funcName, expr);
-        rejectWrittenArity(funcName, expr);
+        final boolean judged = typeInferencer.typesAreFixed() && judgedCalls.get(expr) != null;
+        if (!judged) {
+            NODE_QUESTIONS.get()[0]++;
+            rejectUnsupportedNamedArguments(funcName, expr);
+            rejectWrittenArity(funcName, expr);
+        }
         if (stageFunction != null) {
             return StageFunctionArguments.call(stageFunction, expr, this);
         }
         // A whole-day unit asked of a TIME is refused while the statement compiles. The plan-time walk
         // raises it; this raises it where no walk ran first — a FROM-less select list — before any
         // argument is read.
-        rejectTimeInLastDay(funcName, expr.getArguments());
-        rejectIntervalDatePart(funcName, expr.getArguments());
-        rejectWholeDayUnitOverTime(funcName, expr.getArguments());
+        if (!judged) {
+            rejectTimeInLastDay(funcName, expr.getArguments());
+            rejectIntervalDatePart(funcName, expr.getArguments());
+            rejectWholeDayUnitOverTime(funcName, expr.getArguments());
+        }
 
         // SYSTEM$ABORT_TRANSACTION judges its argument as written before it reads it, and an argument that fails
         // names no transaction (see abortTransaction).
@@ -5315,8 +5385,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             final Expression second = expr.getArguments().get(1);
             final Object firstValue = argValues.get(0);
             final Object secondValue = argValues.get(1);
-            argValues.set(0, variantComparisonOperand(first, firstValue, second, secondValue, true));
-            argValues.set(1, variantComparisonOperand(second, secondValue, first, firstValue, false));
+            final Object firstCompared = variantComparisonOperand(first, firstValue, second, secondValue, true);
+            final Object secondCompared = variantComparisonOperand(second, secondValue, first, firstValue, false);
+            argValues.set(0, comparisonOperand(first, firstCompared, secondCompared));
+            argValues.set(1, comparisonOperand(second, secondCompared, firstCompared));
         }
         if ("NULLIF".equals(funcName) && expr.getArguments().size() == 2 && argValues.size() == 2
                 && argValues.get(0) != null && argValues.get(1) != null) {
@@ -5335,9 +5407,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         coerceVariantArgumentToText(funcName, expr.getArguments(), argValues);
         rememberUuidMembers(funcName, expr.getArguments(), argValues);
         rememberDecfloatMembers(funcName, expr.getArguments(), argValues);
-        rejectNonVariantArgumentInStrictFunction(funcName, expr.getArguments(), expr);
-        rejectNonBooleanArgumentInStrictFunction(funcName, expr.getArguments(), expr);
-        rejectStrictArgumentFamilies(funcName, expr.getArguments(), expr);
+        if (!judged) {
+            rejectNonVariantArgumentInStrictFunction(funcName, expr.getArguments(), expr);
+            rejectNonBooleanArgumentInStrictFunction(funcName, expr.getArguments(), expr);
+            rejectStrictArgumentFamilies(funcName, expr.getArguments(), expr);
+            settleJudged(funcName, written, expr);
+        }
 
         // IDENTIFIER(<value>) — the value names a column, which is then read as a written reference is:
         // qualified by its relation or its whole path, quoted parts case-sensitive, and refused at the
@@ -8853,7 +8928,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (queryExecutor == null) {
                 throw new RuntimeException("Cannot evaluate tuple IN subquery: QueryExecutor not available");
             }
-            final List<ResultSet> results = subqueryEvaluator.executeSubquery(expr.getSubquery());
+            final List<ResultSet> results = subqueryEvaluator.executeMembers(expr.getSubquery());
             if (results.isEmpty() || results.get(0).getRowCount() == 0) {
                 // An empty set holds nothing: FALSE for IN, TRUE for NOT IN, a NULL in the row included.
                 return expr.isNot();
@@ -18496,9 +18571,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // naming the literal as its conversion, TO_INTERVAL_DAY_TIME('1') (live-verified).
         // Neither does a BOOLEAN or the bare word NULL: TO_CHAR(NULL, NULL) and TO_CHAR(TRUE, NULL) are refused
         // for their count, not for their format. Nor an OBJECT or an ARRAY, an XML value's included:
-        // TO_VARCHAR(OBJECT_CONSTRUCT('a', 1), 'X') and TO_CHAR(PARSE_XML('<r/>'), NULL) (live-verified).
+        // TO_VARCHAR(OBJECT_CONSTRUCT('a', 1), 'X') and TO_CHAR(PARSE_XML('<r/>'), NULL) (live-verified). Nor a
+        // VECTOR: TO_VARCHAR([1,2,3]::VECTOR(INT,3), 'x') names it TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)) (live-verified).
         if (!(first instanceof StringType) && !(first instanceof VariantType) && !(first instanceof ObjectType)
-                && !(first instanceof ArrayType) && !isIntervalType(first)
+                && !(first instanceof ArrayType) && !(first instanceof VectorType) && !isIntervalType(first)
                 && !(first instanceof BooleanType) && !(first == null && isNullLiteral(args.get(0)))) {
             return;
         }
@@ -21515,7 +21591,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             final DataType memberType = memberInferred != null ? memberInferred : scriptVariableType(valueExpr);
             final Object subject = comparedAs(expr.getValue(), value, subjectInferred, subjectType, memberType,
                 listValue, true);
-            final Object member = booleanMemberOperand(valueExpr, subject,
+            final Object member = booleanMemberOperand(valueExpr, subjectType, subject,
                 comparedAs(valueExpr, listValue, memberInferred, memberType, subjectType, value, false));
             if (subject == null || member == null) {
                 // A VARIANT JSON null converted for the comparison reads as SQL NULL.
@@ -21626,6 +21702,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
 
         final ResultSet resultSet = results.get(0);
+        final boolean variantMembers = SubqueryEvaluator.answersVariants(resultSet, 0);
         final BinaryOperator operator = expr.getOperator();
 
         if (expr.getQuantifier() == Quantifier.ALL) {
@@ -21644,14 +21721,16 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             boolean anyUnknown = false;
             boolean nullMember = false;
             for (final Row subRow : resultSet.getRows()) {
-                final Object member = DeferredFault.read(subRow.getValue(0));
+                final Object member = SubqueryEvaluator.memberBeside(leftValue, DeferredFault.read(subRow.getValue(0)),
+                    variantMembers);
                 if (member == null && nullsPassed) {
                     continue;
                 }
                 if (member == null) {
                     nullMember = true;
                 }
-                final Boolean cmp = compareWithOperator(leftValue, member, operator, quantifiedRules);
+                final Boolean cmp = compareWithOperator(comparisonOperand(expr.getLeft(), leftValue, member), member,
+                    operator, quantifiedRules);
                 if (cmp == null) {
                     anyUnknown = true;
                 } else if (!cmp.booleanValue()) {
@@ -21672,8 +21751,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             // FALSE, a NULL subject or NULL rows included (live-verified).
             boolean anyUnknown = false;
             for (final Row subRow : resultSet.getRows()) {
-                final Boolean cmp = compareWithOperator(leftValue, DeferredFault.read(subRow.getValue(0)), operator,
-                    quantifiedRules);
+                final Object member = SubqueryEvaluator.memberBeside(leftValue, DeferredFault.read(subRow.getValue(0)),
+                    variantMembers);
+                final Boolean cmp = compareWithOperator(comparisonOperand(expr.getLeft(), leftValue, member), member,
+                    operator, quantifiedRules);
                 if (cmp == null) {
                     anyUnknown = true;
                 } else if (cmp.booleanValue()) {
@@ -22131,12 +22212,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     /**
      * How a comparison orders its operands where it orders them plainly: two texts as texts compare, with no
-     * collation, UUID or VARIANT reading in force, or two exact numbers by value. A scan asks this before it
+     * collation, UUID or VARIANT reading in force, two exact numbers by value, or two dates or two timestamps with no
+     * zone in time. A scan asks this before it
      * judges a chunk of rows by the least and the greatest value of a column (see ChunkBounds): only then are
      * those the bounds of what the comparison answers.
      *
      * @param comparison a comparison of two operands
-     * @return TEXT or NUMBER, or null where the comparison converts an operand or orders it another way
+     * @return TEXT, NUMBER, DATE or TIMESTAMP, or null where the comparison converts an operand or orders it another way
      */
     public ChunkValueKind plainOrderOf(final BinaryOperationExpression comparison) {
         if (!COMPARISON_OPERATOR_NAMES.containsKey(comparison.getOperator()) || isDecfloatOperation(comparison)) {
@@ -22154,7 +22236,28 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 && NumericType.isExactNumber(right)) {
             return ChunkValueKind.NUMBER;
         }
+        if (left instanceof DateTimeType && right instanceof DateTimeType && left.getName().equals(right.getName())) {
+            return "DATE".equals(left.getName()) ? ChunkValueKind.DATE
+                : "TIMESTAMP_NTZ".equals(left.getName()) ? ChunkValueKind.TIMESTAMP : null;
+        }
         return null;
+    }
+
+    /**
+     * Whether a condition answers for every row without a fault, whatever the row holds: a column of BOOLEANs, or a
+     * comparison that converts neither operand, both of whose operands are given to read without one.
+     *
+     * @param condition a column, or a comparison of columns and constants
+     * @return whether no row can fault in it
+     */
+    public boolean neverFaults(final Expression condition) {
+        if (!(condition instanceof BinaryOperationExpression)) {
+            return typeInferencer.infer(condition) instanceof BooleanType;
+        }
+        final BinaryOperationExpression comparison = (BinaryOperationExpression) condition;
+        return COMPARISON_OPERATOR_NAMES.containsKey(comparison.getOperator()) && (plainOrderOf(comparison) != null
+            || typeInferencer.infer(comparison.getLeft()) instanceof BooleanType
+                && typeInferencer.infer(comparison.getRight()) instanceof BooleanType);
     }
 
     /**
@@ -23095,13 +23198,15 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * The right side of a comparison whose left side is a BOOLEAN, read as the BOOLEAN its text spells. Live
      * converts the text to the left operand's type, so {@code b = 'true'} is TRUE and {@code b = 'abc'} fails
      * with "Boolean value 'abc' is not recognized", where {@code 'abc' = TRUE} compares as text and is FALSE
-     * (live-verified).
+     * (live-verified). A BOOLEAN a VARIANT holds is no BOOLEAN operand, whatever carries its value: beside a text
+     * it compares as the VARIANT it is.
      */
     private Object booleanComparisonOperand(final BinaryOperationExpression expr, final Object leftValue,
                                             final Object rightValue) {
         if (!(leftValue instanceof Boolean) || !(rightValue instanceof CharSequence)
                 || !COMPARISON_OPERATOR_NAMES.containsKey(expr.getOperator())
-                || !(typeInferencer.infer(expr.getRight()) instanceof StringType)) {
+                || !(typeInferencer.infer(expr.getRight()) instanceof StringType)
+                || comparisonOperandType(expr.getLeft()) instanceof VariantType) {
             return rightValue;
         }
         return SetOperations.coerceStringToLeadingType(leftValue, rightValue.toString());
@@ -23110,10 +23215,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /**
      * A text member of an IN list whose subject is a BOOLEAN, read as the BOOLEAN it spells, as the right side of
      * {@code b = 'text'} is: {@code (1 = 1) IN ('true')} is TRUE and {@code (1 = 1) IN ('abc')} fails with "Boolean
-     * value 'abc' is not recognized" (live-verified).
+     * value 'abc' is not recognized" (live-verified). A BOOLEAN a VARIANT holds is no such subject.
      */
-    private Object booleanMemberOperand(final Expression member, final Object subject, final Object value) {
-        if (!(subject instanceof Boolean) || !(value instanceof CharSequence)
+    private Object booleanMemberOperand(final Expression member, final DataType subjectType, final Object subject,
+                                        final Object value) {
+        if (!(subject instanceof Boolean) || !(value instanceof CharSequence) || subjectType instanceof VariantType
                 || !(typeInferencer.infer(member) instanceof StringType)) {
             return value;
         }
@@ -23287,7 +23393,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         return key == null ? null : scriptNameTypes.get(key.toUpperCase(Locale.ROOT));
     }
 
-    private Object comparisonOperand(final Expression expr, final Object value, final Object other) {
+    Object comparisonOperand(final Expression expr, final Object value, final Object other) {
         if (!(value instanceof Number) || !(other instanceof CharSequence)) {
             return value;
         }

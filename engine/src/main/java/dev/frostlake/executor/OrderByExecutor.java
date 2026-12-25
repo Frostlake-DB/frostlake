@@ -507,13 +507,16 @@ final class OrderByExecutor {
     /**
      * The evaluator of a key that names no plain column. A key reading a position ({@code $n}, {@code t.$n})
      * reads it through the FROM clause's relations, as the select list does: over a join, {@code $2} is the
-     * second column of the one relation wide enough, not the combined row's second value.
+     * second column of the one relation wide enough, not the combined row's second value. A subquery in the key
+     * reads the row through them too, so by a relation's alias: {@code FROM fz f ORDER BY (SELECT MAX(v) FROM g WHERE
+     * g.id = f.id)}.
      */
     private ExpressionEvaluator keyEvaluator(final String colName, final Table table,
                                              final Map<String, Table> aliasToTable, final List<Table> allTables) {
         final ExpressionEvaluator evaluator =
             new ExpressionEvaluator(table, executor.getFunctionRegistry(), executor.getCatalog(), executor);
-        if (allTables != null && allTables.size() > 1 && readsPosition(colName)) {
+        if (allTables != null && (allTables.size() > 1 && readsPosition(colName)
+                || !allTables.isEmpty() && holdsSubquery(colName))) {
             evaluator.setMultiTableContext(aliasToTable, allTables);
         }
         return evaluator;

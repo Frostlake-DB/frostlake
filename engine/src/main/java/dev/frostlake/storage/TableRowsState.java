@@ -69,6 +69,11 @@ public final class TableRowsState {
         return rows;
     }
 
+    /** The rows' identities, index-aligned with {@link #rows}: a list that never changes. */
+    public List<Long> ids() {
+        return ids;
+    }
+
     /**
      * Whether the identities rise from one position to the next, as they do in a table whose rows were only ever
      * appended, rewritten in place or removed: the order {@link #positionOf} and {@link TableRowsDiff} rely on.

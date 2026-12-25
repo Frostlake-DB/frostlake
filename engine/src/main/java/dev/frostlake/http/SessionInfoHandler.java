@@ -112,10 +112,10 @@ final class SessionInfoHandler implements HttpHandler {
         }
         try {
             if (request.getDatabase() != null) {
-                engine.execute("USE DATABASE " + identifierCall(request.getDatabase()), session);
+                engine.executeForLogin("USE DATABASE " + identifierCall(request.getDatabase()), session);
             }
             if (request.getSchema() != null) {
-                engine.execute("USE SCHEMA " + identifierCall(request.getSchema()), session);
+                engine.executeForLogin("USE SCHEMA " + identifierCall(request.getSchema()), session);
             }
         } catch (final RuntimeException refused) {
             engine.removeSession(session.getSessionId());

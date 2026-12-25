@@ -15,12 +15,15 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
  * A correlated subquery over a derived outer relation that computes over, groups or joins its table, and over two
  * relations in the FROM: what the account judges before any row (live-verified).
  */
+@AnyCorrelatedSubqueries
 public class DerivedOuterRelationJudgementTest extends MeasuredCellsTestSupport {
 
     @Test

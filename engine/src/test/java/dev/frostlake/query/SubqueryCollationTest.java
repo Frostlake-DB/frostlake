@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * table reads the collation of a column to its left as a correlated subquery does. One cell, an EXISTS two levels down,
  * is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SubqueryCollationTest extends MeasuredCellsTestSupport {
 
     @Test

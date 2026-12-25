@@ -276,13 +276,22 @@ public class AlterCommandHandler implements CommandHandler {
                 final Database database = catalog.databaseExact(dbName);
                 SystemDatabase.refuseChange(database.getName());
                 altered = database;
-                if (ctx.databaseAction().RENAME() == null && ctx.databaseAction().SWAP() == null) {
+                if (DatabaseReplicationHandler.handles(ctx.databaseAction())) {
+                    // Replication's own actions ask for what they need themselves.
+                    new DatabaseReplicationHandler(catalog, queryExecutor).alter(database, ctx.databaseAction());
+                    if (ctx.databaseAction().REFRESH() != null) {
+                        // A refresh puts another database in this one's place: the one found above is not stamped.
+                        altered = null;
+                    }
+                } else if (ctx.databaseAction().RENAME() == null && ctx.databaseAction().SWAP() == null) {
                     // Every change but a rename or a swap, which ask for OWNERSHIP, asks for MODIFY.
                     queryExecutor.requirePrivilege(Privilege.MODIFY, "DATABASE", new String[] {database.getName()},
                         null);
                 }
 
-                if (ctx.databaseAction().RENAME() != null) {
+                if (DatabaseReplicationHandler.handles(ctx.databaseAction())) {
+                    logger.trace("Replication of database {} altered", dbName);
+                } else if (ctx.databaseAction().RENAME() != null) {
                     // Renaming an object needs OWNERSHIP of it, as replacing or dropping it does.
                     queryExecutor.requireOwnership("DATABASE", new String[] {dbName}, null);
                     final String newName = visitor.getText(ctx.databaseAction().identifier());
@@ -848,7 +857,7 @@ public class AlterCommandHandler implements CommandHandler {
 
             } else if (ctx.INTERACTIVE() != null) {
                 branchHandlesIfExists = true;
-                InteractiveTables.alter(ctx, ifExists, queryExecutor);
+                return InteractiveTables.alter(ctx, ifExists, queryExecutor, ddlHandler);
             } else if (ctx.ICEBERG() != null && ctx.icebergTableAction() != null) {
                 final String[] icebergParts = queryExecutor.alterTargetNameParts(ctx);
                 if (!ifExists || alterTargetTableExists(icebergParts)) {
@@ -972,7 +981,7 @@ public class AlterCommandHandler implements CommandHandler {
                     } else if (ctx.tableAction().PRIVACY() != null || ctx.tableAction().lifecycle != null) {
                         new PrivacyLifecycleAttachments(catalog, queryExecutor).alter(table, ctx.tableAction());
                     } else if (ctx.tableAction().lifecycleDrop != null) {
-                        answered = PrivacyLifecycleAttachments.detachStorage(table);
+                        answered = new PrivacyLifecycleAttachments(catalog, queryExecutor).detachStorage(table);
                     } else if (ctx.tableAction().RENAME() != null && ctx.tableAction().COLUMN() == null
                             && ctx.tableAction().CONSTRAINT() == null) {
                         renameTable(tableName, tableParts, table,
@@ -2080,7 +2089,11 @@ public class AlterCommandHandler implements CommandHandler {
                     logger.debug("Warehouse does not exist (IF EXISTS): {}", warehouseName);
                 } else {
                     final Warehouse warehouse = catalog.getWarehouseExact(warehouseName);
-                    queryExecutor.requireWarehousePrivilege(warehousePrivilege(ctx.warehouseAction()), warehouse);
+                    if (ctx.warehouseAction().warehouseTableList() == null
+                            || !queryExecutor.holdsOnWarehouse(Privilege.MANAGE_ATTACHED_TABLES, warehouse)) {
+                        // The tables a warehouse keeps warm are MODIFY's too to change (documented).
+                        queryExecutor.requireWarehousePrivilege(warehousePrivilege(ctx.warehouseAction()), warehouse);
+                    }
 
                     if (ctx.warehouseAction().RENAME() != null) {
                         final String newName = visitor.getText(ctx.warehouseAction().identifier());
@@ -2483,6 +2496,13 @@ public class AlterCommandHandler implements CommandHandler {
     private void alterContact(final Contact contact, final String contactName,
                               final FrostlakeParser.ContactActionContext action) {
         if (action.RENAME() != null) {
+            final String[] target = qualifiedNameParts(action.qualifiedName());
+            final Schema home = catalog.resolveOwningSchema(visitor.getText(action.qualifiedName()));
+            queryExecutor.refuseHiddenName("CONTACT", home, target, false, null);
+            if (home.getContact(target[target.length - 1]) == null) {
+                // A renamed object is created under its new name, in its own schema as in another.
+                queryExecutor.requireCreatePrivilege(Privilege.CREATE_CONTACT, home);
+            }
             catalog.renameContact(contactName, visitor.getText(action.qualifiedName()));
             logger.trace("Renamed contact {}", contactName);
             return;

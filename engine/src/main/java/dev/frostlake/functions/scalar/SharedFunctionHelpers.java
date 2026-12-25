@@ -567,8 +567,8 @@ public final class SharedFunctionHelpers {
 
     /**
      * The DATE a text spells in one of the AUTO forms, or null when it spells none: a signed year, the ISO date, a
-     * string of digits as an epoch, then every form {@link AutoTemporalParser} scans. No reading is tried by
-     * catching another's refusal, so a text costs the scans it takes and nothing more.
+     * string of digits as an epoch, every form {@link AutoTemporalParser} scans, then the date of an ISO timestamp. No
+     * reading is tried by catching another's refusal, so a text costs the scans it takes and nothing more.
      *
      * @param s the text, trimmed
      * @return the date, or null
@@ -583,7 +583,11 @@ public final class SharedFunctionHelpers {
         }
         final LocalDateTime epoch = digitEpochAtUtc(s);
         if (epoch != null) return epoch.toLocalDate();
-        return AutoTemporalParser.parseDate(s);
+        final LocalDate scanned = AutoTemporalParser.parseDate(s);
+        if (scanned != null) return scanned;
+        // The ISO timestamp takes a point with no digits after it, '2026-01-01T12:34:56.', and so does its date.
+        final LocalDateTime iso = AutoTemporalParser.startsSigned(s) ? null : IsoTemporalText.dateTime(s);
+        return iso == null ? null : iso.toLocalDate();
     }
 
     /**
@@ -981,8 +985,8 @@ public final class SharedFunctionHelpers {
 
     /**
      * The TIME a text spells in one of the AUTO forms, or null when it spells none: a string of digits as an epoch,
-     * the ISO time, {@code 24:00} as midnight, then every form {@link AutoTemporalParser} scans. No reading is tried
-     * by catching another's refusal.
+     * the ISO time, then every form {@link AutoTemporalParser} scans; {@code 24:00} is none of them. No reading is
+     * tried by catching another's refusal.
      *
      * @param s the text, trimmed
      * @return the time, or null
@@ -992,8 +996,6 @@ public final class SharedFunctionHelpers {
         if (epoch != null) return epoch;
         final LocalTime iso = IsoTemporalText.time(s);
         if (iso != null) return iso;
-        final LocalTime endOfDay = IsoTemporalText.endOfDay(s);
-        if (endOfDay != null) return endOfDay;
         return AutoTemporalParser.parseTime(s);
     }
 

@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * rows are read, as a WHERE's does. An ORDER BY key's correlated subquery is computed for each row; that cell is the
  * engine's own answer, and every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SubqueryRefusalPlacementTest extends BaseDatabaseTest {
 
     @Override

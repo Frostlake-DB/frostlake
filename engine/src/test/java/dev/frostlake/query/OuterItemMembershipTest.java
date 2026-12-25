@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * and with a LIMIT. A NOT IN standing as a value over a query that reads nothing of the outer row and may answer NULL
  * stays refused. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class OuterItemMembershipTest extends MeasuredCellsTestSupport {
 
     @Test

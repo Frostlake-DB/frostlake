@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
  * EXISTS it is computed over the keys the outer table holds and the fault is never met. One cell is asserted as the
  * engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedKeyShapesTest extends MeasuredCellsTestSupport {
 
     private void tables() {

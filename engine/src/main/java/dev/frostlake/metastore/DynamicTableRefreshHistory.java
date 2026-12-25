@@ -83,6 +83,22 @@ public final class DynamicTableRefreshHistory {
     }
 
     /**
+     * The moment a refresh starts at that a replay of the write-ahead log runs again with the statement that ran it: the
+     * statement's own instant, or past the last recorded refresh's start where that is not before it. The history
+     * then lists it among the refreshes the log brings back as it listed it when it first ran.
+     *
+     * @param statement the instant the replayed statement first ran at
+     * @return the start of the refresh
+     */
+    public synchronized Instant startOfReplayed(final Instant statement) {
+        if (records.isEmpty()) {
+            return statement;
+        }
+        final Instant floor = records.get(records.size() - 1).getStart().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
+        return statement.isBefore(floor) ? floor : statement;
+    }
+
+    /**
      * Puts back the refreshes a snapshot of the engine's state saved, in place of any kept.
      *
      * @param restored the refreshes, oldest first

@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -22,6 +24,7 @@ import org.junit.jupiter.api.Test;
  * for each row, in the select list and in ORDER BY alike, and a fault of the row keeps its own sentence. The answers of
  * the correlated subqueries are the engine's own; the faults are live-verified.
  */
+@AnyCorrelatedSubqueries
 public class AggregateArgumentRefusalPlaceTest extends MeasuredCellsTestSupport {
 
     @Test

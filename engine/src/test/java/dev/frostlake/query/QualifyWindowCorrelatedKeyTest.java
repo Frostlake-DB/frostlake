@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * uncorrelated key and a window's argument are answered. The cell of the select list's window is the engine's own
  * answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class QualifyWindowCorrelatedKeyTest extends MeasuredCellsTestSupport {
 
     @Test

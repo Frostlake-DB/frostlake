@@ -20,6 +20,7 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
@@ -37,8 +38,8 @@ import java.util.Set;
 /**
  * Interactive warehouses, as far as a catalog holds one: the properties CREATE INTERACTIVE WAREHOUSE and
  * ALTER WAREHOUSE … SET take for one, the tables attached to it, its fallback warehouse, and the statements a
- * session standing in one is refused. The engine has no compute of its own, so nothing is warmed and no statement
- * is handed to the fallback warehouse: what is recorded here is what SHOW WAREHOUSES and SHOW PARAMETERS report.
+ * session standing in one is refused. The engine has no compute of its own, so nothing is warmed, and a fallback
+ * warehouse only lets a statement go on past the warehouse's timeout (see {@link #statementTimeoutSeconds}).
  */
 public final class InteractiveWarehouses {
 
@@ -151,8 +152,10 @@ public final class InteractiveWarehouses {
         }
         if (warehouse.isInteractive() && property.STATEMENT_TIMEOUT_IN_SECONDS() != null) {
             warehouse.markParameterSet("STATEMENT_TIMEOUT_IN_SECONDS");
-            warehouse.setStatementTimeoutSeconds(Math.min(Integer.parseInt(property.INTEGER_LITERAL().getText()),
-                Warehouse.INTERACTIVE_STATEMENT_TIMEOUT_SECONDS));
+            // Zero asks for the longest timeout there is, which is the five seconds here.
+            final int seconds = Integer.parseInt(property.INTEGER_LITERAL().getText());
+            warehouse.setStatementTimeoutSeconds(seconds == 0 ? Warehouse.INTERACTIVE_STATEMENT_TIMEOUT_SECONDS
+                : Math.min(seconds, Warehouse.INTERACTIVE_STATEMENT_TIMEOUT_SECONDS));
             return true;
         }
         return false;
@@ -264,6 +267,34 @@ public final class InteractiveWarehouses {
         if (current != null && current.isInteractive()) {
             throw new RuntimeException("Unsupported feature '" + feature + " in an interactive warehouse'.");
         }
+    }
+
+    /**
+     * The seconds after which a statement run in an interactive warehouse is canceled, 0 for never. The warehouse's
+     * own STATEMENT_TIMEOUT_IN_SECONDS, five at most, ends a statement where nothing takes it over. Where a fallback
+     * warehouse does - it is set and there, it runs or resumes by itself, and the session may use it - the account
+     * runs the statement again on it (documented), which only its result tells: here the statement simply goes on,
+     * held to the fallback warehouse's timeout. {@code interactiveWarehouse.statementTimeout=report} ends no
+     * statement and leaves the parameter reported.
+     *
+     * @param warehouse the interactive warehouse the session stands in
+     * @param executor  the executor, for the session's rights and the configuration
+     * @return the seconds
+     */
+    public static long statementTimeoutSeconds(final Warehouse warehouse, final QueryExecutor executor) {
+        if (!executor.getEngineConfig().endsInteractiveStatements()) {
+            return 0L;
+        }
+        final Catalog catalog = executor.getCatalog();
+        final String name = warehouse.getFallbackWarehouse();
+        if (name != null && catalog.hasWarehouseExact(name)) {
+            final Warehouse fallback = catalog.getWarehouseExact(name);
+            if ((fallback.canExecuteQueries() || fallback.isAutoResume())
+                    && executor.holdsOnWarehouse(Privilege.USAGE, fallback)) {
+                return fallback.getStatementTimeoutSeconds();
+            }
+        }
+        return warehouse.getStatementTimeoutSeconds();
     }
 
     /** Whether the session stands in an interactive warehouse. */

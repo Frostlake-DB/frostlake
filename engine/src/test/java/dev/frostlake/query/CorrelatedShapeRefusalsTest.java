@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
  * asserted as the engine's answer are its own; every other cell is live-verified, and the cells where the account's
  * answer is defective - an outer join dropping its preserved rows, a HAVING-filtered COUNT answering 0 - are left out.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedShapeRefusalsTest extends MeasuredCellsTestSupport {
 
     @Test

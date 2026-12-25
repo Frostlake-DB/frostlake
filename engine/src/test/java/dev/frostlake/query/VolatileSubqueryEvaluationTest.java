@@ -17,11 +17,13 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.executor.operators.WhereOperator;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Two copies of one subquery text are two subqueries, and each is evaluated: {@code (SELECT RANDOM())
@@ -81,6 +83,55 @@ public class VolatileSubqueryEvaluationTest extends BaseDatabaseTest {
         assertEquals("2", answer("SELECT COUNT(DISTINCT x) FROM (SELECT (SELECT UUID_STRING()) AS x FROM t)"));
         assertEquals("2", answer("SELECT COUNT(DISTINCT x) FROM (SELECT (SELECT RANDSTR(8, RANDOM())) AS x FROM t)"));
         assertEquals("2", answer("SELECT COUNT(*) FROM t WHERE (SELECT RANDOM()) <> (SELECT RANDOM())"));
+    }
+
+    /**
+     * An IN whose subquery reads no relation draws its member for every row: over a thousand zeros some meet a zero and
+     * some do not, where one draw for the statement would keep all or none.
+     */
+    @Test
+    public void aDrawingMembershipOfNoRelationIsDrawnPerRow() {
+        final long kept = Long.parseLong(answer("SELECT COUNT(*) FROM (SELECT 0 AS n FROM"
+            + " TABLE(GENERATOR(ROWCOUNT => 1000))) WHERE n IN (SELECT UNIFORM(0, 1, RANDOM()))"));
+        assertTrue(kept > 0 && kept < 1000, "kept " + kept);
+    }
+
+    /**
+     * An IN whose drawing subquery reads a stored table draws once for the statement: every row meets the same members,
+     * so a thousand zeros are kept together or not at all.
+     */
+    @Test
+    public void aDrawingMembershipOverATableIsDrawnOnce() {
+        final String zeros = "FROM (SELECT 0 AS z FROM TABLE(GENERATOR(ROWCOUNT => 1000)))";
+        for (int i = 0; i < 5; i++) {
+            final String kept = answer("SELECT COUNT(*) " + zeros
+                + " WHERE z IN (SELECT UNIFORM(0, 1, RANDOM()) FROM t WHERE n = 1)");
+            assertTrue("0".equals(kept) || "1000".equals(kept), "kept " + kept);
+            final String left = answer("SELECT COUNT(*) " + zeros
+                + " WHERE z NOT IN (SELECT UNIFORM(0, 1, RANDOM()) FROM t WHERE n = 1)");
+            assertTrue("0".equals(left) || "1000".equals(left), "left " + left);
+        }
+    }
+
+    /** A subquery over a table that reads the row around it runs for each row, and draws for each. */
+    @Test
+    public void aDrawingMembershipThatReadsTheRowIsDrawnPerRow() {
+        final long kept = Long.parseLong(answer("SELECT COUNT(*) FROM (SELECT 0 AS z, SEQ4() AS s FROM"
+            + " TABLE(GENERATOR(ROWCOUNT => 1000))) o WHERE z IN (SELECT UNIFORM(0, 1, RANDOM()) FROM t"
+            + " WHERE t.n = 1 AND o.s >= 0)"));
+        assertTrue(kept > 0 && kept < 1000, "kept " + kept);
+    }
+
+    /** Each row of the subquery's table is drawn once: a filter over the inner rows reads them once. */
+    @Test
+    public void aDrawingMembershipReadsItsTableOnce() {
+        engine.execute("CREATE TABLE wide AS SELECT SEQ4() AS k FROM TABLE(GENERATOR(ROWCOUNT => 300))");
+        final long before = WhereOperator.rowsEvaluated();
+        assertEquals("300", answer("SELECT COUNT(*) FROM wide WHERE k IN"
+            + " (SELECT k + 0 * UNIFORM(1, 2, RANDOM()) FROM wide WHERE k >= 0)"));
+        if (!isLiveSnowflake()) {
+            assertEquals(600, WhereOperator.rowsEvaluated() - before);
+        }
     }
 
     /** Over rows, a sequence read and the statement clock are drawn once for the whole statement. */

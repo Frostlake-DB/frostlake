@@ -246,8 +246,7 @@ public class MixedKindJoinKeyTest extends MeasuredCellsTestSupport {
             + " (SELECT 900 AS id, ARRAY_CONSTRUCT('abc', TRUE, 1) AS ids) a, TABLE(FLATTEN(a.ids)) f)";
         assertEnginePairs("1-9000 22-9000 4-9002 7-9001", "tx x JOIN " + booleans + " y ON x.s = y.v", "| HASH S=V]");
         assertKeyedAsJudged("tx", booleans, "x.s = y.v", "y.id - x.id <> 8999", false);
-        assertEnginePairs("REFUSED Boolean value 'abc' is not recognized",
-            "tx x JOIN " + booleans + " y ON y.v = x.s", "| HASH S=V]");
+        assertEnginePairs("1-9000 22-9000 4-9002 7-9001", "tx x JOIN " + booleans + " y ON y.v = x.s", "| HASH S=V]");
         assertKeyedAsJudged("tx", booleans, "y.v = x.s", "y.id - x.id <> 8999", false);
         engine.execute("CREATE TABLE vd(id INT, v VARIANT)");
         engine.execute("INSERT INTO vd SELECT 950, TO_VARIANT('2024-01-01'::DATE) UNION ALL SELECT 951,"

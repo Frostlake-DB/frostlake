@@ -16,6 +16,7 @@
 
 package dev.frostlake.scripting;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Test;
  * A correlated subquery written as the argument of a JavaScript function is computed for each outer row and handed
  * to the function as a value, as it is under a built-in call.
  */
+@AnyCorrelatedSubqueries
 public class JavaScriptFunctionArgumentSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test

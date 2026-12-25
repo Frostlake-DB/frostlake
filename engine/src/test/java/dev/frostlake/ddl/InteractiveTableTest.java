@@ -26,9 +26,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Interactive tables, as documented: CREATE [OR REPLACE] INTERACTIVE TABLE [IF NOT EXISTS] … CLUSTER BY (…) AS a
  * query makes a table a session reads as any other, SHOW INTERACTIVE TABLES lists it, and of the statements that
- * change rows only INSERT OVERWRITE writes it. An interactive table that refreshes itself — one written with a
- * TARGET_LAG — is not made here and is refused as a feature. No account ran these statements: every answer is the
- * engine's own, held to the documentation.
+ * change rows only INSERT OVERWRITE writes it. The ones here are static; one written with a TARGET_LAG refreshes itself
+ * (see InteractiveDynamicTableTest). No account ran these statements: every answer is the engine's own, held to the
+ * documentation.
  */
 public class InteractiveTableTest extends MeasuredCellsTestSupport {
 
@@ -129,12 +129,6 @@ public class InteractiveTableTest extends MeasuredCellsTestSupport {
             "CREATE INTERACTIVE TABLE it_orders CLONE it_source");
         assertEngineAnswer("REFUSED Unsupported feature 'CREATE OR ALTER INTERACTIVE TABLE'.",
             "CREATE OR ALTER INTERACTIVE TABLE it_orders (id INT) CLUSTER BY (id)");
-        // One that refreshes itself is not made here.
-        assertEngineAnswer("REFUSED Unsupported feature 'TARGET_LAG of an interactive table'.",
-            "CREATE INTERACTIVE TABLE it_orders CLUSTER BY (id) TARGET_LAG = '5 minutes' WAREHOUSE = compute_wh"
-                + " AS SELECT id FROM it_source");
-        assertEngineAnswer("REFUSED Unsupported feature 'WAREHOUSE of an interactive table'.",
-            "CREATE INTERACTIVE TABLE it_orders CLUSTER BY (id) WAREHOUSE = compute_wh AS SELECT id FROM it_source");
         // A key of a column the table has not is refused as a table's is.
         assertRefusedHolding("NOSUCH", "CREATE INTERACTIVE TABLE it_orders CLUSTER BY (nosuch) AS SELECT id FROM"
             + " it_source");

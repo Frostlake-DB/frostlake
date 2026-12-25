@@ -123,6 +123,10 @@ Each section lists the endpoints by the specification's `operationId`, what each
 | `useWarehouse` `POST /warehouses/{name}:use` | `USE WAREHOUSE` in the call's session (see `X-Sfc-Session`) |
 | `setTags`, `unsetTags`, `getTags` | see *Tags* |
 
+- **`warehouse_type`** `INTERACTIVE` creates an interactive warehouse (`CREATE INTERACTIVE WAREHOUSE`). A `PUT` over one
+  leaves out the properties such a warehouse has none of where the body repeats what a fetch reports for them, and is
+  refused where it gives them another value. The specification has no property for its attached tables or its fallback
+  warehouse, which SQL sets.
 - **`resource_constraint`** takes the memory constraints (`MEMORY_1X` … `MEMORY_64X_X86`) of a Snowpark-optimized
   warehouse. A standard warehouse's constraint is its generation: `STANDARD_GEN_1 | STANDARD_GEN_2` is refused
   (`400`, code `000682`, `cannot set resource constraint to '…'. use the generation property …`), and so is unsetting

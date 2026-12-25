@@ -77,6 +77,7 @@ public class DynamicTableRefreshBesideOverConnectionsTest {
     public void anotherConnectionsStatementsRunWhileAConnectionsRefreshComputes(final boolean parallelWrites)
             throws SQLException, InterruptedException {
         final Properties properties = new Properties();
+        RefreshBesideEngine.keepLog(properties);
         properties.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(parallelWrites));
         final String name = "dynamic_table_refresh_beside_" + ENGINES.incrementAndGet();
         final DatabaseEngine engine = new DatabaseEngine(new EngineConfig(properties));
@@ -118,6 +119,7 @@ public class DynamicTableRefreshBesideOverConnectionsTest {
     public void aRefreshThatCannotWaitPublishesAndTheComputationIsDiscarded(final boolean parallelWrites)
             throws SQLException, InterruptedException {
         final Properties properties = new Properties();
+        RefreshBesideEngine.keepLog(properties);
         properties.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(parallelWrites));
         final String name = "dynamic_table_refresh_beside_" + ENGINES.incrementAndGet();
         final DatabaseEngine engine = new DatabaseEngine(new EngineConfig(properties));
@@ -170,6 +172,7 @@ public class DynamicTableRefreshBesideOverConnectionsTest {
     @ValueSource(booleans = {false, true})
     public void anEngineThatServesNoClientUnderItsLocksRefreshesHoldingItself(final boolean parallelWrites) {
         final Properties properties = new Properties();
+        RefreshBesideEngine.keepLog(properties);
         properties.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(parallelWrites));
         final DatabaseEngine engine = new DatabaseEngine(new EngineConfig(properties));
         final RefreshBesideWatch watch = new RefreshBesideWatch();

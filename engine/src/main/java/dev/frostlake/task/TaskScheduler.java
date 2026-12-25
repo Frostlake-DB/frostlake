@@ -16,6 +16,7 @@
 
 package dev.frostlake.task;
 
+import dev.frostlake.PeriodicJob;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.commands.FailureCode;
@@ -82,6 +83,8 @@ public class TaskScheduler {
     private final Map<String, Alert> armedAlerts = new ConcurrentHashMap<>();
     private final TaskExecutor taskExecutor;
     private volatile boolean running;
+    /** Whether the engine replays its write-ahead log (see {@link #setRecovering}). */
+    private volatile boolean recovering;
 
     // The live generation of each armed CRON task. A CRON timer is one-shot and re-arms after its
     // run, but only while its generation is still the task's current one — a SUSPEND or a second
@@ -286,23 +289,39 @@ public class TaskScheduler {
         running = true;
         armStartedTasks();
         armStartedAlerts();
+        // Each a job of its own, so that a round of the one that fails leaves the other's to run.
+        final Runnable tables = new PeriodicJob("The dynamic tables' sweep", new Runnable() {
+            @Override
+            public void run() {
+                sweepDynamicTables();
+            }
+        });
+        final Runnable alerts = new PeriodicJob("The sweep of the alerts on new data", new Runnable() {
+            @Override
+            public void run() {
+                sweepNewDataAlerts();
+            }
+        });
         sweep = scheduler.scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
-                // A timer whose run throws fires no more: a round that fails is logged, and the next one comes.
-                try {
-                    sweepDynamicTables();
-                } catch (final RuntimeException failed) {
-                    logger.warn("The dynamic tables' sweep failed: {}", failed.getMessage());
-                }
-                try {
-                    sweepNewDataAlerts();
-                } catch (final RuntimeException failed) {
-                    logger.warn("The sweep of the alerts on new data failed: {}", failed.getMessage());
-                }
+                tables.run();
+                alerts.run();
             }
         }, SWEEP_SECONDS, SWEEP_SECONDS, TimeUnit.SECONDS);
         logger.info("Task scheduler started");
+    }
+
+    /**
+     * Says whether the engine is recovering from its write-ahead log. A RESUME the replay runs again was asked of an
+     * engine that has ended: it leaves its task or alert started, as a restored snapshot does, and starts nothing.
+     * What the engine is asked once it has recovered - {@code tasks.autostart}, {@code startTaskScheduler()}, a
+     * RESUME - arms them.
+     *
+     * @param recovers true while the log is replayed
+     */
+    public void setRecovering(final boolean recovers) {
+        this.recovering = recovers;
     }
 
     /**
@@ -426,9 +445,10 @@ public class TaskScheduler {
         final Map<DynamicTable, DynamicTableRefresh> before = lastRefreshes();
         boolean refreshed = false;
         try {
-            refreshOnSchedule(due.getDatabase(), due.getSchema(), due.getName(), due.getOwner());
+            refreshOnSchedule(due.getDatabase(), due.getSchema(), due.getName(), due.getOwner(),
+                due.getTable().isInteractive() ? "INTERACTIVE" : "DYNAMIC");
             refreshed = true;
-        } catch (final RuntimeException failed) {
+        } catch (final RuntimeException | Error failed) {
             logger.warn("Scheduled refresh of dynamic table {}.{}.{} failed: {}", due.getDatabase(), due.getSchema(),
                 due.getName(), failed.getMessage());
         }
@@ -451,6 +471,10 @@ public class TaskScheduler {
     private List<DueDynamicTable> dueDynamicTables(final Instant now) {
         final List<DueDynamicTable> due = new ArrayList<>();
         for (final Database database : catalog.getAllDatabases()) {
+            if (database.getReplicaOf() != null) {
+                // A secondary database's dynamic tables hold what its last refresh brought, and are not refreshed.
+                continue;
+            }
             for (final Schema schema : database.getAllSchemas()) {
                 for (final DynamicTable table : new ArrayList<>(schema.getDynamicTables())) {
                     if (isDue(table, now)) {
@@ -498,7 +522,7 @@ public class TaskScheduler {
 
     /** One scheduled refresh, as a session of its own in the table's home that acts with the table owner's role. */
     private void refreshOnSchedule(final String database, final String schema, final String table,
-                                   final String owner) {
+                                   final String owner, final String kind) {
         final String[] priorScope = catalog.currentSessionScope();
         catalog.beginSessionScope(database, schema);
         // The refresh, and those of the tables it reads first, are the schedule's (see RefreshTriggers).
@@ -507,7 +531,7 @@ public class TaskScheduler {
             taskExecutor.runAsOwner(new Runnable() {
                 @Override
                 public void run() {
-                    taskExecutor.execute("ALTER DYNAMIC TABLE " + quoted(database) + "." + quoted(schema) + "."
+                    taskExecutor.execute("ALTER " + kind + " TABLE " + quoted(database) + "." + quoted(schema) + "."
                         + quoted(table) + " REFRESH");
                 }
             }, null, owner);
@@ -780,10 +804,14 @@ public class TaskScheduler {
         }
     }
 
-    /** Notes what the timer about to be armed under a key runs, so it can be run without waiting for it. */
+    /**
+     * Notes what the timer about to be armed under a key runs, so it can be run without waiting for it, and answers
+     * what the timer is given: a run that fails leaves the timer to fire again.
+     */
     private Runnable armed(final String key, final Runnable run) {
-        armedRuns.put(key, run);
-        return run;
+        final Runnable kept = new PeriodicJob("The scheduled run of " + key, run);
+        armedRuns.put(key, kept);
+        return kept;
     }
 
     /**
@@ -924,10 +952,14 @@ public class TaskScheduler {
      * alert shows was_auto_suspended false from then on, until the account suspends it again (live-verified).
      */
     public void resumeAlert(final String databaseName, final String schemaName, final Alert alert) {
-        start();
+        if (!recovering) {
+            start();
+        }
         alert.setState(AlertState.STARTED);
         alert.setWasAutoSuspended(Boolean.FALSE);
-        armAlert(databaseName, schemaName, alert);
+        if (running) {
+            armAlert(databaseName, schemaName, alert);
+        }
     }
 
     /** ALTER ALERT … SUSPEND, or a dropped alert: the alert's schedule is disarmed. */
@@ -1053,10 +1085,14 @@ public class TaskScheduler {
     public void resumeTask(final String qualifiedTaskName, final Task task) {
         // Lazy-start: ALTER TASK … RESUME arms the schedule without requiring the embedder to have
         // called startTaskScheduler() first (Snowflake semantics — RESUME is what activates a task).
-        start();
+        if (!recovering) {
+            start();
+        }
         task.setState(TaskState.STARTED);
         task.setResumedBy(taskExecutor.currentUser());
-        scheduleTask(qualifiedTaskName, task);
+        if (running) {
+            scheduleTask(qualifiedTaskName, task);
+        }
     }
 
     public void suspendTask(final String qualifiedTaskName, final Task task) {

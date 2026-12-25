@@ -19,6 +19,7 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ import org.junit.jupiter.api.function.Executable;
  * items' as any query does. A name is still refused first. One cell, a correlated subquery of plain rows under a
  * FROM-less one, is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class OuterColumnArgumentTypeTest extends BaseDatabaseTest {
 
     private static final String NUMBER_PLUS_BOOLEAN = "Invalid argument types for function '+': (NUMBER(38,0), BOOLEAN)";

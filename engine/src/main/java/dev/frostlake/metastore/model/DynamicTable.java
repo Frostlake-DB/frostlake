@@ -19,6 +19,7 @@ package dev.frostlake.metastore.model;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.storage.RowReads;
 import dev.frostlake.storage.RowsLocked;
+import dev.frostlake.storage.SharedCells;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StatementReadSet;
 
@@ -73,6 +74,8 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     /** The rows the table's last refresh held, which is what a listing counts. */
     private long refreshedRows;
     /** The rows of the last refresh this engine ran, each as its values; null when it has run none. */
+    /** The values the columns of the rows kept were given lately, one object for each (see {@link SharedCells}). */
+    private final SharedCells sharedCells = new SharedCells();
     private List<List<Object>> refreshImage;
     /** The micro-partition each row of the refresh image lies in, in step with it; null where none was kept. */
     private List<Long> imagePartitions;
@@ -100,6 +103,8 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     private Map<DynamicTable, Schema> upstreamRead;
     /** What the next refresh follows its input's change by (see {@link #getDeltaState()}); null where none is kept. */
     private DynamicTableDeltaState deltaState;
+    /** What the last write-ahead log record of a refresh told of the table, or null (see the accessor). */
+    private transient DynamicTableLoggedTexts loggedTexts;
     /** The rows of one refresh grouped by the clustering key, or null; see {@link #groupedRows}. */
     private transient volatile GroupedRows groupedRows;
     /** Whether a reader is laying the rows of a refresh out grouped; guarded by this table. */
@@ -124,6 +129,10 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     /** The refreshes this engine ran, oldest first, for a read or a stream at a past point (see {@link #refreshAt}). */
     private final List<DynamicTableRefresh> refreshes = new ArrayList<>();
     private boolean transientTable;
+    /** Whether CREATE INTERACTIVE TABLE … TARGET_LAG made the table; see {@link #isInteractive()}. */
+    private boolean interactive;
+    /** The warehouse named for the first refresh, or null. */
+    private String initializationWarehouse;
     private String schedulingState;    // descriptive status returned by SHOW
     private String createText;
     /** Where the name sits in {@link #createText}, from and to, or -1 when not known. */
@@ -338,6 +347,15 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     /** Records the rows a refresh held. */
     public void setRefreshedRows(final long rows) { this.refreshedRows = rows; }
 
+    /**
+     * The table through which the rows a refresh adds pass where the engine shares cell values.
+     *
+     * @return the shared values of the table's columns
+     */
+    public SharedCells sharedCells() {
+        return sharedCells;
+    }
+
     /** The rows of the last refresh this engine ran, or null when it has run none. */
     public List<List<Object>> getRefreshImage() { return refreshImage; }
 
@@ -494,6 +512,20 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     /** Keeps, or with null drops, what the next refresh follows its input's change by. */
     public synchronized void setDeltaState(final DynamicTableDeltaState state) {
         this.deltaState = state;
+    }
+
+    /**
+     * The texts the last write-ahead log record of a refresh told of the table.
+     *
+     * @return the texts, or null where no record told any
+     */
+    public synchronized DynamicTableLoggedTexts getLoggedTexts() {
+        return loggedTexts;
+    }
+
+    /** Keeps what a write-ahead log record of a refresh told of the table. */
+    public synchronized void setLoggedTexts(final DynamicTableLoggedTexts texts) {
+        this.loggedTexts = texts;
     }
 
     /**
@@ -892,9 +924,33 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     public String getBodyText() { return bodyText; }
     public void setBodyText(final String bodyText) { this.bodyText = bodyText; }
 
+    /**
+     * A dynamic table's {@code text} as live re-prints its CREATE (live-verified): the words through the
+     * name as written, with a column list and the COMMENT it was created with, then the options from the
+     * table's current settings, lowercase and in this order, then the AS and the query exactly as written.
+     * An ALTER of the lag or the warehouse shows here; a later COMMENT ON does not.
+     */
+    public String listedText() {
+        final String head = createText != null ? createText : "CREATE DYNAMIC TABLE " + getName();
+        final String body = bodyText != null ? bodyText : "AS " + query;
+        return head + " lag = '" + targetLag + "' refresh_mode = '" + refreshMode.name()
+            + "' initialize = '" + initialize.name() + "' warehouse = " + warehouse + " " + body;
+    }
+
     /** Whether automatic reclustering is suspended; it only runs on a table that has a clustering key. */
     public boolean isReclusterSuspended() { return reclusterSuspended; }
     public void setReclusterSuspended(final boolean suspended) { this.reclusterSuspended = suspended; }
+
+    /**
+     * Whether the table is an interactive table that refreshes itself, made by CREATE INTERACTIVE TABLE with a
+     * TARGET_LAG. It refreshes as any dynamic table does and is listed, altered and dropped as an interactive table.
+     */
+    public boolean isInteractive() { return interactive; }
+    public void setInteractive(final boolean interactive) { this.interactive = interactive; }
+
+    /** The warehouse INITIALIZATION_WAREHOUSE names for the first refresh, or null when none was named. */
+    public String getInitializationWarehouse() { return initializationWarehouse; }
+    public void setInitializationWarehouse(final String warehouse) { this.initializationWarehouse = warehouse; }
 
     /** Whether the table was created as a clone of another dynamic table. */
     public boolean isClone() { return clone; }
@@ -920,6 +976,8 @@ public class DynamicTable extends SqlObject implements RowsLocked {
         copy.resolvedColumns = resolvedColumns;
         copy.refreshedRows = refreshedRows;
         copy.transientTable = transientTable;
+        copy.interactive = interactive;
+        copy.initializationWarehouse = initializationWarehouse;
         copy.createText = createText;
         copy.createNameFrom = createNameFrom;
         copy.createNameTo = createNameTo;

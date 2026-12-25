@@ -16,6 +16,7 @@
 
 package dev.frostlake.security;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.Test;
  * evaluated inside ROW ACCESS POLICY}. The cells asserted as the engine's answer are its own; every other cell is
  * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
 
     @Test

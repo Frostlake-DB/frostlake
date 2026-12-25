@@ -188,10 +188,10 @@ public class LeftSettledConjunctsTest {
         assertEquals("Unsupported feature 'lateral table function called with OUTER JOIN syntax or a join predicate"
             + " (ON clause)'.", refusal("SELECT h.id, f.value FROM held h LEFT JOIN LATERAL FLATTEN(INPUT => h.arr) f"
             + " ON TRUE WHERE h.n = 1"));
-        // A LEFT JOIN LATERAL of a query keeps its unpaired left rows; no filter stands before a query.
+        // A LEFT JOIN LATERAL of a query with an ON keeps its unpaired left rows; no filter stands before a query.
         assertEquals(0, settled("SELECT h.id, g.x FROM held h LEFT JOIN LATERAL (SELECT o.n AS x FROM other o"
-            + " WHERE o.id = h.id) g WHERE h.n = 1 AND h.id < 10", "[1, 10]; [5, 50]; [9, null]"));
+            + " WHERE o.id = h.id) g ON TRUE WHERE h.n = 1 AND h.id < 10", "[1, 10]; [5, 50]; [9, null]"));
         assertEquals(0, settled("SELECT h.id, g.x FROM held h LEFT JOIN LATERAL (SELECT o.n AS x FROM other o"
-            + " WHERE o.id = h.id) g WHERE h.n = 1 AND h.id < 10 AND g.x IS NULL", "[9, null]"));
+            + " WHERE o.id = h.id) g ON TRUE WHERE h.n = 1 AND h.id < 10 AND g.x IS NULL", "[9, null]"));
     }
 }

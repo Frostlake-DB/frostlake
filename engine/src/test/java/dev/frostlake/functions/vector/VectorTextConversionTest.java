@@ -32,8 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  *
  * <p>★ TWO SENTENCE FAMILIES, chosen by WHICH construct asked:
  * <ul>
- *   <li>the CONVERSION CALL with a format quotes the whole call back — {@code invalid type [TO_VARCHAR(VT.V, 'x')]
- *       for parameter 'TO_VARCHAR'} — and carries NO position;</li>
+ *   <li>the CONVERSION CALL with a format counts its arguments and quotes the whole call back —
+ *       {@code too many arguments for function [TO_VARCHAR(VT.V, 'x')] expected 1, got 2} — at the call;</li>
  *   <li>the CONCATENATIONS list argument types and DO carry a position — anchored on the operator's
  *       own offset — and spell the vector's full declared type, element type and dimension included.</li>
  * </ul>
@@ -86,15 +86,16 @@ public class VectorTextConversionTest extends BaseDatabaseTest {
         assertEquals("[7,8]", answer("SELECT TO_CHAR(i) FROM vt"));
     }
 
-    /** ★ Beside a format: the whole call quoted, no position, the conversion named as written. */
+    /** ★ Beside a format: one argument too many, the whole call quoted, the conversion named as written. */
     @Test
     public void theConversionWithAFormatQuotesTheWholeCall() {
         Assumptions.assumeFalse(isLiveSnowflake(), "the conversion beside a format is the engine's");
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VT.V, 'x')] for parameter"
-            + " 'TO_VARCHAR'",
+        assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function"
+            + " [TO_VARCHAR(VT.V, 'x')] expected 1, got 2",
             answer("SELECT TO_VARCHAR(v, 'x') FROM vt"),
             "the format is echoed rather than complained about");
-        assertEquals("SQL compilation error:|invalid type [TO_CHAR(VT.I, 'x')] for parameter 'TO_CHAR'",
+        assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function"
+            + " [TO_CHAR(VT.I, 'x')] expected 1, got 2",
             answer("SELECT TO_CHAR(i, 'x') FROM vt"));
     }
 

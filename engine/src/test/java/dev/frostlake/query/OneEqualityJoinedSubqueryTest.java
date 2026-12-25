@@ -16,6 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -27,10 +30,13 @@ import org.junit.jupiter.api.Test;
  * row}. An aggregate's argument may read the outer row, and so may the query of an EXISTS or an IN. The cells asserted
  * as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class OneEqualityJoinedSubqueryTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
     public void seed() {
+        Assumptions.assumeFalse(isLiveSnowflake(),
+            "an account that refuses these shapes answers as RestrictedCorrelatedSubqueryTest has it");
         engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
         engine.execute("INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         engine.execute("CREATE OR REPLACE TABLE g (id INT, v INT)");

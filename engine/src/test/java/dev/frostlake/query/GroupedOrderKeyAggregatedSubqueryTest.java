@@ -19,6 +19,7 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -35,6 +36,7 @@ import org.junit.jupiter.api.function.Executable;
  * one beside it. Outside ORDER BY a correlated subquery that is a call's argument is computed for each row. The cells
  * asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
 
     private static final String CORRELATED = "(SELECT MAX(fz.id + g.v) FROM g)";

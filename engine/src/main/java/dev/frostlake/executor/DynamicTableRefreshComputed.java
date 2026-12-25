@@ -54,6 +54,13 @@ final class DynamicTableRefreshComputed {
      */
     final int[] removedAt;
     final int[] addedAt;
+    /**
+     * For a refresh that read its query whole, the place in the rows held before of the row each row was matched with,
+     * or -1; null for a refresh computed from the change of the table's input.
+     */
+    int[] matched;
+    /** The micro-partition each row the table held lay in as the refresh was computed. */
+    List<Long> heldPartitions;
     /** A hash of each row the table will hold, for a refresh computed from the change of its input; else null. */
     int[] hashes;
     /**

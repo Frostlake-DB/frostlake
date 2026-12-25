@@ -30,6 +30,8 @@ import java.util.List;
  */
 final class DynamicTableRefreshLook {
 
+    /** Where the refresh read its inputs, for one the write-ahead log keeps as what it publishes; else null. */
+    LoggedRefreshLook logged;
     /** When the refresh started. */
     Instant start;
     /** Why the refresh reinitializes the table, or null where it does not. */

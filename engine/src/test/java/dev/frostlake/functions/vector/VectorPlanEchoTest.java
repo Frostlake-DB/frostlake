@@ -25,16 +25,16 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * How a refusal over a VECTOR names the vector it was given. An invalid-type sentence prints a cast to
- * VECTOR as the conversion it was planned as — {@code TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))}, the array
+ * How a refusal over a VECTOR names the vector it was given. The refusal of a conversion's second argument prints a
+ * cast to VECTOR as the conversion it was planned as — {@code TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))}, the array
  * literal as its constructor — a cast onto the vector's own type as {@code identity(x)}, a typed NULL as
  * {@code SYSTEM$NULL_TO_VECTOR(NULL)} and COALESCE as its IFNULL chain — read here off the refusal of TO_VARCHAR
- * of a vector beside a format, the vector alone being converted to its text; an arity echo prints the
+ * of a vector beside a format, the vector alone being converted to its text; any other function's arity echo prints the
  * resolved {@code CAST(… AS VECTOR(FLOAT, 3))}. VECTOR_TRUNC numbers a non-constant dimension 1 and
  * names it as the whole number the plan converts it to when it is a constant expression, and numbers it
  * 2 and names it as written when it reads a column. The echoes read off TO_VARCHAR or TO_CHAR beside a format are the
- * engine's own, the account's answer to those statements not being known, but for the two statements that convert
- * the plain cast and the column; every other expected answer is the account's own.
+ * engine's own, the account's answer to those statements not being known, but for the one that converts
+ * a plain cast to VECTOR(INT, 3); every other expected answer is the account's own.
  */
 public class VectorPlanEchoTest extends BaseDatabaseTest {
 
@@ -60,53 +60,53 @@ public class VectorPlanEchoTest extends BaseDatabaseTest {
 
     /** TO_VARCHAR of a vector cast beside a format quotes TO_VECTOR, identity and the typed null. */
     @Test
-    public void anInvalidTypeSentenceNamesAVectorCastAsToVector() {
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3), 'x')"));
+    public void aConversionBesideAFormatNamesAVectorCastAsToVector() {
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] expected 1, got 2",
+            "SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3), 'x')");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)))), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(identity(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)))), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR([1,2,3]::VECTOR(FLOAT,3)::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(COALESCE(NULL::VECTOR(FLOAT,3), [1,2,3]::VECTOR(FLOAT,3)), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(VECTOR_TRUNC(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 2), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(VECTOR_TRUNC(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 2), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(VECTOR_TRUNC([1,2,3]::VECTOR(FLOAT,3), 2), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(CAST([1,2,3] AS VECTOR(FLOAT,3)), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1.5, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1.5, 2, 3)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR([1.5,2,3]::VECTOR(FLOAT,3), 'x')");
+        assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] expected 1, got 2",
+            answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(INT,3), 'x')"));
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
-            "SELECT TO_VARCHAR([1,2,3]::VECTOR(INT,3), 'x')");
-        EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, -2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, -2, 3)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR([1,-2,3]::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(-1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(-1, 2, 3)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR([-1,2,3]::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2.5, -3)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2.5, -3)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR([1, 2.5, -3]::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(ARRAY_CONSTRUCT(1,2,3)::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(identity(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3))), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(ARRAY_CONSTRUCT(1, 2, 3)::VECTOR(FLOAT, 3)::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(PARSE_JSON('[1,2,3]')), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(PARSE_JSON('[1,2,3]')), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(PARSE_JSON('[1,2,3]')::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(SYSTEM$NULL_TO_VECTOR(NULL), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(SYSTEM$NULL_TO_VECTOR(NULL), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(NULL::VECTOR(FLOAT,3), 'x')");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_CHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] for parameter 'TO_CHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_CHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] expected 1, got 2",
             "SELECT TO_CHAR([1,2,3]::VECTOR(FLOAT,3), 'x')");
         assertEquals("ACCEPTED: [1.000000000000000e+00,2.000000000000000e+00,3.000000000000000e+00]",
             answer("SELECT CAST([1,2,3]::VECTOR(FLOAT,3) AS VARCHAR)"), "a cast to text is no refusal: it has no echo");
@@ -118,40 +118,41 @@ public class VectorPlanEchoTest extends BaseDatabaseTest {
     /** Over a column the same sentence names the column, qualified. */
     @Test
     public void aVectorColumnIsNamedByItsRelation() {
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VEC_STORE.V, 'x')] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(v, 'x') FROM vec_store"));
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(VEC_STORE.V, 'x')] expected 1, got 2",
+            "SELECT TO_VARCHAR(v, 'x') FROM vec_store");
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(identity(VEC_STORE.V), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(v::VECTOR(FLOAT,3), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(identity(VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(identity(identity(VEC_STORE.V)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(v::VECTOR(FLOAT,3)::VECTOR(FLOAT,3), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(COALESCE(v, v), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(VEC_STORE.V, VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(VEC_STORE.V, VEC_STORE.V)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(COALESCE(v, v, v), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, SYSTEM$NULL_TO_VECTOR(NULL)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(IFNULL(VEC_STORE.V, SYSTEM$NULL_TO_VECTOR(NULL)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(COALESCE(v, NULL), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(COALESCE(NULL::VECTOR(FLOAT,3), v), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(IFNULL(VEC_STORE.V, IFNULL(SYSTEM$NULL_TO_VECTOR(NULL), VEC_STORE.V)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(COALESCE(v, NULL::VECTOR(FLOAT,3), v), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(IFNULL(VEC_STORE.V, VEC_STORE.V), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(IFNULL(v, v), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(NVL(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(NVL(VEC_STORE.V, VEC_STORE.V), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(NVL(v, v), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(NULLIF(VEC_STORE.V, VEC_STORE.V), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(NULLIF(VEC_STORE.V, VEC_STORE.V), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(NULLIF(v, v), 'x') FROM vec_store");
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(VECTOR_TRUNC(VEC_STORE.V, 2), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(VECTOR_TRUNC(VEC_STORE.V, 2), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(VECTOR_TRUNC(v, 2), 'x') FROM vec_store");
         assertEquals("ACCEPTED:", answer("SELECT CAST(v AS VARCHAR) FROM vec_store"),
             "a cast to text is no refusal, over a column either");

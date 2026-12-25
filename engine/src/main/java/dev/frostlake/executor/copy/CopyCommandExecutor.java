@@ -77,6 +77,7 @@ import dev.frostlake.types.StatementResultWidths;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
 import dev.frostlake.values.CodePointText;
+import dev.frostlake.values.SharedObjects;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
 
@@ -2477,8 +2478,9 @@ public final class CopyCommandExecutor {
         final List<Object> slotValues = new ArrayList<>(slots + 5);
         for (int i = 0; i < slots; i++) {
             // $1 is the whole document as a TYPED variant, so paths extract typed values and a bare
-            // $1 lands in a VARIANT column as a typed cell.
-            slotValues.add(i == 0 ? VariantValue.ofNode(record) : null);
+            // $1 lands in a VARIANT column as a typed cell. The record is this row's own, just read: what it holds
+            // as a record loaded before does is kept once (see SharedObjects).
+            slotValues.add(i == 0 ? VariantValue.ofNode(SharedObjects.kept(record)) : null);
         }
         metadata.addValues(slotValues, rowNumber);
         return projectTransform(items, numCols, itemToCol, new Row(slotValues), transformEval);
@@ -2623,7 +2625,7 @@ public final class CopyCommandExecutor {
             return null;
         }
         if (isSemiStructured(target.getDataType())) {
-            return ArrayFunctionHelper.toCanonicalVariant(node);
+            return ArrayFunctionHelper.toKeptVariant(node);
         }
         return node.isValueNode() ? node.asText() : node.toString();
     }

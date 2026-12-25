@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
  * window item read the outer row as the WHERE does, and a nested query's ORDER BY may hold a window. The cells asserted
  * as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
 
     @Test

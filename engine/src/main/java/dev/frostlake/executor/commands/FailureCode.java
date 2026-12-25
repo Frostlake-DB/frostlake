@@ -55,6 +55,9 @@ public final class FailureCode {
      * @return the pair
      */
     public static FailureCode of(final Throwable failure) {
+        if (failure instanceof StatementCanceledException) {
+            return ofClient(failure);
+        }
         final FailureCode typed = typed(failure);
         if (typed != null) {
             return typed;

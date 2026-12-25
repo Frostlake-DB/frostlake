@@ -156,7 +156,7 @@ public final class StreamingSql {
         } catch (final RuntimeException refused) {
             final FailureCode family = FailureCode.ofClient(refused);
             throw new StreamingStatementFailure(FailureCode.messageOf(refused),
-                family == null ? null : family.state(), refused);
+                family == null ? null : family.state(), refused, StreamedBatch.takeRefused());
         }
         if (result == null) {
             // The entry kept the statement from running, and tells why.
@@ -166,7 +166,7 @@ public final class StreamingSql {
         if (!result.isSuccess()) {
             final FailureCode family = FailureCode.ofClientMessage(result.getErrorMessage());
             throw new StreamingStatementFailure(String.valueOf(result.getErrorMessage()),
-                family == null ? null : family.state(), null);
+                family == null ? null : family.state(), null, StreamedBatch.takeRefused());
         }
         final List<ResultSet> results = result.getResultSets();
         return results == null || results.isEmpty() ? null : results.get(results.size() - 1);

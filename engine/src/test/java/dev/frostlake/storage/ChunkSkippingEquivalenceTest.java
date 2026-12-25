@@ -74,9 +74,10 @@ public class ChunkSkippingEquivalenceTest {
         {"-5", "0", "1", "2", "4", "10", "100", "1000000", "2000000", "1.5", "'3'", "'x'", "NULL"},
         {"-1.50", "0", "0.01", "1", "1.10", "2.5", "99.99", "100", "'1.1'", "NULL"},
         {"-1.5", "0", "0.5", "1", "2.25", "1e10", "'NaN'::FLOAT", "'inf'::FLOAT", "3", "NULL"},
-        {"'2024-01-01'", "'2024-01-02'::DATE", "'2024-02-29'", "'2025-12-31'::DATE", "'2023-06-01'::DATE", "NULL"},
+        {"'2024-01-01'", "'2024-01-02'::DATE", "'2024-02-29'", "'2025-12-31'::DATE", "'2023-06-01'::DATE", "'2024-01-03'::DATE - 1",
+            "NULL"},
         {"'2024-01-01 00:00:00'", "'2024-01-01 12:30:00.123'::TIMESTAMP_NTZ", "'2025-06-01 08:00:00'",
-            "'2024-06-01'::TIMESTAMP_NTZ", "NULL"},
+            "'2024-06-01'::TIMESTAMP_NTZ", "'2024-01-02 00:30:00.123'::TIMESTAMP_NTZ - INTERVAL '12 HOUR'", "NULL"},
         {"TRUE", "FALSE", "'true'", "NULL"},
         {"1", "2.5", "'a'", "'b'", "TRUE", "10", "NULL"}};
 
@@ -209,6 +210,10 @@ public class ChunkSkippingEquivalenceTest {
             filters.add("NOT (@K = " + one + ")");
             filters.add("@K = " + one + " AND s LIKE 's1%' AND @K <> " + two);
             filters.add("@K = " + one + " AND SEQ4() < 5000");
+            filters.add("g = 1 AND id >= 40 AND s IS NOT NULL AND @K >= " + one);
+            filters.add("s <> 's1' AND @K < " + one + " AND 12 / (g - 1) > 2");
+            filters.add("id > 100 AND 12 / (g - 1) > 2 AND @K = " + one);
+            filters.add("g = 'x' AND @K = " + one);
         }
         filters.add("@K IS NULL");
         filters.add("@K IS NOT NULL AND g = 3");

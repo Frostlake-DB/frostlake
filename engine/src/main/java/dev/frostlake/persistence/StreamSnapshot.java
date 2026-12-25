@@ -59,6 +59,8 @@ public class StreamSnapshot implements Serializable {
     public List<List<Object>> refreshImage;
     /** The identities of the image's rows, or null when not known or on snapshots that predate them. */
     public List<String> refreshImageIds;
+    /** The number its last change of a source no DML writes was given; 0 on snapshots that predate it. */
+    public long changesNumbered;
 
     // The object's tag associations, tag name -> value. Null in a snapshot written before tags were
     // recorded, which reads back as an object carrying none.

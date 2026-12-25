@@ -82,6 +82,10 @@ import org.slf4j.LoggerFactory;
  * stood when it ended, for a statement whose draws no committed record may carry: one inside a transaction, which a
  * shutdown or a crash ends without a record, and one the log keeps no record of at all. The replay moves each counter
  * at least that far, so no value a client saw is handed out again.
+ *
+ * <p>A {@link WalRecordType#DYNAMIC_TABLE_REFRESH} record keeps what one refresh of a dynamic table published - the
+ * rows that went and came - rather than the statement that asked for it, so a replay puts the rows in place without
+ * running the table's query (see {@link LoggedRefreshRecord}).
  */
 public class WriteAheadLog {
 
@@ -123,11 +127,20 @@ public class WriteAheadLog {
     private static final byte REC_CHECKPOINT = 2;
     /** Where counters stood once a statement drew from them (see {@link CounterMark}). */
     private static final byte REC_COUNTERS = 3;
+    /** A refresh of a secondary database, whose applied content lies in a file beside the log. */
+    private static final byte REC_REPLICA_REFRESH = 4;
+    /**
+     * What a refresh of a dynamic table published. The header's version is not raised for it: an engine that does
+     * not know the record stops its replay there and says so, as for any record type it does not know.
+     */
+    private static final byte REC_DYNAMIC_TABLE_REFRESH = 5;
     private static final int MAX_STRING_BYTES = 1 << 28;  // 256 MB sanity cap — a larger length means a torn record
 
     private final Path path;
     private FileOutputStream fileOut;
     private DataOutputStream out;
+    /** Set once the log is closed for good: the file may be another engine's from then on. */
+    private boolean closed;
     /**
      * When the engine that began the log first started, which its header keeps: the instant the engine's built-in
      * objects were created at, which a restart with no checkpoint to read stamps them with again.
@@ -628,6 +641,74 @@ public class WriteAheadLog {
         }
     }
 
+    /**
+     * Appends the record of a refresh of a secondary database and forces it to disk. The file it names is on disk
+     * already: from here on a restart applies that content where the log reaches this record.
+     *
+     * @param database the secondary database's stored name
+     * @param ref      the name of the file that holds the applied content
+     * @throws IOException when the log cannot be written
+     */
+    public synchronized void appendReplicaRefresh(final String database, final String ref) throws IOException {
+        final boolean interrupted = InterruptHold.take();
+        try {
+            final long start = appendStart();
+            try {
+                writeReplicaRefresh(out, database, ref);
+                out.flush();
+                fileOut.getFD().sync();
+            } catch (final IOException failed) {
+                takeBack(start);
+                throw failed;
+            }
+        } finally {
+            InterruptHold.giveBack(interrupted);
+        }
+    }
+
+    private static void writeReplicaRefresh(final DataOutputStream o, final String database, final String ref)
+            throws IOException {
+        o.writeByte(REC_REPLICA_REFRESH);
+        writeString(o, database);
+        writeString(o, ref);
+    }
+
+    /**
+     * Appends what a refresh of a dynamic table published and forces it to disk. A file the record names is on disk
+     * already.
+     *
+     * @param refresh the refresh
+     * @throws IOException when the log cannot be written, or is closed
+     */
+    public synchronized void appendDynamicTableRefresh(final LoggedRefreshRecord refresh) throws IOException {
+        if (closed) {
+            throw new IOException("the log is closed");
+        }
+        final boolean interrupted = InterruptHold.take();
+        try {
+            final long start = appendStart();
+            try {
+                writeDynamicTableRefresh(out, refresh);
+                out.flush();
+                fileOut.getFD().sync();
+            } catch (final IOException failed) {
+                takeBack(start);
+                throw failed;
+            }
+        } finally {
+            InterruptHold.giveBack(interrupted);
+        }
+    }
+
+    private static void writeDynamicTableRefresh(final DataOutputStream o, final LoggedRefreshRecord refresh)
+            throws IOException {
+        o.writeByte(REC_DYNAMIC_TABLE_REFRESH);
+        o.writeInt(refresh.getLag());
+        writeNullable(o, refresh.getRowsRef());
+        o.writeInt(refresh.getRefresh().length);
+        o.write(refresh.getRefresh());
+    }
+
     /** Append a checkpoint marker referencing a durable state snapshot, and force it to disk. */
     public synchronized void appendCheckpoint(final String checkpointRef) throws IOException {
         final boolean interrupted = InterruptHold.take();
@@ -827,6 +908,15 @@ public class WriteAheadLog {
                         in.readLong()));
                 }
                 return WalRecord.counters(marks);
+            } else if (type == REC_REPLICA_REFRESH) {
+                final String database = readString(in);
+                return WalRecord.replicaRefresh(database, readString(in));
+            } else if (type == REC_DYNAMIC_TABLE_REFRESH) {
+                final int lag = in.readInt();
+                final String rowsRef = readNullable(in);
+                final byte[] refresh = new byte[readCount(in)];
+                in.readFully(refresh);
+                return WalRecord.dynamicTableRefresh(new LoggedRefreshRecord(lag, refresh, rowsRef));
             } else {
                 logger.warn("Unknown write-ahead log record type {}; stopping replay here", type);
                 readUnknown = true;
@@ -901,6 +991,10 @@ public class WriteAheadLog {
                         writeTransaction(tmpOut, rec);
                     } else if (rec.getType() == WalRecordType.COUNTERS) {
                         writeCounters(tmpOut, rec.getCounterMarks());
+                    } else if (rec.getType() == WalRecordType.REPLICA_REFRESH) {
+                        writeReplicaRefresh(tmpOut, rec.getReplicaDatabase(), rec.getReplicaRef());
+                    } else if (rec.getType() == WalRecordType.DYNAMIC_TABLE_REFRESH) {
+                        writeDynamicTableRefresh(tmpOut, rec.getRefresh());
                     } else {
                         tmpOut.writeByte(REC_CHECKPOINT);
                         writeString(tmpOut, rec.getCheckpointRef());
@@ -931,6 +1025,7 @@ public class WriteAheadLog {
     }
 
     public synchronized void close() {
+        closed = true;
         try {
             out.close();
         } catch (final IOException ignored) {

@@ -60,6 +60,8 @@ public enum Privilege {
     APPLY_PROJECTION_POLICY,
     // Applies every privacy policy of the account: what its administrators hold; no GRANT takes it.
     APPLY_PRIVACY_POLICY,
+    // Adds every storage lifecycle policy of the account to a table, and drops it (documented).
+    APPLY_STORAGE_LIFECYCLE_POLICY,
     APPLY_TAG,
     EXECUTE_TASK,
     EXECUTE_MANAGED_TASK,
@@ -67,6 +69,8 @@ public enum Privilege {
     EXECUTE_MANAGED_ALERT,
     IMPORT_SHARE,
     MANAGE_GRANTS,
+    // Attaches tables to an interactive warehouse and detaches them (documented).
+    MANAGE_ATTACHED_TABLES,
     MANAGE_CALLER_GRANTS,
     MONITOR_EXECUTION,
     MONITOR_USAGE,

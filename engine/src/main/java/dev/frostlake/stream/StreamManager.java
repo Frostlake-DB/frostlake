@@ -402,10 +402,10 @@ public class StreamManager {
         for (final Stream stream : streamsOver(kind, sourceName)) {
             final String rowIdKey = sourceName.toUpperCase(Locale.ROOT) + "#" + stream.getName();
             for (final List<Object> values : removed) {
-                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey, stream)));
             }
             for (final List<Object> values : added) {
-                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey, stream)));
             }
         }
     }
@@ -454,10 +454,10 @@ public class StreamManager {
             final List<List<Object>> added = new ArrayList<>();
             diff(before, rows, removed, added);
             for (final List<Object> values : removed) {
-                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey, stream)));
             }
             for (final List<Object> values : added) {
-                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey, stream)));
             }
         }
         stream.setRefreshImage(new ArrayList<>(rows), ids);
@@ -681,18 +681,27 @@ public class StreamManager {
      * The next row id of a source no DML writes, a stage's directory table or a dynamic table, counted per stream
      * over it. A table's rows carry their own identity instead, which the write paths hand to the track methods.
      */
-    private long getNextRowId(final String sourceAndStream) {
+    private long getNextRowId(final String sourceAndStream, final Stream stream) {
         // putIfAbsent rather than get/put: two threads racing here must end up sharing ONE counter,
         // or the same row id would be handed out twice.
         final String key = sourceAndStream.toUpperCase(Locale.ROOT);
         AtomicLong counter = rowIdCounters.get(key);
         if (counter == null) {
-            counter = new AtomicLong(1);
+            // A stream an engine restored goes on after the numbers it holds.
+            long last = stream.getChangesNumbered();
+            if (last == 0L) {
+                for (final StreamRecord held : stream.getUnconsumedRecords()) {
+                    last = Math.max(last, held.getRowId());
+                }
+            }
+            counter = new AtomicLong(last + 1);
             final AtomicLong raced = rowIdCounters.putIfAbsent(key, counter);
             if (raced != null) {
                 counter = raced;
             }
         }
-        return counter.getAndIncrement();
+        final long number = counter.getAndIncrement();
+        stream.setChangesNumbered(number);
+        return number;
     }
 }

@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * MERGE's SET value, as an UPDATE's WHERE, is refused for a keyed anti-join of its own over a query that may answer
  * NULL. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedAntiJoinLiftTest extends MeasuredCellsTestSupport {
 
     @BeforeEach

@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * refused where it is written, as a window whose argument reads the outer row is for its correlation. One cell, a
  * window over rows a filter picks by the outer row, is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
 
     @Override

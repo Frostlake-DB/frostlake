@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Test;
  * answers for the group, a group it answers none for reading as an empty aggregate: COALESCE brings no group back,
  * and COUNT of nothing is 0 (all live-verified).
  */
+@AnyCorrelatedSubqueries
 public class HavingAggregateExpressionTest extends MeasuredCellsTestSupport {
 
     @Test

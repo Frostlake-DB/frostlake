@@ -234,6 +234,9 @@ final class HandlerErrorCode {
         if (message.contains("Invalid config. Must be a string representation of a valid JSON Object.")) {
             return new HandlerErrorCode(91461, "42601");
         }
+        if (message.contains("Unable to perform warehouse operation.")) {
+            return new HandlerErrorCode(90094, "22000");
+        }
         if (message.contains("Unable to alter property for alert ")) {
             return new HandlerErrorCode(392005, "55000");
         }

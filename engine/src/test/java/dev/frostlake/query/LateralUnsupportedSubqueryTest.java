@@ -19,6 +19,7 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.function.Executable;
  * ON — unless the relation to its left holds one row and nothing outside reads the derived table. Their neighbours
  * are answered.
  */
+@AnyCorrelatedSubqueries
 public class LateralUnsupportedSubqueryTest extends BaseDatabaseTest {
 
     private static final String UNSUPPORTED = "SQL compilation error:\nUnsupported subquery type cannot be evaluated";

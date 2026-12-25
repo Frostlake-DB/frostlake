@@ -16,6 +16,8 @@
 
 package dev.frostlake.http.streaming;
 
+import dev.frostlake.metastore.IngestChannel;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
@@ -43,12 +45,12 @@ public final class StreamingChannel {
     private final String pipe;
     private final String name;
     private final long createdOnMs;
-    private long clientSequencer;
-    private long rowSequencer;
+    private volatile long clientSequencer;
+    private volatile long rowSequencer;
     /** What tells this opening's tokens from those of a channel dropped and made again under the same name. */
     private String opening = "";
     private String statusCode = SUCCESS;
-    private String lastCommittedOffsetToken;
+    private volatile String lastCommittedOffsetToken;
     private long rowsInserted;
     private long rowsParsed;
     private long rowsErrorCount;
@@ -89,6 +91,20 @@ public final class StreamingChannel {
      */
     public static String key(final String database, final String schema, final String pipe, final String name) {
         return database + '\u0000' + schema + '\u0000' + pipe + '\u0000' + name;
+    }
+
+    /**
+     * The channel as a listing tells it. A batch being appended holds the channel until it is committed, so the
+     * listing reads the figures without waiting for it: those of the batch before, or some of this one's.
+     */
+    public IngestChannel listed() {
+        return new IngestChannel(database, schema, pipe, name, createdOnMs, clientSequencer, rowSequencer,
+            lastCommittedOffsetToken);
+    }
+
+    /** When the channel was first opened, in milliseconds. */
+    public long createdOnMs() {
+        return createdOnMs;
     }
 
     /** The key this channel is held under. */

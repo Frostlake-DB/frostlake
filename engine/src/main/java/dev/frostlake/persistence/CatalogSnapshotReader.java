@@ -389,6 +389,14 @@ final class CatalogSnapshotReader {
         if (dbSnapshot.replicaOf != null) {
             db.setReplicaOf(dbSnapshot.replicaOf);
         }
+        db.setReplicaIdentities(dbSnapshot.replicaIdentities);
+        db.setReplicationPrimary(dbSnapshot.replicationPrimary);
+        if (dbSnapshot.replicationAccounts != null) {
+            db.getReplicationAccounts().addAll(dbSnapshot.replicationAccounts);
+        }
+        if (dbSnapshot.failoverAccounts != null) {
+            db.getFailoverAccounts().addAll(dbSnapshot.failoverAccounts);
+        }
         SnapshotTags.restore(db, dbSnapshot.tags);
     }
 
@@ -858,6 +866,7 @@ final class CatalogSnapshotReader {
                         }
                         stream.setInitialRecords(initial);
                     }
+                    stream.setChangesNumbered(streamSnapshot.changesNumbered);
                     if (streamSnapshot.refreshImage != null) {
                         stream.setRefreshImage(new ArrayList<>(streamSnapshot.refreshImage),
                             streamSnapshot.refreshImageIds);
@@ -1253,6 +1262,8 @@ final class CatalogSnapshotReader {
                         dt.setDeclaredColumns(declared);
                     }
                     dt.setTransient(dtSnapshot.transientTable);
+                    dt.setInteractive(dtSnapshot.interactive);
+                    dt.setInitializationWarehouse(dtSnapshot.initializationWarehouse);
                     // The settings the CREATE and ALTERs gave it, which it otherwise restored with their defaults:
                     // REFRESH_MODE AUTO, INITIALIZE ON_CREATE, running.
                     dt.setFullRefreshReason(dtSnapshot.fullRefreshReason);

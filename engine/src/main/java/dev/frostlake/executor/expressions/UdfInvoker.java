@@ -20,6 +20,7 @@ import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.executor.AmbiguousOverload;
 import dev.frostlake.executor.BareValueBodies;
 import dev.frostlake.executor.BlockReturnText;
+import dev.frostlake.executor.ColumnDefaultCalls;
 import dev.frostlake.executor.DeferredFault;
 import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.NamedArguments;
@@ -34,6 +35,7 @@ import dev.frostlake.executor.SqlArgumentText;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
+import dev.frostlake.executor.StatementCanceledException;
 import dev.frostlake.executor.commands.DeferredHandlerCheck;
 import dev.frostlake.executor.commands.ExternalFunctions;
 import dev.frostlake.executor.commands.ServiceFunctions;
@@ -713,6 +715,7 @@ final class UdfInvoker {
         if (function.isExternalFunction()) {
             throw new RuntimeException(ExternalFunctions.cannotCall(function));
         }
+        ColumnDefaultCalls.require(function, queryExecutor);
         final UdfLanguage language = function.getUdfLanguage();
         // A temporary handler function's handler is judged as a row first reaches it.
         DeferredHandlerCheck.require(function);
@@ -832,8 +835,10 @@ final class UdfInvoker {
                 results = queryExecutor.executeUnrecorded(sql);
             } catch (final Exception e) {
                 rethrowDeferredConversion(args, e);
-                if (e instanceof RuntimeException && SqlCompilationError.isCompilationError(e.getMessage())) {
-                    // A name the body's query cannot resolve is the statement's own compilation error.
+                if (e instanceof RuntimeException && (SqlCompilationError.isCompilationError(e.getMessage())
+                        || StatementCanceledException.endsStatement(e))) {
+                    // A name the body's query cannot resolve is the statement's own compilation error, and a cancel
+                    // or a timeout inside it the statement's end.
                     throw (RuntimeException) e;
                 }
                 if (cycleIn(e) != null) {
@@ -977,11 +982,13 @@ final class UdfInvoker {
 
     /**
      * A failure of a function's expression body. A name the body cannot resolve is the statement's own
-     * compilation error, as the account reports it, and so is a DIV the body calls (live-verified); anything else
-     * says where it came from.
+     * compilation error, as the account reports it, and so is a DIV the body calls (live-verified); a cancel or a
+     * timeout that reached the statement inside the body ends it in its own words; anything else says where it came
+     * from.
      */
     private RuntimeException inBody(final Exception failure) {
         if (failure instanceof RuntimeException && (SqlCompilationError.isCompilationError(failure.getMessage())
+                || StatementCanceledException.endsStatement(failure)
                 || ReadOnlyRequest.isRefusal(failure.getMessage())
                 || Div.UNSUPPORTED.equals(failure.getMessage()))) {
             return (RuntimeException) failure;

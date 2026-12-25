@@ -24,6 +24,8 @@ public interface DynamicTableBesideListener {
     /**
      * A refresh has taken the rows it computes from and let the engine go: it computes next, on the calling thread,
      * which holds nothing of the engine. Other sessions' statements run until this returns and the computation ends.
+     * Told as well of a refresh by the whole query that lets the engine go to write out what it computed holding it,
+     * for the write-ahead log.
      *
      * @param database the table's database
      * @param schema   its schema

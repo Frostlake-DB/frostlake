@@ -45,8 +45,9 @@ final class KeyColumnKinds {
                 hashed = false;
             } else if (kinds[i] == null) {
                 kinds[i] = kind;
-            } else if (!kinds[i].equals(kind)) {
-                kinds[i] = "";
+            } else {
+                final String common = CorrelationKeys.common(kinds[i], kind);
+                kinds[i] = common == null ? "" : common;
             }
         }
         return hashed;
@@ -63,7 +64,7 @@ final class KeyColumnKinds {
     static boolean answers(final String[] kinds, final List<Object> probe) {
         for (int i = 0; i < kinds.length; i++) {
             final String kind = CorrelationKeys.kindOf(probe.get(i));
-            if (kind == null || kinds[i] != null && !kinds[i].equals(kind)) {
+            if (kind == null || kinds[i] != null && CorrelationKeys.common(kinds[i], kind) == null) {
                 return false;
             }
         }

@@ -164,6 +164,11 @@
                     -->
                     <argLine>-Dpolyglot.engine.WarnInterpreterOnly=false --add-opens=java.base/java.nio=ALL-UNNAMED</argLine>
                     <excludedGroups>${perf.excludedGroups}</excludedGroups>
+                    <!-- The tests' log is kept to a size (see CappedTestLogProvider). -->
+                    <systemPropertyVariables>
+                        <slf4j.provider>dev.frostlake.CappedTestLogProvider</slf4j.provider>
+                        <slf4j.internal.verbosity>WARN</slf4j.internal.verbosity>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
             <!-- Publish a test-jar so the perf-tests module can reuse BaseDatabaseTest and other

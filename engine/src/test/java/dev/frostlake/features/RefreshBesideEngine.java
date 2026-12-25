@@ -19,13 +19,26 @@ import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.SessionContext;
 import dev.frostlake.metastore.model.DynamicTable;
+import dev.frostlake.metastore.model.DynamicTableRefreshRecord;
+import dev.frostlake.metastore.model.RefreshTrigger;
+import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.storage.ResultSet;
+
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * An engine that serves two sessions, for the tests of refreshes that compute with the engine let go: the session
@@ -45,7 +58,13 @@ public final class RefreshBesideEngine {
         FROM TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY())
         ORDER BY refresh_start_time""";
 
+    /** Where the engines made from now on keep a write-ahead log each, or null for engines that keep none. */
+    private static final ThreadLocal<Path> LOGS = new ThreadLocal<Path>();
+    private static final AtomicInteger MADE = new AtomicInteger();
+
     private final ConcurrentDatabaseEngine concurrent;
+    private final Properties properties;
+    private final Path log;
     private final SessionContext refresher;
     private final SessionContext other;
     private final RefreshBesideWatch watch = new RefreshBesideWatch();
@@ -56,7 +75,8 @@ public final class RefreshBesideEngine {
      * @param settings       further properties, name and value in turn
      */
     public RefreshBesideEngine(final boolean parallelWrites, final boolean beside, final String... settings) {
-        final Properties properties = new Properties();
+        properties = new Properties();
+        log = keepLog(properties);
         properties.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(parallelWrites));
         properties.setProperty(EngineConfig.PROP_DYNAMIC_TABLES_REFRESH_BESIDE_REQUESTS, String.valueOf(beside));
         for (int i = 0; i < settings.length; i += 2) {
@@ -81,6 +101,82 @@ public final class RefreshBesideEngine {
     public static void assumeRefreshesAreNotAllChecked() {
         Assumptions.assumeTrue(System.getProperty(EngineConfig.PROP_DYNAMIC_TABLES_VERIFY_DELTA) == null,
             "every refresh by change is checked against its whole query, by a system property");
+    }
+
+    /**
+     * The engines the calling thread's test makes from now on keep a write-ahead log, each in a directory of its own.
+     * Each is compared with a restart of it as it is shut down: what the log brings back are its dynamic tables and
+     * their history as they stand.
+     *
+     * @param directory where the logs go, or null for engines that keep none again
+     */
+    public static void keepLogs(final Path directory) {
+        if (directory == null) {
+            LOGS.remove();
+        } else {
+            LOGS.set(directory);
+        }
+    }
+
+    /**
+     * Makes an engine's configuration keep a write-ahead log where the calling thread's test asked for it.
+     *
+     * @param settings the engine's configuration
+     * @return the log's directory, or null where the engine keeps none
+     */
+    public static Path keepLog(final Properties settings) {
+        final Path logs = LOGS.get();
+        return logs == null ? null : keepLogIn(settings, logs.resolve("engine-" + MADE.incrementAndGet()));
+    }
+
+    private static Path keepLogIn(final Properties settings, final Path directory) {
+        try {
+            Files.createDirectories(directory.resolve("stages"));
+        } catch (final IOException unmade) {
+            throw new UncheckedIOException(unmade);
+        }
+        settings.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true");
+        settings.setProperty(EngineConfig.PROP_DURABILITY_WAL_FILE, directory.resolve("wal.log").toString());
+        return directory;
+    }
+
+    /** What an engine opened on a copy of the log holds is what this one holds. */
+    private void requireTheLogToHoldTheSame() {
+        final Properties again = new Properties();
+        again.putAll(properties);
+        final Path copy = keepLogIn(again, log.resolveSibling(log.getFileName() + "-restarted"));
+        try {
+            Files.copy(log.resolve("wal.log"), copy.resolve("wal.log"));
+        } catch (final IOException uncopied) {
+            throw new UncheckedIOException(uncopied);
+        }
+        final ConcurrentDatabaseEngine restarted = new ConcurrentDatabaseEngine(new EngineConfig(again));
+        try {
+            Assertions.assertEquals(Collections.emptyList(), restarted.getEngine().getWalReplayFailures());
+            Assertions.assertEquals(held(concurrent), held(restarted), "what the log brings back");
+        } finally {
+            restarted.shutdown();
+        }
+    }
+
+    /** Every dynamic table's rows in order, with their identities and partitions, and the refresh history. */
+    private static String held(final ConcurrentDatabaseEngine engine) {
+        final Map<String, String> held = new TreeMap<String, String>();
+        for (final Schema schema : engine.getEngine().getCatalog().getDatabase("RB_DB").getAllSchemas()) {
+            for (final DynamicTable table : schema.getDynamicTables()) {
+                held.put(schema.getName() + "." + table.getName(), table.lastRefresh().getRows() + " "
+                    + table.lastRefresh().getRowIds() + " " + table.partitions().values() + " "
+                    + table.getLastRefreshedTime() + "\n");
+            }
+        }
+        for (final DynamicTableRefreshRecord record
+                : engine.getEngine().getCatalog().getDynamicTableRefreshHistory().records()) {
+            if (record.getTrigger() != RefreshTrigger.CREATION) {
+                held.put("refresh " + record.getStart() + " of " + record.getTable(), record.getAction() + " "
+                    + record.getQueryId() + " " + record.getEnd() + " " + Arrays.toString(record.getChanged()) + "\n");
+            }
+        }
+        return held.toString();
     }
 
     /** The engine. */
@@ -187,6 +283,12 @@ public final class RefreshBesideEngine {
 
     /** Ends the engine. */
     public void shutdown() {
-        concurrent.shutdown();
+        try {
+            if (log != null) {
+                requireTheLogToHoldTheSame();
+            }
+        } finally {
+            concurrent.shutdown();
+        }
     }
 }

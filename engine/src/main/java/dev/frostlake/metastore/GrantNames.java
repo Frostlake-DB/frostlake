@@ -158,7 +158,7 @@ public final class GrantNames {
     /**
      * A recorded name as SHOW GRANTS spells it: each part quoted where it has to be, {@code DB.S."t"} for a table
      * created as {@code "t"}, and a routine's signature kept as it is after its name, {@code DB.S."a"()}
-     * (live-verified).
+     * (live-verified). An object of the account has one part, {@code "my.wh"}.
      *
      * @param objectType the object's kind, as grants record it
      * @param recorded   the name the grant is recorded under
@@ -169,6 +169,10 @@ public final class GrantNames {
             return recorded;
         }
         final String kind = kindOf(objectType);
+        if (!MEMBERS.contains(kind) && !"DATABASE_ROLE".equals(kind)) {
+            // An object of the account, a database among them, has a name of one part, a dot in it included.
+            return SqlIdentifiers.spellCanonical(recorded);
+        }
         final int signature = "FUNCTION".equals(kind) || "PROCEDURE".equals(kind) ? signatureStart(recorded) : -1;
         return signature < 0 ? SqlIdentifiers.spellAlreadyCanonicalPath(recorded)
             : SqlIdentifiers.spellAlreadyCanonicalPath(recorded.substring(0, signature)) + recorded.substring(signature);

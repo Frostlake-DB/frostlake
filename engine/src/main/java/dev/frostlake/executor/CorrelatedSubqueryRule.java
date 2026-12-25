@@ -63,26 +63,21 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * The correlated subqueries whose shape decides whether they are answered. A correlated subquery written in a
- * query or in a DML statement is computed for each outer row whatever its shape — a filter comparing otherwise
- * than by equality, an item computed from the outer row, a LIMIT, a DISTINCT, a GROUP BY, a HAVING, a set
- * operation, a window, a query of its own reading the outer row — and a value's subquery that yields more than
- * one row for a row is refused as that row is read ({@code SUBQUERY EXECUTION ERROR: Produced more than one
- * row}).
+ * The correlated subqueries whose shape is answered. A correlated subquery is planned as a join, and a shape the
+ * planner cannot turn is refused as {@code Unsupported subquery type cannot be evaluated} — when a row first needs
+ * the subquery, so an outer query that reads no row never meets the refusal.
  *
- * <p>Three kinds are still held to the rules below, and a shape they do not take is refused as
- * {@code Unsupported subquery type cannot be evaluated} when a row first needs the subquery, so an outer query
- * that reads no row never meets the refusal: a subquery that holds a table function or a relation written
- * LATERAL, which may be fed the outer row; one that holds an aggregate over the outer row alone, which is the
- * outer query's own aggregate; and every subquery of a SQL function's body (see {@link #withEveryShapeJudged}).
- * The rules:
+ * <p>An engine set to {@code query.correlatedSubqueries=any} holds only three kinds to these rules and computes any
+ * other for each outer row: a subquery that holds a table function or a relation written LATERAL, which may be fed
+ * the outer row; one that holds an aggregate over the outer row alone, which is the outer query's own aggregate;
+ * and every subquery of a SQL function's body (see {@link #withEveryShapeJudged}). The rules:
  *
  * <ul>
  *   <li><b>A scalar subquery</b> must promise one row by its shape. It is either an aggregate with no
  *       GROUP BY and no LIMIT, or a FROM-less select with no WHERE, HAVING or ORDER BY and no LIMIT
  *       below 1. A set operation never qualifies, and an aggregate may not read the outer row inside
- *       its argument but in the condition of an IFF: {@code (SELECT SUM(v + fz.id) FROM g)} is refused,
- *       {@code (SELECT MAX(IFF(fz.b, 'x', value)) FROM tt)} is answered. Nor may it hold a window call,
+ *       its argument: {@code (SELECT SUM(v + fz.id) FROM g)} is refused. (Under {@code any} it may in the
+ *       condition of an IFF: {@code (SELECT MAX(IFF(fz.b, 'x', value)) FROM tt)}.) Nor may it hold a window call,
  *       in its select list or its QUALIFY.</li>
  *   <li><b>An outer name beside the aggregates</b> of a scalar subquery's select list is answered only
  *       where every aggregate is COUNT, or MIN or MAX over a value that is neither text nor an interval, over
@@ -122,8 +117,9 @@ import java.util.Set;
  *       {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id)} is answered row by row and
  *       {@code EXISTS (SELECT MAX(fz.id) FROM g LIMIT 1)} reads no outer row at all. Where the value itself is
  *       read — under DISTINCT, or by a HAVING naming the item — the EXISTS is refused. An aggregate of an
- *       IN's own may not read the outer row inside its argument ({@code MAX(fz.id + g.v)}), unless the select
- *       groups by a GROUP BY or a HAVING; under EXISTS nothing reads such an item, and it is answered.</li>
+ *       EXISTS's or an IN's own may not read the outer row inside its argument ({@code MAX(fz.id + g.v)}), unless
+ *       the select groups by a GROUP BY or a HAVING: under EXISTS nothing reads such an item, and a constant
+ *       stands in its place as well. (Under {@code any} the EXISTS is answered without them.)</li>
  *   <li><b>A set operation</b> under EXISTS or IN is judged operand by operand. A UNION keeps the operands
  *       the planner does not prune; each is held to the rules above, and where more than one remains they
  *       must read the outer row alike — the same comparisons of the same outer expressions of the same
@@ -170,6 +166,8 @@ public final class CorrelatedSubqueryRule {
 
     /** Whether the outer and the fixed names are a SQL function's parameters, which win over a body's own columns. */
     private boolean parametersWin;
+    /** Whether the engine refuses the shapes an account refuses, or computes any shape for each outer row. */
+    private final boolean restricted;
     /** Whether a subquery holding no table function is judged by its shape too (see {@link #withEveryShapeJudged}). */
     private boolean everyShapeJudged;
     private CorrelatedFilterFold filterFold;
@@ -262,6 +260,7 @@ public final class CorrelatedSubqueryRule {
         this.outerNames = outerNames;
         this.outerRelations = outerRelations;
         this.constancy = constancy;
+        this.restricted = executor.restrictsCorrelatedSubqueries();
     }
 
     /**
@@ -612,7 +611,7 @@ public final class CorrelatedSubqueryRule {
 
     /**
      * Whether live refuses {@code subquery} read as a value: only one whose shape is judged at all (see
-     * {@link #shapeJudged}), any other is computed for each outer row.
+     * {@link #shapeJudged}).
      */
     public boolean refusesScalar(final FrostlakeParser.SelectStatementContext subquery) {
         refusedForItsAggregate = false;
@@ -654,14 +653,13 @@ public final class CorrelatedSubqueryRule {
     }
 
     /**
-     * Whether the shape of a correlated subquery decides if it is answered. A subquery written in a query or in a
-     * DML statement is computed for each outer row whatever its shape. Held to the rules of this class are only one
-     * that holds a table function or a relation written LATERAL, which may be fed the outer row, one that holds an
+     * Whether the shape of a correlated subquery decides if it is answered: always, unless the engine is set to
+     * compute any shape for each outer row. There, held to the rules of this class are only one that holds a table function or a relation written LATERAL, which may be fed the outer row, one that holds an
      * aggregate over the outer row alone, which is the outer query's own aggregate, and every subquery of a SQL
      * function's body.
      */
     private boolean shapeJudged(final FrostlakeParser.SelectStatementContext subquery) {
-        return everyShapeJudged || holdsFedRelation(subquery) || !outerAggregates(subquery).isEmpty();
+        return restricted || everyShapeJudged || holdsFedRelation(subquery) || !outerAggregates(subquery).isEmpty();
     }
 
     /** Whether a query holds, however deep, a table function's call or a relation written LATERAL. */
@@ -718,10 +716,10 @@ public final class CorrelatedSubqueryRule {
             if (derivedWindowOverOuterFilter(clause, scopes, true)) {
                 return true;
             }
-            // An aggregate whose argument reads the outer row in the condition of an IFF alone is computed row by
-            // row, as one whose condition the statistics settle is: MAX(IFF(fz.b, 'x', value)).
+            // Where any shape is answered, an aggregate whose argument reads the outer row in the condition of an IFF
+            // alone is computed row by row: MAX(IFF(fz.b, 'x', value)).
             final boolean insideAggregate = readsOuterInsideAggregate(clause, subquery, scopes)
-                && readsOuterBeyondConditions(clause, subquery, scopes);
+                && (restricted || readsOuterBeyondConditions(clause, subquery, scopes));
             refusedForItsAggregate = insideAggregate && mixesSidesInsideAggregate(clause.selectList(), scopes);
             if (readsOuterBesideAggregates(clause.selectList(), scopes)) {
                 return insideAggregate || !answeredBesideAggregates(subquery, clause);
@@ -1021,6 +1019,38 @@ public final class CorrelatedSubqueryRule {
         } finally {
             judging = judgingBefore;
         }
+    }
+
+    /**
+     * Whether a query is one SELECT whose FROM names stored tables and nothing else: no view, CTE, derived table,
+     * VALUES list or table function.
+     *
+     * @param subquery the query
+     * @return whether every relation of its FROM is a stored table
+     */
+    public boolean readsStoredTables(final FrostlakeParser.SelectStatementContext subquery) {
+        if (subquery.withClause() != null || subquery.selectOperand().size() != 1) {
+            return false;
+        }
+        final FrostlakeParser.SelectOperandContext operand = subquery.selectOperand(0);
+        if (operand.selectStatement() != null) {
+            return readsStoredTables(operand.selectStatement());
+        }
+        if (operand.selectClause() == null || operand.selectClause().tableExpression() == null) {
+            return false;
+        }
+        final List<FrostlakeParser.TableReferenceContext> relations = new ArrayList<>();
+        collectRelations(operand.selectClause().tableExpression(), relations);
+        final Map<String, ResultSet> ctes = executor.getCurrentCteContext();
+        for (final FrostlakeParser.TableReferenceContext relation : relations) {
+            final FrostlakeParser.TableSourceContext source = relation.tableSource();
+            if (source == null || source.tableQualifiedName() == null
+                    || ctes != null && ctes.containsKey(lastNamePart(source.tableQualifiedName()))
+                    || storedTable(source.tableQualifiedName()) == null) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -3797,10 +3827,10 @@ public final class CorrelatedSubqueryRule {
         if (aggregatesOuterDerived(clause, scopes) || aggregateBodyFilteredByOuter(clause, scopes, in)) {
             return true;
         }
-        // An IN's aggregate of its own, with no GROUP BY or HAVING, may not read the outer row inside its argument:
-        // IN (SELECT MAX(fz.id + g.v) FROM g) is refused, where EXISTS (SELECT AVG(fz.id + g.id) FROM g) is the
-        // one row an aggregate always answers.
-        if (in && clause.groupByClause() == null && clause.havingClause() == null
+        // An aggregate of its own, with no GROUP BY or HAVING, may not read the outer row inside its argument, as a
+        // scalar subquery's may not: EXISTS (SELECT MAX(fz.id + g.v) FROM g) and IN (SELECT MAX(fz.id + g.v) FROM g)
+        // are refused. Where any shape is answered the EXISTS is the one row an aggregate always answers.
+        if ((in || restricted) && clause.groupByClause() == null && clause.havingClause() == null
                 && readsOuterInsideAggregate(clause, statement, scopes)) {
             return true;
         }

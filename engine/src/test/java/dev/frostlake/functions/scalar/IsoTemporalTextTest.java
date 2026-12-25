@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Test;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Random;
 
@@ -76,21 +75,10 @@ public class IsoTemporalTextTest {
         }
     }
 
-    private static LocalTime jdkHourMinute(final String text) {
-        try {
-            return LocalTime.parse(text, DateTimeFormatter.ofPattern("HH:mm"));
-        } catch (final DateTimeParseException refused) {
-            return null;
-        }
-    }
-
     private static void sameAsJavaTime(final String text) {
         assertEquals(jdkDate(text), IsoTemporalText.date(text), text);
         assertEquals(jdkTime(text), IsoTemporalText.time(text), text);
         assertEquals(jdkDateTime(text), IsoTemporalText.dateTime(text), text);
-        final LocalTime time = IsoTemporalText.time(text);
-        assertEquals(jdkTime(text) != null ? jdkTime(text) : jdkHourMinute(text),
-            time != null ? time : IsoTemporalText.endOfDay(text), text);
     }
 
     @Test
@@ -112,9 +100,6 @@ public class IsoTemporalTextTest {
         assertEquals(LocalTime.of(12, 34, 56, 700_000_000), IsoTemporalText.time("12:34:56.7"));
         assertNull(IsoTemporalText.time("1:30"));
         assertNull(IsoTemporalText.time("24:00"));
-        assertEquals(LocalTime.MIDNIGHT, IsoTemporalText.endOfDay("24:00"));
-        assertNull(IsoTemporalText.endOfDay("24:01"));
-        assertNull(IsoTemporalText.endOfDay("24:00:00"));
     }
 
     @Test

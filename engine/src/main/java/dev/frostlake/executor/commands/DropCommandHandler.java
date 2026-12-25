@@ -121,6 +121,14 @@ public class DropCommandHandler implements CommandHandler {
         return ctx.STREAM() != null ? RelationKind.STREAM : null;
     }
 
+    /** Drops a dynamic table, kept for an UNDROP as a dropped table is. */
+    private void dropDynamicTable(final Schema schema, final String name) {
+        final DynamicTable dropped = schema.getDynamicTable(name);
+        schema.dropDynamicTable(name);
+        catalog.recordDropped("DYNAMIC TABLE:" + QualifiedName.key(schema.getDatabaseName(), schema.getName(),
+            dropped.getName()), new DroppedObject(dropped, (List<Row>) null, dropped.getDataRetentionDays()));
+    }
+
     /** Whether the statement ends in RESTRICT. */
     private static boolean restricted(final FrostlakeParser.DropStatementContext ctx) {
         return ctx.dropBehavior() != null && ctx.dropBehavior().RESTRICT() != null;
@@ -351,8 +359,25 @@ public class DropCommandHandler implements CommandHandler {
             }
         } else if ((ctx.objectName() != null || ctx.qualifiedName() != null)
                 && !namesAnAccountScopedKind(ctx)) {
-            catalog.requireOwningSchema(QualifiedName.of(dropNameParts(ctx)));
+            final String[] parts = dropNameParts(ctx);
+            final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+            final String kind = droppedKind(ctx);
+            if (kind != null) {
+                // A schema the session may not use is not there for it, whether the object is or not.
+                queryExecutor.refuseUnseenContainers(kind, schema, parts[parts.length - 1]);
+            }
         }
+    }
+
+    /** The kind a DROP names, as its privileges are recorded, for the kinds of a schema found by their name alone. */
+    private static String droppedKind(final FrostlakeParser.DropStatementContext ctx) {
+        final RelationKind relation = relationKindOf(ctx);
+        if (relation != null) {
+            return relation.name();
+        }
+        return ctx.TABLE() != null ? "TABLE" : ctx.TASK() != null ? "TASK" : ctx.SEQUENCE() != null ? "SEQUENCE"
+            : ctx.STAGE() != null ? "STAGE" : ctx.PIPE() != null ? "PIPE"
+            : ctx.FILE() != null && ctx.FORMAT() != null ? "FILE_FORMAT" : null;
     }
 
     /**
@@ -583,6 +608,10 @@ public class DropCommandHandler implements CommandHandler {
                 try {
                     queryExecutor.requireOwnership("DATABASE", new String[] {dbName}, null);
                     final Database droppedDb = catalog.databaseExact(dbName);
+                    if (droppedDb != null) {
+                        // A primary with secondary databases stays, IF EXISTS or not.
+                        new DatabaseReplicationHandler(catalog, queryExecutor).requireNoSecondaries(droppedDb);
+                    }
                     // A database holding a table another table references stays under RESTRICT. Otherwise the
                     // foreign keys tables of other databases hold on its tables go with it.
                     final ForeignKeyDependents dependents = new ForeignKeyDependents(catalog);
@@ -707,13 +736,7 @@ public class DropCommandHandler implements CommandHandler {
                     final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
                     rejectWrongKind(schema, parts[parts.length - 1], RelationKind.DYNAMIC_TABLE);
                     queryExecutor.requireOwnership("DYNAMIC_TABLE", parts, null);
-                    final DynamicTable droppedTable = schema.getDynamicTable(parts[parts.length - 1]);
-                    schema.dropDynamicTable(parts[parts.length - 1]);
-                    // Kept for UNDROP DYNAMIC TABLE, as a dropped table is.
-                    final String databaseName = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
-                    catalog.recordDropped("DYNAMIC TABLE:" + QualifiedName.key(databaseName, schema.getName(),
-                        droppedTable.getName()), new DroppedObject(droppedTable, (List<Row>) null,
-                        droppedTable.getDataRetentionDays()));
+                    dropDynamicTable(schema, parts[parts.length - 1]);
                     logger.trace("Dropped dynamic table: {}", qn);
                 } catch (final RuntimeException e) {
                     // IF EXISTS forgives absence, never a name another kind holds.
@@ -773,6 +796,14 @@ public class DropCommandHandler implements CommandHandler {
                     }
 
                     rejectWrongKind(schema, tableName, RelationKind.TABLE);
+                    if (InteractiveDynamicTables.holds(schema, tableName)) {
+                        queryExecutor.requireOwnership("DYNAMIC_TABLE", parts, null);
+                        // A refresh of it may share its database, so the statement takes the engine first, as DROP
+                        // DYNAMIC TABLE holds it.
+                        EngineDemand.demand();
+                        dropDynamicTable(schema, tableName);
+                        return null;
+                    }
                     final Table table = catalog.resolveTable(QualifiedName.of(parts));
                     queryExecutor.requireOwnership("TABLE", parts, null);
 
@@ -1359,6 +1390,14 @@ public class DropCommandHandler implements CommandHandler {
     }
 
     private void rejectWrongKind(final Schema schema, final String name, final RelationKind specified) {
+        if (InteractiveDynamicTables.holds(schema, name)) {
+            // An interactive table is dropped as a table, one that refreshes itself too.
+            if (specified == RelationKind.TABLE) {
+                return;
+            }
+            throw new RuntimeException(SqlCompilationError.objectOfOtherType("INTERACTIVE_TABLE",
+                specified.spelling()));
+        }
         if (schema == null || schema.holdsRelation(name, specified)) {
             return;
         }

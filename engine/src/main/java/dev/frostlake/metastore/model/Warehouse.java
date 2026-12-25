@@ -345,20 +345,14 @@ public class Warehouse implements Taggable {
     public void setStatementQueuedTimeoutSeconds(final int s) { this.statementQueuedTimeoutSeconds = s; }
 
     /**
-     * The timeout a statement run on the warehouse is held to, 0 for none. An interactive warehouse reports its
-     * five seconds ({@link #getStatementTimeoutParameter()}) and holds no statement to them: past them an account
-     * runs the statement again on the fallback warehouse, which is compute this engine has none of.
+     * STATEMENT_TIMEOUT_IN_SECONDS, 0 for none. A statement run in an interactive warehouse may go on past it in the
+     * fallback warehouse (see {@code InteractiveWarehouses#statementTimeoutSeconds}).
      */
     public int getStatementTimeoutSeconds() {
-        return isInteractive() ? 0 : statementTimeoutSeconds;
+        return statementTimeoutSeconds;
     }
 
     public void setStatementTimeoutSeconds(final int s) { this.statementTimeoutSeconds = s; }
-
-    /** STATEMENT_TIMEOUT_IN_SECONDS as the warehouse holds it and SHOW PARAMETERS reports it. */
-    public int getStatementTimeoutParameter() {
-        return statementTimeoutSeconds;
-    }
 
     /** Whether the warehouse was created as an interactive warehouse. */
     public boolean isInteractive() {

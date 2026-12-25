@@ -117,17 +117,10 @@ public class AttachAndCommentPrivilegeTest extends UnprivilegedRoleTestSupport {
             prepare("CREATE " + kind[0] + " o " + kind[1]);
             final String sql = "COMMENT ON " + kind[0] + " o IS 'c'";
             assertHidden(kind[2], "POLICY", "D.S.O", sql);
-            if (kind[1].isEmpty()) {
-                // An account's policy is applied by a role that does not own it, which may not alter it.
-                prepare("GRANT APPLY ON " + kind[0] + " o TO ROLE r1");
-                assertNeeds("OWNERSHIP", kind[0].replace(' ', '_'), "POLICY", "O", "D.S.O", sql);
-            }
-            if ("PRIVACY POLICY".equals(kind[0])) {
-                // No privilege on a privacy policy is granted here, so its owner is the one that created it.
-                asSystem();
-            } else {
-                prepare("GRANT OWNERSHIP ON " + kind[0] + " o TO ROLE r1 REVOKE CURRENT GRANTS");
-            }
+            // A policy is applied by a role that does not own it, which may not alter it.
+            prepare("GRANT APPLY ON " + kind[0] + " o TO ROLE r1");
+            assertNeeds("OWNERSHIP", kind[0].replace(' ', '_'), "POLICY", "O", "D.S.O", sql);
+            prepare("GRANT OWNERSHIP ON " + kind[0] + " o TO ROLE r1 REVOKE CURRENT GRANTS");
             run(sql);
             assertEquals("c", shown("SHOW " + plural(kind[0]) + " LIKE 'O'", "comment"), kind[0]);
             run("DROP " + kind[0] + " o");

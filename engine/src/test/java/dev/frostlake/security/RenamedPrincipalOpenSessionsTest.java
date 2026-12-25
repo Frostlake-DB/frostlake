@@ -164,4 +164,20 @@ public class RenamedPrincipalOpenSessionsTest {
         assertEquals("{\"roles\":\"RP_OWN2\",\"value\":\"RP_OWN2\"}",
             say(admin, "SELECT CURRENT_SECONDARY_ROLES()"));
     }
+
+    /**
+     * DEFAULT_ROLE is the name of a role, as DEFAULT_WAREHOUSE is a warehouse's: a rename of the role does not follow
+     * it there, and a login finds no role of that name. The engine's own answer; the account's is not known.
+     */
+    @Test
+    public void aUsersDefaultRoleKeepsTheNameItWasGiven() {
+        final String shown = "SELECT \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) "
+            + "WHERE \"property\" = 'DEFAULT_ROLE'";
+        say(admin, "ALTER ROLE rp_reader RENAME TO rp_reader2");
+        say(admin, "DESCRIBE USER rp_ann");
+        assertEquals("RP_READER", say(admin, shown));
+        assertEquals("PUBLIC", say(signIn("RP_ANN"), "SELECT CURRENT_ROLE()"));
+        say(admin, "ALTER USER rp_ann SET DEFAULT_ROLE = rp_reader2");
+        assertEquals("RP_READER2", say(signIn("RP_ANN"), "SELECT CURRENT_ROLE()"));
+    }
 }

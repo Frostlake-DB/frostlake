@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * its argument is computed for each outer row. The cells asserted as the engine's answer are its own; every other row
  * is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class OuterAggregateExistsTest extends BaseDatabaseTest {
 
     /** A statement, and its answer or the words it is refused in. */

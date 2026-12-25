@@ -396,14 +396,28 @@ public class HandlerStatementsRunOnceTest {
             """, null, "u", "3|32", null, null);
     }
 
-    @Test
-    public void aRowStoredWithADefaultCallsItsHandlerOnce() throws SQLException {
-        onceEveryWay(new String[] {
+    /** A default whose function was replaced by one that reaches a handler is refused, the handler not called. */
+    private void notCalledByADefault(final boolean overHttp, final boolean parallelWrites) throws SQLException {
+        open(overHttp, parallelWrites);
+        for (final String made : new String[] {
             "CREATE FUNCTION wrap(x INT) RETURNS INT AS 'x + 100'",
             "CREATE TABLE dflt (k INT, p INT DEFAULT wrap(7))",
-            "CREATE OR REPLACE FUNCTION wrap(x INT) RETURNS INT AS 'poke(x) + 100'"},
-            "INSERT INTO dflt (k) SELECT k FROM t", null, "t", "3|12",
-            "SELECT COUNT(*), SUM(p) FROM dflt", "2|214");
+            "CREATE OR REPLACE FUNCTION wrap(x INT) RETURNS INT AS 'poke(x) + 100'"}) {
+            assertEquals("", refusalOf(run(made)), mode() + ": " + made);
+        }
+        assertEquals("REFUSED SQL compilation error:\nInvalid column default expression [(POKE(X)) + 100]",
+            run("INSERT INTO dflt (k) SELECT k FROM t"), mode());
+        assertEquals(0, CALLS.get(), mode() + ": the handler was called");
+        assertEquals("0", run("SELECT COUNT(*) FROM dflt"), mode());
+        close();
+    }
+
+    @Test
+    public void aRowStoredWithADefaultCallsNoHandler() throws SQLException {
+        notCalledByADefault(true, true);
+        notCalledByADefault(false, true);
+        notCalledByADefault(true, false);
+        notCalledByADefault(false, false);
     }
 
     @Test

@@ -115,10 +115,23 @@ public class CreateNamespaceHandler implements CommandHandler {
         if (ctx.or_replace() != null) {
             // Replacing a database needs OWNERSHIP of it.
             queryExecutor.requireOwnership("DATABASE", new String[] {dbName}, null);
+            if (catalog.hasDatabaseExact(dbName)) {
+                new DatabaseReplicationHandler(catalog, queryExecutor).requireNoSecondaries(
+                    catalog.databaseExact(dbName));
+            }
         }
         try {
             if (ctx.or_replace() == null) {
                 catalog.requireDatabaseNameFree(dbName);
+            }
+            if (ctx.replicaSource != null) {
+                // A secondary database is read-only and takes no tag of its own (documented); its primary is
+                // looked for where its account is known.
+                if (!properties.tags().isEmpty()) {
+                    throw new RuntimeException("Unsupported feature 'TAG'.");
+                }
+                new DatabaseReplicationHandler(catalog, queryExecutor).requirePrimary(
+                    ParseTreeText.qualifiedNameParts(ctx.replicaSource));
             }
             // The database is made and judged whole, a clone's rows read, before it takes its name: a refused
             // statement leaves no database behind, and the one it would replace as it was.
@@ -155,7 +168,7 @@ public class CreateNamespaceHandler implements CommandHandler {
             final String comment = ddl.extractCommentFromList(properties.comments());
             if (comment != null) db.setComment(comment);
             if (ctx.replicaSource != null) {
-                // A secondary database remembers its primary; nothing is ever refreshed into it.
+                // A secondary database remembers its primary, which ALTER DATABASE … REFRESH copies into it.
                 db.setReplicaOf(QualifiedName.join(ParseTreeText.qualifiedNameParts(ctx.replicaSource)));
             }
             properties.applyParameters(db.getParameters());

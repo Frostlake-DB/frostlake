@@ -381,4 +381,20 @@ public class ArrayAppendElementTypeTest extends MeasuredCellsTestSupport {
                 "[1,false] BOOLEAN"},
         });
     }
+
+    @Test
+    public void anArrayHoldingANonFiniteNumberIsAppendedTo() {
+        assertAnswer("[1,Infinity]", "SELECT ARRAY_APPEND(PARSE_JSON('[1]'), 'inf'::FLOAT)");
+        assertAnswer("[Infinity,1]", "SELECT ARRAY_APPEND(ARRAY_CONSTRUCT('inf'::FLOAT), 1)");
+        assertEngineAnswer("[Infinity,1]|DOUBLE", "SELECT TO_JSON(a), TYPEOF(a[0]) FROM"
+            + " (SELECT ARRAY_APPEND(ARRAY_CONSTRUCT('inf'::FLOAT), 1) a)");
+        assertEngineAnswer("[NaN,-Infinity,undefined,1]", "SELECT ARRAY_APPEND(ARRAY_CONSTRUCT('nan'::FLOAT,"
+            + " '-inf'::FLOAT, NULL), 1)::VARCHAR");
+        assertEngineAnswer("[Infinity,5]", "SELECT ARRAY_APPEND(ARRAY_APPEND(ARRAY_CONSTRUCT(), 'inf'::FLOAT), 5)::VARCHAR");
+        // The array appended to stays as it was, and its other members keep their types.
+        engine.execute("CREATE TABLE appended (a ARRAY)");
+        engine.execute("INSERT INTO appended SELECT ARRAY_CONSTRUCT('2020-01-02'::DATE, 'inf'::FLOAT)");
+        assertEngineAnswer("DATE|3|2", "SELECT TYPEOF(ARRAY_APPEND(a, 1)[0]), ARRAY_SIZE(ARRAY_APPEND(a, 1)),"
+            + " ARRAY_SIZE(a) FROM appended");
+    }
 }

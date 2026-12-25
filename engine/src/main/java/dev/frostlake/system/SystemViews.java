@@ -342,7 +342,7 @@ public class SystemViews {
             table.getCreatedTime(), table.getLastDdlTime(), table.getLastDdlTime(), table.getLastDdlBy(),
             YES_NO_FALSE, table.getComment(),
             YES_NO_FALSE, YES_NO_FALSE, YES_NO_TRUE,
-            YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE
+            YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, yesNo(table.isInteractive())
         );
     }
 

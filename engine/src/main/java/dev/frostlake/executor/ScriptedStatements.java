@@ -477,7 +477,7 @@ public final class ScriptedStatements {
         return create != null && create.TABLE() != null && create.AS() != null && create.selectStatement() != null
             && create.DYNAMIC() == null && create.EVENT() == null && create.ICEBERG() == null
             && create.HYBRID() == null && create.EXTERNAL() == null && create.CLONE() == null
-            && create.TEMPLATE() == null;
+            && create.TEMPLATE() == null && create.INTERACTIVE() == null;
     }
 
     /** A CREATE VIEW of a plain view: not a materialized nor a semantic one. */

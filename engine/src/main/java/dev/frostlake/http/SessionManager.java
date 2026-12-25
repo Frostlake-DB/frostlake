@@ -16,6 +16,8 @@
 
 package dev.frostlake.http;
 
+import dev.frostlake.PeriodicJob;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -124,16 +126,12 @@ public class SessionManager {
     }
 
     private void startCleanupTask(final long periodMs) {
-        cleanupExecutor.scheduleAtFixedRate(new Runnable() {
+        cleanupExecutor.scheduleAtFixedRate(new PeriodicJob("The session cleanup", new Runnable() {
             @Override
             public void run() {
-                try {
-                    cleanupExpiredSessions();
-                } catch (final Exception e) {
-                    logger.error("Error during session cleanup", e);
-                }
+                cleanupExpiredSessions();
             }
-        }, periodMs, periodMs, TimeUnit.MILLISECONDS);
+        }), periodMs, periodMs, TimeUnit.MILLISECONDS);
     }
 
     /**

@@ -73,6 +73,8 @@ public class JoinOperator implements Operator {
     // kinds (see JoinKeyReading); null where every key buckets as carried.
     private JoinKeyReading[] leftKeyReadings;
     private JoinKeyReading[] rightKeyReadings;
+    // What pairs the rows of a condition ARRAY_CONTAINS leads, where no equality does; null for none.
+    private ArrayMemberKey memberKey;
     private static final Object NULL_KEY = new Object();
     // The pairs of rows this thread's joins have compared so far (see pairsCompared).
     private static final ThreadLocal<long[]> PAIRS_COMPARED = new ThreadLocal<long[]>() {
@@ -181,6 +183,17 @@ public class JoinOperator implements Operator {
     }
 
     /**
+     * Propose the pairs of a condition that {@code ARRAY_CONTAINS} leads by the members the two sides hold.
+     *
+     * @param key the key
+     * @return this operator
+     */
+    public JoinOperator withMemberKey(final ArrayMemberKey key) {
+        this.memberKey = key;
+        return this;
+    }
+
+    /**
      * How many pairs of rows the joins run by this thread have compared so far: every pair of a join that judges
      * each left row against each right row by its condition, and every pair a keyed join draws from a bucket. A
      * keyed join's count grows with its matches, the other's with the product of its two sides.
@@ -211,6 +224,14 @@ public class JoinOperator implements Operator {
             return executeHashJoin(leftRows);
         }
 
+        if (memberKey != null && !leftRows.isEmpty() && !rightRows.isEmpty()) {
+            // What the condition is refused for whatever the rows hold is raised by the first pair, a candidate or not.
+            evaluateCondition(leftRows.get(0), rightRows.get(0));
+            final List<List<Integer>> candidates = memberKey.candidates(leftRows, rightRows);
+            if (candidates != null) {
+                return executeCandidateJoin(leftRows, candidates);
+            }
+        }
         return executeConditionalJoin(leftRows);
     }
 
@@ -234,7 +255,7 @@ public class JoinOperator implements Operator {
     /** The columns the hash path buckets the two sides by, as {@code " | HASH L=R, …"}; nothing without keys. */
     private String keysRead() {
         if (leftKeyIdx == null || rightKeyIdx == null) {
-            return "";
+            return memberKey == null ? "" : " | HASH " + memberKey.describe();
         }
         final StringBuilder keys = new StringBuilder(" | HASH ");
         for (int i = 0; i < leftKeyIdx.length; i++) {
@@ -322,6 +343,45 @@ public class JoinOperator implements Operator {
         logger.debug("{} JOIN: {} rows (left) x {} rows (right) -> {} rows",
             joinType, leftRows.size(), rightRows.size(), resultRows.size());
 
+        return resultRows;
+    }
+
+    /**
+     * As {@link #executeConditionalJoin}, judging for each left row the right rows proposed for it alone.
+     *
+     * @param candidates per left row the right rows it may join, in their order
+     */
+    private List<Row> executeCandidateJoin(final List<Row> leftRows, final List<List<Integer>> candidates) {
+        final List<Row> resultRows = new ArrayList<>();
+        final boolean[] matchedRight = new boolean[rightRows.size()];
+        long compared = 0;
+        for (int l = 0; l < leftRows.size(); l++) {
+            final Row leftRow = leftRows.get(l);
+            StatementCancellation.check();
+            boolean leftMatchFound = false;
+            compared += candidates.get(l).size();
+            for (final int idx : candidates.get(l)) {
+                final Row rightRow = rightRows.get(idx);
+                if (evaluateCondition(leftRow, rightRow)) {
+                    resultRows.add(QueryMemory.charged(combineRows(leftRow, rightRow)));
+                    leftMatchFound = true;
+                    matchedRight[idx] = true;
+                }
+            }
+            if (!leftMatchFound && (joinType == JoinType.LEFT || joinType == JoinType.FULL)) {
+                resultRows.add(QueryMemory.charged(combineRowsWithNullRight(leftRow)));
+            }
+        }
+        if (joinType == JoinType.RIGHT || joinType == JoinType.FULL) {
+            for (int rightIdx = 0; rightIdx < rightRows.size(); rightIdx++) {
+                if (!matchedRight[rightIdx]) {
+                    resultRows.add(QueryMemory.charged(combineRowsWithNullLeft(rightRows.get(rightIdx))));
+                }
+            }
+        }
+        PAIRS_COMPARED.get()[0] += compared;
+        logger.debug("{} MEMBER JOIN: {} (left) x {} (right) -> {} rows",
+            joinType, leftRows.size(), rightRows.size(), resultRows.size());
         return resultRows;
     }
 

@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * the outer row, and a keyed membership. The cells asserted as the engine's answer are its own; every other cell is
  * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class DmlCorrelatedSubqueryPlanTest extends MeasuredCellsTestSupport {
 
     private void prepare() {

@@ -382,7 +382,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             return true;
         }
         try {
-            engine.execute("USE " + kind + " IDENTIFIER('" + name.replace("'", "''") + "')", session);
+            engine.executeForLogin("USE " + kind + " IDENTIFIER('" + name.replace("'", "''") + "')", session);
             return true;
         } catch (final RuntimeException refused) {
             logger.debug("Login left {} {} unset: {}", kind, name, refused.getMessage());
@@ -418,7 +418,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             }
             final String statement = "ALTER SESSION SET " + name + " = " + literal;
             try {
-                if (engine.execute(statement, session).isSuccess()) {
+                if (engine.executeForLogin(statement, session).isSuccess()) {
                     // A MULTI_STATEMENT_COUNT the login sets is the count the session's requests are held to.
                     session.followStatementCount(statement);
                 }

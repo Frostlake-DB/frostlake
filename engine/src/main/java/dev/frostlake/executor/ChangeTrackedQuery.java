@@ -21,6 +21,7 @@ import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.Schema;
@@ -241,6 +242,21 @@ public final class ChangeTrackedQuery {
     }
 
     /**
+     * The relations with rows of their own a query reads, through its views too: tables, dynamic tables and
+     * materialized views, each once.
+     *
+     * @param catalog the catalog
+     * @param query   the query, its bare names read in the session's schema
+     * @return the relations, in the order the query names them
+     */
+    public static List<SqlObject> storedRelations(final Catalog catalog,
+                                                  final FrostlakeParser.SelectStatementContext query) {
+        final List<SqlObject> relations = new ArrayList<>();
+        collectRelations(catalog, catalog.getCurrentDatabase(), catalog.getCurrentSchema(), query, 0, relations);
+        return relations;
+    }
+
+    /**
      * The tables a dynamic table's query names itself: its inputs that are tables. A table it reads only through a
      * view is that view's (see {@link #readViews}).
      *
@@ -317,6 +333,18 @@ public final class ChangeTrackedQuery {
     private static void collectTables(final Catalog catalog, final String database, final String schema,
                                       final FrostlakeParser.SelectStatementContext body, final int depth,
                                       final List<Table> out) {
+        final List<SqlObject> relations = new ArrayList<>();
+        collectRelations(catalog, database, schema, body, depth, relations);
+        for (final SqlObject relation : relations) {
+            if (relation instanceof Table && !out.contains(relation)) {
+                out.add((Table) relation);
+            }
+        }
+    }
+
+    private static void collectRelations(final Catalog catalog, final String database, final String schema,
+                                         final FrostlakeParser.SelectStatementContext body, final int depth,
+                                         final List<SqlObject> out) {
         if (body == null || depth >= MAX_DEPTH) {
             return;
         }
@@ -337,10 +365,15 @@ public final class ChangeTrackedQuery {
                 continue;
             }
             if (container.hasViewExact(relation)) {
-                collectTables(catalog, relationDatabase, relationSchema, body(container.getView(relation)), depth + 1,
-                    out);
-            } else if (container.tableExact(relation) != null && !out.contains(container.tableExact(relation))) {
-                out.add(container.tableExact(relation));
+                collectRelations(catalog, relationDatabase, relationSchema, body(container.getView(relation)),
+                    depth + 1, out);
+                continue;
+            }
+            final SqlObject stored = container.tableExact(relation) != null ? container.tableExact(relation)
+                : container.hasDynamicTable(relation) ? container.getDynamicTable(relation)
+                : container.hasMaterializedView(relation) ? container.getMaterializedView(relation) : null;
+            if (stored != null && !out.contains(stored)) {
+                out.add(stored);
             }
         }
     }

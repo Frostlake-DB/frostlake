@@ -163,6 +163,26 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
+     * Runs a statement the server composes to open a session as its login asks - the USE of the namespace the
+     * connection names, the parameters it carries. The session ran no such statement: it takes no query ID, the
+     * history does not list it, and one that is refused is the login's to answer, not an error to log.
+     *
+     * @param sql     the statement
+     * @param session the session being opened
+     * @return the statement's result
+     */
+    public ExecutionResult executeForLogin(final String sql, final SessionContext session) {
+        final ExecutionResult[] answer = new ExecutionResult[1];
+        engine.getExecutor().runUnrecorded(new Runnable() {
+            @Override
+            public void run() {
+                answer[0] = execute(sql, session);
+            }
+        });
+        return answer[0];
+    }
+
+    /**
      * Execute SQL in a session context, the session first following the autocommit mode the client
      * declares for this request (see {@link SessionContext#followClientAutoCommit(Boolean)}).
      *
@@ -324,8 +344,12 @@ public class ConcurrentDatabaseEngine {
                     }
                 });
             } catch (final Exception e) {
-                logger.error("Error executing SQL in session {}: {}",
-                    session.getSessionId(), e.getMessage(), e);
+                if (engine.getExecutor().isUnrecorded()) {
+                    logger.debug("Refused in session {}: {}", session.getSessionId(), e.getMessage());
+                } else {
+                    logger.error("Error executing SQL in session {}: {}",
+                        session.getSessionId(), e.getMessage(), e);
+                }
                 throw e;
             } finally {
                 if (!inside) {

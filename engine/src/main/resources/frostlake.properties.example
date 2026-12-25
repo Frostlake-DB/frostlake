@@ -68,6 +68,27 @@ account.id=ABC12345
 # The organization returned by CURRENT_ORGANIZATION_NAME().
 #organization.name=ABCORG
 
+# Database replication between accounts (docs/replication.md). An engine is the account ORGANIZATION.ACCOUNT of the
+# three settings above, and the engines of one process find each other by it: false keeps this engine out.
+#replication.register=true
+# Another account at a server, the names in upper case, with the user and the password a server that asks for them
+# takes. The account is then known to this engine; nothing is fetched from it yet.
+#replication.peer.MYORG.ACCOUNT1=http://account1.internal:18082
+#replication.peer.MYORG.ACCOUNT1.user=REPLICATOR
+#replication.peer.MYORG.ACCOUNT1.password=
+# What ALTER DATABASE ... ENABLE REPLICATION TO ACCOUNTS and CREATE DATABASE ... AS REPLICA OF do with an account no
+# peer is known for. accept (the default): the account is kept and the secondary database declared, and only a
+# refresh is refused. refuse: the account does not exist.
+#replication.unknownAccounts=accept
+# How long an ALTER DATABASE ... REFRESH that cannot let its own engine go meanwhile (one inside a block or a
+# procedure) waits, in milliseconds, for the primary's account to be free before it is refused.
+#replication.copyWaitMillis=60000
+
+# A statement that outlives the STATEMENT_TIMEOUT_IN_SECONDS of the interactive warehouse it runs in (five seconds at
+# most, as documented) is canceled, unless the warehouse has a fallback warehouse to take it over. enforce is the
+# default; report cancels none and only lists the parameter, for a machine on which the statements need longer.
+#interactiveWarehouse.statementTimeout=enforce
+
 # The region returned by CURRENT_REGION(). BARE by default, which is what a real account answers; the
 # <region_group>.<region> spelling (PUBLIC.AWS_US_EAST_1) belongs to an organization spanning multiple
 # region groups, so set it here explicitly if that is the shape you want.
@@ -156,7 +177,9 @@ durability.walEnabled=false
 # An engine that cannot open it refuses to start rather than run on without it. Uncomment to override explicitly:
 # durability.walFile=./data/wal.log
 # Write a checkpoint (full state snapshot + log truncation) after this many committed transactions, bounding
-# the log's growth and speeding recovery. 0 disables automatic checkpointing.
+# the log's growth and speeding recovery. 0 disables automatic checkpointing. A refresh of a dynamic table counts as
+# a transaction: it is logged as the rows it changed (larger changes in wal-refreshes/ beside the log) and writes no
+# checkpoint of its own, so a server whose dynamic tables refresh for days should set an interval.
 durability.checkpointInterval=0
 
 # Scheduler: what refreshes a dynamic table once its target lag has passed, fires the started tasks and evaluates
@@ -197,8 +220,8 @@ dynamicTables.verifyDelta=false
 # run, and takes it again only to publish what it computed, after it has made sure that the table, its query's
 # definitions and the session it runs under are what it looked at. The table then holds the refresh as of its
 # look; rows the input took meanwhile are the next refresh's. Off, a refresh holds the engine alone while it
-# computes, as a refresh by the whole query always does and as every refresh does on an engine that keeps a
-# write-ahead log. docs/dynamic-tables.md has the steps and what discards a computation.
+# computes, as a refresh by the whole query always does.
+# docs/dynamic-tables.md has the steps and what discards a computation.
 dynamicTables.refreshBesideRequests=true
 
 # Whether a clustering key does anything, and whether stored chunks keep statistics at all. On, the engine keeps for
@@ -211,6 +234,16 @@ dynamicTables.refreshBesideRequests=true
 # CLUSTER BY is recorded and nothing reads it, and every such fact is read from every row after each write.
 # docs/scope.md and docs/dynamic-tables.md say what it is and what it is not.
 storage.clustering=true
+
+# Whether stored rows share the objects of equal values (an experiment; off unless set). On, a table passes every
+# row written to it, and a dynamic table every row a refresh adds, through a small table per column of the values
+# written lately, and stores a cell whose value equals one of them as that value's object: a column of a few
+# hundred distinct timestamps or short texts keeps a few hundred objects whatever the number of rows, which saves
+# heap (72 bytes for each timestamp not kept) and lets a filter over the column read the same few objects. Only
+# texts of up to 64 characters, numbers, dates and times are shared; a semi-structured value, a binary and a longer
+# text are stored as the objects they are. Answers, saved states and the write-ahead log are the same on or off.
+# The table keeps at most 4,096 values a column (16 KB) and nothing in it tells where a row stands.
+storage.sharedCells=false
 
 # Command toggles
 # REMOVE / RM @stage deletes the files backing a stage on the local filesystem. Off by default as a safety
@@ -244,6 +277,18 @@ query.result.cache.size=500
 # Size it well under the heap (-Xmx) divided by the statements that run at once.
 # query.memory.limitMb=1024
 query.result.cache.cells=2000000
+# What all results kept for RESULT_SCAN may hold together, in megabytes, by an estimate of their size that counts a
+# document by what it holds: past it too the oldest are let go, and RESULT_SCAN of one let go refuses its ID as not
+# found, while LAST_QUERY_ID still names it. 0 is no limit.
+query.result.cache.limitMb=256
+
+# Which correlated subqueries are answered. "restricted", the default, refuses the shapes an account refuses, as
+# "Unsupported subquery type cannot be evaluated": (SELECT v FROM g WHERE g.id = f.id) as a value, or one with a LIMIT,
+# a DISTINCT or a GROUP BY, where (SELECT MAX(v) FROM g WHERE g.id = f.id), EXISTS and IN are answered; and a LEFT or
+# FULL JOIN LATERAL of a subquery without ON drops the rows to its left the subquery answers none for. "any" computes a
+# correlated subquery for each outer row whatever its shape, and such a join keeps those rows. docs/scope.md says what
+# becomes of views, dynamic tables and a write-ahead log when the setting changes.
+query.correlatedSubqueries=restricted
 
 # Logging Configuration
 logging.level=INFO

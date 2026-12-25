@@ -37,7 +37,7 @@ import org.antlr.v4.runtime.Token;
  *
  * <pre>
  *   SHOW TABLES IN VIEW [v]                  Unsupported statement type 'Cannot show objects of type TABLE in VIEW'.
- *   SHOW TABLES IN PIPE [p]                  … of type TABLE in PIPE
+ *   SHOW TABLES IN PIPE [p]                  … of type TABLE in PIPE, where SHOW CHANNELS lists a pipe's (documented)
  *   SHOW TABLES IN SERVICE s                 … of type TABLE in SERVICE
  *   SHOW VIEWS IN CLASS c                    … of type VIEW in CLASS
  *   SHOW DATABASES IN DATABASE | SCHEMA | TABLE [x]    … of type DATABASE in DATABASE, SCHEMA, TABLE
@@ -117,6 +117,10 @@ final class ShowScopeKindRefusal {
             if (ctx.showInstanceName() != null) {
                 throw fullSearchPath(ctx, queryExecutor);
             }
+            return;
+        }
+        if (kind == ShowScopeKind.PIPE && listing == ShowListing.CHANNELS) {
+            // The channels of one pipe are listed (documented).
             return;
         }
         if ((kind == ShowScopeKind.FAILOVER_GROUP || kind == ShowScopeKind.REPLICATION_GROUP)

@@ -17,7 +17,8 @@ package dev.frostlake.storage;
 
 /**
  * What the values of one column in one chunk of rows are, as far as their least and greatest can be told: a column
- * whose values are all text or all exact numbers has an order of its own, any other has none here.
+ * whose values are all texts, all exact numbers, all dates or all timestamps with no zone has an order of its own, any
+ * other has none here.
  */
 public enum ChunkValueKind {
     /** No value but NULL, or no row. */
@@ -26,6 +27,15 @@ public enum ChunkValueKind {
     TEXT,
     /** Every value that is not NULL is an exact number, ordered by value. */
     NUMBER,
+    /** Every value that is not NULL is a date. */
+    DATE,
+    /** Every value that is not NULL is a timestamp with no zone. */
+    TIMESTAMP,
     /** Values of another kind, or of several kinds: no least and no greatest unless all are one value. */
-    OTHER
+    OTHER;
+
+    /** Whether the values of the kind have an order of their own here, so that a least and a greatest bound them. */
+    public boolean isOrdered() {
+        return this != NONE && this != OTHER;
+    }
 }

@@ -16,6 +16,7 @@
 
 package dev.frostlake.udf;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * one row, and a subquery with no FROM is one row whatever it calls. The cells asserted as the engine's answer are its
  * own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ScalarOverloadCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test

@@ -16,14 +16,16 @@
 package dev.frostlake.storage;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 /**
  * The statistics of one column over one chunk of rows: its least and its greatest value, whether a row holds NULL
  * there, and whether every row holds one and the same value. A scan asks them whether the chunk can hold a row a
  * filter on the column keeps; they tell nothing about where in the chunk a value stands.
  *
- * <p>The least and the greatest are known where the values have an order of their own here - all text, or all exact
- * numbers ({@link #kind()}) - and where every row holds the same value, which is then both. They never change: they
+ * <p>The least and the greatest are known where the values have an order of their own here - all text, all exact
+ * numbers, all dates or all timestamps with no zone ({@link #kind()}) - and where every row holds the same value, which is then both. They never change: they
  * are drawn from rows that do not.
  */
 public final class ChunkBounds {
@@ -99,9 +101,9 @@ public final class ChunkBounds {
     }
 
     /**
-     * Two values of one kind in order: texts as texts compare, exact numbers by value.
+     * Two values of one kind in order: texts as texts compare, exact numbers by value, dates and timestamps in time.
      *
-     * @param kind  {@link ChunkValueKind#TEXT} or {@link ChunkValueKind#NUMBER}
+     * @param kind  a kind that {@link ChunkValueKind#isOrdered has an order}
      * @param left  a value of the kind
      * @param right another
      * @return negative, zero or positive as the left one is less than, equal to or greater than the right one
@@ -109,6 +111,12 @@ public final class ChunkBounds {
     public static int order(final ChunkValueKind kind, final Object left, final Object right) {
         if (kind == ChunkValueKind.TEXT) {
             return ((String) left).compareTo((String) right);
+        }
+        if (kind == ChunkValueKind.DATE) {
+            return ((LocalDate) left).compareTo((LocalDate) right);
+        }
+        if (kind == ChunkValueKind.TIMESTAMP) {
+            return ((LocalDateTime) left).compareTo((LocalDateTime) right);
         }
         if (left instanceof BigDecimal || right instanceof BigDecimal) {
             return decimal(left).compareTo(decimal(right));
@@ -120,7 +128,8 @@ public final class ChunkBounds {
      * The kind a value is of.
      *
      * @param value a value that is not NULL
-     * @return TEXT for a text, NUMBER for an exact number in a carrier a column stores, OTHER for anything else
+     * @return TEXT for a text, NUMBER for an exact number in a carrier a column stores, DATE for a date and TIMESTAMP for
+     *         a timestamp with no zone, each of a year written with four digits, OTHER for anything else
      */
     public static ChunkValueKind kindOf(final Object value) {
         if (value instanceof String) {
@@ -130,7 +139,18 @@ public final class ChunkBounds {
                 || value instanceof BigDecimal) {
             return ChunkValueKind.NUMBER;
         }
+        // A year of more digits, or before 0, is compared by its text and not in time.
+        if (value instanceof LocalDate && hasFourDigits(((LocalDate) value).getYear())) {
+            return ChunkValueKind.DATE;
+        }
+        if (value instanceof LocalDateTime && hasFourDigits(((LocalDateTime) value).getYear())) {
+            return ChunkValueKind.TIMESTAMP;
+        }
         return ChunkValueKind.OTHER;
+    }
+
+    private static boolean hasFourDigits(final int year) {
+        return year >= 0 && year <= 9999;
     }
 
     private static BigDecimal decimal(final Object value) {

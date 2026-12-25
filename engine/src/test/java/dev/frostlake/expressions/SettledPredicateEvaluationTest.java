@@ -113,6 +113,28 @@ public class SettledPredicateEvaluationTest {
             + " FROM TABLE(GENERATOR(ROWCOUNT => " + rows + "))");
     }
 
+    /**
+     * A call of a function that only its node and its arguments' static types can refuse is judged for the first row
+     * that reaches it; one whose check computes a constant, or over a subquery, for each.
+     */
+    @Test
+    public void aCallsArgumentsAreJudgedOnce() {
+        run("CREATE TABLE words_few AS SELECT SEQ4() AS n, 'w' || SEQ4() AS w FROM TABLE(GENERATOR(ROWCOUNT => 40))");
+        run("CREATE TABLE words_many AS SELECT SEQ4() AS n, 'w' || SEQ4() AS w FROM TABLE(GENERATOR(ROWCOUNT => 120))");
+        final String[] calls = {"UPPER(w)", "SUBSTR(w, 1, 2)", "CONCAT(LOWER(w), '-', LENGTH(w))", "ROUND(n, 1)",
+            "DATEADD(day, n, '2026-01-01'::DATE)"};
+        for (final String call : calls) {
+            assertEquals(judged(call, "few"), judged(call, "many"), call);
+        }
+        assertEquals(80, judged("ROUND(n, 1, 'HALF_TO_EVEN')", "many") - judged("ROUND(n, 1, 'HALF_TO_EVEN')", "few"));
+    }
+
+    private long judged(final String call, final String suffix) {
+        final long before = ExpressionEvaluatorVisitor.nodeQuestionsAsked();
+        run("SELECT " + call + " FROM words_" + suffix);
+        return ExpressionEvaluatorVisitor.nodeQuestionsAsked() - before;
+    }
+
     /** The questions a statement over one of the two tables asks of its nodes, its answer asserted. */
     private long asked(final String statement, final String suffix, final String expected) {
         final long before = ExpressionEvaluatorVisitor.nodeQuestionsAsked();

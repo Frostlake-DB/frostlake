@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * LATERAL written is computed for each outer row; its two cells are the engine's own answer, and every other cell is
  * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class LateralQuerySubqueryTest extends BaseDatabaseTest {
 
     @Override

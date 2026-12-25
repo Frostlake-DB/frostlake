@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * subquery answering several rows for one fails, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}. The
  * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSettledConditionTest extends MeasuredCellsTestSupport {
 
     @BeforeEach

@@ -127,6 +127,7 @@ public class CreateSecurityHandler implements CommandHandler {
             }
         }
         TagPropagation.requireConsistent(allowedValues, propagate, onConflict);
+        final boolean freshName = !catalog.hasTagExact(tagName);
         if (ctx.or_replace() != null) {
             // Replacing a tag needs OWNERSHIP of it.
             queryExecutor.requireOwnershipToReplace("TAG", queryExecutor.createdNameParts(ctx));
@@ -147,6 +148,8 @@ public class CreateSecurityHandler implements CommandHandler {
             ddl.checkCreatePrivilege(Privilege.CREATE_TAG,
                 ddl.resolveSchemaFromQualifiedName(tagName));
             catalog.createTag(tagName, allowedValues, comment);
+            takeName(freshName, "TAG", ddl.resolveSchemaFromQualifiedName(tagName),
+                catalog.getTagExact(tagName).getName());
             if (propagate != null) {
                 final Tag created = catalog.getTagExact(tagName);
                 created.setPropagate(propagate);
@@ -193,7 +196,7 @@ public class CreateSecurityHandler implements CommandHandler {
     }
 
     /**
-     * A policy or a contact created under a name no object of its kind holds starts with none of the privileges a
+     * A policy, a tag or a contact created under a name no object of its kind holds starts with none of the privileges a
      * dropped one of that name left recorded (see {@link GrantNames#created}); one that replaces another keeps them.
      */
     private void takeName(final boolean freshName, final String kind, final Schema schema, final String name) {

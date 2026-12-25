@@ -298,7 +298,8 @@ final class KindComments {
 
     /**
      * A join, aggregation, projection or privacy policy's comment: the policy is named exactly as its ALTER names it,
-     * a policy of another kind holding a privacy policy's name is refused as that kind, and the change asks MODIFY.
+     * a policy of another kind holding a privacy policy's name is refused as that kind, and the change asks OWNERSHIP
+     * as its ALTER does.
      */
     private void policy(final SqlObject found, final String kind, final String noun,
                         final String[] parts, final String comment, final boolean ifExists) {
@@ -315,7 +316,9 @@ final class KindComments {
             throw new RuntimeException(SqlCompilationError.doesNotExist(noun,
                 catalog.qualifiedExactName(QualifiedName.join(parts))));
         }
-        queryExecutor.requirePrivilege(Privilege.MODIFY, kind, parts, null);
+        if (!queryExecutor.requireOwnershipToComment(kind, parts)) {
+            queryExecutor.requirePrivilege(Privilege.MODIFY, kind, parts, null);
+        }
         found.setComment(comment);
     }
 

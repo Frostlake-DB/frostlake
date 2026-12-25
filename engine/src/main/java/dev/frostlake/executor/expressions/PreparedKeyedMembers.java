@@ -39,10 +39,12 @@ public final class PreparedKeyedMembers {
     private final Map<List<String>, List<Object>> members = new HashMap<>();
     private final String[] kinds;
     private final ExpressionCollation collation;
+    private final boolean variants;
 
-    private PreparedKeyedMembers(final int width, final ExpressionCollation collation) {
+    private PreparedKeyedMembers(final int width, final ExpressionCollation collation, final boolean variants) {
         kinds = new String[width];
         this.collation = collation;
+        this.variants = variants;
     }
 
     /**
@@ -50,11 +52,12 @@ public final class PreparedKeyedMembers {
      *                  NULL key, which no outer key equals, is left out
      * @param width     how many keys a row holds
      * @param collation the collation the members' column carries
+     * @param variants  whether the members' column is a VARIANT
      * @return the members by key
      */
     public static PreparedKeyedMembers build(final List<Row> rows, final int width,
-                                             final ExpressionCollation collation) {
-        final PreparedKeyedMembers keyed = new PreparedKeyedMembers(width, collation);
+                                             final ExpressionCollation collation, final boolean variants) {
+        final PreparedKeyedMembers keyed = new PreparedKeyedMembers(width, collation, variants);
         for (final Row row : rows) {
             final List<Object> key = PreparedKeySet.keyOf(row, width);
             if (key != null && KeyColumnKinds.note(keyed.kinds, key)) {
@@ -87,6 +90,11 @@ public final class PreparedKeyedMembers {
     public List<Object> membersOf(final List<Object> keys) {
         final List<Object> held = members.get(CorrelationKeys.canonical(keys));
         return held == null ? Collections.emptyList() : held;
+    }
+
+    /** @return whether the members' column is a VARIANT */
+    public boolean variants() {
+        return variants;
     }
 
     /** @return the collation the members' column carries */

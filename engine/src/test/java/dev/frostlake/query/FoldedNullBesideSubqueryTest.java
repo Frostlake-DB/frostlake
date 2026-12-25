@@ -15,12 +15,15 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
  * An arithmetic operation, a comparison or a || with a constant that folds to NULL is NULL whatever its other
  * operand, so a subquery there is neither judged nor run (live-verified).
  */
+@AnyCorrelatedSubqueries
 public class FoldedNullBesideSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test

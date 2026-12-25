@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * COALESCE read the outer row as anywhere else, in a value's subquery and an IN's alike. The cells asserted as the
  * engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class DerivedRelationShapeTest extends MeasuredCellsTestSupport {
 
     /** Each derived shape, its exceptions and the agreeing ones. */

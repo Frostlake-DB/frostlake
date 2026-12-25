@@ -20,10 +20,14 @@ import dev.frostlake.config.EngineConfig;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.executor.ApartRecording;
 import dev.frostlake.executor.CallDepth;
+import dev.frostlake.executor.DynamicTableLogSink;
+import dev.frostlake.executor.DynamicTableRefreshReplay;
 import dev.frostlake.executor.InheritedSessionParameters;
+import dev.frostlake.executor.LoneRefreshRequest;
 import dev.frostlake.executor.OwnSessionStatementSink;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.QueryResultCache;
+import dev.frostlake.executor.ReplayedRefresh;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.StatementBoundaries;
 import dev.frostlake.executor.StatementClock;
@@ -46,27 +50,37 @@ import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.metastore.TemporaryObjects;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.NewDataWatch;
+import dev.frostlake.metastore.model.RefreshTrigger;
+import dev.frostlake.metastore.model.RefreshTriggers;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.parser.SqlSyntaxException;
+import dev.frostlake.persistence.AppliedRefresh;
 import dev.frostlake.persistence.AutoSaveGuard;
 import dev.frostlake.persistence.CatalogSnapshot;
 import dev.frostlake.persistence.CheckpointDebt;
 import dev.frostlake.persistence.CounterMark;
+import dev.frostlake.persistence.DatabaseCopy;
 import dev.frostlake.persistence.InterruptHold;
+import dev.frostlake.persistence.LoggedRefreshRecord;
 import dev.frostlake.persistence.MemoryTableDataStore;
 import dev.frostlake.persistence.PersistenceManager;
 import dev.frostlake.persistence.PurgedFileHold;
 import dev.frostlake.persistence.QueryPointLog;
 import dev.frostlake.persistence.QueryPointSnapshot;
+import dev.frostlake.persistence.RefreshRowsFiles;
+import dev.frostlake.persistence.ReplicaRefreshFiles;
+import dev.frostlake.persistence.ReplicaRefreshListener;
+import dev.frostlake.persistence.ReplicaRefreshOutcome;
 import dev.frostlake.persistence.WalRecord;
 import dev.frostlake.persistence.WalRecordType;
 import dev.frostlake.persistence.WalReplayFailure;
 import dev.frostlake.persistence.WalReplaySchedule;
 import dev.frostlake.persistence.WalStatementKinds;
 import dev.frostlake.persistence.WriteAheadLog;
+import dev.frostlake.replication.ReplicationPeers;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionDirectory;
@@ -151,6 +165,8 @@ public class DatabaseEngine {
     /** The locks its clients serve their requests under, once one asked (see {@link #access}). */
     private volatile EngineAccess access;
     private final Object accessMaking = new Object();
+    /** How it gives copies of its databases and refreshes its secondary ones. */
+    private final DatabaseReplication replication = new DatabaseReplication(this);
     /**
      * What work the engine does on a thread of its own holds from before it asks for the monitor until it is done,
      * while the engine has no lock, and what the locks are made holding: such work has ended, or has not read
@@ -237,6 +253,7 @@ public class DatabaseEngine {
         this.storageEngine.setEnforceUniqueKey(config.isEnforceUniqueKey());
         this.storageEngine.setTimeTravelEnabled(config.isTimeTravelEnabled());
         this.storageEngine.setChunkStatistics(config.isStorageClustering());
+        this.storageEngine.setSharedCells(config.isStorageSharedCells());
         this.storageEngine.setMaxRetainedRows(config.getTimeTravelMaxRetainedRows());
         this.sessionContext = new SessionContext();
         this.functionRegistry = new FunctionRegistry(catalog, sessionContext, config);
@@ -298,6 +315,11 @@ public class DatabaseEngine {
                 try {
                     final List<ResultSet> results = queryExecutor.execute(sql);
                     transactionManager.autocommitStatementEnd();
+                    if (Boolean.TRUE.equals(refreshesAsPublished.get())) {
+                        // The log holds what the schedule's refresh published and not its statement, whose query ID
+                        // is a point a time-travel read may name.
+                        keepUnloggedPoint();
+                    }
                     return results;
                 } finally {
                     RunningEngine.leave(displaced);
@@ -384,7 +406,7 @@ public class DatabaseEngine {
             @Override
             public void runRefreshing(final Runnable work) {
                 final EngineAccess locks = access;
-                if (TableLockGate.mayWait() || runsLent() || locks == null || config.isWalEnabled()
+                if (TableLockGate.mayWait() || runsLent() || locks == null
                         || !config.isDynamicTableRefreshBesideRequests()) {
                     // Inside a request, on an engine that serves no request beside this thread, or where a refresh
                     // keeps the engine while it computes: as any scheduled run.
@@ -483,13 +505,26 @@ public class DatabaseEngine {
 
             @Override
             public void runAsOwner(final Runnable run, final Map<String, String> parameters, final String owner) {
+                // While a run goes on the engine holds work of it that neither the log nor a checkpoint does, but for
+                // the schedule's refresh of a dynamic table, which logs what it publishes.
+                final boolean leavesUnlogged = ownSessionDepth.get().intValue() == 0
+                    && RefreshTriggers.current() != RefreshTrigger.SCHEDULED;
+                if (leavesUnlogged) {
+                    unloggedWork.incrementAndGet();
+                }
                 ownSessionDepth.set(Integer.valueOf(ownSessionDepth.get().intValue() + 1));
                 try {
                     queryExecutor.runInOwnSession(run, parameters, owner);
                 } finally {
                     ownSessionDepth.set(Integer.valueOf(ownSessionDepth.get().intValue() - 1));
-                    if (ownSessionDepth.get().intValue() == 0) {
-                        runCompleted();
+                    try {
+                        if (ownSessionDepth.get().intValue() == 0) {
+                            runCompleted();
+                        }
+                    } finally {
+                        if (leavesUnlogged) {
+                            unloggedWork.decrementAndGet();
+                        }
                     }
                 }
             }
@@ -511,6 +546,7 @@ public class DatabaseEngine {
                 return logScriptedStatement(statementText, recorded);
             }
         });
+        queryExecutor.setDynamicTableLogSink(refreshLogSink());
         transactionManager.setStreamManager(streamManager);
         queryExecutor.setTaskScheduler(taskScheduler);
         functionRegistry.setTaskScheduler(taskScheduler);
@@ -538,6 +574,12 @@ public class DatabaseEngine {
             purgedFileHold.setGeneration(checkpointSeq);
             queryExecutor.setPurgedFileHold(purgedFileHold);
             replayWal();
+            // What a former run wrote of a refresh it never logged names nothing.
+            replicaFiles().dropUnfinished();
+            if (walReplayFailures.isEmpty()) {
+                refreshFiles().keepOnly(namedRefreshFiles);
+            }
+            namedRefreshFiles.clear();
             if (!walReplayFailures.isEmpty() && config.isWalReplayStrict()) {
                 // Nothing has started yet but the log, which recovery only read: closing it leaves the log
                 // exactly as it was, so a later start (strict or not) finds the same records.
@@ -563,12 +605,15 @@ public class DatabaseEngine {
         // exists-check sees the restored world.
         applyConfiguredDefaults();
 
-        // A resume the replay ran again started the scheduler, and an alert on new data watches from here on.
         taskScheduler.reconcile();
         // Last, so the arming scan sees every task both restore paths brought back.
         if (config.isTaskSchedulerAutoStart()) {
             taskScheduler.start();
             logger.info("Task scheduler auto-started ({}=true)", EngineConfig.PROP_TASKS_AUTOSTART);
+        }
+        if (config.isReplicationRegistered()) {
+            // The other engines of this process find the account for database replication from here on.
+            ReplicationPeers.register(this);
         }
         logger.info("Frostlake SQL Engine initialized successfully");
     }
@@ -678,6 +723,7 @@ public class DatabaseEngine {
                 return;
             }
             replaying = true;
+            taskScheduler.setRecovering(true);
             // The logged statements were authorized when they first ran; replaying them re-applies what was
             // committed, under whatever role and session happen to be current now.
             sessionContext.setSecurityEnabled(false);
@@ -712,7 +758,12 @@ public class DatabaseEngine {
                             final List<List<CounterMark>> marks = new ArrayList<List<CounterMark>>();
                             marks.add(new ArrayList<CounterMark>());
                             for (int i = from; i < records.size(); i++) {
-                                if (records.get(i).getType() == WalRecordType.TRANSACTION) {
+                                // A refresh of a secondary database has its place among the transactions' records: a
+                                // statement of a transaction that was open across it replays on its own side of it.
+                                // So has a refresh of a dynamic table.
+                                if (records.get(i).getType() == WalRecordType.TRANSACTION
+                                        || records.get(i).getType() == WalRecordType.REPLICA_REFRESH
+                                        || records.get(i).getType() == WalRecordType.DYNAMIC_TABLE_REFRESH) {
                                     transactions.add(records.get(i));
                                     logIndexes.add(Integer.valueOf(i));
                                     marks.add(new ArrayList<CounterMark>());
@@ -761,6 +812,7 @@ public class DatabaseEngine {
                 }
             }
             replaying = false;
+            taskScheduler.setRecovering(false);
             purgedFileHold.replayEnded();
         }
     }
@@ -792,9 +844,19 @@ public class DatabaseEngine {
         final WalReplaySchedule schedule = WalReplaySchedule.of(transactions);
         final Map<String, Long> open = new HashMap<String, Long>();
         final Set<Integer> failed = new HashSet<Integer>();
+        final DynamicTableRefreshReplay refreshes = queryExecutor.dynamicTableRefreshReplay();
+        refreshes.after(checkpointSeq);
+        final Map<Integer, List<Integer>> looks = refreshLooks(transactions);
+        final Map<Integer, ReplayedRefresh> looked = new HashMap<Integer, ReplayedRefresh>();
         int replayed = 0;
         for (int k = 0; k < transactions.size(); k++) {
             applyCounterMarks(marks.get(k));
+            if (looks.containsKey(Integer.valueOf(k))) {
+                for (final Integer refresh : looks.get(Integer.valueOf(k))) {
+                    lookForRefresh(refreshes, transactions.get(refresh.intValue()).getRefresh(), refresh,
+                        logIndexes.get(refresh.intValue()).intValue(), looked);
+                }
+            }
             for (final int[] early : schedule.runBefore(k)) {
                 if (!failed.contains(Integer.valueOf(early[0]))) {
                     replayInTransaction(transactions.get(early[0]), early[0], early[1],
@@ -802,6 +864,15 @@ public class DatabaseEngine {
                 }
             }
             final WalRecord rec = transactions.get(k);
+            if (rec.getType() == WalRecordType.REPLICA_REFRESH) {
+                applyReplicaRefresh(rec);
+                continue;
+            }
+            if (rec.getType() == WalRecordType.DYNAMIC_TABLE_REFRESH) {
+                applyDynamicTableRefresh(refreshes, rec.getRefresh(), looked.remove(Integer.valueOf(k)),
+                    logIndexes.get(k).intValue());
+                continue;
+            }
             replayed++;
             if (!schedule.isInterleaved(k)) {
                 replayTransaction(rec.getStatements(), rec, logIndexes.get(k).intValue(), own, sessions);
@@ -826,6 +897,86 @@ public class DatabaseEngine {
             transactionManager.setCurrentTransaction(null);
         }
         return replayed;
+    }
+
+    /**
+     * Applies a refresh of a secondary database the log holds, from the file beside the log that keeps what the
+     * refresh applied and the identities it gave: the primary's account is asked for nothing. One whose file cannot
+     * be read, or whose database is not there, is listed among the replay's failures and leaves its database as it
+     * was.
+     */
+    private void applyReplicaRefresh(final WalRecord refresh) {
+        try {
+            final AppliedRefresh applied = replicaFiles().read(refresh.getReplicaRef());
+            replication.apply(refresh.getReplicaDatabase(), applied.copy(), applied.identities());
+        } catch (final IOException | RuntimeException failed) {
+            logger.error("WAL replay could not apply a refresh of database {}", refresh.getReplicaDatabase(), failed);
+            walReplayFailures.add(new WalReplayFailure(-1, "ALTER DATABASE " + refresh.getReplicaDatabase()
+                + " REFRESH", String.valueOf(failed.getMessage())));
+        }
+    }
+
+    /**
+     * Where the replay finds the inputs of each logged refresh of a dynamic table as the refresh read them: the
+     * refreshes' positions among the replayed records, by the position of the record before which they looked. One
+     * whose look a checkpoint left behind is looked at where it was published.
+     */
+    private static Map<Integer, List<Integer>> refreshLooks(final List<WalRecord> transactions) {
+        final Map<Integer, List<Integer>> looks = new HashMap<Integer, List<Integer>>();
+        for (int k = 0; k < transactions.size(); k++) {
+            if (transactions.get(k).getType() == WalRecordType.DYNAMIC_TABLE_REFRESH) {
+                final int at = k - transactions.get(k).getRefresh().getLag();
+                final Integer place = Integer.valueOf(at < 0 ? k : at);
+                List<Integer> there = looks.get(place);
+                if (there == null) {
+                    there = new ArrayList<Integer>();
+                    looks.put(place, there);
+                }
+                there.add(Integer.valueOf(k));
+            }
+        }
+        return looks;
+    }
+
+    /** Reads a logged refresh and takes its inputs as the replay holds them now. */
+    private void lookForRefresh(final DynamicTableRefreshReplay refreshes, final LoggedRefreshRecord record,
+                                final Integer position, final int logIndex,
+                                final Map<Integer, ReplayedRefresh> looked) {
+        try {
+            final ReplayedRefresh refresh = refreshes.read(record.getRefresh());
+            looked.put(position, refresh);
+            refreshes.look(refresh, position.intValue() >= record.getLag());
+        } catch (final IOException | RuntimeException unread) {
+            logger.error("WAL replay could not read a refresh of a dynamic table", unread);
+            looked.remove(position);
+            walReplayFailures.add(new WalReplayFailure(logIndex, "ALTER DYNAMIC TABLE REFRESH",
+                String.valueOf(unread.getMessage())));
+        }
+    }
+
+    /**
+     * Puts a logged refresh of a dynamic table back in place, from its record and the file beside the log that holds
+     * its rows where it names one: the table's query is not run. One that cannot be put back is listed among the
+     * replay's failures; its table keeps the rows it had, and its next refresh reads its query whole.
+     */
+    private void applyDynamicTableRefresh(final DynamicTableRefreshReplay refreshes, final LoggedRefreshRecord record,
+                                          final ReplayedRefresh refresh, final int logIndex) {
+        if (record.getRowsRef() != null) {
+            namedRefreshFiles.add(record.getRowsRef());
+        }
+        if (refresh == null) {
+            return;
+        }
+        final EngineConfig displaced = RunningEngine.enter(config);
+        try {
+            refreshes.apply(refresh, refreshFiles(), record.getRowsRef(), walReplayFailures.isEmpty());
+        } catch (final IOException | RuntimeException failed) {
+            logger.error("WAL replay could not put back a refresh of dynamic table {}", refresh.describe(), failed);
+            walReplayFailures.add(new WalReplayFailure(logIndex, "ALTER DYNAMIC TABLE " + refresh.describe()
+                + " REFRESH", String.valueOf(failed.getMessage())));
+        } finally {
+            RunningEngine.leave(displaced);
+        }
     }
 
     /** The session a logged statement ran in, or the empty name for one from a log that names none. */
@@ -1097,6 +1248,21 @@ public class DatabaseEngine {
         }
     };
 
+    /** The text of the calling thread's outermost statement. */
+    private final ThreadLocal<String> outermostStatement = new ThreadLocal<String>();
+
+    /** Set while the calling thread's run is the schedule's refresh of a dynamic table, logged as what it publishes. */
+    private final ThreadLocal<Boolean> refreshesAsPublished = new ThreadLocal<Boolean>();
+
+    /** Set once the calling thread's statement logged a refresh as what it published: the log needs no statement. */
+    private final ThreadLocal<Boolean> refreshLogged = new ThreadLocal<Boolean>();
+
+    /** How many runs and statements have applied work that waits for a checkpoint to keep it. */
+    private final AtomicInteger unloggedWork = new AtomicInteger();
+
+    /** The files beside the log the replay met in the records of refreshes. */
+    private final Set<String> namedRefreshFiles = new HashSet<String>();
+
     /** Whether the calling thread's statement started a run whose work is not in the write-ahead log. */
     private final ThreadLocal<Boolean> runCheckpointDue = new ThreadLocal<Boolean>();
 
@@ -1161,11 +1327,124 @@ public class DatabaseEngine {
             return;
         }
         if (statementDepth.get().intValue() > 0) {
-            runCheckpointDue.set(Boolean.TRUE);
+            oweAtStatementEnd();
+            return;
+        }
+        if (Boolean.TRUE.equals(refreshesAsPublished.get())) {
+            // The schedule's refresh of a dynamic table is in the log as what it published.
+            refreshesAsPublished.remove();
+            markUnloggedDraws(StatementDraws.endRecording(), false);
+            CheckpointDebt.settle();
+            if (CheckpointDebt.settleUnlogged()) {
+                checkpointOwed.set(true);
+            }
+            maybeAutoCheckpoint();
+            payOwedCheckpoint();
             return;
         }
         checkpointOwed.set(true);
         payOwedCheckpoint();
+    }
+
+    /** The calling thread's statement owes a checkpoint once it ends. */
+    private void oweAtStatementEnd() {
+        if (!Boolean.TRUE.equals(runCheckpointDue.get())) {
+            runCheckpointDue.set(Boolean.TRUE);
+            unloggedWork.incrementAndGet();
+        }
+    }
+
+    /** Where the refreshes of dynamic tables go (see {@link DynamicTableLogSink}). */
+    private DynamicTableLogSink refreshLogSink() {
+        return new DynamicTableLogSink() {
+            @Override
+            public boolean logsRefreshes() {
+                if (wal == null || replaying || logBehind.get() || runsLent() || ScriptedRequest.active()) {
+                    return false;
+                }
+                if (statementDepth.get().intValue() == 0) {
+                    if (ownSessionDepth.get().intValue() != 1
+                            || RefreshTriggers.current() != RefreshTrigger.SCHEDULED) {
+                        return false;
+                    }
+                    refreshesAsPublished.set(Boolean.TRUE);
+                    StatementDraws.beginRecording();
+                    return true;
+                }
+                return statementDepth.get().intValue() == 1 && ownSessionDepth.get().intValue() == 0
+                    && walStatementStart.get() != null && LoneRefreshRequest.candidate(outermostStatement.get());
+            }
+
+            @Override
+            public long position() {
+                return walAppends.get();
+            }
+
+            @Override
+            public long checkpoint() {
+                return checkpointSeq;
+            }
+
+            @Override
+            public boolean holdsAll() {
+                synchronized (owingTransactions) {
+                    return !checkpointOwed.get() && !logBehind.get() && unloggedWork.get() == 0
+                        && owingTransactions.isEmpty();
+                }
+            }
+
+            @Override
+            public void requireOpen() {
+                if (stopped) {
+                    throw new IllegalStateException(SHUT_DOWN_REFUSAL);
+                }
+            }
+
+            @Override
+            public RefreshRowsFiles files() {
+                return refreshFiles();
+            }
+
+            @Override
+            public void append(final byte[] refresh, final Path rows, final long lookedAt) {
+                logDynamicTableRefresh(refresh, rows, lookedAt);
+            }
+        };
+    }
+
+    /**
+     * Logs a refresh of a dynamic table that has just been put in place. A log that does not take it leaves the engine
+     * ahead of it, as one that does not take a statement does (see {@link #appendApplied}): a checkpoint written now
+     * holds the refresh instead.
+     */
+    private void logDynamicTableRefresh(final byte[] refresh, final Path rows, final long lookedAt) {
+        try {
+            // What the refresh drew from a sequence is marked before the rows that hold it are.
+            markUnloggedDraws(StatementDraws.endRecording(), false);
+            StatementDraws.beginRecording();
+            synchronized (walAppends) {
+                final String ref = rows == null ? null : refreshFiles().publish(rows);
+                wal.appendDynamicTableRefresh(new LoggedRefreshRecord((int) (walAppends.get() - lookedAt), refresh,
+                    ref));
+                walAppends.incrementAndGet();
+            }
+            txnsSinceCheckpoint.incrementAndGet();
+        } catch (final IOException | RuntimeException notLogged) {
+            logBehind.set(true);
+            checkpointOwed.set(true);
+            if (!transactionManager.isLastingTransaction()) {
+                checkpoint();
+            }
+            if (logBehind.get()) {
+                throw new RuntimeException("WAL append failed: " + notLogged.getMessage(), notLogged);
+            }
+        }
+        refreshLogged.set(Boolean.TRUE);
+    }
+
+    /** Where the rows of larger refreshes of dynamic tables lie beside the write-ahead log. */
+    private RefreshRowsFiles refreshFiles() {
+        return new RefreshRowsFiles(walDataDir().resolve("wal-refreshes"));
     }
 
     /**
@@ -1283,6 +1562,7 @@ public class DatabaseEngine {
     private void checkpointAfterRun() {
         if (Boolean.TRUE.equals(runCheckpointDue.get())) {
             runCheckpointDue.remove();
+            unloggedWork.decrementAndGet();
             if (wal != null && !replaying) {
                 final Transaction open = transactionManager.isLastingTransaction()
                     ? transactionManager.getCurrentTransaction() : null;
@@ -1332,6 +1612,7 @@ public class DatabaseEngine {
         if (wal == null || replaying || statementDepth.get().intValue() != 1) {
             return;
         }
+        refreshLogged.remove();
         walStatementStart.set(new WalStatementContext(lifetime + ":" + sessionContext.getSessionNumber(),
             sessionContext.getCurrentUser(), sessionContext.getCurrentRole(),
             new ArrayList<String>(sessionContext.getActiveRoles()), catalog.heldDatabaseName(),
@@ -1435,7 +1716,9 @@ public class DatabaseEngine {
         final boolean ranOwnSession = queryExecutor.takeRanInOwnSession();
         final WalStatementContext started = statementDepth.get().intValue() == 1 ? walStatementStart.get() : null;
         // A request that ran its statements beside other sessions' requests logged each where it ran.
-        final boolean logged = wal != null && !replaying && isLoggableStatement(sql) && !ScriptedRequest.active();
+        // One that refreshed dynamic tables may have logged what each refresh published.
+        final boolean logged = wal != null && !replaying && isLoggableStatement(sql) && !ScriptedRequest.active()
+            && !Boolean.TRUE.equals(refreshLogged.get());
         final List<CounterDraw> drawn =
             started != null ? StatementDraws.endRecording() : Collections.<CounterDraw>emptyList();
         // The rows the statement read by RESULT_SCAN go with its record, so the replay reads them again whatever its
@@ -1682,6 +1965,10 @@ public class DatabaseEngine {
                 pointLog.dropBefore(pointsKept);
             }
             deleteSupersededCheckpoints(ref);
+            // The snapshot holds what every refresh of a secondary database before it applied.
+            replicaFiles().dropApplied();
+            // So it does what every refresh of a dynamic table before it left.
+            refreshFiles().dropLogged();
             // The snapshot holds the loads whose files a purge took before it.
             purgedFileHold.release(checkpointSeq);
             txnsSinceCheckpoint.set(0);
@@ -1739,6 +2026,10 @@ public class DatabaseEngine {
     private long placeThrough(final String through, final long place) {
         if (through == null) {
             return place;
+        }
+        final long refreshed = queryExecutor.getQueryHistoryTracker().loggedRefreshVisibleFrom(through);
+        if (refreshed >= 0) {
+            return refreshed;
         }
         final QueryHistory logged = queryExecutor.getQueryHistoryTracker().getQueryById(through);
         return logged != null && logged.getVisibleSequence() >= 0 ? logged.getVisibleSequence() : place;
@@ -2164,6 +2455,7 @@ public class DatabaseEngine {
             // A debt an earlier statement on this thread left unsettled is not this one's.
             CheckpointDebt.settle();
             CheckpointDebt.settleUnlogged();
+            outermostStatement.set(sql);
         }
         final EngineConfig displacedEngine = RunningEngine.enter(config);
         final StatementBoundaries boundaries = new StatementBoundaries() {
@@ -2292,7 +2584,12 @@ public class DatabaseEngine {
             // A failure is undone by a statement that holds the engine alone.
             OptimisticWrite.takeAll();
             ScriptedRequest.failed();
-            logger.error("Error executing SQL: {}\nError: {}", LoggedStatementText.brief(sql), e.getMessage(), e);
+            if (queryExecutor.isUnrecorded()) {
+                // The engine's own statement, whose refusal is its caller's to answer.
+                logger.debug("Refused: {}\nError: {}", LoggedStatementText.brief(sql), e.getMessage());
+            } else {
+                logger.error("Error executing SQL: {}\nError: {}", LoggedStatementText.brief(sql), e.getMessage(), e);
+            }
             if (!statementByStatement[0]) {
                 rollbackFailedStatement(stmtSavepoint, e);
             } else {
@@ -2336,6 +2633,7 @@ public class DatabaseEngine {
             queryExecutor.restoreStatementBoundaries(displacedBoundaries);
             statementDepth.set(Integer.valueOf(statementDepth.get().intValue() - 1));
             if (statementDepth.get().intValue() == 0) {
+                outermostStatement.remove();
                 // Where DML applies at once, the versions of a statement no DML kind was noted for (see
                 // StreamManager#noteImmediateStatement) are written as it ends.
                 streamManager.endImmediateStatement(storageEngine, lastingTransaction());
@@ -2382,7 +2680,7 @@ public class DatabaseEngine {
                 || !queryExecutor.runsStatementsOfItsOwn(sql)) {
             return;
         }
-        runCheckpointDue.set(Boolean.TRUE);
+        oweAtStatementEnd();
     }
 
     /**
@@ -2394,9 +2692,11 @@ public class DatabaseEngine {
      */
     private void oweCheckpointForUnreplayableReads(final String sql) {
         final boolean unlogged = CheckpointDebt.settleUnlogged();
-        if (CheckpointDebt.settle() && wal != null && !replaying && isLoggableStatement(sql)
+        // A refresh logged as what it published is not run again, whatever its query read.
+        final boolean replaysStatement = !Boolean.TRUE.equals(refreshLogged.get());
+        if (CheckpointDebt.settle() && replaysStatement && wal != null && !replaying && isLoggableStatement(sql)
                 || unlogged && wal != null && !replaying) {
-            runCheckpointDue.set(Boolean.TRUE);
+            oweAtStatementEnd();
         }
     }
 
@@ -2623,6 +2923,128 @@ public class DatabaseEngine {
     }
 
     /**
+     * A consistent copy of one database of this engine, as a refresh of a secondary database carries it: the objects
+     * that replicate and the rows its tables held at one moment, what its transactions had committed by then. The
+     * engine is held alone only while references are taken - for a time that grows with the number of the
+     * database's objects, not with its rows - and the copy is made of them holding nothing.
+     *
+     * @param databaseName the database's stored name
+     * @return the copy
+     * @throws dev.frostlake.persistence.DanglingReferencesException when something in the database refers to what
+     *         a copy cannot hold
+     */
+    public DatabaseCopy copyOfDatabase(final String databaseName) {
+        return replication.copyOf(databaseName);
+    }
+
+    /**
+     * Replaces the content of a secondary database of this engine by a copy of its primary, as one step: a
+     * statement reads the content from before the refresh or the refreshed one. What the copy no longer holds is
+     * gone; the database itself - its name, owner, comment and parameters - and the privileges granted on it and on
+     * what it still holds stay.
+     *
+     * @param databaseName the secondary database's stored name
+     * @param copy         the copy
+     */
+    public void applyReplica(final String databaseName, final DatabaseCopy copy) {
+        replication.apply(databaseName, copy);
+    }
+
+    /**
+     * {@link #applyReplica}, answering what the refresh did.
+     *
+     * @param databaseName the secondary database's stored name
+     * @param copy         the copy
+     * @return how much the refresh carried and for how long it held the engine
+     */
+    public ReplicaRefreshOutcome refreshReplica(final String databaseName, final DatabaseCopy copy) {
+        return replication.apply(databaseName, copy);
+    }
+
+    /**
+     * What the last refresh of a secondary database did, since this engine started.
+     *
+     * @param databaseName the secondary database's stored name
+     * @return how much it carried and for how long it held the engine, or null where none ran
+     */
+    public ReplicaRefreshOutcome lastReplicaRefresh(final String databaseName) {
+        return replication.lastOutcome(databaseName);
+    }
+
+    /**
+     * Sets what is told of the steps of the copies this engine gives and the refreshes it takes.
+     *
+     * @param listener the listener, or null for none
+     */
+    public void listenToReplicaRefreshes(final ReplicaRefreshListener listener) {
+        replication.listen(listener);
+    }
+
+    /** Whether the calling thread holds the engine already: a request of its own runs on it. */
+    boolean heldByCurrentThread() {
+        final EngineAccess held = access;
+        return Thread.holdsLock(this) || held != null && held.heldByCurrentThread() || runsLent();
+    }
+
+    /** Whether the calling thread holds the engine so that no other session's statement runs. */
+    boolean holdsAloneNow() {
+        final ExclusiveEngineLock lock = exclusiveLock;
+        return lock == null ? Thread.holdsLock(this) : lock.keepsQueriesWaiting() || Thread.holdsLock(this);
+    }
+
+    /** The lock the engine's requests are served under, or null while they run on its monitor. */
+    ExclusiveEngineLock requestLock() {
+        return exclusiveLock;
+    }
+
+    /** Takes the engine alone for work of its own; {@link #letAlone} gives it back. */
+    ExclusiveEngineLock holdAlone() {
+        return enterExclusive();
+    }
+
+    /** Gives back what {@link #holdAlone} took. */
+    static void letAlone(final ExclusiveEngineLock held) {
+        leaveExclusive(held);
+    }
+
+    /** The engine's snapshots and copies. */
+    PersistenceManager persistence() {
+        return persistenceManager;
+    }
+
+    /** What tells this run of the engine from another. */
+    String lifetime() {
+        return lifetime;
+    }
+
+    /** Whether the engine is replaying its write-ahead log. */
+    boolean replays() {
+        return replaying;
+    }
+
+    /** Where the applied refreshes of secondary databases lie beside the write-ahead log; null without a log. */
+    ReplicaRefreshFiles replicaFiles() {
+        return wal == null ? null : new ReplicaRefreshFiles(walDataDir().resolve("wal-replicas"));
+    }
+
+    /**
+     * Logs a refresh of a secondary database whose applied content lies in a file beside the log.
+     *
+     * @param database the secondary database's stored name
+     * @param ref      the file's name
+     * @throws IOException when the log cannot be written
+     */
+    void logReplicaRefresh(final String database, final String ref) throws IOException {
+        // Counted among the transactions' records: a statement of an open transaction keeps how many records came
+        // between it and its commit, and replays on the side of the refresh it first ran on.
+        synchronized (walAppends) {
+            wal.appendReplicaRefresh(database, ref);
+            walAppends.incrementAndGet();
+        }
+        txnsSinceCheckpoint.incrementAndGet();
+    }
+
+    /**
      * A new, fully independent engine carrying a copy of this engine's complete state — databases,
      * schemas, tables with rows, views, sequences at their current positions, functions, procedures,
      * streams with pending records, tasks, stages, roles and policies. Writes to either engine are
@@ -2664,6 +3086,8 @@ public class DatabaseEngine {
         }
         settings.setProperty(EngineConfig.PROP_PERSISTENCE_ENABLED, "false");
         settings.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "false");
+        // A clone carries this engine's identity and does not answer for the account in its place.
+        settings.setProperty(EngineConfig.PROP_REPLICATION_REGISTER, "false");
         return new EngineConfig(settings);
     }
 
@@ -2947,6 +3371,8 @@ public class DatabaseEngine {
             return;
         }
         logger.info("Shutting down Frostlake SQL Engine");
+        // No other engine of this process replicates from an engine that stops.
+        ReplicationPeers.unregister(this);
         // A statement waiting for another session's table lock ends rather than waiting on (TableLockWait).
         transactionManager.shutDown();
 

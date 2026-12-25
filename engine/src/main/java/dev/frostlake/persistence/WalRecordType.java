@@ -19,10 +19,14 @@ package dev.frostlake.persistence;
 /**
  * Kind of {@link WalRecord} in the write-ahead log: the statements of one committed transaction, a checkpoint
  * marker that records a durable state snapshot every preceding record folds into, or the marks of the counters a
- * statement drew from that no committed record may carry (see {@link CounterMark}).
+ * statement drew from that no committed record may carry (see {@link CounterMark}), or a refresh of a secondary
+ * database, whose applied content lies in a file beside the log, or what one refresh of a dynamic table published
+ * (see {@link LoggedRefreshRecord}).
  */
 public enum WalRecordType {
     TRANSACTION,
     CHECKPOINT,
-    COUNTERS
+    COUNTERS,
+    REPLICA_REFRESH,
+    DYNAMIC_TABLE_REFRESH
 }

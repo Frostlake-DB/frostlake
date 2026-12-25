@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * column name}, wherever it stands. One cell, a correlated ANY, is the engine's own answer; every other cell is
  * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class QualifiedQuantifiedLeftoverTest extends MeasuredCellsTestSupport {
 
     private static final String QUALIFIED = "SELECT k FROM nn QUALIFY ROW_NUMBER() OVER (ORDER BY k) > 0";

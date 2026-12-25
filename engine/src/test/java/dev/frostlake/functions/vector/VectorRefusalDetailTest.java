@@ -281,7 +281,7 @@ public class VectorRefusalDetailTest extends BaseDatabaseTest {
     @Test
     public void toVarcharIsRefusedBeforeTheCastsValueIsRead() {
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, NULL)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, NULL)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR([1,2,NULL]::VECTOR(FLOAT,3), 'x') FROM vec_store");
         assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function [UPPER(CAST(ARRAY_CONSTRUCT(1, 2, null) AS VECTOR(FLOAT, 3)), 1)] expected 1, got 2",
             answer("SELECT UPPER([1,2,NULL]::VECTOR(FLOAT,3), 1)"));

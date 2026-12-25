@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * some; the subquery is computed for each outer row under either. The cells asserted as the engine's answer are its
  * own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
 
     @Test

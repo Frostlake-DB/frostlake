@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
 
@@ -46,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>a RIGHT one, a FULL one with an ON, and a LEFT joined table function, answer as the inner join.</li>
  * </ul>
  */
+@AnyCorrelatedSubqueries
 public class LateralJoinOnConditionTest extends BaseDatabaseTest {
 
     private static final String LATERAL = " FROM lat_f f LEFT JOIN LATERAL (SELECT v FROM lat_g WHERE lat_g.k = f.a) l";

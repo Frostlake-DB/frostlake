@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * comparison or a function's argument, and in a DELETE's WHERE. The cells asserted as the engine's answer are its own;
  * every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
 
     @Test

@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -24,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * the select list and in ORDER BY the same subquery is computed for each row. The cells asserted as the engine's answer
  * are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class HavingAggregateSubqueryGroupingTest extends MeasuredCellsTestSupport {
 
     @Test

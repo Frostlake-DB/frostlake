@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -33,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * whatever the probe read from a row; a NULL probe that reads no column is folded with its membership and is UNKNOWN
  * whatever the set. The cells asserted as the engine's answer are its own; every other row is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
 
     /** A statement, and its answer or the words it is refused in. */

@@ -122,11 +122,15 @@ final class PrivacyLifecycleAttachments {
      * @param table the table altered
      * @return the sentence the statement answers
      */
-    static String detachStorage(final Table table) {
+    String detachStorage(final Table table) {
         if (!table.hasStorageLifecyclePolicy()) {
             return "No storage lifecycle policy attached.";
         }
         final String name = table.getStorageLifecyclePolicyName();
+        final StorageLifecyclePolicy policy = catalog.findStorageLifecyclePolicy(name);
+        if (policy != null) {
+            requireApplyStorage(name, policy);
+        }
         table.setStorageLifecyclePolicyName(null);
         table.setStorageLifecycleColumns(null);
         return "Successfully detached storage lifecycle policy '" + name + "' from the table.";
@@ -168,6 +172,7 @@ final class PrivacyLifecycleAttachments {
             throw new RuntimeException(SqlCompilationError.doesNotExist(STORAGE_NOUN,
                 catalog.qualifiedExactName(written)));
         }
+        requireApplyStorage(catalog.qualifiedExactName(written), policy);
         final List<String> columns = new ArrayList<>();
         for (final FrostlakeParser.IdentifierContext id : named) {
             columns.add(column(table, id, creating));
@@ -192,6 +197,15 @@ final class PrivacyLifecycleAttachments {
         }
         table.setStorageLifecyclePolicyName(catalog.qualifiedExactName(written));
         table.setStorageLifecycleColumns(columns);
+    }
+
+    /**
+     * Adding a storage lifecycle policy to a table, or dropping it, takes APPLY on the policy or the account's APPLY
+     * STORAGE LIFECYCLE POLICY (documented).
+     */
+    private void requireApplyStorage(final String fullName, final StorageLifecyclePolicy policy) {
+        ApplyPrivileges.require(queryExecutor, Privilege.APPLY_STORAGE_LIFECYCLE_POLICY, "STORAGE_LIFECYCLE_POLICY",
+            fullName, policy.getOwner());
     }
 
     private PrivacyPolicy requirePrivacyPolicy(final String written) {

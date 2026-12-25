@@ -56,6 +56,8 @@ import java.util.concurrent.locks.LockSupport;
 public final class StatementClock {
 
     private static final ThreadLocal<Instant> PINNED = new ThreadLocal<Instant>();
+    /** The instant, the zone and the value {@link #nowInSession} last answered on this thread. */
+    private static final ThreadLocal<Object[]> IN_SESSION = new ThreadLocal<Object[]>();
     /** The instant the outermost statement started at, which {@link #advance} leaves alone. */
     private static final ThreadLocal<Instant> STATEMENT = new ThreadLocal<Instant>();
     private static final ThreadLocal<Boolean> REPLAY = new ThreadLocal<Boolean>();
@@ -230,7 +232,17 @@ public final class StatementClock {
      * @return the statement's instant in the session's zone
      */
     public static OffsetDateTime nowInSession() {
-        return observed().atZone(SessionZone.current()).toOffsetDateTime();
+        final Instant instant = observed();
+        final ZoneId zone = SessionZone.current();
+        // Every row of a statement reads the same instant: the value made for the row before stands for this one
+        // too, so a load's rows hold one timestamp between them and not an equal one each.
+        final Object[] last = IN_SESSION.get();
+        if (last != null && instant.equals(last[0]) && zone.equals(last[1])) {
+            return (OffsetDateTime) last[2];
+        }
+        final OffsetDateTime made = instant.atZone(zone).toOffsetDateTime();
+        IN_SESSION.set(new Object[] {instant, zone, made});
+        return made;
     }
 
     /** The same instant in UTC — what SYSDATE answers with. */

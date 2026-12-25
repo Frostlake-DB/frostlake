@@ -96,6 +96,9 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
      */
     public static VariantValue ofNode(final JsonNode node) {
         final VariantValue v = new VariantValue(null);
+        if (SharedObjects.FREEZES_HELD) {
+            SharedObjects.freezeHeld(node);
+        }
         v.node = node;
         return v;
     }
@@ -127,6 +130,9 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
      */
     public static VariantValue ofNodeLazily(final JsonNode node) {
         final VariantValue v = new VariantValue(null);
+        if (SharedObjects.FREEZES_HELD) {
+            SharedObjects.freezeHeld(node);
+        }
         v.node = node;
         return v;
     }
@@ -206,6 +212,18 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
      */
     public boolean holdsTreeAlone() {
         return text == null && node != null;
+    }
+
+    /**
+     * About how many bytes of the heap the value takes as it is held: its text and its tree, whichever there are.
+     * Neither is made for the asking.
+     *
+     * @return the bytes, a tree shared with other values counted in full
+     */
+    public long heldBytes() {
+        final String heldText = text;
+        final JsonNode heldTree = node;
+        return 32 + (heldText == null ? 0 : 40 + heldText.length()) + (heldTree == null ? 0 : VariantSize.of(heldTree));
     }
 
     /** The parsed tree (parsed on first access; re-parsed after deserialization). */

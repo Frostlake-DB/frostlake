@@ -17,6 +17,7 @@
 package dev.frostlake.values;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
@@ -57,6 +58,16 @@ public final class CompactNodes extends JsonNodeFactory {
     @Override
     public ObjectNode objectNode() {
         return new ShapedObjectNode(this);
+    }
+
+    @Override
+    public ArrayNode arrayNode() {
+        return new CompactArrayNode(this, 0);
+    }
+
+    @Override
+    public ArrayNode arrayNode(final int capacity) {
+        return new CompactArrayNode(this, capacity);
     }
 
     @Override

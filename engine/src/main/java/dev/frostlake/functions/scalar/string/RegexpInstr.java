@@ -70,14 +70,16 @@ public class RegexpInstr extends TextArgumentFunction {
         final boolean extract = groupNum != null || RegexpHelper.hasExtract(parameters);
         if (extract && matcher.groupCount() >= 1) {
             final int group = groupNum != null ? groupNum : 1;
-            if (group <= matcher.groupCount()) {
-                if (matcher.start(group) < 0) {
-                    // A group that took no part in the match is placed where the search started.
-                    return (long) position;
-                }
-                spanStart = matcher.start(group);
-                spanEnd = matcher.end(group);
+            if (group > matcher.groupCount()) {
+                // A group past the pattern's is found nowhere (live-verified).
+                return 0L;
             }
+            if (matcher.start(group) < 0) {
+                // A group that took no part in the match is placed where the search started.
+                return (long) position;
+            }
+            spanStart = matcher.start(group);
+            spanEnd = matcher.end(group);
         }
         return (long) (CodePointText.characterIndex(subject, option == 1 ? spanEnd : spanStart) + 1);
     }

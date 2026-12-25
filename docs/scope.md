@@ -39,17 +39,21 @@ changes, a write makes a new chunk in its place, and the new chunk's statistics 
 nothing is invalidated by a clock.
 
 **What a filter does with them.** A WHERE over one relation that *opens* with conjuncts comparing such a column
-with literals - `=`, `<>`, `<`, `<=`, `>`, `>=`, `IN (…)`, `BETWEEN`, and their negations - is judged for each
+with literals, or with constants made of literals by casts, signs and sums - `=`, `<>`, `<`, `<=`, `>`, `>=`, `IN (…)`, `BETWEEN`, and their negations - is judged for each
 chunk before its rows are read:
 
 - a chunk that holds one value of the column: the filter's own evaluation of the chunk's first row answers for
   every row, whatever the column's type and the comparison's rules (a collation, a conversion, a VARIANT);
-- a chunk of several values, all texts or all exact numbers and none NULL: by its least and greatest value, for
-  `=`, `<`, `<=`, `>`, `>=` where the comparison orders its operands plainly (two uncollated texts, two exact
-  numbers);
+- a chunk of several values, all texts, all exact numbers, all dates or all timestamps with no zone and none NULL:
+  by its least and greatest value, for `=`, `<`, `<=`, `>`, `>=` where the comparison orders its operands plainly
+  (two uncollated texts, two exact numbers, two DATEs, two TIMESTAMP_NTZs: `d >= '2026-01-01'::DATE`, not
+  `d >= '2026-01-01'`, which converts);
 - any other chunk is read.
 
-A chunk is skipped only where a leading conjunct is FALSE for every row of it; the rows of every other chunk are
+Conjuncts that can fault for no row may stand ahead of the one on the key: a column of BOOLEANs, `IS [NOT] NULL` of a
+column, a comparison of columns and constants of one kind. `WHERE state = 'ACTIVE' AND tenant_id = 'x'` skips.
+
+A chunk is skipped only where such a conjunct is FALSE for every row of it; the rows of every other chunk are
 evaluated one by one as before. The filter of a common table expression or a derived table written
 `SELECT … FROM t WHERE …` is reached, because that is its own scan.
 
@@ -57,10 +61,10 @@ evaluated one by one as before. The filter of a common table expression or a der
 
 - It is not an index: no structure maps a value to rows or to positions, a chunk that may match is read whole,
   and a filter on a column that is not grouped in storage reads every chunk. The "Indexes" rule above stands.
-- Only the leading conjuncts on the key count: `WHERE state = 'ACTIVE' AND tenant_id = 'x'` reads every row
-  (written the other way round it skips). A row left unevaluated is one the filter answers FALSE having evaluated
+- A conjunct on the key behind one that may fault - a function, a division, a conversion - does not count:
+  `WHERE UPPER(state) = 'ACTIVE' AND tenant_id = 'x'` reads every row (written the other way round it skips). A row left unevaluated is one the filter answers FALSE having evaluated
   nothing but those comparisons - no function, subquery or faulting conversion is left out.
-- A filter over a join, in a join's `ON`, outside a view or a derived table, on an expression of the key, with
+- The WHERE of an UPDATE, a DELETE or a MERGE is evaluated for every row, and so is a filter over a join, in a join's `ON`, outside a view or a derived table, on an expression of the key, with
   `OR`, or reading a select alias is evaluated for every row.
 - Inside an open transaction that has written the table, at a past point (`AT`, `BEFORE`), through a stream, under
   a masking or row access policy and over a table with virtual columns the rows are read whole.
@@ -268,14 +272,26 @@ service stands behind an integration here. OVERLAP_POLICY is kept and read back,
 before the next run starts, so no run overlaps another. USER_TASK_TIMEOUT_MS is kept and shown and not enforced: a
 task's statement runs to completion.
 
-## Resource monitors, shares, failover and replication groups, connections, secondary databases and external tables — declared, never acted on
+## Database replication — between the engines of one process
+
+`ALTER DATABASE … ENABLE | DISABLE REPLICATION TO ACCOUNTS`, `CREATE DATABASE … AS REPLICA OF`, `ALTER DATABASE …
+REFRESH` and `SHOW REPLICATION DATABASES` work between Frostlake accounts that are engines of one process, and a
+secondary database is read-only and kept by snapshots and the write-ahead log: [replication.md](replication.md)
+has the statements, how an account finds another, and the rules. Not built: replication from a server at a URL
+(the peer can be configured and is known, nothing is fetched from it), failover (`ENABLE FAILOVER` keeps its
+accounts, `ALTER DATABASE … PRIMARY` is refused), the organization's `SYSTEM$GLOBAL_ACCOUNT_SET_PARAMETER`, the
+refresh and usage history functions, and rows of `SHOW REPLICATION ACCOUNTS`. A secondary database whose primary's
+account no peer is known for is declared and never refreshed, unless `replication.unknownAccounts=refuse` refuses
+it.
+
+## Resource monitors, shares, failover and replication groups, connections and external tables — declared, never acted on
 
 `CREATE | ALTER | DROP RESOURCE MONITOR`, `CREATE | ALTER | DROP | DESCRIBE SHARE`, `CREATE | ALTER | DROP FAILOVER
 GROUP`, `CREATE | ALTER | DROP REPLICATION GROUP`, `CREATE | ALTER | DROP CONNECTION` (and `COMMENT ON CONNECTION`),
-`CREATE DATABASE … AS REPLICA OF` and `CREATE | ALTER | DROP | DESCRIBE EXTERNAL TABLE` run, so that
+and `CREATE | ALTER | DROP | DESCRIBE EXTERNAL TABLE` run, so that
 infrastructure tooling (the Snowflake Terraform provider among it) can manage these objects against the engine,
 and `SHOW RESOURCE MONITORS`, `SHOW SHARES`, `SHOW FAILOVER GROUPS`, `SHOW REPLICATION GROUPS` (both kinds of group),
-`SHOW CONNECTIONS`, `SHOW REPLICATION DATABASES`, `SHOW DATABASES | SHARES IN FAILOVER | REPLICATION GROUP` and `SHOW
+`SHOW CONNECTIONS`, `SHOW DATABASES | SHARES IN FAILOVER | REPLICATION GROUP` and `SHOW
 EXTERNAL TABLES` list what was declared. Nothing stands behind them:
 
 - a **resource monitor** keeps its quota, frequency, start and end, notified users and triggers; no credit is
@@ -288,17 +304,16 @@ EXTERNAL TABLES` list what was declared. Nothing stands behind them:
   account's group names, and each statement acts only on a group of the kind it names;
 - a **connection** keeps its comment, the primary a secondary was declared a replica of, and the accounts failover
   was enabled to; no client is redirected, and `PRIMARY` only makes the connection its own primary;
-- a **secondary database** is an empty database that remembers its primary; nothing is refreshed into it;
 - an **external table** is a table of `VALUE` and its declared columns over an external stage, with its location
   and file format kept for the listing. **No file is read through it**: a query over it answers no rows, and a
   refresh finds nothing.
 
-These objects are not kept by a snapshot: a restored engine holds them only when its write-ahead log replays the
-statements that made them. The statements follow Snowflake's documentation; an account's answers for them were
+A snapshot keeps these objects as they were declared, and a write-ahead log replays the statements that made
+them. The statements follow Snowflake's documentation; an account's answers for them were
 not measured, apart from the refusals of a malformed `CREATE EXTERNAL TABLE` and how the replication group and
 connection statements are read.
 
-## Interactive warehouses, interactive tables and externally managed Iceberg tables — recorded, never acted on
+## Interactive warehouses, interactive tables and externally managed Iceberg tables — what is recorded and what runs
 
 The three follow Snowflake's documentation; no account's answers for them were measured, so every refusal below is
 in the engine's own words.
@@ -307,33 +322,40 @@ in the engine's own words.
   suspension settings, resource monitor, comment, tags and parameters, the tables attached to it (`TABLES (…)`,
   `ALTER WAREHOUSE … ADD | DROP TABLES (…)`) and its fallback warehouse (`FALLBACK_WAREHOUSE`). `SHOW WAREHOUSES`
   reports the type `INTERACTIVE` and the attached tables, `SHOW PARAMETERS … FOR WAREHOUSE` the fallback warehouse
-  and the statement timeout of five seconds. **There is no compute behind it**: no table is warmed, no statement is
-  cancelled at five seconds and none is run again on the fallback warehouse; a session standing in one reads tables
-  of every kind as it does in any warehouse. What the documentation rules out is refused: the properties such a
+  and the statement timeout of five seconds. **There is no compute behind it**: no table is warmed, and a session
+  standing in one reads tables of every kind as it does in any warehouse. The timeout is enforced: a statement that
+  outlives the warehouse's `STATEMENT_TIMEOUT_IN_SECONDS` (five at most) is cancelled, unless a fallback warehouse
+  takes it over - one that is set, runs or resumes by itself, and that the role may use. An account runs the statement
+  again there; here it goes on, held to the fallback warehouse's own timeout. On a machine that needs longer,
+  `interactiveWarehouse.statementTimeout=report` in `frostlake.properties` cancels nothing. What the documentation rules out is refused: the properties such a
   warehouse does not take (`WAREHOUSE_TYPE`, `SCALING_POLICY`, the query acceleration pair, `GENERATION`,
   `RESOURCE_CONSTRAINT`, the two largest sizes), an `AUTO_SUSPEND` under 3600 seconds, a resize while it runs, more
   than a hundred tables, a table that is not there, and CALL and the flow operator `->>` in a session standing in
-  one. A table of any kind, a dynamic table and a materialized view may be attached; a view may not. The privilege
-  MANAGE ATTACHED TABLES is not modelled: MODIFY on the warehouse attaches and detaches.
+  one. A table of any kind, a dynamic table and a materialized view may be attached; a view may not. MANAGE ATTACHED
+  TABLES or MODIFY on the warehouse attaches and detaches.
 - an **interactive table** (`CREATE [OR REPLACE] INTERACTIVE TABLE … CLUSTER BY (…) AS <query>`) is stored as an
   ordinary table and keeps its kind: `SHOW INTERACTIVE TABLES` lists it, and of the statements that change rows only
-  `INSERT OVERWRITE` writes it. A stream on one and ALTER TABLE … ADD | DROP COLUMN are refused. **The kind that
-  refreshes itself is not provided**: a statement with `TARGET_LAG`, `WAREHOUSE` or `INITIALIZATION_WAREHOUSE` is
-  refused as an unsupported feature, so `ALTER INTERACTIVE TABLE … REFRESH | SUSPEND | RESUME` finds static tables
-  only and refuses each. Interactive materialized views, and the refusal of a dynamic table over an interactive
-  table, are not provided either.
+  `INSERT OVERWRITE` writes it. A stream on one, a dynamic table over one and ALTER TABLE … ADD | DROP COLUMN are
+  refused. One created with `TARGET_LAG = '<time>' WAREHOUSE = <warehouse>` (and `INITIALIZATION_WAREHOUSE`)
+  **refreshes itself**, as a dynamic table does ([dynamic-tables.md](dynamic-tables.md)): when it is created, on its
+  lag, and by `ALTER INTERACTIVE TABLE … REFRESH`; `SUSPEND` and `RESUME` stop and start its schedule. It is listed by
+  `SHOW INTERACTIVE TABLES` and not by `SHOW DYNAMIC TABLES`. The warehouses are recorded and compute nothing. Such a
+  table keeps no row access, aggregation, join, privacy or storage lifecycle policy: a CREATE that writes one is
+  refused as an unsupported feature.
+- an **interactive materialized view** (`CREATE [SECURE] INTERACTIVE MATERIALIZED VIEW`) reads one interactive table,
+  and no standard materialized view does.
 - an **Iceberg table an external catalog manages** (`CREATE ICEBERG TABLE … CATALOG = '<catalog integration>'` with
   `CATALOG_TABLE_NAME`, `METADATA_FILE_PATH` or `BASE_LOCATION` and no column list) is recorded with the volume, the
   catalog, and what names it there, and listed by `SHOW ICEBERG TABLES` as `UNMANAGED`. **The engine reads no
   catalog and no file outside**: the table has no column here, `DESCRIBE` answers no rows, and every statement that
-  would read or write its rows — a query, a view over it when it is read, DML, a clone, a stream — is refused as an
-  unsupported feature rather than answered with no rows. `ALTER ICEBERG TABLE … REFRESH` is taken and changes
+  would read or write its rows or needs its columns — a query, `CREATE VIEW` over it, DML, a clone, a stream — is
+  refused as an unsupported feature rather than answered with no rows. `ALTER ICEBERG TABLE … REFRESH` is taken and changes
   nothing.
 
 ## Object kinds that are listed but not modelled — the listing answers its columns and no rows
 
 A client that walks an account's metadata issues SHOW commands for kinds Frostlake has no object of:
-applications and application packages, indexes, channels, snapshots, Git repositories, semantic views, DBT projects,
+applications and application packages, indexes, snapshots, Git repositories, semantic views, DBT projects,
 external and data metric functions, replication accounts, and delegated authorizations. None of these can be
 created here, and none is planned for its own sake: they are account
 administration, sharing, replication and ingestion surfaces with nothing behind them in an in-memory engine.
@@ -365,6 +387,26 @@ travel and persistence.
 Two cases still differ. A row fault in the expression, such as `1 / a` over a zero, refuses the statement that
 writes the row, where the account refuses only a query that reads the column. A value that depends on a session
 parameter, such as a TIMESTAMP_LTZ rendered as text, follows the writing session's setting.
+
+## Correlated subqueries — the shapes an account answers by default, any shape by a setting
+
+An account plans a correlated subquery as a join and refuses a shape it cannot turn into one. Accounts differ in how
+many they answer, so `query.correlatedSubqueries` in `frostlake.properties` chooses:
+
+| | `restricted` (default) | `any` |
+|---|---|---|
+| a value's subquery that aggregates the rows its filter picks, `(SELECT f.w)`, EXISTS, IN, ANY, ALL | answered | answered |
+| a value's subquery with no aggregate, or with GROUP BY, LIMIT, DISTINCT or UNION ALL; an aggregate whose argument reads the outer row; EXISTS with LIMIT | `Unsupported subquery type cannot be evaluated at line L, position P` | computed for each outer row; a second row is `SUBQUERY EXECUTION ERROR: Produced more than one row` |
+| LEFT or FULL JOIN LATERAL of a subquery, no ON | drops the rows to its left the subquery answers none for | keeps them, null-extended |
+
+SQL written for accounts in general should run under `restricted`; what it answers, `any` answers alike, but for the
+lateral joins. Any other value stops the engine from starting. The setting is each engine's own: two engines of one
+process may differ, and views, functions, procedures and prepared statements are judged by the engine that runs them.
+
+An engine started on a state another setting saved reads all of it. Tables and dynamic tables keep their rows and
+views their definitions; reading a view whose query `restricted` refuses gives that refusal, and so does refreshing
+such a dynamic table, whose last rows stay readable. The write-ahead log keeps the setting each statement was judged
+by and replays it so, whatever the engine is set to since.
 
 ## Related
 

@@ -18,6 +18,7 @@ package dev.frostlake.query;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -29,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * under a comparison, an IN list, a function, a negation, a join's ON, a HAVING and an EXISTS. The answers of the
  * filters the statistics leave open are the engine's own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
 
     @Override

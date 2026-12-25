@@ -103,11 +103,28 @@ public final class WalStatementKinds {
         if (statement == null) {
             return true;
         }
+        if (refreshesSecondaryDatabase(statement)) {
+            return false;
+        }
         return statement.queryStatement() == null
             && statement.explainStatement() == null
             && statement.showStatement() == null
             && statement.describeStatement() == null
             && statement.transactionStatement() == null;
+    }
+
+    /**
+     * Whether a statement is {@code ALTER DATABASE … REFRESH}, which copies another account's database into a
+     * secondary one: read again, it would ask that account once more, for what the database holds by then. What a
+     * refresh brought is kept by the step that applies it, and the statement stays out of the log.
+     */
+    private static boolean refreshesSecondaryDatabase(final FrostlakeParser.StatementContext statement) {
+        final FrostlakeParser.DdlStatementContext ddl = statement.ddlStatement();
+        if (ddl == null || ddl.alterStatement() == null) {
+            return false;
+        }
+        final FrostlakeParser.DatabaseActionContext action = ddl.alterStatement().databaseAction();
+        return action != null && action.REFRESH() != null;
     }
 
     /**

@@ -720,7 +720,7 @@ public class PlanVocabularyEchoTest extends BaseDatabaseTest {
         assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function [TO_DATE(identity(FAM.D), 'YYYY-MM-DD')] expected 1, got 2",
             answer("SELECT TO_DATE(d::DATE, 'YYYY-MM-DD') FROM fam"));
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(identity(FAM.VEC), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(identity(FAM.VEC), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(vec::VECTOR(FLOAT,3), 'x') FROM fam");
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.VEC) IS NULL AS DATE)] for parameter 'TO_DATE'",
             answer("SELECT CAST(vec::VECTOR(FLOAT,3) IS NULL AS DATE) FROM fam"));
@@ -781,7 +781,7 @@ public class PlanVocabularyEchoTest extends BaseDatabaseTest {
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.V) IS NULL AS DATE)] for parameter 'TO_DATE'",
             answer("SELECT CAST(v::VARIANT IS NULL AS DATE) FROM fam"));
         EngineOnlyAnswers.assertAnswer(engine,
-            "REFUSED SQL compilation error: | invalid type [TO_VARCHAR(TO_VECTOR(identity(FAM.V)), 'x')] for parameter 'TO_VARCHAR'",
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(identity(FAM.V)), 'x')] expected 1, got 2",
             "SELECT TO_VARCHAR(v::VARIANT::VECTOR(FLOAT,3), 'x') FROM fam");
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.O) AS NUMBER(38,0))] for parameter 'TO_NUMBER'",
             answer("SELECT CAST(o::OBJECT AS NUMBER) FROM fam"));

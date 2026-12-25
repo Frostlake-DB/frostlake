@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * table function reading the outer row is refused. The cells asserted as the engine's answer are its own; every other
  * cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedPruningEdgesTest extends BaseDatabaseTest {
 
     @Override

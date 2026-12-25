@@ -212,6 +212,7 @@ public class StreamingPipeChangesTest extends StreamingEndpointTestBase {
 
         token = opened("T-STREAMING", null);
         sql("CREATE OR REPLACE TABLE SDB.PUBLIC.T (ID VARCHAR, OTHER BOOLEAN)");
+        // The batch loads under the token issued before; opened again, the channel is one of the new table's.
         tell("replaced by a table of other columns", batch("T-STREAMING", token, null,
             "{\"id\":\"eight\",\"other\":true,\"name\":\"h\"}"), all);
 
@@ -253,16 +254,16 @@ public class StreamingPipeChangesTest extends StreamingEndpointTestBase {
                 + " 4|d|dflt, 6|longer|dflt, 7|NULL|NULL]",
             "replaced by a table of other columns: 200 / channel SUCCESS inserted 7 errors 1 / [eight|true]",
             "renamed away: 404 ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED Table 'SDB.PUBLIC.T' does not exist or"
-                + " not authorized. / channel ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED inserted 7 errors 1 /"
+                + " not authorized. / channel ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED inserted 0 errors 0 /"
                 + " [eight|true]",
-            "renamed back, the same token: 200 / channel ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED inserted 8"
-                + " errors 1 / [eight|true, ten|NULL]",
+            "renamed back, the same token: 200 / channel ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED inserted 1"
+                + " errors 0 / [eight|true, ten|NULL]",
             "dropped: 404 ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED Table 'SDB.PUBLIC.T' does not exist or not"
-                + " authorized. / channel ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED inserted 8 errors 1",
-            "made again, opened again: 200 / channel SUCCESS inserted 9 errors 1 / [twelve]",
-            "a pipe made under the default pipe's name: 200 / channel SUCCESS inserted 10 errors 1 / [thirteen!,"
+                + " authorized. / channel ERR_TABLE_DOES_NOT_EXIST_NOT_AUTHORIZED inserted 1 errors 0",
+            "made again, opened again: 200 / channel SUCCESS inserted 1 errors 0 / [twelve]",
+            "a pipe made under the default pipe's name: 200 / channel SUCCESS inserted 2 errors 0 / [thirteen!,"
                 + " twelve]",
-            "that pipe dropped: 200 / channel SUCCESS inserted 11 errors 1 / [fourteen, thirteen!, twelve]"), String.join("\n", told));
+            "that pipe dropped: 200 / channel SUCCESS inserted 3 errors 0 / [fourteen, thirteen!, twelve]"), String.join("\n", told));
     }
 
     @Test

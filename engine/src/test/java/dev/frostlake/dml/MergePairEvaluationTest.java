@@ -16,6 +16,7 @@
 
 package dev.frostlake.dml;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * while another updates or deletes it is refused as nondeterministic unless ERROR_ON_NONDETERMINISTIC_MERGE is FALSE.
  * The cells asserted as the engine's answer, the correlated subqueries, are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MergePairEvaluationTest extends MeasuredCellsTestSupport {
 
     @Test

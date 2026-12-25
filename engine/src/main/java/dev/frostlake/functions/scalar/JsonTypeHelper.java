@@ -155,9 +155,12 @@ public final class JsonTypeHelper {
         // nan and inf/infinity — are rewritten to a placeholder here and restored below.
         // A hexadecimal number is rewritten to the decimal it stands for first: no JSON parser reads one,
         // and live's does (0x10 is 16, 0x1.5 a DOUBLE). So is a loosely written one (see JsonLenientNumbers).
-        final String marked = parserText(input);
+        // A text written the strict way needs none of it, and is told by one pass (see JsonStrictText).
+        final int numbers = JsonStrictText.read(input);
+        final String marked = numbers == JsonStrictText.NOT_STRICT ? rewritten(input) : input;
         try {
-            return restoreAll(marked, readTree(strict, marked));
+            return numbers == JsonStrictText.NOT_STRICT ? restoreAll(marked, readTree(strict, marked))
+                : readStrict(strict, input, numbers);
         } catch (final Exception e) {
             final String relaxed = escapeInvalidBackslashes(marked.replace("\\'", "'"));
             if (!relaxed.equals(marked)) {
@@ -187,6 +190,11 @@ public final class JsonTypeHelper {
      * @return the text a strict parser reads
      */
     public static String parserText(final String input) {
+        return JsonStrictText.read(input) == JsonStrictText.NOT_STRICT ? rewritten(input) : input;
+    }
+
+    /** {@link #parserText} for a text that is not known to be strict. */
+    static String rewritten(final String input) {
         return VariantUndefined.markTokens(JsonKeywords.normalize(
             JsonHexNumbers.normalize(JsonLenientNumbers.normalize(JsonArrayHoles.fill(input)))));
     }
@@ -195,6 +203,15 @@ public final class JsonTypeHelper {
     private static JsonNode restoreAll(final String parsedText, final JsonNode parsed) {
         final JsonNode restored = VariantUndefined.restore(parsed);
         return JsonKeywords.mayHoldPlaceholder(parsedText) ? JsonKeywords.restore(restored) : restored;
+    }
+
+    /** {@link #readTree} for a text {@link JsonStrictText} read: only what its numbers ask for is looked at again. */
+    private static JsonNode readStrict(final ObjectMapper mapper, final String text, final int numbers) {
+        JsonNode tree = mapper.readTree(text);
+        if ((numbers & JsonStrictText.EXPONENT) != 0) {
+            tree = JsonNumberNotation.applyExponentNotation(mapper, text, tree);
+        }
+        return (numbers & JsonStrictText.LONG_NUMBER) != 0 ? JsonNumberRange.applyDoubleRange(text, tree) : tree;
     }
 
     /**

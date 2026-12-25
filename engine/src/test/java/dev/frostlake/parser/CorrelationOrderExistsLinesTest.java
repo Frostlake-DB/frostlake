@@ -16,6 +16,7 @@
 
 package dev.frostlake.parser;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
  * EXISTS or a NOT EXISTS written as an operand of a value operator is a syntax error. The answers of the correlated
  * queries are the engine's own; the syntax errors are live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelationOrderExistsLinesTest extends MeasuredCellsTestSupport {
 
     @Test

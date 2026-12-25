@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * run or explained. The plans and the cells asserted as the engine's answer are its own; every other cell is
  * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ExplainUnsupportedSubqueryTest extends MeasuredCellsTestSupport {
 
     /** A scalar subquery correlated to a table of two rows, under each EXPLAIN form and nesting. */

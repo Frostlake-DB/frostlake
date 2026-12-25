@@ -128,6 +128,8 @@ public class StorageEngine {
 
     /** Whether stored chunks keep statistics and parts of facts (see {@link #setChunkStatistics}). */
     private volatile boolean chunkStatistics = true;
+    /** Whether tables store their rows through the shared values of their columns (see {@link #setSharedCells}). */
+    private volatile boolean sharedCells;
 
     /**
      * Says whether the chunks a table's rows are kept in tell their parts of the facts plans ask of the rows; off,
@@ -137,6 +139,20 @@ public class StorageEngine {
      */
     public void setChunkStatistics(final boolean kept) {
         this.chunkStatistics = kept;
+    }
+
+    /**
+     * Sets whether a table stores its rows through the shared values of its columns (see {@link SharedCells}).
+     *
+     * @param shared whether equal plain values of a column are stored as one object
+     */
+    public void setSharedCells(final boolean shared) {
+        this.sharedCells = shared;
+    }
+
+    /** Whether tables store their rows through the shared values of their columns (see {@link #setSharedCells}). */
+    public boolean sharesCells() {
+        return sharedCells;
     }
 
     /** Whether the chunks tell their parts of the facts plans ask (see {@link #setChunkStatistics}). */

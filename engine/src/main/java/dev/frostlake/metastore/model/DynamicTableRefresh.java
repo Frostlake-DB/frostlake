@@ -147,6 +147,26 @@ public final class DynamicTableRefresh {
     }
 
     /**
+     * How wide the refresh's rows are, read from them once however many reads ask (see
+     * {@link RefreshRowBounds#width}).
+     *
+     * @return the number of cells every row holds, or -1 where the rows are not all of one width or there is none
+     */
+    public int rowsWidth() {
+        return bounds.width();
+    }
+
+    /**
+     * How many times the rows of a refresh were read for their width, by any engine of this process: a count for
+     * tests of what a read costs.
+     *
+     * @return the count
+     */
+    public static long widthsRead() {
+        return RefreshRowBounds.widthsRead();
+    }
+
+    /**
      * The refresh's rows laid out grouped by a column of a clustering key (see {@link GroupedRows}): one pass over
      * the rows, no row copied.
      *

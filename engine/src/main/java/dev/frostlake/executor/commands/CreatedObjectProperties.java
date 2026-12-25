@@ -169,6 +169,11 @@ final class CreatedObjectProperties {
         final List<FrostlakeParser.ParenOptionListContext> lists =
             new ArrayList<FrostlakeParser.ParenOptionListContext>();
         for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
+            if (tail.propertyName() != null && ctx.INTERACTIVE() != null
+                    && InteractiveDynamicTables.isProperty(ParameterRegistry.canonical(tail.propertyName().getText()))) {
+                // What an interactive table refreshes itself by is judged on its own.
+                continue;
+            }
             if (tail.propertyName() != null) {
                 names.add(tail.propertyName().getText());
                 values.add(tail.copyOptionValue());

@@ -16,9 +16,16 @@
 
 package dev.frostlake.features;
 
+import dev.frostlake.metastore.model.DynamicTableRefreshRecord;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY lists a row for each refresh of a dynamic table, the latest
@@ -413,5 +420,20 @@ public class DynamicTableRefreshHistoryTest extends MeasuredCellsTestSupport {
             "SELECT NAME, QUALIFIED_NAME, REFRESH_TRIGGER, REFRESH_ACTION FROM "
                 + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME_PREFIX => 'TEST_DB.TEST_SCHEMA.H747', "
                 + "RESULT_LIMIT => 10000)) WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME, NAME");
+    }
+
+    @Test
+    public void aCreationsRefreshStartsAfterTheRefreshBeforeIt() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "reads the engine's own history");
+        engine.execute("CREATE TABLE after747 (a INT)");
+        engine.execute("CREATE WAREHOUSE IF NOT EXISTS COMPUTE_WH");
+        // The refresh before it is given a start the clock has not reached, as one of the same millisecond has.
+        final Instant before = engine.getCatalog().getDynamicTableRefreshHistory()
+            .startOfNext(Instant.now().plusMillis(200));
+        engine.execute("CREATE DYNAMIC TABLE after747d TARGET_LAG = '1 hour' WAREHOUSE = COMPUTE_WH"
+            + " AS SELECT a FROM after747");
+        final List<DynamicTableRefreshRecord> records = engine.getCatalog().getDynamicTableRefreshHistory().records();
+        final Instant start = records.get(records.size() - 1).getStart();
+        assertTrue(start.toEpochMilli() > before.toEpochMilli(), start + " after " + before);
     }
 }

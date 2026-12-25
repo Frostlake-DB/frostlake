@@ -15,6 +15,8 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * written first and a column holding a NULL. Over a g.id holding no NULL, {@code COALESCE(g.id, fz.id) = 5} filters g
  * alone. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedUnreachedOperandTest extends MeasuredCellsTestSupport {
 
     @BeforeEach

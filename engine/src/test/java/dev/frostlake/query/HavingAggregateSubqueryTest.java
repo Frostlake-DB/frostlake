@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.Test;
  * unsupported subquery. An aggregate under an OR whose other side is a constant TRUE is never computed, the condition
  * settled for every group. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class HavingAggregateSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test

@@ -48,6 +48,8 @@ public final class StreamedBatch {
     private static final String RECORDED_AS = "TABLE(DATA_SOURCE(TYPE => 'STREAMING'))";
 
     private static final ThreadLocal<ResultSet> HANDED = new ThreadLocal<ResultSet>();
+    /** The rows of the batch handed over that its load refused, where the load judged each of them; else none. */
+    private static final ThreadLocal<RowsAtFault> AT_FAULT = new ThreadLocal<RowsAtFault>();
 
     private StreamedBatch() {
     }
@@ -78,6 +80,33 @@ public final class StreamedBatch {
      */
     public static void handOver(final ResultSet batch) {
         HANDED.set(batch);
+        AT_FAULT.remove();
+    }
+
+    /** The batch handed to the calling thread's statement, or null: a load replayed from the log has none. */
+    public static ResultSet handed() {
+        return HANDED.get();
+    }
+
+    /**
+     * Tells who handed the batch over which of its rows the load refused.
+     *
+     * @param rows the rows, or null where the load did not judge every row
+     */
+    public static void refused(final RowsAtFault rows) {
+        AT_FAULT.set(rows);
+    }
+
+    /**
+     * The rows the last load of the calling thread's batch refused, asked for once the load has failed and before the
+     * next batch is handed over.
+     *
+     * @return the rows, or null where the load did not judge every row
+     */
+    public static RowsAtFault takeRefused() {
+        final RowsAtFault rows = AT_FAULT.get();
+        AT_FAULT.remove();
+        return rows;
     }
 
     /** Takes the calling thread's batch back, once its statement is over. */

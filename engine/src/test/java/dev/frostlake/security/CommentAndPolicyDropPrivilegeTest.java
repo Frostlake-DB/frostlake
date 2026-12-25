@@ -24,9 +24,9 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * COMMENT ON asks what the ALTER that sets the same comment asks: MODIFY on the object, or OWNERSHIP of a task and a
- * semantic view, a stage's, a sequence's and a file format's refusal naming no privilege. Dropping a join, an
- * aggregation or a projection policy and a semantic view needs OWNERSHIP, as dropping any other object does.
+ * COMMENT ON asks what the ALTER that sets the same comment asks: MODIFY on the object, or OWNERSHIP of a view, a
+ * policy, a task and a semantic view, a stage's, a sequence's and a file format's refusal naming no privilege. Dropping
+ * a join, an aggregation or a projection policy and a semantic view needs OWNERSHIP, as dropping any other object does.
  */
 public class CommentAndPolicyDropPrivilegeTest extends UnprivilegedRoleTestSupport {
 
@@ -39,8 +39,20 @@ public class CommentAndPolicyDropPrivilegeTest extends UnprivilegedRoleTestSuppo
         {"PIPE", "AS COPY INTO t FROM @%t", "PIPE", "PIPE", "MONITOR"},
         {"DYNAMIC TABLE", "TARGET_LAG = '1 minute' WAREHOUSE = compute_wh AS SELECT a FROM t", "DYNAMIC TABLE",
             "TABLE", "MONITOR"},
+    };
+
+    /** The kinds whose comment only their owner sets, as {@link #MODIFIED} has them. */
+    private static final String[][] OWNED = {
+        {"VIEW", "AS SELECT a FROM t", "VIEW", "TABLE", "MODIFY"},
         {"MASKING POLICY", "AS (v INT) RETURNS INT -> v", "MASKING_POLICY", "POLICY", "APPLY"},
         {"ROW ACCESS POLICY", "AS (v INT) RETURNS BOOLEAN -> TRUE", "ROW_ACCESS_POLICY", "POLICY", "APPLY"},
+        {"JOIN POLICY", "AS () RETURNS JOIN_CONSTRAINT -> JOIN_CONSTRAINT(JOIN_REQUIRED => FALSE)", "JOIN_POLICY",
+            "POLICY", "APPLY"},
+        {"AGGREGATION POLICY", "AS () RETURNS AGGREGATION_CONSTRAINT -> NO_AGGREGATION_CONSTRAINT()",
+            "AGGREGATION_POLICY", "POLICY", "APPLY"},
+        {"PROJECTION POLICY", "AS () RETURNS PROJECTION_CONSTRAINT -> PROJECTION_CONSTRAINT(ALLOW => TRUE)",
+            "PROJECTION_POLICY", "POLICY", "APPLY"},
+        {"PRIVACY POLICY", "AS () RETURNS PRIVACY_BUDGET -> NO_PRIVACY_POLICY()", "PRIVACY_POLICY", "POLICY", "APPLY"},
     };
 
     /** The kinds whose comment is refused with no privilege named. */
@@ -83,6 +95,19 @@ public class CommentAndPolicyDropPrivilegeTest extends UnprivilegedRoleTestSuppo
             }
             asSystem();
             run("COMMENT ON " + kind[0] + " o IS 'c'", "DROP " + kind[0] + " o");
+        }
+    }
+
+    @Test
+    public void aViewsAndAPolicysCommentAsksOwnershipAsItsAlterDoes() {
+        prepare("CREATE TABLE t (a INT)");
+        for (final String[] kind : OWNED) {
+            prepare("CREATE " + kind[0] + " o " + kind[1]);
+            final String sql = "COMMENT ON " + kind[0] + " o IS 'c'";
+            assertRefused("OWNERSHIP", kind, kind[4], sql);
+            assertEquals(refusal("ALTER " + kind[0] + " o SET COMMENT = 'c'"), refusal(sql), sql);
+            prepare("GRANT OWNERSHIP ON " + kind[0] + " o TO ROLE r1 REVOKE CURRENT GRANTS");
+            run(sql, "DROP " + kind[0] + " o");
         }
     }
 

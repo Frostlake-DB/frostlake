@@ -12,6 +12,40 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **A statement in an interactive warehouse is held to the warehouse's timeout** (documented): one that outlives its
+  STATEMENT_TIMEOUT_IN_SECONDS, five seconds at most, is `Statement reached its statement or warehouse timeout of 5
+  second(s) and was canceled.` where no fallback warehouse takes it over; the timeout was reported and ended nothing.
+  With a FALLBACK_WAREHOUSE that runs or resumes by itself, and that the role may use, the statement goes on under
+  that warehouse's timeout. `interactiveWarehouse.statementTimeout=report` keeps the timeout a report.
+- **A dynamic table or a standard materialized view over an interactive table** is refused as it is created, through a
+  view too (documented): `Invalid operation CREATE DYNAMIC TABLE on table 'T': it is an interactive table.`
+- **CREATE INTERACTIVE TABLE needs CREATE INTERACTIVE TABLE on the schema** (documented); CREATE TABLE was asked.
+- **A primary database with secondary databases is not dropped or replaced** (documented): `Database 'SALES' cannot be
+  dropped: it is the primary of the secondary database 'MYORG.ACCOUNT2.SALES'.`, for a secondary in the same account or
+  in another account of the process.
+- **A DROP in a schema the role neither uses nor sees names the schema**, `Schema 'D.S' does not exist or not
+  authorized. …`, whether the table, view, stream, task, sequence, stage, pipe, file format or dynamic table is there
+  or not, and with IF EXISTS too, as for a schema that is not there: the refusal told an existing object from a missing
+  one.
+- **A view over an Iceberg table an external catalog manages is refused as it is created**, with the sentence a read of
+  the table is refused with (`Unsupported feature 'reading Iceberg table …'`): it was kept with no columns, `DESCRIBE`
+  told none, and only reading it was refused.
+- **A column DEFAULT whose SQL function was replaced by one no default takes** - a Java, JavaScript, Python or Scala
+  function, a Snowflake Scripting block, or a SQL function that calls one - is `Invalid column default expression
+  [(FJ(1)) + 1]` where a row is filled with it, as `CREATE TABLE` refuses the same default; the handler ran.
+- **`'24:00'` is no TIME**: `'24:00'::TIME` is `Time '24:00' is not recognized` (100108 / 22007), as `'24:00:00'` is, and
+  TRY_TO_TIME answers NULL; it read as midnight.
+- **A table function's argument that reads a bare name two relations to its left carry is ambiguous**: `FROM p, q,
+  LATERAL FLATTEN(INPUT => id)` with a column ID in both is `ambiguous column name 'ID'`; the argument's type was judged
+  first, and an array column of both answered no rows.
+- **A secondary database is read-only** (documented): a database created `AS REPLICA OF` took every statement an
+  ordinary database takes. A CREATE, ALTER, DROP, UNDROP, COMMENT or TRUNCATE of a schema or an object in it, DML
+  and `COPY INTO` one of its tables, `NEXTVAL` of one of its sequences, `EXECUTE TASK` and `ALTER TASK … RESUME`
+  there, a stream created on one of its tables, a write that consumes one of its streams, and the database's own
+  tags and `SWAP WITH` are now `Database '<NAME>' is read-only`. Reads, `GRANT` and `REVOKE`, and the database's
+  own `REFRESH`, `RENAME TO`, comment, parameters, `DROP` and `CREATE OR REPLACE` go on. `CREATE DATABASE … AS
+  REPLICA OF` with a `WITH TAG` clause is refused, and so is one that names a database of a known account that is
+  not there or does not allow this account.
 - **An ASOF JOIN's ON is a conjunction of equalities between its two sides**: a comparison other than `=`, an OR, a
   NOT, a constant, and an equality whose sides do not read one side of the join each (`q.k = 1`, `q.t = q.k`,
   `q.k + r.k = 2 * r.k`) are `ON clause for ASOF JOIN must contain conjunctions of equality conditions only.
@@ -124,6 +158,13 @@ for exactly that reason.
   monitors and connections an account administrator; ALTER, DROP and OR REPLACE of shares, external volumes, resource
   monitors, groups, compute pools, warehouses, users, roles and database roles need OWNERSHIP, or the OPERATE or MODIFY
   documented for them. SYSADMIN, ACCOUNTADMIN and the default role of a new engine create as before.
+- **COMMENT ON a view or a masking, row access, join, aggregation, projection or privacy policy needs OWNERSHIP of
+  it**, as `ALTER … SET COMMENT` does: `… must have OWNERSHIP granted on POLICY D.S.P.` It asked for MODIFY, which no
+  GRANT gives on a policy and which let another role comment on a view. ACCOUNTADMIN is asked MODIFY as before.
+- **A contact and a semantic view are renamed where the role may create one**, as every other object is: `ALTER CONTACT
+  c RENAME TO o.c` without CREATE CONTACT on the schema `O` is `Insufficient privileges to operate on schema 'O'. …
+  must have CREATE CONTACT granted on SCHEMA D.O.`, and the name of a contact or a semantic view the role holds no
+  privilege on is taken as for a CREATE. Both asked nothing of the schema.
 - **UNDROP needs the privilege to create what was dropped, asked first, and OWNERSHIP of it** (live-verified): for
   tables, dynamic tables, tags, schemas and databases; an external volume needs OWNERSHIP. It asked for nothing.
 - **COMMENT ON asks for what the matching ALTER asks for**, and a role or a policy of an unrelated role's is commented
@@ -295,6 +336,61 @@ for exactly that reason.
 
 ### Added
 
+- **Database replication between accounts** (documented; `docs/replication.md`): `ALTER DATABASE … ENABLE REPLICATION
+  TO ACCOUNTS <org>.<account>, … [IGNORE EDITION CHECK]` makes a database a primary and keeps the accounts, `DISABLE
+  REPLICATION [TO ACCOUNTS …]` takes them away, and `ALTER DATABASE … REFRESH` is read on a secondary database; all
+  three were syntax errors. `ENABLE | DISABLE FAILOVER [TO ACCOUNTS …]` keep their accounts and `ALTER DATABASE …
+  PRIMARY` is read and refused as an unsupported feature. Accounts are the engines of one process, each findable by
+  the `organization.name` and `account.name` of its configuration (`replication.register`), or servers configured
+  with `replication.peer.<ORG>.<ACCOUNT>`, which are known and not yet fetched from. `CREATE DATABASE … AS REPLICA
+  OF` asks a known account whether the database is there, is a primary and allows the account that asks, and
+  refuses otherwise; an account no peer is known for is taken at its word as before, unless
+  `replication.unknownAccounts=refuse`.
+- **`SHOW REPLICATION DATABASES` lists primaries**: a database enabled for replication is listed with `is_primary`
+  true, its own name as `primary` and the accounts it is enabled for, its own account last, as the documentation's
+  example has them; an account also lists the primary of each of its secondaries and the secondaries of each of
+  its primaries where those accounts are engines of its process, a primary before its secondaries. `WITH PRIMARY`
+  reads the primary by its organization and account or by its account's locator. `SHOW DATABASES` reports a
+  secondary database's primary in `origin`.
+- **A primary's accounts survive a restart**: a snapshot keeps the accounts replication and failover are enabled
+  for, and the write-ahead log replays the replication statements without asking any other account.
+- **A refresh of a secondary database carries its primary's content**: `ALTER DATABASE <secondary> REFRESH` takes a
+  copy of the primary database from its account - an engine of the same process - and puts it in the secondary's
+  place as one step. The copy is of one moment: the objects of the database and the rows its tables held then, what
+  transactions had committed by then; it is taken while the primary's engine is shared with the queries that run,
+  for a time that grows with the number of objects and not with the rows, and inside one process the secondary's
+  tables hold the primary's own row objects. The secondary's new content is built beside the content that stands
+  and swapped in while the engine is held alone: a statement reads the content from before the refresh or the
+  refreshed one, a refresh that fails leaves the database as it was, and what the primary dropped is gone. What
+  arrives follows the documentation of database replication: schemas with the parameters set on them, permanent,
+  transient and interactive tables, views, materialized views (the definition), dynamic tables with their last
+  refresh (the secondary's are not refreshed), sequences at their positions, file formats, functions, procedures,
+  streams with their pending changes, policies, tags, network rules; a task and an alert arrive suspended, and a task
+  that was never resumed or run does not arrive; temporary, hybrid, event, external and Iceberg tables, stages,
+  pipes, secrets, the tables' load and time-travel history and every privilege stay behind, and the role that owns
+  the secondary database owns what arrives. A primary whose objects refer to another database by more than a name
+  in a view or a routine - a foreign key, a column default's sequence, a policy, a tag, a stream's table - or holds
+  a stream whose table is gone refuses the refresh with `Dangling references in the snapshot. Correct the errors
+  before refreshing again. The following references are missing (referred entity <- [referring entities]): …`. A
+  refreshed secondary database is saved in snapshots as any database is; an engine that keeps a write-ahead log
+  writes the applied copy beside the log (`wal-replicas/`) and logs a record that names it, so a restart applies the
+  refresh again without the primary's account, at its place among the statements logged around it, and a checkpoint
+  lets the files go. A secondary table keeps the identity it took in its account over refreshes and restarts. A copy can be written to a stream
+  and read back (`DatabaseCopy.writeTo` / `readFrom`); `DatabaseEngine.copyOfDatabase` and `applyReplica` are the
+  two halves for an embedding program. `replication.copyWaitMillis` (default 60000) bounds how long a refresh waits
+  for the primary's engine where its own statement cannot let its engine go meanwhile.
+- **Stored rows can share the objects of equal values: `storage.sharedCells`** (off by default, an experiment). On, a
+  table passes every row written to it, and a dynamic table every row a refresh adds, through a small table per
+  column of the values written lately: a cell whose value equals one of them is stored as that value's object. A
+  column of a few hundred distinct timestamps or texts over a million rows then keeps a few hundred objects where
+  it kept a million (a timestamp is 72 bytes), and a filter that compares the column row after row reads those
+  few. Only texts of up to 64 characters, numbers, dates and times are shared - values whose equal instances stand
+  for each other wherever they are read; a semi-structured value, a binary or a longer text is stored as the
+  object it is. A row handed to the storage is never changed (the stored row is a copy where a cell took another
+  object), a row a refresh keeps from the one before stays the object it was, and the saved state and the
+  write-ahead log are written as before. Answers are the same on or off. The table holds at most 4,096 values a
+  column, maps a value to a value and never to a row, and leaves a column whose values seldom repeat alone.
+
 - **Snowpipe Streaming endpoints** (documented): the HTTP server answers the REST API of Snowpipe Streaming's
   high-performance architecture, so Snowflake's `com.snowflake:snowpipe-streaming` SDK and plain REST clients write
   rows into a table. `GET /v2/streaming/hostname`, `POST /oauth/token`, and on a pipe's channels the open (`PUT
@@ -325,9 +421,29 @@ for exactly that reason.
   documented columns, `SHOW TABLES` marks it `is_interactive = Y` and `INFORMATION_SCHEMA.TABLES` `IS_INTERACTIVE =
   YES`. Of the statements that change rows only `INSERT OVERWRITE` writes one; INSERT, UPDATE, DELETE, MERGE and COPY
   INTO, a stream on it, and ALTER TABLE … ADD or DROP COLUMN are refused, as are a statement with no CLUSTER BY or no
-  query and one run from an interactive warehouse. An interactive table that refreshes itself (`TARGET_LAG`,
-  `WAREHOUSE`) is not provided and is refused as an unsupported feature; `ALTER INTERACTIVE TABLE … REFRESH | SUSPEND
-  | RESUME` is read and refused for the static table it finds.
+  query and one run from an interactive warehouse. Creating one asks for CREATE INTERACTIVE TABLE on the schema, and
+  GET_DDL prints `INTERACTIVE TABLE`. `ALTER INTERACTIVE TABLE … REFRESH | SUSPEND | RESUME` is refused for a static
+  one.
+- **Interactive tables that refresh themselves** (documented): `CREATE INTERACTIVE TABLE … CLUSTER BY (…) TARGET_LAG =
+  '<time>' WAREHOUSE = <warehouse> [INITIALIZATION_WAREHOUSE = <warehouse>] … AS <query>` is refreshed as it is
+  created, on its lag, and by `ALTER INTERACTIVE TABLE … REFRESH`, as a dynamic table is; `SUSPEND` and `RESUME` stop
+  and start its schedule. `SHOW INTERACTIVE TABLES` tells its lag, warehouse, state and last refresh, `SHOW DYNAMIC
+  TABLES` leaves it out, `DYNAMIC_TABLE_REFRESH_HISTORY` has its refreshes, and GET_DDL, `DROP TABLE`, `UNDROP TABLE`
+  and `ALTER TABLE … RENAME TO` take it as an interactive table. A lag needs a WAREHOUSE, a standard one, and is a
+  minute or more; a number with no unit is seconds.
+- **`CREATE [OR REPLACE] [SECURE] INTERACTIVE MATERIALIZED VIEW`** (documented), over one interactive table; it was a
+  syntax error.
+- **`GRANT | REVOKE MANAGE ATTACHED TABLES ON WAREHOUSE`** (documented): the privilege attaches tables to an interactive
+  warehouse and detaches them, and nothing else. It was a syntax error, and MODIFY alone allowed it.
+- **`GRANT | REVOKE … ON STORAGE LIFECYCLE POLICY` and `GRANT APPLY STORAGE LIFECYCLE POLICY ON ACCOUNT`** (documented)
+  were syntax errors, as was `SHOW GRANTS ON STORAGE LIFECYCLE POLICY`. APPLY on the policy, or the account's
+  privilege, is asked of a role that adds the policy to a table or drops it.
+- **`CREATE OR ALTER SEMANTIC VIEW`** (documented) makes the view, or brings the one that is there to the written
+  definition and keeps its owner, privileges, tags and creation time; it was a syntax error.
+- **`SHOW CHANNELS` lists the Snowpipe Streaming channels** of the server it runs on, and reads `IN PIPE <pipe>`
+  (documented); it answered no rows, and `IN PIPE` was refused.
+- **The REST API makes interactive warehouses**: a `warehouse_type` of `INTERACTIVE` in a `POST` or a `PUT` was refused
+  as no type of a warehouse, and a `PUT` over an interactive warehouse for the properties such a warehouse has none of.
 - **Iceberg tables an external catalog manages are recorded**: `CREATE [OR REPLACE] ICEBERG TABLE [IF NOT EXISTS]
   <name> EXTERNAL_VOLUME = '…' CATALOG = '<catalog integration>' CATALOG_TABLE_NAME = '…'` (AWS Glue, an Iceberg REST
   catalog), `… METADATA_FILE_PATH = '…'` (Iceberg files in object storage) and `… BASE_LOCATION = '…'` (Delta files),
@@ -634,6 +750,58 @@ for exactly that reason.
 
 ### Fixed
 
+- **`SHOW REPLICATION DATABASES` lists what the role sees** (documented): a database it holds a privilege on, or every
+  one under MANAGE GRANTS; it listed them all.
+- **SHOW GRANTS spells an account object's name whole**: a warehouse, database, user, integration, network policy or
+  external volume named with a dot read `"my"."wh"` and is `"my.wh"`. Such a warehouse was also taken for an object of
+  the database its name starts with where it was granted to a database role.
+- **The refusal of a resize of a running interactive warehouse carries its documented error code**, 090094.
+- **A streaming channel starts anew with a new table**: opened again after its table was dropped and created, or
+  replaced, it answered the offset token of the rows the old table held, so a client skipped them.
+- **SHOW EXTERNAL TABLES answers an empty `region`, not NULL**: Snowflake's Terraform provider reads the column as a
+  text that is never NULL, and `snowflake_external_table` and `snowflake_stream_on_external_table` failed at their
+  first read ("converting NULL to string is unsupported"). The bucket's own region is still not looked up.
+- **A BOOLEAN or a number a VARIANT holds beside a text**: `f.value = t.s` over FLATTEN's rows, `IN (…)`,
+  `IN (SELECT …)`, `= ANY (SELECT …)`, `EQUAL_NULL` and `IS DISTINCT FROM` are FALSE for a text that spells another value, as `t.s =
+  f.value` was; they were refused with `Boolean value 'x1' is not recognized` or `Numeric value 'x1' is not recognized`.
+- **A FLOAT among exact numbers in a subquery** compares as `=` compares it: `1234567890123456789::FLOAT IN (SELECT
+  1234567890123456768)` is TRUE and a correlated `EXISTS (… WHERE b.n = a.f)` finds the row; numbers of more than 15
+  digits were compared digit by digit there.
+- **`INSERT … SELECT … FROM TABLE(TO_QUERY('CALL p()'))`**, and an UPDATE, a DELETE, a MERGE or a multi-table INSERT that
+  reads one, write the rows the procedure answers; they failed with the text of an internal error. What the procedure
+  changes is part of the statement: a statement that fails undoes it.
+- **A cancel or a timeout inside a SQL function's body** ends the statement with `SQL execution canceled` or the timeout's
+  own sentence, without `Error in SQL function body:` before it; one that arrives while a view's columns are read refuses
+  the CREATE VIEW, which kept a view without columns; and QUERY_HISTORY records either under its own code, 604 or 630,
+  where it told 100351.
+- **`ARRAY_APPEND` takes an array holding an infinite or a NaN member**: `ARRAY_APPEND(ARRAY_CONSTRUCT('inf'::FLOAT), 1)`
+  is `[Infinity,1]`; it was refused as no array.
+- **`REGEXP_INSTR` of a group past the pattern's groups** is 0 (`REGEXP_INSTR('abc', '(a)(b)', 1, 1, 0, 'e', 3)`); it
+  answered the whole match's position.
+- **`TO_VARCHAR` and `TO_CHAR` of a VECTOR beside a second argument** are refused for their count, as those of an ARRAY
+  are: `too many arguments for function [TO_VARCHAR(TO_VECTOR(ARRAY_CONSTRUCT(1, 2, 3)), 'x')] expected 1, got 2` (939 /
+  22023); they were `invalid type […] for parameter 'TO_VARCHAR'` (1007).
+- **A whole number JSON wrote with a point** (`5.`, `1.0`) is held as `5` is: a client of the engine's own API reads a
+  `Long` for it before and after a restart from a checkpoint, where it read a `BigDecimal` before.
+- **The timers go on after an error**: the dynamic tables' sweep, a task's and an alert's schedule, the auto-save, the
+  sessions' cleanup and a connection's heartbeat ended for good, and silently, when one round ran out of memory or met a
+  missing class - a scheduled task's when its run was refused in a way it does not record. The round is logged and the
+  next one comes; an auto-save that failed so is made at the next interval.
+- **A dynamic table's first refresh and a stream's versions have moments of their own**: a `CREATE DYNAMIC TABLE` in the
+  millisecond of the refresh before it, and two statements that wrote a stream's table within one, are told a millisecond
+  apart by DYNAMIC_TABLE_REFRESH_HISTORY and `SYSTEM$STREAM_BACKLOG`, so an ORDER BY of the time lists them as they ran.
+- **A login's database, schema, warehouse and parameters are no statements of the session**: QUERY_HISTORY no longer lists
+  a USE and an ALTER SESSION for each, and one that names nothing is not logged as two failed statements.
+- **`hasActiveTransaction()` of an embedded engine's transaction manager** is false once another thread ended the
+  transaction, where it answered true until the thread's next statement.
+- **An IN over a correlated subquery compares a DATE a VARIANT holds as the VARIANT**: where the subquery's equality was
+  answered from keys, `v IN (SELECT i.name FROM i WHERE i.id = o.id)` converted a text beside such a value and was
+  refused with `Date 'S1' is not recognized`; the two are unequal, as they are where the subquery runs for each row.
+- **A stream on a dynamic table keeps its changes apart after a restart**: a stream restored from a snapshot or a
+  checkpoint with changes pending, over a table whose rows are not known by identity (a `QUALIFY`, say), numbered the
+  changes of the next refresh from one again, and a change with the number of a pending one was taken for the same
+  row: the stream left out rows that had come or gone. The same held for a stream on a stage's directory table. It
+  goes on from the last number it gave.
 - **Reading a text as a date, a time, a timestamp or a number raises no exception for a row**: a cast of a text to
   `TIMESTAMP_NTZ`, `TIMESTAMP_LTZ`, `TIMESTAMP_TZ`, `DATE` or `TIME`, and every `TO_…` conversion over it, tried the
   strict ISO spelling first and reached the other accepted spellings by catching its refusal, so each text written
@@ -1161,25 +1329,29 @@ for exactly that reason.
   GET_DDL lists a CHECK an ALTER TABLE added after the constraints the table had, in the order they were created.
 - **INFORMATION_SCHEMA.COLUMNS spells a floating-point default without an exponent**: `DEFAULT 1e37` reads
   `10000000000000000000000000000000000000` and `DEFAULT 1E2` `100`, where they read `1.0E37` and `100.0`.
-- **LEFT JOIN LATERAL of a subquery written without ON keeps the rows that match nothing**: `SELECT f.a, l.v FROM f
-  LEFT JOIN LATERAL (SELECT v FROM g WHERE g.k = f.a) l` answers a row of `f` no row of `g` matches with NULLs, as it
-  does with `ON TRUE`; it was dropped, the join answering as the inner join. A body with no FROM (`LEFT JOIN LATERAL
-  (SELECT 1 AS z WHERE f.a > 2) l`) and a FULL JOIN LATERAL written without ON keep such a row alike; RIGHT JOIN
-  LATERAL, a FULL one with an ON and a joined table function answer as before.
-- **A correlated subquery is computed for each outer row, whatever its shape**: `Unsupported subquery type cannot be
-  evaluated` no longer refuses a correlated subquery for the shape it takes. `(SELECT v FROM g WHERE g.id > fz.id)`, an
-  item computed from the row (`SELECT v + 1`, `MAX(fz.id + g.v)`, `MAX(CASE WHEN fz.b …)`), a second filter, a filter
-  reading the outer row alone (`WHERE fz.id IS NULL`), a LIMIT, `ORDER BY … LIMIT 1`, DISTINCT, GROUP BY, a HAVING
-  reading the outer row, a UNION ALL, a window, LISTAGG, ARRAY_AGG and a subquery of its own reading the outer row are
-  answered, and so are IN, NOT IN, ANY, ALL and EXISTS over such a query, in a select list, a WHERE (under OR too), a
-  join's ON, a GROUP BY, an ORDER BY, a CASE or an IFF, under an aggregate, over a derived relation, and in an UPDATE's
-  SET, a DELETE's WHERE and a MERGE. A value's subquery over no row is NULL, and one that yields more than one row for a
-  row is `SUBQUERY EXECUTION ERROR: Produced more than one row` as that row is read; an uncorrelated one keeps
-  `Single-row subquery returns more than one row.`. Still refused as `Unsupported subquery type cannot be evaluated`: a
-  subquery holding a table function or a relation written LATERAL, one holding an aggregate over the outer row alone
-  (`(SELECT MAX(fz.id) FROM g)`), a subquery of a SQL function's body, a membership in an outer join's ON, a NOT IN
-  whose members may be NULL read as a value, and a subquery that is the key of a window a QUALIFY reads. A derived table
-  of the outer FROM that reads the row beside it stays `invalid identifier`.
+- **`query.correlatedSubqueries` chooses which correlated subqueries are answered**, and `restricted` is its default.
+  Development builds since the last release answered every shape, and **statements they accepted are refused again
+  unless the engine is set to `any`**: put `query.correlatedSubqueries=any` in `frostlake.properties`, or set
+  `EngineConfig.PROP_QUERY_CORRELATED_SUBQUERIES` before the engine starts.
+  - `restricted` answers the shapes an account plans as a join: a value's subquery that aggregates the rows its filter
+    picks (`(SELECT MAX(v) FROM g WHERE g.id > fz.id)`), `(SELECT fz.w)`, and EXISTS, IN, ANY and ALL. A value's
+    subquery with no aggregate, or with a GROUP BY, a LIMIT, a DISTINCT or a UNION ALL, one whose aggregate reads the
+    outer row in its argument, and an EXISTS with a LIMIT are `Unsupported subquery type cannot be evaluated at line L,
+    position P` (2031 / 42601). A LEFT or a FULL JOIN of a lateral subquery written without ON drops the rows to its
+    left the subquery answers none for, as the inner join does; `LEFT JOIN LATERAL (…) l ON TRUE` keeps them.
+  - `any` computes a correlated subquery for each outer row whatever its shape: a value's subquery over no row is NULL,
+    and one that yields more than one row is `SUBQUERY EXECUTION ERROR: Produced more than one row` as that row is
+    read. A LEFT or a FULL JOIN of a lateral subquery written without ON keeps every row to its left. Still refused
+    are a subquery holding a table function or a relation written LATERAL, one holding an aggregate over the outer row
+    alone (`(SELECT MAX(fz.id) FROM g)`), a subquery of a SQL function's body, a membership in an outer join's ON, a
+    NOT IN whose members may be NULL read as a value, and a subquery that is the key of a window a QUALIFY reads.
+  - The setting is each engine's own, and what one engine saved the other reads: tables and dynamic tables keep their
+    rows and views their definitions, and reading a view or refreshing a dynamic table whose query is refused gives
+    that refusal. The write-ahead log replays each statement under the setting it first ran under.
+- **A subquery in an ORDER BY key reads the row by its relation's alias**: `SELECT id FROM fz f ORDER BY (SELECT MAX(v)
+  FROM g WHERE g.id = f.id)` was `invalid identifier 'F.ID'`.
+- **An ISO timestamp whose point has no digits after it reads as a DATE** as it does as a TIMESTAMP_NTZ:
+  `'2026-01-01T12:34:56.'::DATE` is 2026-01-01; it was not recognized.
 - **A subquery nested in an aggregate over no row reads the outer row**: `(SELECT (SELECT MAX(w) FROM h WHERE h.id =
   fz.id) + MIN(v) FROM g WHERE g.id >= fz.id)` answers NULL for a row no `g` row matches; it failed with an index
   error.
@@ -1288,6 +1460,11 @@ for exactly that reason.
   ON WAREHOUSE w TO ROLE r`, `DROP WAREHOUSE w`, `CREATE WAREHOUSE w` left the role with USAGE on the new warehouse, and
   SHOW GRANTS TO ROLE listed the grant while the warehouse was gone; CREATE OR REPLACE kept it too. A dropped external
   volume's grants still come back with UNDROP.
+- **What is granted on a user or a contact follows its rename**: after `ALTER USER u RENAME TO u2` a `GRANT MONITOR ON
+  USER u` stands on `U2`, and after `ALTER CONTACT c RENAME TO c2` its APPLY on `C2`. Both were lost.
+- **A tag or a Cortex Search service that takes a dropped one's name has none of its grants, nor has a semantic view
+  that replaces another**, unless `COPY GRANTS` is written (documented): each started with what had been granted on
+  the old one.
 - **An open session follows a renamed role or user**: after another session's `ALTER ROLE r RENAME TO r2` a session
   using `r` went on answering `R` from CURRENT_ROLE() and lost the role's privileges, and after `ALTER USER u RENAME
   TO u2` a session of the user went on running as `U`. Each session acts with the role, and as the user, under the new
@@ -1955,6 +2132,95 @@ for exactly that reason.
 
 ### Changed
 
+- **An IN over a stored table that draws is computed once for the statement**: `k IN (SELECT i.k FROM i WHERE UNIFORM(1, 9,
+  RANDOM()) > 1)` ran its subquery again, and drew again, for every outer row; an account matches every row against one
+  set of members (live-verified: a thousand rows are kept together or not at all). 2,000 by 2,000 rows: about 30 ms
+  where it took 10.8 s. A subquery with no FROM, `n IN (SELECT UNIFORM(0, 1, RANDOM()))`, draws for each row as before
+  (live-verified too), and so does one that reads the outer row, a view, a CTE, a derived table, a VALUES list or a
+  table function.
+- **A subquery correlated by a VARIANT is computed once**: an EXISTS, an IN or a scalar aggregate whose equality with
+  the outer row has a VARIANT on a side (`i.v = o.v`, `i.v = o.name`, `i.id = o.v`) ran again for every outer row. Where
+  the keys hold plain strings or exact numbers it is answered from the inner rows' keys, as over typed columns: over
+  4,000 by 4,000 rows 10-40 ms where it took 1.9-3.5 s. Keys of any other kind are compared row by row as before.
+- **A join on `ARRAY_CONTAINS(value::VARIANT, array)` compares the pairs that share a member**: where the call is the
+  ON condition or its first conjunct, the value a cast or a column of one side and the array a column of the other,
+  the rows are put together by their members for the statement and only those pairs are judged; every pair was. 5,000
+  values against 1,000 arrays: 30 ms where it took 5.3 s.
+- **PARSE_JSON reads a strictly written document without rewriting it**: five passes over the text looked for what
+  only a lenient document holds (holes, bare words, loose numbers), and a sixth and a seventh over the text and the
+  tree looked again. One pass now tells a strict document apart, and any other goes the whole way it went: a document
+  of 550 characters takes 1.1 microseconds where it took 5.5. TRY_PARSE_JSON, a streamed row and every reader of a
+  JSON text read the same way.
+- **The rows at fault in a streamed batch are found together**: a batch one of whose rows cannot be loaded was loaded
+  by halves until each such row stood alone. The load that fails now judges each of its rows, the others are loaded
+  by one statement, and the last row at fault is sent alone for the sentence the channel tells: 3,000 rows with 27 at
+  fault take 2 failing statements where they took 235, and 107 ms where they took 473. Counts, offsets, the channel's
+  last error and the rows stored are what they were; the query history lists the fewer statements.
+- **The results kept for RESULT_SCAN are bounded by their size too**: they were let go past a number of results and
+  of values only, and a value may be a large document. `query.result.cache.limitMb` (256 by default, 0 for no limit)
+  is what they may hold together, by an estimate; past it the oldest are let go, each session's latest never.
+  `RESULT_SCAN` of one let go is `Statement <id> not found`, as for one past the other bounds, and `LAST_QUERY_ID` still
+  names it.
+- **A filter skips a table's chunks by a clustering key that is not the first conjunct, and by dates**: `WHERE state =
+  'ACTIVE' AND tenant_id = 'x'` read every row; conjuncts that can fault for no row may now stand ahead of the one on
+  the key. A chunk of many DATEs or TIMESTAMP_NTZs is judged by its least and greatest value, as texts and exact
+  numbers are, and the other side may be a constant such as `'2026-04-12'::DATE - INTERVAL '2 day'`: a day of a
+  10,240-row table that grows by date reads 1,024 rows. `docs/scope.md` has the rule.
+- **A function call's arguments are judged once for a statement and not for every row**: the checks a call makes of its
+  argument count and types ran again for each row. For sixty common functions they run for the first; a select
+  list of four such calls over 300,000 rows takes 0.62 s of processor time where it took 1.13 s, a filter of two
+  0.20 s (0.45 s).
+
+- **With the write-ahead log a dynamic table's refresh is logged as the rows it changed**: every refresh of the
+  schedule wrote a checkpoint of the whole engine, holding it, whether it changed anything or not - on a server with
+  a gigabyte of state and five dynamic tables of a one-minute lag every statement waited 12 to 30 seconds several
+  times a minute - and an `ALTER DYNAMIC TABLE … REFRESH` was logged as its statement, so that a restart ran the
+  table's query again. Each refresh, the ones it runs first included, is now one record of what it published: the
+  rows that came, which of the others stay, their identities and micro-partitions where they changed, its row of
+  `DYNAMIC_TABLE_REFRESH_HISTORY` and the inputs as it read them. A restart puts it back at its place among the
+  transactions without running a query, and the next refresh goes on by the change of its input from there. Larger
+  changes lie in files in `wal-refreshes/` beside the log until the next checkpoint. A refresh by the change of its
+  input now lets the engine go while it computes on such an engine too. A refresh that failed stays in the history
+  over a restart, and a refresh the replay of a `CREATE DYNAMIC TABLE` runs again has the time of the statement, not
+  of the restart. **The schedule's refreshes no longer bound the log**: a server that runs for long should set
+  `durability.checkpointInterval`, which counts a refresh as a transaction. An engine of an earlier version stops its
+  replay at the first such record, says so and keeps a copy of the log. `docs/dynamic-tables.md`, "With the
+  write-ahead log".
+- **An engine inside an application starts no scheduler when it recovers from its write-ahead log**: the replay of an
+  `ALTER TASK … RESUME` or `ALTER ALERT … RESUME` started the scheduler and armed the task or alert, where an engine
+  restored from a snapshot left both started and dormant. Now neither starts timers; `tasks.autostart=true`,
+  `startTaskScheduler()` or the next `RESUME` arms every started task and alert, as before for a snapshot. A server of
+  its own process starts the scheduler as it did.
+- **The documents of a table's rows share what they hold alike**: a document read by PARSE_JSON, loaded from a
+  staged JSON file or sent by a streaming client holds each of its inner objects and arrays that another document
+  kept before holds alike - the same keys in the same order with the same values, a number of the same kind and
+  spelling - as that document's own object, where every row held an equal one of its own. Of the fifteen objects of
+  the analytics benchmark's larger documents eleven are such repeats. A shared object is never written into (it
+  refuses a write; every function that changes a document answers a new one, as before), so each row reads, compares
+  and prints its document exactly as it did, key order, number kinds and nulls included. The objects are found through
+  a table of 262,144 places that by itself keeps at most 96 MB alive and is let go when it would keep more;
+  `-Dfrostlake.values.shareObjects=false` switches the sharing off. With the benchmark's 181,045 such documents (10 GB
+  server, heap after a full collection): the raw tables hold 0.26 GB where they held 0.43 GB, with the five dynamic
+  tables refreshed 0.32 GB (0.48 GB); a stored row takes about 1,200 bytes where it took 2,080, the objects of its
+  document 530 of them (1,320).
+- **A dynamic table holds each of its rows once, and rows hold one timestamp for one moment**: the rows a table's
+  next refresh is compared with were a second list of values for every row; they are the rows of its last refresh
+  now wherever a row is compared by its own values (a list of their own remains for a row holding a decimal, a
+  floating-point number, a small whole number or a timestamp with a zone). The rows one statement loads with
+  `CURRENT_TIMESTAMP()` hold one timestamp between them, and rows that each read an equal timestamp - the moment of
+  their batch as a text, the moment a scan saw them - hold the one kept a moment ago (a table of the 4,096 kept
+  last); each row held three objects of its own for it. With the benchmark's data a
+  dynamic table's row takes about 250 bytes of bookkeeping where it took 575, and a loaded row 72 bytes less.
+- **A thread lets go of the rows its last statement read**: a thread that had run an INSERT … SELECT, a load or a
+  refresh kept the rows that statement's select had read - a streamed batch with its documents, every row of a
+  dynamic table - until it ran its next query, so a server held one such set for each of its threads
+  (40 MB after a streamed load of the benchmark's 181,045 documents).
+- **A read of a dynamic table touches fewer of the rows it does not answer.** A read filtered on the table's
+  clustering key asked every stored row how wide it is before it read the first one - a touch of every row of the
+  table for every query, also of the chunks the filter then skipped; the width of a refresh's rows is now read from
+  them once for as long as the refresh keeps that list. And a row that is read was copied twice on its way to the
+  reader; it is copied once. Answers are what they were.
+
 - **Statements that wait for the engine are given it in phases**: the statements that take the engine alone run one
   after the other, then every query that waits runs together. The engine's lock gave its waiting statements the
   engine in the order they came, so with loads of a few milliseconds each arriving between queries of seconds - a
@@ -1981,8 +2247,8 @@ for exactly that reason.
   history's `REFRESH_START_TIME` and `DATA_TIMESTAMP` are the moment of the look and `REFRESH_END_TIME` the
   publication; a computation that no longer stands is discarded, leaves no history row, and the refresh is looked
   at again, holding the engine after two discarded computations. A refresh by the whole query, a refresh in an
-  open transaction, the first refresh of `CREATE DYNAMIC TABLE`, and every refresh on an engine that keeps a
-  write-ahead log or serves no request beside it hold the engine as before; a table read by a join is refreshed
+  open transaction, the first refresh of `CREATE DYNAMIC TABLE`, and every refresh on an engine that serves no
+  request beside it hold the engine as before; a table read by a join is refreshed
   holding the engine, so that what the join reads is of one moment. In a round of the scheduler a table that two due
   tables share is refreshed for each as before, and now finds the rows that came while it computed the first time
   where it found nothing new. `ALTER DYNAMIC TABLE … REFRESH` answers with the moment the table's data is as of,

@@ -23,6 +23,7 @@ import dev.frostlake.storage.ScannedRows;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The statistics of the rows one refresh of a dynamic table left, chunk by chunk: the rows at each
@@ -33,7 +34,13 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 final class RefreshRowBounds implements ChunkBoundsSource {
 
+    private static final int UNREAD = -2;
+    private static final int MIXED = -1;
+    private static final AtomicLong WIDTHS_READ = new AtomicLong();
+
     private final List<List<Object>> rows;
+    /** How wide every row is, {@link #MIXED} where they differ, {@link #UNREAD} until it is asked. */
+    private volatile int width = UNREAD;
     private final Map<Integer, ChunkBounds[]> byColumn = new ConcurrentHashMap<Integer, ChunkBounds[]>();
 
     RefreshRowBounds(final List<List<Object>> rows) {
@@ -50,6 +57,37 @@ final class RefreshRowBounds implements ChunkBoundsSource {
             byColumn.put(key, drawn);
         }
         return drawn[chunk];
+    }
+
+    /**
+     * How wide the rows are: read from every row the first time it is asked, and kept, as the rows never change.
+     *
+     * @return the number of cells every row holds, or -1 where the rows are not all of one width or there is none
+     */
+    int width() {
+        int known = width;
+        if (known == UNREAD) {
+            known = rows.isEmpty() ? MIXED : rows.get(0).size();
+            for (final List<Object> row : rows) {
+                if (row.size() != known) {
+                    known = MIXED;
+                    break;
+                }
+            }
+            WIDTHS_READ.incrementAndGet();
+            // Two readers may read at once: both read the same rows.
+            width = known;
+        }
+        return known;
+    }
+
+    /**
+     * How many times the rows of a refresh were read for their width since the engine's classes were loaded.
+     *
+     * @return the count
+     */
+    static long widthsRead() {
+        return WIDTHS_READ.get();
     }
 
     /** Whether a column's statistics have been drawn. */

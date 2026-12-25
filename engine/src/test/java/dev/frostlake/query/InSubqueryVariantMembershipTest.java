@@ -110,7 +110,12 @@ public class InSubqueryVariantMembershipTest extends MeasuredCellsTestSupport {
         assertIds("", "nu x WHERE x.n IN (SELECT v FROM va WHERE " + TEXTS + ")");
         assertIds("201 202 203 204 206 207 208", "nu x WHERE x.n NOT IN (SELECT v FROM va WHERE " + TEXTS + ")");
         assertIds("", "va x WHERE " + TEXTS + " AND x.v IN (SELECT n FROM nu)");
-        assertIds("REFUSED Numeric value 'TRUE' is not recognized", "tx x WHERE x.s IN (SELECT v FROM va)");
-        assertIds("REFUSED Numeric value 'abc' is not recognized", "va x WHERE x.v IN (SELECT s FROM tx)");
+        // A number a VARIANT holds is no number a text is read as: the members are compared as an equality compares them.
+        final String texts = "1 10 11 12 14 15 16 17 18 2 20 21 22 3 4 7 9";
+        assertIds(texts, "tx x WHERE x.s IN (SELECT v FROM va)");
+        assertIds(texts, "(SELECT DISTINCT t.id FROM tx t JOIN va ON t.s = va.v) x");
+        final String variants = "101 102 103 104 105 106 107 108 109 110 111 112 113 115 116 117 118 119 120 121 122 123";
+        assertIds(variants, "va x WHERE x.v IN (SELECT s FROM tx)");
+        assertIds(variants, "(SELECT DISTINCT va.id FROM va JOIN tx t ON va.v = t.s) x");
     }
 }

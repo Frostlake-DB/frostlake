@@ -16,6 +16,8 @@
 
 package dev.frostlake.http.streaming;
 
+import dev.frostlake.executor.copy.RowsAtFault;
+
 /**
  * A statement of a streaming request that the engine refused: the engine's sentence and the SQLSTATE of its family.
  * A refusal of a value - a text that is no number, a NULL in a NOT NULL column - is a row's fault and is counted on
@@ -26,6 +28,8 @@ public final class StreamingStatementFailure extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
     private final String state;
+    /** The rows of the statement's batch it refused, where it judged each of them; else null. */
+    private final transient RowsAtFault rows;
 
     /**
      * @param message the engine's sentence
@@ -33,8 +37,25 @@ public final class StreamingStatementFailure extends RuntimeException {
      * @param cause   what the statement failed with, or null
      */
     public StreamingStatementFailure(final String message, final String state, final Throwable cause) {
+        this(message, state, cause, null);
+    }
+
+    /**
+     * @param message the engine's sentence
+     * @param state   the SQLSTATE of the refusal, or null where it is of no known family
+     * @param cause   what the statement failed with, or null
+     * @param rows    the rows of its batch it refused, or null where it did not judge each of them
+     */
+    public StreamingStatementFailure(final String message, final String state, final Throwable cause,
+                                     final RowsAtFault rows) {
         super(message, cause);
         this.state = state;
+        this.rows = rows;
+    }
+
+    /** The rows of the statement's batch it refused, or null where it did not judge each of them. */
+    RowsAtFault rowsAtFault() {
+        return rows;
     }
 
     /** The SQLSTATE of the refusal, or null. */
@@ -49,6 +70,16 @@ public final class StreamingStatementFailure extends RuntimeException {
      * @return whether a row is at fault
      */
     public boolean isRowFault() {
+        return isRowFault(state);
+    }
+
+    /**
+     * Whether an SQLSTATE is of a row's fault.
+     *
+     * @param state the SQLSTATE, or null
+     * @return whether a row is at fault
+     */
+    static boolean isRowFault(final String state) {
         return state != null && (state.startsWith("22") || state.startsWith("23"));
     }
 

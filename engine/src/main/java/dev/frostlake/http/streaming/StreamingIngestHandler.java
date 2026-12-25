@@ -22,6 +22,9 @@ import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.AwsChunkedStream;
 import dev.frostlake.http.SessionContext;
+import dev.frostlake.metastore.model.Database;
+import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.Table;
 import io.airlift.compress.zstd.ZstdInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -106,6 +109,7 @@ public final class StreamingIngestHandler implements HttpHandler {
         final EngineConfig config = engine.getEngine().getConfig();
         this.channels = new StreamingChannels(config.isWalEnabled()
             ? Paths.get(config.getPersistenceDirectory()) : null);
+        engine.getEngine().getCatalog().setIngestChannels(channels);
     }
 
     @Override
@@ -279,6 +283,11 @@ public final class StreamingIngestHandler implements HttpHandler {
             final StreamingChannel channel = channels.obtain(database, schema, pipeName, channelName);
             synchronized (channel) {
                 if (channel.isDropped()) {
+                    continue;
+                }
+                if (isOfAnotherTable(channel)) {
+                    // The table of the channel was dropped, and the channel with it: one of the name starts anew.
+                    channels.drop(channel);
                     continue;
                 }
                 final ObjectNode answer = JsonNodeFactory.instance.objectNode();
@@ -505,6 +514,21 @@ public final class StreamingIngestHandler implements HttpHandler {
             }
             return StreamingAnswer.json(answer);
         }
+    }
+
+    /**
+     * Whether a channel of a table's default pipe was opened before the table that now has the name was made: its own
+     * was dropped or replaced since. A table brought back by an UNDROP or a rename is the one it was.
+     */
+    private boolean isOfAnotherTable(final StreamingChannel channel) {
+        final String table = StreamingNames.defaultPipeTable(channel.pipe());
+        final Database database = engine.getEngine().getCatalog().findDatabase(channel.database());
+        if (table == null || database == null || !database.hasSchemaExact(channel.schema())) {
+            return false;
+        }
+        final Schema schema = database.schemaExact(channel.schema());
+        final Table standing = schema.hasPipeExact(channel.pipe()) ? null : schema.tableExact(table);
+        return standing != null && standing.getCreatedTime().toEpochMilli() > channel.createdOnMs();
     }
 
     private StreamingAnswer status(final HttpExchange exchange, final String authorization, final String database,

@@ -754,7 +754,8 @@ public class GetDdl extends BuiltInFunction {
             return sb.append("ICEBERG TABLE ").append(name).append(externalCatalogTail(iceberg, table)).toString();
         }
         // A hybrid table is written as one, so its DDL run back makes a hybrid table again (documented).
-        sb.append(iceberg != null ? "ICEBERG TABLE " : table.isHybrid() ? "HYBRID TABLE " : "TABLE ").append(name);
+        sb.append(iceberg != null ? "ICEBERG TABLE " : table.isHybrid() ? "HYBRID TABLE "
+            : table.isInteractive() ? "INTERACTIVE TABLE " : "TABLE ").append(name);
         // A clustering key is spelled between the name and the column list, as its statement wrote it, the paren
         // following it directly.
         if (!table.getClusterKeys().isEmpty()) {
@@ -1364,7 +1365,7 @@ public class GetDdl extends BuiltInFunction {
         if (view.isSecure()) {
             sb.append("secure ");
         }
-        sb.append("materialized view ").append(name).append("(");
+        sb.append(view.isInteractive() ? "interactive " : "").append("materialized view ").append(name).append("(");
         for (int i = 0; i < columns.size(); i++) {
             sb.append(i == 0 ? "\n\t" : ",\n\t").append(SqlIdentifiers.spellCanonicalEscaped(columns.get(i)))
               .append(columnPolicies(view.getResolvedColumns(), columns.get(i)))
@@ -1386,6 +1387,9 @@ public class GetDdl extends BuiltInFunction {
      */
     String dynamicTableDdl(final DynamicTable table, final Schema schema, final DdlNames names) {
         final String name = names.object(schema, table.getName());
+        if (table.isInteractive()) {
+            return interactiveTableDdl(table, schema, name);
+        }
         final StringBuilder sb = new StringBuilder("create or replace ");
         if (table.isTransient()) {
             sb.append("transient ");
@@ -1410,6 +1414,34 @@ public class GetDdl extends BuiltInFunction {
             sb.append(" cluster by ").append(table.getClusterByText());
         }
         return sb.append(" as ").append(SqlObject.withoutTrailingSemicolon(table.getQuery()).trim()).append(";")
+            .toString();
+    }
+
+    /**
+     * The DDL of an interactive table that refreshes itself: the CREATE OR REPLACE INTERACTIVE TABLE that makes it
+     * again (documented). A column list is written where the table declares one, with the columns' types, as that
+     * statement reads a policy or a comment after a type alone.
+     */
+    private String interactiveTableDdl(final DynamicTable table, final Schema schema, final String name) {
+        final StringBuilder sb = new StringBuilder("create or replace INTERACTIVE TABLE ").append(name);
+        if (!table.getDeclaredColumns().isEmpty()) {
+            sb.append(" (");
+            for (int i = 0; i < table.getResolvedColumns().size(); i++) {
+                sb.append(i == 0 ? "\n\t" : ",\n\t").append(columnLine(table.getResolvedColumns().get(i), schema, false));
+            }
+            sb.append("\n)");
+        }
+        sb.append(" cluster by ").append(table.getClusterByText())
+          .append(" target_lag = ").append(ObjectDdl.quoted(table.getTargetLag()))
+          .append(" warehouse = ").append(SqlIdentifiers.spellCanonical(table.getWarehouse()));
+        if (table.getInitializationWarehouse() != null) {
+            sb.append(" initialization_warehouse = ")
+              .append(SqlIdentifiers.spellCanonical(table.getInitializationWarehouse()));
+        }
+        if (ObjectDdl.hasText(table.getComment())) {
+            sb.append(" COMMENT=").append(ObjectDdl.quoted(table.getComment()));
+        }
+        return sb.append("\n as ").append(SqlObject.withoutTrailingSemicolon(table.getQuery()).trim()).append(";")
             .toString();
     }
 

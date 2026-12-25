@@ -779,8 +779,9 @@ public class GrantRevokeHandler implements CommandHandler {
      * @param objectName the object's full name as privileges record it
      */
     private static void requireOwnDatabase(final DatabaseRole role, final String objectType, final String objectName) {
+        final String[] containers = GrantNames.containers(objectType, objectName);
         final String database = "DATABASE".equals(objectType) ? objectName
-            : objectName.indexOf('.') < 0 ? null : QualifiedName.parse(objectName).parts()[0];
+            : containers.length == 0 ? null : containers[0];
         if (database == null || !database.equals(role.getDatabase())) {
             throw new RuntimeException(SqlCompilationError.of("Privileges on objects of "
                 + (database == null ? "the account" : "database " + database)
@@ -1286,7 +1287,7 @@ public class GrantRevokeHandler implements CommandHandler {
             return false;
         }
         for (final FrostlakeParser.PrivilegeContext privilege : list.privilege()) {
-            if (privilege.privilegeLead().OWNERSHIP() != null) {
+            if (privilege.privilegeLead() != null && privilege.privilegeLead().OWNERSHIP() != null) {
                 return true;
             }
         }
@@ -1383,6 +1384,11 @@ public class GrantRevokeHandler implements CommandHandler {
             throw new RuntimeException("SQL compilation error:\nInvalid object type '" + (relation ? "TABLE" : objectType)
                 + "' for privilege 'DROP'.");
         }
+        // Which tables a warehouse keeps warm is a warehouse's alone to grant.
+        if ("MANAGE_ATTACHED_TABLES".equals(privilege) && !"WAREHOUSE".equals(objectType)) {
+            throw new RuntimeException("SQL compilation error:\nInvalid object type '" + (relation ? "TABLE" : objectType)
+                + "' for privilege 'MANAGE ATTACHED TABLES'.");
+        }
         // Live names a masking policy by the last word of its kind here.
         if ("SELECT".equals(privilege) && "MASKING_POLICY".equals(objectType)) {
             throw new RuntimeException("SQL compilation error:\nInvalid object type 'POLICY' for privilege 'SELECT'.");
@@ -1399,7 +1405,7 @@ public class GrantRevokeHandler implements CommandHandler {
 
     /**
      * The privileges a network policy, a network rule, a password, aggregation, authentication, join, packages,
-     * projection or privacy policy, a semantic view, a contact, a secret, a compute pool, an external volume, an
+     * projection, privacy or storage lifecycle policy, a semantic view, a contact, a secret, a compute pool, an external volume, an
      * integration or a task takes; null for another kind.
      */
     private static List<String> securityObjectPrivileges(final String objectType) {
@@ -1416,6 +1422,7 @@ public class GrantRevokeHandler implements CommandHandler {
             case "PACKAGES_POLICY":
             case "PROJECTION_POLICY":
             case "PRIVACY_POLICY":
+            case "STORAGE_LIFECYCLE_POLICY":
                 return List.of("APPLY");
             case "SEMANTIC_VIEW":
                 return List.of("MONITOR", "REFERENCES", "SELECT");
@@ -1508,6 +1515,7 @@ public class GrantRevokeHandler implements CommandHandler {
             case "PACKAGES_POLICY":
             case "PROJECTION_POLICY":
             case "PRIVACY_POLICY":
+            case "STORAGE_LIFECYCLE_POLICY":
             case "SEMANTIC_VIEW":
             case "CONTACT":
             case "SECRET":
