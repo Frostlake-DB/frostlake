@@ -17,6 +17,8 @@ package dev.frostlake.executor;
 
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableRefresh;
+import dev.frostlake.metastore.model.PartitionRuns;
+import dev.frostlake.metastore.model.PartitionRunsBuilder;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -168,81 +170,81 @@ final class DynamicTableDeltaMerge {
         Arrays.sort(moved, 0, movedCount);
         final boolean changes = inserted != 0 || deleted != 0;
         final boolean known = last.hasRowIds();
-        final int count = held - removed.length + coming;
-        final List<List<Object>> values = new ArrayList<>(count);
-        final List<String> ids = known ? new ArrayList<String>(count) : null;
-        final List<List<Object>> image = new ArrayList<>(count);
-        final List<Long> laid = new ArrayList<>(count);
-        final int[] newHashes = new int[count];
+        // Every list is the one before it with the rows that go taken out and the ones that come put in: what stays
+        // between two changes is copied as one block.
+        final List<List<Object>> comingValues = new ArrayList<>(coming);
+        final List<List<Object>> comingImage = new ArrayList<>(coming);
+        for (int a = 0; a < coming; a++) {
+            final int source = addedMatch[a];
+            final List<Object> read = comparedAsItIs[a] ? addedImage.get(a) : addedValues.get(a);
+            // A row that comes is the caller's own list, handed over: it is kept as it is.
+            comingValues.add(source >= 0 && DynamicTableRefreshRecorder.sameValues(last.rowAt(source), read)
+                ? last.rowAt(source) : read);
+            comingImage.add(source >= 0 ? before.get(source) : addedImage.get(a));
+        }
+        final List<List<Object>> values = ArrayRows.changed(last.keptRows(), removed, addedAt, comingValues);
+        final List<List<Object>> image = ArrayRows.changed(before, removed, addedAt, comingImage);
+        final List<String> ids = known ? ArrayRows.changed(last.keptRowIds(), removed, addedAt, addedIds) : null;
+        final int[] newHashes = new int[held - removed.length + coming];
+        final KeptRuns kept = new KeptRuns(held, removed, addedAt);
+        final PartitionRuns lying = PartitionRuns.of(partitions);
+        final PartitionRunsBuilder laid = new PartitionRunsBuilder();
         long copied = 0;
-        int r = 0;
         int a = 0;
         int m = 0;
         int at = 0;
-        // The partition asked about last and whether the refresh leaves it: rows of one partition stand together.
-        Long lastAsked = null;
-        boolean lastStays = false;
-        for (int place = 0; place <= held; place++) {
+        boolean more = kept.next();
+        while (more || a < coming) {
             while (a < coming && addedAt[a] == at) {
                 final int source = addedMatch[a];
-                final List<Object> read = comparedAsItIs[a] ? addedImage.get(a) : addedValues.get(a);
-                // A row that comes is the caller's own list, handed over: it is kept as it is.
-                values.add(source >= 0 && DynamicTableRefreshRecorder.sameValues(last.rowAt(source), read)
-                    ? last.rowAt(source) : read);
-                if (known) {
-                    ids.add(addedIds.get(a));
-                }
-                image.add(source >= 0 ? before.get(source) : addedImage.get(a));
                 newHashes[at] = addedHash[a];
-                if (!changes) {
-                    laid.add(partitions.get(source));
-                } else if (source >= 0 && !touched.contains(partitions.get(source))) {
-                    laid.add(partitions.get(source));
+                final Long was = source < 0 ? null : lying.get(source);
+                if (was != null && (!changes || !touched.contains(was))) {
+                    laid.add(was, 1);
                 } else {
-                    copied += source >= 0 ? 1 : 0;
-                    laid.add(DynamicTableRefreshComputed.FRESH);
+                    copied += was == null ? 0 : 1;
+                    laid.add(DynamicTableRefreshComputed.FRESH, 1);
                 }
                 a++;
                 at++;
             }
-            if (place == held) {
+            if (!more) {
                 break;
             }
-            if (r < removed.length && removed[r] == place) {
-                r++;
-                continue;
-            }
-            int source = place;
-            if (m < movedCount && (int) (moved[m] >>> 32) == place) {
-                source = (int) moved[m++];
-            }
-            values.add(last.rowAt(place));
-            if (known) {
-                ids.add(last.rowIdAt(place));
-            }
-            image.add(before.get(place));
-            newHashes[at] = hashes[place];
-            final Long was = source < 0 ? null : partitions.get(source);
-            if (!changes) {
-                laid.add(was);
-            } else {
-                if (was != null && was != lastAsked) {
-                    lastAsked = was;
-                    lastStays = !touched.contains(was);
+            System.arraycopy(hashes, kept.from(), newHashes, kept.to(), kept.length());
+            final int end = kept.from() + kept.length();
+            int place = kept.from();
+            int run = lying.runAt(place);
+            while (place < end) {
+                // The rows up to the next that takes another's partition, or to the end of the partition's run.
+                Long was = lying.partition(run);
+                int to = Math.min(end, lying.end(run));
+                if (m < movedCount) {
+                    final int next = (int) (moved[m] >>> 32);
+                    if (next == place) {
+                        final int source = (int) moved[m++];
+                        was = source < 0 ? null : lying.get(source);
+                        to = place + 1;
+                    } else {
+                        to = Math.min(to, next);
+                    }
                 }
-                if (was != null && lastStays) {
-                    laid.add(was);
+                if (was != null && (!changes || !touched.contains(was))) {
+                    laid.add(was, to - place);
                 } else {
-                    copied += was == null ? 0 : 1;
-                    laid.add(DynamicTableRefreshComputed.FRESH);
+                    copied += was == null ? 0 : to - place;
+                    laid.add(DynamicTableRefreshComputed.FRESH, to - place);
+                }
+                place = to;
+                if (place == lying.end(run)) {
+                    run++;
                 }
             }
-            at++;
+            at += kept.length();
+            more = kept.next();
         }
-        if (a != coming || at != count) {
-            throw new IllegalStateException("The rows that come do not stand at rising places of the table's rows");
-        }
-        final DynamicTableRefreshComputed computed = new DynamicTableRefreshComputed(last, values, ids, image, laid,
+        final DynamicTableRefreshComputed computed = new DynamicTableRefreshComputed(last, values, ids, image,
+            laid.build(),
             changes ? new long[] {inserted, copied, deleted, inserted + copied > 0 ? 1 : 0, touched.size()} : null,
             removed, addedAt);
         computed.hashes = newHashes;

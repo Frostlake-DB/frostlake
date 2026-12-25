@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * What a query reads, as a view tracking its changes and a dynamic table need it (live-verified).
@@ -78,6 +79,11 @@ import java.util.Set;
  * query it stands. A common table expression is none, whatever it reads.
  */
 public final class ChangeTrackedQuery {
+
+    /** The trees of the queries and of the CREATE statements read lately, by their texts (see {@link #parsed}). */
+    private static final BoundedParseCache<ParseTree> QUERIES = new BoundedParseCache<ParseTree>(256, 4096, 1L << 19);
+    private static final BoundedParseCache<ParseTree> SCRIPTS = new BoundedParseCache<ParseTree>(256, 4096, 1L << 19);
+    private static final AtomicLong PARSES = new AtomicLong();
 
     private static final String VALUES = "Change tracking is not supported on queries with 'VALUES'.";
     private static final String SUBQUERY = "Change tracking is not supported on queries with subquery expressions.";
@@ -795,10 +801,33 @@ public final class ChangeTrackedQuery {
         return query == null ? null : (FrostlakeParser.SelectStatementContext) query;
     }
 
+    /**
+     * The text's tree, parsed once however many refreshes and questions of one ask for it: a text's tree is the same
+     * whatever the session, and nothing that reads it changes it. A text that does not parse is parsed each time.
+     */
     private static ParseTree parsed(final String text, final boolean query) {
         if (text == null) {
             return null;
         }
+        final BoundedParseCache<ParseTree> trees = query ? QUERIES : SCRIPTS;
+        final ParseTree held = trees.get(text);
+        if (held != null) {
+            return held;
+        }
+        final ParseTree tree = parse(text, query);
+        if (tree != null) {
+            trees.put(text, tree);
+        }
+        return tree;
+    }
+
+    /** How many texts were parsed in this JVM: what a test counts. */
+    static long parsesMade() {
+        return PARSES.get();
+    }
+
+    private static ParseTree parse(final String text, final boolean query) {
+        PARSES.incrementAndGet();
         final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(text));
         lexer.removeErrorListeners();
         final FrostlakeParser parser = new FrostlakeParser(new CommonTokenStream(lexer));

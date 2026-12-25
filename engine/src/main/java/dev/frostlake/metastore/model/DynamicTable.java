@@ -78,10 +78,10 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     private final SharedCells sharedCells = new SharedCells();
     private List<List<Object>> refreshImage;
     /** The micro-partition each row of the refresh image lies in, in step with it; null where none was kept. */
-    private List<Long> imagePartitions;
+    private PartitionRuns imagePartitions;
     /** The rows each micro-partition holds, as counted over {@link #partitionRowsOf}; see {@link #partitions()}. */
     private Map<Long, Long> partitionRows;
-    private List<Long> partitionRowsOf;
+    private PartitionRuns partitionRowsOf;
     /**
      * Each input's micro-partitions as the last refresh read them, by the input's qualified name: each partition's
      * number and the rows it holds (see {@link #getInputPartitions}).
@@ -372,7 +372,9 @@ public class DynamicTable extends SqlObject implements RowsLocked {
     public List<Long> getImagePartitions() { return imagePartitions; }
 
     /** Keeps the micro-partition of each row of the refresh image, in step with it. */
-    public void setImagePartitions(final List<Long> partitions) { this.imagePartitions = partitions; }
+    public void setImagePartitions(final List<Long> partitions) {
+        this.imagePartitions = partitions == null ? null : PartitionRuns.of(partitions);
+    }
 
     /**
      * The table's micro-partitions now, each by its number with the rows it holds, oldest first: what a dynamic table
@@ -386,18 +388,20 @@ public class DynamicTable extends SqlObject implements RowsLocked {
             return held;
         }
         if (imagePartitions == null || imagePartitions.size() != refreshImage.size()) {
-            imagePartitions = new ArrayList<>();
-            final Long whole = Long.valueOf(SnapshotSequence.mark());
-            for (int i = 0; i < refreshImage.size(); i++) {
-                imagePartitions.add(whole);
-            }
+            final PartitionRunsBuilder whole = new PartitionRunsBuilder();
+            whole.add(Long.valueOf(SnapshotSequence.mark()), refreshImage.size());
+            imagePartitions = whole.build();
         }
         if (partitionRows == null || partitionRowsOf != imagePartitions) {
             // Counted once for each list of partitions: a refresh lays its rows out in a list of its own.
             final Map<Long, Long> counted = new LinkedHashMap<>();
-            for (final Long partition : imagePartitions) {
+            int start = 0;
+            for (int run = 0; run < imagePartitions.runs(); run++) {
+                final Long partition = imagePartitions.partition(run);
+                final long stand = imagePartitions.end(run) - start;
                 final Long rows = counted.get(partition);
-                counted.put(partition, rows == null ? 1L : rows + 1L);
+                counted.put(partition, Long.valueOf(rows == null ? stand : rows.longValue() + stand));
+                start = imagePartitions.end(run);
             }
             partitionRows = counted;
             partitionRowsOf = imagePartitions;
@@ -1007,7 +1011,7 @@ public class DynamicTable extends SqlObject implements RowsLocked {
                 refreshImage.add(new ArrayList<>(row));
             }
         }
-        imagePartitions = source.imagePartitions == null ? null : new ArrayList<>(source.imagePartitions);
+        imagePartitions = source.imagePartitions;
         for (final Map.Entry<String, Map<Long, Long>> input : source.inputPartitions.entrySet()) {
             inputPartitions.put(input.getKey(), new LinkedHashMap<>(input.getValue()));
         }

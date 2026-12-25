@@ -22,8 +22,10 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The names a select list gives its output columns, as an ORDER BY key reads them. A bare name inside a key
@@ -74,7 +76,21 @@ final class OrderKeyOutputNames {
      * @return the key's text, unchanged when it reads no output name
      */
     String expand(final ParserRuleContext key) {
-        return rewrite(key, false);
+        return rewrite(key, false, Collections.<Integer>emptySet(), null);
+    }
+
+    /**
+     * A key with every output name it reads written out but those of some items, which stay names: the caller binds
+     * them to the values the rows show. A key that is one such name alone, and a name a relation carries too, is
+     * written out as ever.
+     *
+     * @param key   the key as the statement spells it
+     * @param items the places of those items in the select list
+     * @param read  receives the places of the ones the key reads by name
+     * @return the key's text
+     */
+    String expandKeeping(final ParserRuleContext key, final Set<Integer> items, final Set<Integer> read) {
+        return rewrite(key, false, items, read);
     }
 
     /**
@@ -86,16 +102,17 @@ final class OrderKeyOutputNames {
      * @return the key's text, unchanged when nothing in it needs writing out
      */
     String expandOverGroups(final ParserRuleContext key) {
-        return rewrite(key, true);
+        return rewrite(key, true, Collections.<Integer>emptySet(), null);
     }
 
-    private String rewrite(final ParserRuleContext key, final boolean grouped) {
+    private String rewrite(final ParserRuleContext key, final boolean grouped, final Set<Integer> kept,
+                           final Set<Integer> read) {
         final List<TextReplacement> replacements = new ArrayList<>();
         final String whole = wholeKeyDefinition(key, grouped);
         if (whole != null) {
             return whole;
         }
-        collectOutputReads(key, grouped, false, replacements);
+        collectOutputReads(key, grouped, false, kept, read, replacements);
         return TextReplacement.apply(key, replacements);
     }
 
@@ -116,6 +133,7 @@ final class OrderKeyOutputNames {
     }
 
     private void collectOutputReads(final ParseTree node, final boolean grouped, final boolean aggregated,
+                                    final Set<Integer> kept, final Set<Integer> keptRead,
                                     final List<TextReplacement> out) {
         if (node instanceof FrostlakeParser.SelectStatementContext) {
             return;
@@ -123,6 +141,10 @@ final class OrderKeyOutputNames {
         if (node instanceof FrostlakeParser.QualifiedNameExprContext) {
             final FrostlakeParser.QualifiedNameExprContext name = (FrostlakeParser.QualifiedNameExprContext) node;
             final OutputColumn read = outputRead(name);
+            if (read != null && kept.contains(Integer.valueOf(read.item)) && !carriedByARelation(read.name)) {
+                keptRead.add(Integer.valueOf(read.item));
+                return;
+            }
             if (read != null && (!grouped || aggregated || carriedByARelation(read.name))) {
                 out.add(new TextReplacement(name, "(" + read.definition() + ")"));
             }
@@ -135,7 +157,7 @@ final class OrderKeyOutputNames {
                 && executor.getFunctionRegistry().hasAggregateFunction(call.functionName().getText());
         }
         for (int i = 0; i < node.getChildCount(); i++) {
-            collectOutputReads(node.getChild(i), grouped, inside, out);
+            collectOutputReads(node.getChild(i), grouped, inside, kept, keptRead, out);
         }
     }
 

@@ -17,6 +17,7 @@ package dev.frostlake.storage;
 
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.RandomAccess;
 
@@ -37,6 +38,13 @@ final class TrackedList<T> extends AbstractList<T> implements RandomAccess {
 
     private final ArrayList<T> held = new ArrayList<T>();
     private int changedFrom = UNCHANGED;
+    /** The lowest position an element came to or left since the last take: every element after it moved. */
+    private int movedFrom = UNCHANGED;
+    /** The chunks in which an element was replaced where it stands since the last take, or null for none. */
+    private BitSet replacedIn;
+    /** {@link #movedFrom} and {@link #replacedIn} as the last take found them. */
+    private int movedTaken = UNCHANGED;
+    private BitSet replacedTaken;
 
     @Override
     public T get(final int index) {
@@ -51,7 +59,15 @@ final class TrackedList<T> extends AbstractList<T> implements RandomAccess {
     @Override
     public T set(final int index, final T element) {
         final T before = held.set(index, element);
-        touch(index);
+        if (index < changedFrom) {
+            changedFrom = index;
+        }
+        if (index < movedFrom) {
+            if (replacedIn == null) {
+                replacedIn = new BitSet();
+            }
+            replacedIn.set(index / ChunkedList.CHUNK);
+        }
         return before;
     }
 
@@ -122,12 +138,30 @@ final class TrackedList<T> extends AbstractList<T> implements RandomAccess {
     int takeChangedFrom() {
         final int from = changedFrom;
         changedFrom = UNCHANGED;
+        movedTaken = movedFrom;
+        movedFrom = UNCHANGED;
+        replacedTaken = replacedIn;
+        replacedIn = null;
         return from;
+    }
+
+    /**
+     * Whether the elements of a full chunk were, at the last take ({@link #takeChangedFrom}), the ones the take before
+     * it found there: none was replaced in it, and none came or left at or before its end.
+     *
+     * @param chunk the chunk's number, below both lists' last full one
+     * @return whether a list taken then may share the chunk with the one taken before
+     */
+    boolean stood(final int chunk) {
+        return (chunk + 1L) * ChunkedList.CHUNK <= movedTaken && (replacedTaken == null || !replacedTaken.get(chunk));
     }
 
     private void touch(final int index) {
         if (index < changedFrom) {
             changedFrom = index;
+        }
+        if (index < movedFrom) {
+            movedFrom = index;
         }
     }
 }

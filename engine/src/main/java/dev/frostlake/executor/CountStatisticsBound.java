@@ -116,9 +116,11 @@ final class CountStatisticsBound {
      * an AVG, a COUNT of distinct values, a join, a grouping key or a filter they leave open takes a warehouse, and so
      * does a COUNT under a WHERE they prove false.
      *
+     * @param produced whether the clause answered a row: a WHERE that kept one is not false of every row, and the
+     *                 column's values are not looked at for it
      * @return whether the statistics answer the clause
      */
-    boolean answersFromStatistics() {
+    boolean answersFromStatistics(final boolean produced) {
         if (joined || table == null || ctx.selectList() == null) {
             return false;
         }
@@ -140,7 +142,7 @@ final class CountStatisticsBound {
             aggregates |= executor.hasAggregateFunctionInExpression(expr);
             fromStatistics &= readFromStatistics(new ExpressionAstBuilder().visit(expr));
         }
-        return aggregates ? fromStatistics && !isUnbounded() : prunesEveryRow();
+        return aggregates ? fromStatistics && !isUnbounded() : !produced && prunesEveryRow();
     }
 
     /** Whether the statistics answer an item: a COUNT, a MIN or a MAX, a constant, and arithmetic over those. */

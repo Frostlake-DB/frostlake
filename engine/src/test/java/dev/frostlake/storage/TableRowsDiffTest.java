@@ -96,6 +96,19 @@ public class TableRowsDiffTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void rowsRewrittenInPlaceAreComparedOverTheirOwnChunks() {
+        engine.execute("INSERT INTO t SELECT 100000 + SEQ4(), 0 FROM TABLE(GENERATOR(ROWCOUNT => 15480))");
+        final TableRowsState before = storage().rowsState();
+        engine.execute("UPDATE t SET v = 7 WHERE id IN (1, 2500)");
+        final TableRowsState now = storage().rowsState();
+        final long walked = TableRowsDiff.rowsWalked();
+        final TableRowsDiff diff = TableRowsDiff.between(before, now);
+        assertEquals(2L * ChunkedList.CHUNK, TableRowsDiff.rowsWalked() - walked, "the two chunks, of twenty");
+        assertEquals("[1, 2500]", Arrays.toString(diff.removed()));
+        assertEquals("[1, 2500]", Arrays.toString(diff.added()));
+    }
+
+    @Test
     public void rowsRemovedFromTheMiddleLeaveTheOthersInOrder() {
         final TableRowsState before = storage().rowsState();
         engine.execute("DELETE FROM t WHERE id IN (3, 1024, 4999)");

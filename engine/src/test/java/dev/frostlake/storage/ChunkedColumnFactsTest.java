@@ -88,9 +88,9 @@ public class ChunkedColumnFactsTest {
         engine.execute("INSERT INTO seen SELECT 30000, 123456789012, '2026-06-30'::DATE,"
             + " OBJECT_CONSTRUCT('m', 123456789012)::OBJECT(m NUMBER(38,0))");
         assertEquals(wide + " rows=" + (3 * 11 + ROWS + 11) + " facts=4", asked(TYPES));
-        // A row rewritten in the fifth chunk: that chunk and the ones behind it are new chunks.
+        // A row rewritten in the fifth chunk: that chunk and the last, which is not full, are new chunks.
         engine.execute("UPDATE seen SET n = 5 WHERE id = 4100");
-        assertEquals(wide + " rows=" + (3 * (6 * 1024 + 11) + ROWS + 11) + " facts=4", asked(TYPES));
+        assertEquals(wide + " rows=" + (3 * (1024 + 11) + ROWS + 11) + " facts=4", asked(TYPES));
         // The wide row goes: the facts narrow again.
         engine.execute("DELETE FROM seen WHERE id = 30000");
         assertEquals(narrow + " rows=" + (3 * 10 + ROWS + 10) + " facts=4", asked(TYPES));

@@ -23,6 +23,7 @@ import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.ChangeType;
 import dev.frostlake.metastore.model.Database;
+import dev.frostlake.metastore.model.DynamicTableRefresh;
 import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Stream;
@@ -58,6 +59,9 @@ public class StreamManager {
     private static final Logger logger = LoggerFactory.getLogger(StreamManager.class);
 
     private final Catalog catalog;
+    /** See {@link #refreshRowsCompared}. */
+    private static final AtomicLong REFRESH_ROWS_COMPARED = new AtomicLong();
+
     private final ConcurrentHashMap<String, AtomicLong> rowIdCounters;
     /** The engine's transactions, or null where none are wired (see {@link #setTransactions}). */
     private TransactionManager transactions;
@@ -436,6 +440,35 @@ public class StreamManager {
                                          final List<List<Object>> rows, final List<String> ids) {
         for (final Stream stream : streamsOver(StreamSourceType.DYNAMIC_TABLE, tableName)) {
             addRefreshChanges(stream, tableName, rows, ids);
+        }
+    }
+
+    /** How many rows of refreshes were compared with the images of streams, in this JVM: a count for tests. */
+    public static long refreshRowsCompared() {
+        return REFRESH_ROWS_COMPARED.get();
+    }
+
+    /**
+     * {@link #trackDynamicTableRefresh(String, List, List)} of a refresh: a stream whose image holds the refresh's very
+     * rows already - the refresh found nothing new - is left as it is, and no row is read for it.
+     *
+     * @param tableName its qualified name, DB.SCHEMA.NAME
+     * @param refresh   the refresh
+     */
+    public void trackDynamicTableRefresh(final String tableName, final DynamicTableRefresh refresh) {
+        List<List<Object>> rows = null;
+        List<String> ids = null;
+        for (final Stream stream : streamsOver(StreamSourceType.DYNAMIC_TABLE, tableName)) {
+            if (stream.imageHoldsRowsOf(refresh)) {
+                continue;
+            }
+            REFRESH_ROWS_COMPARED.addAndGet(refresh.size());
+            if (rows == null) {
+                rows = refresh.getRows();
+                ids = refresh.getRowIds();
+            }
+            addRefreshChanges(stream, tableName, rows, ids);
+            stream.setRefreshImageOf(refresh);
         }
     }
 

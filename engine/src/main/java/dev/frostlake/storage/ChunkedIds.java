@@ -127,6 +127,12 @@ public final class ChunkedIds extends AbstractList<Long> implements RandomAccess
         return shared << SHIFT;
     }
 
+    /** Whether a full chunk of this list is the very chunk another list keeps at its place. */
+    boolean sharesChunk(final int chunk, final ChunkedIds other) {
+        return chunk < chunks.length && chunk < other.chunks.length && chunks[chunk] == other.chunks[chunk]
+            && bases[chunk] == other.bases[chunk] && (chunk + 1) << SHIFT <= size && (chunk + 1) << SHIFT <= other.size;
+    }
+
     /** How many of this list's chunks are the very chunks of another list. */
     int chunksSharedWith(final ChunkedIds other) {
         int shared = 0;

@@ -23,12 +23,16 @@ import dev.frostlake.values.VariantValue;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -69,6 +73,46 @@ public class DynamicTableDeltaMergeTest {
             hashes[i] = DynamicTableRefreshRecorder.plainHash(image.get(i));
         }
         return hashes;
+    }
+
+    private static byte[] record(final DynamicTableRefreshComputed computed) {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try {
+            DynamicTableChangeRecord.write(computed, bytes);
+        } catch (final IOException unwritten) {
+            throw new UncheckedIOException(unwritten);
+        }
+        return bytes.toByteArray();
+    }
+
+    /**
+     * The record a write-ahead log keeps of a refresh by change, told run by run, is byte for byte the one told of
+     * the same rows one by one, but for the mark that says which it is.
+     */
+    private static void assertRecordTellsWhatEveryRowTells(final DynamicTableRefreshComputed byChange,
+                                                           final int[] removed, final int[] addedAt,
+                                                           final String where) {
+        final DynamicTableRefreshComputed oneByOne = new DynamicTableRefreshComputed(byChange.before, byChange.values,
+            byChange.ids, byChange.image, new ArrayList<Long>(byChange.laid), byChange.changed, null, null);
+        oneByOne.heldPartitions = new ArrayList<Long>(byChange.heldPartitions);
+        oneByOne.matched = new int[byChange.values.size()];
+        Arrays.fill(oneByOne.matched, -1);
+        int old = 0;
+        int r = 0;
+        for (int place = 0; place < oneByOne.matched.length; place++) {
+            if (Arrays.binarySearch(addedAt, place) >= 0) {
+                continue;
+            }
+            while (r < removed.length && removed[r] == old) {
+                r++;
+                old++;
+            }
+            oneByOne.matched[place] = old++;
+        }
+        final byte[] expected = record(oneByOne);
+        // After the two counts, whether the rows changed and the five numbers of what did.
+        expected[2 * Integer.BYTES + 1 + (byChange.changed == null ? 0 : byChange.changed.length * Long.BYTES)] = 1;
+        assertArrayEquals(expected, record(byChange), where);
     }
 
     /**
@@ -156,6 +200,7 @@ public class DynamicTableDeltaMergeTest {
                 addedValues, addedIds);
             final DynamicTableRefreshComputed byQuery = DynamicTableRefreshRecorder.diff(table, whole, wholeKnown);
             assertNull(DynamicTableDeltaVerifier.difference(byChange, byQuery), where);
+            assertRecordTellsWhatEveryRowTells(byChange, removed, addedAt, where);
             // A row that stays is the list the refresh before held.
             int kept = 0;
             g = 0;

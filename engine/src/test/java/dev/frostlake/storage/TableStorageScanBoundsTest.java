@@ -66,14 +66,16 @@ public class TableStorageScanBoundsTest extends BaseDatabaseTest {
     public void aScanDescribesTheRowsAsTheyStand() {
         assertEquals("[0..0, 10..10, 20..20]", bounds(scan()));
         final ChunkBounds first = scan().bounds(0, 1);
+        final ChunkBounds middle = scan().bounds(1, 1);
         final ChunkBounds last = scan().bounds(2, 1);
         assertSame(first, scan().bounds(0, 1), "a chunk nothing wrote keeps what was drawn from it");
 
-        // A row rewritten in the second chunk: the first chunk is the chunk it was, the others are new.
+        // A row rewritten in the second chunk: the other full chunks are the chunks they were.
         storage.update(1500, new Row(Long.valueOf(1500), Long.valueOf(77)));
         assertEquals("[0..0, 10..77, 20..20]", bounds(scan()));
         assertSame(first, scan().bounds(0, 1));
-        assertNotSame(last, scan().bounds(2, 1));
+        assertSame(last, scan().bounds(2, 1));
+        assertNotSame(middle, scan().bounds(1, 1));
 
         // A row appended: a fourth chunk of one row.
         storage.insert(new Row(Long.valueOf(9000), Long.valueOf(5)));

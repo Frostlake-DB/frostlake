@@ -56,7 +56,8 @@ public class ResultSet {
 
     public ResultSet(final List<ResultSetColumn> columns, final List<Row> rows) {
         this.columns = new ArrayList<>(columns);
-        this.rows = new ArrayList<>(rows);
+        // A list of its own; a scan's rows go on knowing the chunks they stand in, for who filters the result next.
+        this.rows = rows instanceof ScannedRows ? ((ScannedRows) rows).another() : new ArrayList<>(rows);
         this.currentRow = -1;
     }
 

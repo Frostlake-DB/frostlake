@@ -1003,6 +1003,14 @@ public class TableStorage implements RowsLocked {
         return FACT_ROWS_READ.get()[0];
     }
 
+    // The readings of every row of a relation for a column's bounds (see boundsRead).
+    private static final ThreadLocal<long[]> BOUNDS_READ = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
+
     /** Counts one reading of a table's every row for a plan's fact (see {@link #factsDrawn}). */
     public static void noteFactDrawn() {
         FACTS_DRAWN.get()[0]++;
@@ -1016,12 +1024,32 @@ public class TableStorage implements RowsLocked {
      * @return the two values; none where a row holds a NULL or there is no row
      */
     public static List<Object> boundsOf(final List<Row> rows, final int column) {
-        if (rows instanceof ChunkDescribed) {
-            final List<Object> told = boundsOfChunks((ChunkDescribed) rows, column);
+        final ChunkDescribed scan = rows instanceof ChunkDescribed ? (ChunkDescribed) rows : null;
+        if (scan != null) {
+            final List<Object> kept = scan.keptBounds(column);
+            final List<Object> told = kept != null ? kept : boundsOfChunks(scan, column);
             if (told != null) {
                 return told;
             }
         }
+        final List<Object> read = boundsRead(rows, column);
+        if (scan != null) {
+            scan.keepBounds(column, read);
+        }
+        return read;
+    }
+
+    /**
+     * How many times this thread read every row of a relation for a column's least and greatest value so far.
+     *
+     * @return the count
+     */
+    public static long boundsRead() {
+        return BOUNDS_READ.get()[0];
+    }
+
+    private static List<Object> boundsRead(final List<Row> rows, final int column) {
+        BOUNDS_READ.get()[0]++;
         Object least = null;
         Object greatest = null;
         for (final Row row : rows) {
@@ -1117,6 +1145,22 @@ public class TableStorage implements RowsLocked {
         synchronized (rows) {
             lastTakenRows = ChunkedList.of(trackedRows, lastTakenRows, trackedRows.takeChangedFrom());
             return new ScannedRows(trackedRows).describedBy(lastTakenRows, lastTakenRows.size(), columns);
+        }
+    }
+
+    /**
+     * {@link #scanBounded} with, index-aligned, the rows' identities, taken together with them: what a statement that
+     * writes some of the rows it reads knows them by.
+     *
+     * @param columns the positions of the columns to keep statistics of, or null for none
+     * @param ids     receives each row's identity
+     * @return the rows, the reader's own list
+     */
+    public List<Row> scanBoundedWithIds(final int[] columns, final List<Long> ids) {
+        StatementReadSet.note(this);
+        synchronized (rows) {
+            ids.addAll(rowIds);
+            return columns == null ? new ArrayList<>(rows) : scanBounded(columns);
         }
     }
 

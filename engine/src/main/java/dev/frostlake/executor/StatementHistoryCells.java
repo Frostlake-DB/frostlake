@@ -91,7 +91,7 @@ final class StatementHistoryCells {
         final String kind = QueryTypeNames.of(statement, executor);
         row.setQueryTypeName(kind);
         row.setTransactionId(transactionOf(transactions, lastBefore, lastAfter, kind));
-        final boolean warehouse = usesWarehouse(kind, effective, executor);
+        final boolean warehouse = usesWarehouse(kind, effective, executor, answersARow(results));
         // The statement is over: what its last select planned over is let go, whatever kind it was of.
         executor.forgetRunBound();
         row.setWarehouseSize(warehouse ? warehouseSize(catalog) : null);
@@ -178,7 +178,7 @@ final class StatementHistoryCells {
 
     /** Whether a warehouse runs a statement of this kind. */
     private static boolean usesWarehouse(final String kind, final FrostlakeParser.StatementContext statement,
-                                         final QueryExecutor executor) {
+                                         final QueryExecutor executor, final boolean produced) {
         switch (kind) {
             case "INSERT":
             case "UPDATE":
@@ -196,10 +196,16 @@ final class StatementHistoryCells {
                     && statement.ddlStatement().createStatement().TABLE() != null;
             case "SELECT":
             case "SELECT_FOR_UPDATE":
-                return statement != null && readsData(statement) && !executor.answeredFromStatistics(statement);
+                return statement != null && readsData(statement) && !executor.answeredFromStatistics(statement, produced);
             default:
                 return false;
         }
+    }
+
+    /** Whether a statement answered a row. */
+    private static boolean answersARow(final List<ResultSet> results) {
+        return results != null && !results.isEmpty() && results.get(results.size() - 1) != null
+            && results.get(results.size() - 1).getRowCount() > 0;
     }
 
     /** Whether a statement of this kind writes a table, whose rows it produces. */

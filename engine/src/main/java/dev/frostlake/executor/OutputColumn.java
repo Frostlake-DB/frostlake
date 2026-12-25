@@ -27,7 +27,8 @@ final class OutputColumn {
     /** Whether the column carries an expression of its own rather than a relation's column as it stands. */
     final boolean derived;
     private final OrderKeyOutputNames owner;
-    private final int item;
+    /** The select item that defines the column, or -1 for a star's. */
+    final int item;
     private final String starExpression;
 
     /**

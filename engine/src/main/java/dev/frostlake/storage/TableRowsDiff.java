@@ -16,6 +16,7 @@
 package dev.frostlake.storage;
 
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * What changed between two states of one table's rows: the positions, in the earlier state, of the rows that are
@@ -27,6 +28,9 @@ import java.util.Arrays;
  * table that was appended to is compared over its last chunk and the rows appended alone.
  */
 public final class TableRowsDiff {
+
+    /** How many rows were compared, in this JVM. */
+    private static final AtomicLong ROWS_WALKED = new AtomicLong();
 
     private final int[] removed;
     private final int[] added;
@@ -56,11 +60,21 @@ public final class TableRowsDiff {
         int j = shared;
         long last = shared > 0 ? now.id(shared - 1) : Long.MIN_VALUE;
         boolean first = shared == 0;
+        long walked = 0;
         while (j < newSize) {
             final long newId = now.id(j);
             if (!first && newId <= last) {
                 return null;
             }
+            if (i == j && j % ChunkedList.CHUNK == 0 && now.sharesChunk(j / ChunkedList.CHUNK, before)) {
+                // The same rows under the same identities, which rise in the earlier state: nothing to compare.
+                i += ChunkedList.CHUNK;
+                j += ChunkedList.CHUNK;
+                last = now.id(j - 1);
+                first = false;
+                continue;
+            }
+            walked++;
             first = false;
             last = newId;
             // The rows of the earlier state below this identity are gone.
@@ -82,11 +96,17 @@ public final class TableRowsDiff {
             }
             j++;
         }
+        ROWS_WALKED.addAndGet(walked);
         while (i < oldSize) {
             removed = grown(removed, removedCount);
             removed[removedCount++] = i++;
         }
         return new TableRowsDiff(Arrays.copyOf(removed, removedCount), Arrays.copyOf(added, addedCount));
+    }
+
+    /** How many rows of later states were compared since the class was loaded: a count for tests. */
+    public static long rowsWalked() {
+        return ROWS_WALKED.get();
     }
 
     private static int[] grown(final int[] held, final int used) {

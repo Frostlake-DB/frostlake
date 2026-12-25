@@ -129,7 +129,7 @@ public final class ChunkSkipping {
      * @return the judge, or null where the rows know no statistics or the filter opens with no conjunct on a
      *         column statistics are kept of
      */
-    static ChunkSkipping over(final Expression predicate, final List<Row> input,
+    public static ChunkSkipping over(final Expression predicate, final List<Row> input,
                               final RowExpressionEvaluator evaluator, final ExpressionEvaluator typer) {
         if (!(input instanceof ChunkDescribed) || input.isEmpty()) {
             return null;
@@ -179,7 +179,7 @@ public final class ChunkSkipping {
      * @param chunk the chunk's number
      * @return whether the chunk's rows need not be read
      */
-    boolean skips(final int chunk) {
+    public boolean skips(final int chunk) {
         final boolean proven = provenFalse(chunk);
         CHUNKS.get()[proven ? 1 : 0]++;
         if (proven) {
@@ -196,7 +196,7 @@ public final class ChunkSkipping {
      * @param evaluated how many rows the filter evaluated
      * @param kept      how many it kept
      */
-    void done(final long evaluated, final int kept) {
+    public void done(final long evaluated, final int kept) {
         if (LOGGER.isDebugEnabled()) {
             LOGGER.debug("filter on a clustering key: chunks read {} of {}, rows evaluated {} of {}, kept {}",
                 Integer.valueOf(read), Integer.valueOf(read + skipped), Long.valueOf(evaluated),
@@ -422,7 +422,7 @@ public final class ChunkSkipping {
     }
 
     /** Whether an operand is a column's bare name: no positional reference, no hierarchy operator over it. */
-    private static boolean isColumn(final Expression operand) {
+    static boolean isColumn(final Expression operand) {
         if (operand == null || operand.getClass() != ColumnReferenceExpression.class) {
             return false;
         }
@@ -432,7 +432,7 @@ public final class ChunkSkipping {
     }
 
     /** A row of the relation's width holding a mark of its own at each position. */
-    private static Row marks(final int width) {
+    static Row marks(final int width) {
         final List<Object> values = new ArrayList<Object>(width);
         for (int i = 0; i < width; i++) {
             values.add(new String("mark"));
@@ -454,6 +454,11 @@ public final class ChunkSkipping {
         } catch (final RuntimeException unresolved) {
             return -1;
         }
+        return positionOf(read, marks);
+    }
+
+    /** Which of the marks a value is, or -1 where it is none. */
+    static int positionOf(final Object read, final Row marks) {
         for (int i = 0; i < marks.size(); i++) {
             if (marks.getValue(i) == read) {
                 return i;

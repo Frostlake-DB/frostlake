@@ -18,6 +18,7 @@ package dev.frostlake.executor;
 
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableRefresh;
+import dev.frostlake.metastore.model.PartitionRuns;
 
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -78,20 +79,28 @@ final class DynamicTableChangeRecord {
         }
         final boolean byChange = computed.removedAt != null;
         out.writeBoolean(byChange);
-        final int[] from = byChange ? stayed(held, count, computed.removedAt, computed.addedAt)
-            : matched(computed, before);
-        writeRuns(out, from);
-        writePartitions(out, partitionsBefore, computed.laid, from);
-        writeIdentities(out, computed.ids, before, from);
+        // The places of the rows the refresh before does not hold.
+        final int[] written;
+        if (byChange) {
+            written = computed.addedAt;
+            writeRuns(out, held, computed.removedAt, written);
+            writePartitions(out, PartitionRuns.of(partitionsBefore), PartitionRuns.of(computed.laid),
+                computed.removedAt, written);
+            writeIdentities(out, computed.ids, written);
+        } else {
+            final int[] from = matched(computed, before);
+            writeRuns(out, from);
+            writePartitions(out, partitionsBefore, computed.laid, from);
+            writeIdentities(out, computed.ids, before, from);
+            written = unmatched(from);
+        }
         out.flush();
         final ObjectOutputStream rows = new ObjectOutputStream(out);
         final ArrayList<ArrayList<Object>> batch = new ArrayList<ArrayList<Object>>();
-        for (int r = 0; r < count; r++) {
-            if (from[r] < 0) {
-                batch.add(new ArrayList<Object>(computed.values.get(r)));
-                if (batch.size() == BATCH) {
-                    writeBatch(rows, batch);
-                }
+        for (final int r : written) {
+            batch.add(new ArrayList<Object>(computed.values.get(r)));
+            if (batch.size() == BATCH) {
+                writeBatch(rows, batch);
             }
         }
         if (!batch.isEmpty()) {
@@ -121,28 +130,121 @@ final class DynamicTableChangeRecord {
         batch.clear();
     }
 
-    /** For a refresh by change, the place each row stood at in the refresh before, or -1 for a row that came. */
-    private static int[] stayed(final int held, final int count, final int[] removed, final int[] added) {
-        final int[] from = new int[count];
+    /** {@link #writeRuns(DataOutputStream, int[])} of a refresh by change, from what it changed. */
+    private static void writeRuns(final DataOutputStream out, final int held, final int[] removed, final int[] added)
+            throws IOException {
+        final KeptRuns kept = new KeptRuns(held, removed, added);
+        int at = 0;
+        while (kept.next()) {
+            if (kept.to() > at) {
+                out.writeInt(-1);
+                out.writeInt(kept.to() - at);
+            }
+            out.writeInt(kept.from());
+            out.writeInt(kept.length());
+            at = kept.to() + kept.length();
+        }
+        final int count = held - removed.length + added.length;
+        if (count > at) {
+            out.writeInt(-1);
+            out.writeInt(count - at);
+        }
+    }
+
+    /**
+     * {@link #writePartitions(DataOutputStream, List, List, int[])} of a refresh by change: what is told of the rows
+     * that stay is told run by run.
+     */
+    private static void writePartitions(final DataOutputStream out, final PartitionRuns before,
+                                        final PartitionRuns laid, final int[] removed, final int[] added)
+            throws IOException {
+        final Map<Long, Integer> places = new LinkedHashMap<Long, Integer>();
+        for (int run = 0; run < before.runs(); run++) {
+            if (!places.containsKey(before.partition(run))) {
+                places.put(before.partition(run), Integer.valueOf(places.size()));
+            }
+        }
+        final boolean[] anew = new boolean[places.size()];
+        final boolean[] seen = new boolean[places.size()];
+        final KeptRuns first = new KeptRuns(before.size(), removed, added);
+        while (first.next()) {
+            for (int at = first.from(); at < first.from() + first.length();) {
+                final int run = before.runAt(at);
+                final int place = places.get(before.partition(run)).intValue();
+                if (!seen[place]) {
+                    seen[place] = true;
+                    anew[place] = laid.get(first.to() + at - first.from()).equals(DynamicTableRefreshComputed.FRESH);
+                }
+                at = before.end(run);
+            }
+        }
+        out.writeInt(places.size());
+        for (final boolean written : anew) {
+            out.writeBoolean(written);
+        }
+        int[] elsewhere = new int[16];
+        int told = 0;
+        final KeptRuns kept = new KeptRuns(before.size(), removed, added);
+        boolean more = kept.next();
         int a = 0;
-        int r = 0;
-        int old = 0;
-        for (int at = 0; at < count; at++) {
-            if (a < added.length && added[a] == at) {
+        int at = 0;
+        while (more || a < added.length) {
+            final boolean came = a < added.length && added[a] == at;
+            final int lies = laid.runAt(at);
+            final int place = laid.partition(lies).equals(DynamicTableRefreshComputed.FRESH) ? ADDED
+                : places.get(laid.partition(lies)).intValue();
+            int to = at + 1;
+            int supposed = ADDED;
+            if (came) {
                 a++;
-                from[at] = -1;
-                continue;
+            } else {
+                final int old = kept.from() + at - kept.to();
+                final int lay = before.runAt(old);
+                final int was = places.get(before.partition(lay)).intValue();
+                supposed = anew[was] ? ADDED : was;
+                to = Math.min(kept.to() + kept.length(), Math.min(laid.end(lies), at + before.end(lay) - old));
             }
-            while (r < removed.length && removed[r] == old) {
-                r++;
-                old++;
+            for (int r = at; place != supposed && r < to; r++) {
+                if (told + 2 > elsewhere.length) {
+                    elsewhere = Arrays.copyOf(elsewhere, elsewhere.length * 2);
+                }
+                elsewhere[told++] = r;
+                elsewhere[told++] = place;
             }
-            from[at] = old++;
+            at = to;
+            if (more && at == kept.to() + kept.length()) {
+                more = kept.next();
+            }
         }
-        if (a != added.length || old + removed.length - r != held) {
-            throw new IllegalStateException("A refresh's change does not lead from the rows held to its rows");
+        out.writeInt(told / 2);
+        for (int i = 0; i < told; i++) {
+            out.writeInt(elsewhere[i]);
         }
-        return from;
+    }
+
+    /** {@link #writeIdentities} of a refresh by change: a row that stays keeps its identity. */
+    private static void writeIdentities(final DataOutputStream out, final List<String> ids, final int[] added)
+            throws IOException {
+        out.writeBoolean(ids != null);
+        if (ids == null) {
+            return;
+        }
+        for (final int r : added) {
+            out.writeUTF(ids.get(r));
+        }
+        out.writeInt(0);
+    }
+
+    /** The places of the rows that are kept as none of the refresh before. */
+    private static int[] unmatched(final int[] from) {
+        final int[] places = new int[from.length];
+        int count = 0;
+        for (int r = 0; r < from.length; r++) {
+            if (from[r] < 0) {
+                places[count++] = r;
+            }
+        }
+        return Arrays.copyOf(places, count);
     }
 
     /** For a refresh by the whole query, the place of the row of the refresh before that each row is kept as. */

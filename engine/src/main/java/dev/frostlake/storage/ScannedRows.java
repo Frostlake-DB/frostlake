@@ -78,6 +78,34 @@ public final class ScannedRows extends ArrayList<Row> implements ChunkDescribed 
         return this;
     }
 
+    /** Whether the list is the scan's rows unchanged, every one of them standing in a chunk that is known. */
+    private boolean isWhole() {
+        return source != null && !rewritten && modCount == stamp && described == size();
+    }
+
+    @Override
+    public List<Object> keptBounds(final int column) {
+        return isWhole() ? source.columnBounds(column) : null;
+    }
+
+    @Override
+    public void keepBounds(final int column, final List<Object> leastAndGreatest) {
+        if (isWhole()) {
+            source.keepColumnBounds(column, leastAndGreatest);
+        }
+    }
+
+    /**
+     * The rows as another reader's list, which knows what this one knows of their chunks and forgets it when it is
+     * changed itself.
+     *
+     * @return the list
+     */
+    ScannedRows another() {
+        final ScannedRows same = new ScannedRows(this);
+        return source == null || rewritten || modCount != stamp ? same : same.describedBy(source, described, columns);
+    }
+
     @Override
     public int chunks() {
         return (size() + CHUNK_ROWS - 1) / CHUNK_ROWS;

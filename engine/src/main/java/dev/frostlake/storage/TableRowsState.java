@@ -116,6 +116,11 @@ public final class TableRowsState {
         return -1;
     }
 
+    /** Whether the full chunk that begins at a position holds the same rows, with the same identities, in both. */
+    boolean sharesChunk(final int chunk, final TableRowsState other) {
+        return rows.sharesChunk(chunk, other.rows) && ids.sharesChunk(chunk, other.ids);
+    }
+
     /** How many rows, from the first on, this state keeps in the very chunks another keeps them in. */
     int leadingSharedWith(final TableRowsState other) {
         return Math.min(rows.leadingSharedWith(other.rows), ids.leadingSharedWith(other.ids));

@@ -24,13 +24,18 @@ import dev.frostlake.executor.RelationBody;
 import dev.frostlake.executor.ViewBodyRows;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionSource;
+import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
 import dev.frostlake.executor.expressions.RowOrdinalCell;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
 import dev.frostlake.metastore.model.Table;
+import dev.frostlake.storage.ChunkDescribed;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.RowsProjectedOnRead;
+import dev.frostlake.types.DataType;
+import dev.frostlake.types.DateTimeType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -207,6 +212,10 @@ public class ProjectOperator implements Operator {
         }
 
         spellItems();
+        final List<Row> onRead = projectedOnRead(input, parsedExpressions, context);
+        if (onRead != null) {
+            return onRead;
+        }
         final RowOrdinalCell ordinals = RowOrdinal.cell();
         // The select list names its query's WHERE for the rows it computes; whatever runs inside a row and names
         // another gives this one back before the row is done, so it is named once for them all.
@@ -260,6 +269,62 @@ public class ProjectOperator implements Operator {
             input.size(), projectedRows.size(), projectionExpressions.size());
 
         return projectedRows;
+    }
+
+    /**
+     * The projection of a relation's body - a view's, a derived table's - whose every item is a column of the scan it
+     * reads, one of them a clustering key's: rows made as they are read, which know their chunks' statistics (see
+     * {@link RowsProjectedOnRead}). A column is read then as it is stored, so nothing is left to be raised or to happen
+     * for a row nobody reads. Which column an item reads is told by the items themselves, computed over a row of marks.
+     *
+     * @return the rows, or null where the projection is another, or one of its columns is read in the session's zone
+     */
+    private List<Row> projectedOnRead(final List<Row> input, final List<Expression> parsedExpressions,
+                                      final OperatorContext context) {
+        if (!(input instanceof ChunkDescribed) || input.isEmpty() || !RelationBody.isActive() || baseBindings != null
+                || whereAliasValues != null && !whereAliasValues.isEmpty() || QueryMemory.isLimited()
+                || context == null || context.getTable() == null
+                || context.getTable().columnCount() != input.get(0).size()) {
+            return null;
+        }
+        final Table table = context.getTable();
+        for (final Expression item : parsedExpressions) {
+            if (!ChunkSkipping.isColumn(item) && !isNull(item)) {
+                return null;
+            }
+        }
+        final Row marks = ChunkSkipping.marks(table.columnCount());
+        final int[] sources = new int[parsedExpressions.size()];
+        boolean onKey = false;
+        final Map<String, Object> rowAliasValues = beginRowAliases();
+        for (int i = 0; i < sources.length; i++) {
+            final Object read;
+            try {
+                read = cellValue(i, marks, rowAliasValues, parsedExpressions, context);
+            } catch (final RuntimeException unread) {
+                return null;
+            }
+            // A column nobody reads is projected as a NULL.
+            sources[i] = read == null ? RowsProjectedOnRead.NONE : ChunkSkipping.positionOf(read, marks);
+            if (read != null) {
+                if (sources[i] < 0 || isZoned(table.columnAt(sources[i]).getDataType())) {
+                    return null;
+                }
+                onKey |= ((ChunkDescribed) input).describes(sources[i]);
+            }
+            if (aliasKeys[i] != null) {
+                rowAliasValues.put(aliasKeys[i], read);
+            }
+        }
+        return onKey ? RowsProjectedOnRead.of(input, sources) : null;
+    }
+
+    private static boolean isNull(final Expression item) {
+        return item.getClass() == LiteralExpression.class && ((LiteralExpression) item).getValue() == null;
+    }
+
+    private static boolean isZoned(final DataType type) {
+        return type instanceof DateTimeType && ((DateTimeType) type).hasTimeZone();
     }
 
     /**

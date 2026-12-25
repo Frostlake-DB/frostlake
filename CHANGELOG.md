@@ -750,6 +750,22 @@ for exactly that reason.
 
 ### Fixed
 
+- **An aliased item that draws anew has one value a row, whatever reads it**: `SELECT id, SEQ4() AS s FROM t QUALIFY
+  ROW_NUMBER() OVER (ORDER BY s) > 0` showed `s = 0` on every row, and so did a `QUALIFY s < 10` read and an `ORDER BY s`
+  beside a key that is no output. An expression over the alias - `RANK() OVER (ORDER BY HASH(s))`, `MAX(s + 1) OVER ()`,
+  `ORDER BY ABS(s)`, `QUALIFY n > 0` where `n` is an item over `s` - drew `RANDOM()`, `UNIFORM`, `UUID_STRING()`,
+  `RANDSTR` or a NEXTVAL again, so rows were ranked, sorted or kept by values they did not show. A SEQ call a QUALIFY
+  writes itself numbers the rows too. Over a join a WHERE's item is still computed again for the rows shown, as an
+  account does.
+- **An item beside a window reads the items before it**: `SELECT id + 1 AS s, s || '-' || ROW_NUMBER() OVER (ORDER BY id)`
+  read the name `s` as the text `S`.
+- **A UNION ALL whose arms read one relation holds each row twice, as a row of its own**: over `SELECT * FROM t UNION
+  ALL SELECT * FROM t` - a table, a CTE or a view - a ROW_NUMBER, a running SUM, LAG, LEAD, FIRST_VALUE or NTILE in the
+  select list beside a QUALIFY showed the second row's value for both (`2, 2` for `1, 2`), and an aliased `SEQ4()` or
+  `RANDOM()` that a WHERE, a QUALIFY or a window read was one value for the two.
+- **An argument of a lateral table function that names a column both sides of a USING or NATURAL join carry is
+  refused**: `FROM p JOIN q USING (id), LATERAL FLATTEN(INPUT => a)` with `a` in both answered no rows, and is
+  `ambiguous column name 'A'` as the comma join is. The join's key is still read by its bare name.
 - **`SHOW REPLICATION DATABASES` lists what the role sees** (documented): a database it holds a privilege on, or every
   one under MANAGE GRANTS; it listed them all.
 - **SHOW GRANTS spells an account object's name whole**: a warehouse, database, user, integration, network policy or
@@ -2132,6 +2148,31 @@ for exactly that reason.
 
 ### Changed
 
+- **An UPDATE, a DELETE and a MERGE skip the chunks of a clustered table their condition cannot match**, as a SELECT's
+  filter does: every row of the target was evaluated. Over 500,000 rows clustered by tenant a DELETE that matches
+  nothing takes 4 ms of processor time where it took 115, an UPDATE of one row 16 ms (119), a MERGE of 1,000 rows
+  into one tenant 21 ms (262). The rows written, the counts and the refusals are what they were.
+- **A filter over a view skips the chunks of the clustered table below it** where the view selects plain columns,
+  renamed or not, through views of views too: 8 ms where it took 68, and 12 ms (153) through two views, the second
+  renaming the key. A view that computes a column or filters, and a table or view under a policy, is read whole.
+- **`ARRAY_CONTAINS` pairs the rows of a comma join, and arrays read by a path**: `FROM a, b WHERE
+  ARRAY_CONTAINS(a.x::VARIANT, b.v:tags)` compared every pair. 3,000 values against 1,000 documents: about 30 ms where
+  it took 1.9 s.
+- **A column's least and greatest value are read once for as long as a dynamic table's rows stand**, where a
+  statement's filter asks for them, and not at all where the statement answered a row; they were read from every row
+  for each statement.
+- **What a dynamic table's refresh costs beside its query follows what changed, not the table**: a refresh that found
+  nothing new compared every row with the refresh before it, holding the engine, and copied every row for a stream on
+  the table; it now tells by the lists the two hold and looks at no row. A refresh by the change of its input went
+  through the input, the table's rows, their identities and their micro-partitions one by one; it now goes through the
+  rows that came, went or were asked about, and takes over what stands between them as blocks. A row updated in place
+  leaves the rest of its table's rows shared between the states a refresh compares, where every row behind it was
+  copied and compared. And a dynamic table's query is parsed once, not several times a refresh. Rows, their order,
+  streams, time travel, partitions and the write-ahead log's records are what they were.
+- **A QUALIFY over a ROW_NUMBER whose keys are columns of one table numbers the rows in one pass**: `QUALIFY
+  ROW_NUMBER() OVER (PARTITION BY k ORDER BY id DESC) = 1` read each key two or three times a row and kept several maps
+  a partition, which was the larger part of refreshing a dynamic table that keeps the latest row of each key when many
+  rows had come. Each key is read once a row. The rows kept and what a key refuses are what they were.
 - **An IN over a stored table that draws is computed once for the statement**: `k IN (SELECT i.k FROM i WHERE UNIFORM(1, 9,
   RANDOM()) > 1)` ran its subquery again, and drew again, for every outer row; an account matches every row against one
   set of members (live-verified: a thousand rows are kept together or not at all). 2,000 by 2,000 rows: about 30 ms

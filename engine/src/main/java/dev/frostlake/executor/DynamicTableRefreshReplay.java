@@ -199,7 +199,7 @@ public final class DynamicTableRefreshReplay {
         final DynamicTableRefresh left = dynamicTable.lastRefresh();
         final String qualified = refresh.database + "." + refresh.schema + "." + refresh.table;
         if (!streams.streamsOver(StreamSourceType.DYNAMIC_TABLE, qualified).isEmpty()) {
-            streams.trackDynamicTableRefresh(qualified, left.getRows(), left.getRowIds());
+            streams.trackDynamicTableRefresh(qualified, left);
         }
         history.noteLoggedRefresh(refresh.history.getQueryId(), SnapshotSequence.current());
     }

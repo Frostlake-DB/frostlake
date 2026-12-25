@@ -183,7 +183,8 @@ public class JoinOperator implements Operator {
     }
 
     /**
-     * Propose the pairs of a condition that {@code ARRAY_CONTAINS} leads by the members the two sides hold.
+     * Propose the pairs of a condition that {@code ARRAY_CONTAINS} leads - the join's own, or for a comma join the
+     * WHERE that is applied to what it answers - by the members the two sides hold.
      *
      * @param key the key
      * @return this operator
@@ -216,6 +217,15 @@ public class JoinOperator implements Operator {
             // cartesian product is never built.
             if (leftKeyIdx != null && rightKeyIdx != null) {
                 return executeHashJoin(leftRows);
+            }
+            if (memberKey != null && !leftRows.isEmpty() && !rightRows.isEmpty()) {
+                // The WHERE the key was read from judges every pair proposed, and the first one in any case: what it
+                // is refused for whatever the rows hold is raised there.
+                final List<List<Integer>> candidates = memberKey.candidates(leftRows, rightRows);
+                if (candidates != null) {
+                    candidates.set(0, withFirst(candidates.get(0)));
+                    return executeCandidateJoin(leftRows, candidates);
+                }
             }
             return executeCrossJoin(leftRows);
         }
@@ -346,6 +356,17 @@ public class JoinOperator implements Operator {
         return resultRows;
     }
 
+    /** Candidates with the first right row among them. */
+    private static List<Integer> withFirst(final List<Integer> candidates) {
+        if (!candidates.isEmpty() && candidates.get(0).intValue() == 0) {
+            return candidates;
+        }
+        final List<Integer> with = new ArrayList<>(candidates.size() + 1);
+        with.add(Integer.valueOf(0));
+        with.addAll(candidates);
+        return with;
+    }
+
     /**
      * As {@link #executeConditionalJoin}, judging for each left row the right rows proposed for it alone.
      *
@@ -362,7 +383,7 @@ public class JoinOperator implements Operator {
             compared += candidates.get(l).size();
             for (final int idx : candidates.get(l)) {
                 final Row rightRow = rightRows.get(idx);
-                if (evaluateCondition(leftRow, rightRow)) {
+                if (matchesBeyondKeys(leftRow, rightRow)) {
                     resultRows.add(QueryMemory.charged(combineRows(leftRow, rightRow)));
                     leftMatchFound = true;
                     matchedRight[idx] = true;

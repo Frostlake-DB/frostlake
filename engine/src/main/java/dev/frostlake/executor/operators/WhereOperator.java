@@ -86,6 +86,11 @@ public class WhereOperator implements Operator {
         return ROWS_EVALUATED.get()[0];
     }
 
+    /** Counts a row evaluated by a filter that is no such operator: a written table's (see {@link #rowsEvaluated}). */
+    public static void noteEvaluated() {
+        ROWS_EVALUATED.get()[0]++;
+    }
+
     public WhereOperator(final String whereExpression) {
         this(whereExpression, WhereEvaluationMode.SIMPLE);
     }

@@ -15,6 +15,8 @@
  */
 package dev.frostlake.storage;
 
+import java.util.List;
+
 /**
  * Rows a scan read that know the statistics of the chunks they were stored in: what a filter on a clustering key
  * asks before it reads a chunk's rows (see {@link ChunkBounds}). A chunk is the rows at
@@ -45,4 +47,25 @@ public interface ChunkDescribed {
      * @return the statistics, or null where none describe those rows
      */
     ChunkBounds bounds(int chunk, int column);
+
+    /**
+     * The least and the greatest value of a column over all the rows, where they were read for a statement before and
+     * the rows still are the ones that were scanned (see {@link ChunkBoundsSource#columnBounds}).
+     *
+     * @param column the column's position in a row, one of a clustering key or not
+     * @return the two values, none where a row holds a NULL or there is no row; null where they are not known
+     */
+    default List<Object> keptBounds(final int column) {
+        return null;
+    }
+
+    /**
+     * Keeps what {@link #keptBounds} answers from now on, where the rows still are the ones that were scanned.
+     *
+     * @param column           the column's position in a row
+     * @param leastAndGreatest the two values, none where a row holds a NULL or there is no row
+     */
+    default void keepBounds(final int column, final List<Object> leastAndGreatest) {
+        // Rows that are kept nowhere are read again.
+    }
 }

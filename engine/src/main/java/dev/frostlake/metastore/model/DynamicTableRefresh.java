@@ -42,6 +42,8 @@ public final class DynamicTableRefresh {
 
     /** Numbers the lists of rows the refreshes of an engine keep (see {@link #rowsVersion()}). */
     private static final AtomicLong VERSIONS = new AtomicLong();
+    /** How many rows {@link #sharing} compared. */
+    private static final AtomicLong ROWS_COMPARED = new AtomicLong();
 
     private final long sequence;
     private final long millis;
@@ -235,6 +237,21 @@ public final class DynamicTableRefresh {
         return Collections.unmodifiableList(rows);
     }
 
+    /**
+     * The very list the refresh keeps its rows in, for a later refresh that takes over what stays of it: no caller
+     * changes it.
+     *
+     * @return the rows
+     */
+    public List<List<Object>> keptRows() {
+        return rows;
+    }
+
+    /** The very list the refresh keeps its rows' identities in, or null; no caller changes it. */
+    public List<String> keptRowIds() {
+        return rowIds;
+    }
+
     /** How many rows the refresh left. */
     public int size() {
         return rows.size();
@@ -286,9 +303,10 @@ public final class DynamicTableRefresh {
      * @return the refresh to keep in place of this one
      */
     public DynamicTableRefresh sharing(final DynamicTableRefresh before) {
-        if (before == null || before == this) {
+        if (before == null || before == this || holdsSameAs(before)) {
             return this;
         }
+        ROWS_COMPARED.addAndGet(rows.size());
         final int count = rows.size();
         final int overlap = Math.min(count, before.rows.size());
         final List<List<Object>> kept = new ArrayList<>(count);
@@ -361,6 +379,27 @@ public final class DynamicTableRefresh {
             }
         }
         return shared;
+    }
+
+    /**
+     * Whether this refresh holds the very list of rows and the very list of identities another does, which a refresh
+     * that found nothing new does with the one before it: told without looking at a row.
+     *
+     * @param other the other refresh
+     * @return whether the two keep the same lists
+     */
+    public boolean holdsSameAs(final DynamicTableRefresh other) {
+        return rows == other.rows && rowIds == other.rowIds;
+    }
+
+    /**
+     * How many rows were compared to find those a refresh shares with the one before it, in this JVM: a count for tests
+     * of what keeping a refresh costs.
+     *
+     * @return the count
+     */
+    public static long rowsCompared() {
+        return ROWS_COMPARED.get();
     }
 
     /** Whether this refresh and another keep one list of rows: nothing changed between them. */

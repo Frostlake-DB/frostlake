@@ -42,6 +42,7 @@ import dev.frostlake.executor.expressions.RowOrdinal;
 import dev.frostlake.executor.expressions.SortKeyRole;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnaryOperationExpression;
+import dev.frostlake.executor.expressions.VolatileCalls;
 import dev.frostlake.executor.operators.WhereAliasValues;
 import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.functions.MultiArgumentAccumulator;
@@ -107,6 +108,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1019,13 +1021,7 @@ final class WindowFunctionEvaluator {
         // Expose this query's SELECT aliases so a PARTITION BY / window ORDER BY can reference one; saved and
         // restored so a nested subquery's window computation doesn't leak its aliases back out.
         final Map<String, String> savedAliases = beginWindowAliasScope(ctx, rowsAreProjected);
-        final Map<Row, Long> savedOrdinals = state().windowRowOrdinals;
-        state().windowRowOrdinals = new IdentityHashMap<>();
-        if (!rowsAreProjected) {
-            for (int rowIdx = 0; rowIdx < rows.size(); rowIdx++) {
-                state().windowRowOrdinals.put(rows.get(rowIdx), Long.valueOf(rowIdx));
-            }
-        }
+        final Map<Row, Long> savedOrdinals = beginRowNumbers(rowsAreProjected ? null : rows);
         try {
 
         // Plan-time: a FILE argument to a window aggregate is rejected before any row is computed.
@@ -1101,7 +1097,7 @@ final class WindowFunctionEvaluator {
 
         return results;
         } finally {
-            state().windowRowOrdinals = savedOrdinals;
+            endRowNumbers(savedOrdinals);
             endWindowAliasScope(savedAliases);
         }
     }
@@ -1126,7 +1122,7 @@ final class WindowFunctionEvaluator {
     }
 
     /** Compute and keep, row by row in select-list order, the aliases {@code calls} read (see aliasValues). */
-    private void keepAliasesRead(final List<Row> rows, final FrostlakeParser.SelectClauseContext ctx,
+    void keepAliasesRead(final List<Row> rows, final FrostlakeParser.SelectClauseContext ctx,
                                  final Table table, final List<FrostlakeParser.FunctionCallExprContext> calls) {
         if (state().aliasValues == null || state().windowSelectAliases.isEmpty()) {
             return;
@@ -1185,16 +1181,152 @@ final class WindowFunctionEvaluator {
     }
 
     private Object evaluateOverItsRow(final String text, final Row row, final Table table) {
+        final Map<String, Object> drawn = drawnValues(text, row, table);
         final Long ordinal = row == null ? null : state().windowRowOrdinals.get(row);
         if (ordinal == null) {
-            return evaluateRow(text, row, table, null);
+            return evaluateRow(text, row, table, drawn);
         }
         final Long displaced = RowOrdinal.begin(ordinal.longValue());
         try {
-            return evaluateRow(text, row, table, null);
+            return evaluateRow(text, row, table, drawn);
         } finally {
             RowOrdinal.end(displaced);
         }
+    }
+
+    /**
+     * Numbers the rows the computation is handed, for a SEQ call that reads a row's place among them.
+     *
+     * @param rows the rows, or null for a computation over none
+     * @return the numbers in force before, for {@link #endRowNumbers}
+     */
+    Map<Row, Long> beginRowNumbers(final List<Row> rows) {
+        final Map<Row, Long> saved = state().windowRowOrdinals;
+        final Map<Row, Long> ordinals = new IdentityHashMap<>();
+        if (rows != null) {
+            for (int rowIdx = 0; rowIdx < rows.size(); rowIdx++) {
+                ordinals.put(rows.get(rowIdx), Long.valueOf(rowIdx));
+            }
+        }
+        state().windowRowOrdinals = ordinals;
+        return saved;
+    }
+
+    /** Puts back the numbers {@link #beginRowNumbers} displaced. */
+    void endRowNumbers(final Map<Row, Long> saved) {
+        state().windowRowOrdinals = saved;
+    }
+
+    /**
+     * The row's values of the drawn aliases an expression reads, by their names, each computed once a row and kept
+     * for whatever else reads it and for the projection to show; null where it reads none.
+     */
+    private Map<String, Object> drawnValues(final String text, final Row row, final Table table) {
+        if (row == null || text == null || drawnAliases(table).isEmpty()) {
+            return null;
+        }
+        List<String> read = state().drawnReads.get(text);
+        if (read == null) {
+            read = new ArrayList<>();
+            for (final String name : aliasesNamed(text, table)) {
+                if (state().drawnAliases.contains(name)) {
+                    read.add(name);
+                }
+            }
+            state().drawnReads.put(text, read);
+        }
+        if (read.isEmpty()) {
+            return null;
+        }
+        final Map<String, Object> values = new HashMap<>();
+        for (final String alias : read) {
+            if (!state().aliasValues.holds(row, alias)) {
+                state().aliasValues.remember(row, alias, evaluateOverItsRow(
+                    expandAliasExpression(state().windowSelectAliases.get(alias), table), row, table));
+            }
+            final Object value = state().aliasValues.valueOf(row, alias);
+            values.put(alias, value);
+            values.put(alias.toUpperCase(Locale.ROOT), value);
+        }
+        return values;
+    }
+
+    /** The aliases whose items draw anew each time (see WindowComputationState), none where no value is kept. */
+    private Set<String> drawnAliases(final Table table) {
+        if (state().aliasValues == null || table == null) {
+            return Collections.<String>emptySet();
+        }
+        if (state().drawnAliases == null) {
+            final Set<String> drawn = new HashSet<>();
+            for (final Map.Entry<String, String> alias : state().windowSelectAliases.entrySet()) {
+                if (draws(alias.getValue())) {
+                    drawn.add(alias.getKey());
+                }
+            }
+            boolean grew = !drawn.isEmpty();
+            while (grew) {
+                grew = false;
+                for (final Map.Entry<String, String> alias : state().windowSelectAliases.entrySet()) {
+                    if (drawn.contains(alias.getKey())) {
+                        continue;
+                    }
+                    for (final String name : aliasesNamed(alias.getValue(), table)) {
+                        if (drawn.contains(name)) {
+                            grew |= drawn.add(alias.getKey());
+                        }
+                    }
+                }
+            }
+            state().drawnAliases = drawn;
+        }
+        return state().drawnAliases;
+    }
+
+    private void forgetDrawnAliases() {
+        state().drawnAliases = null;
+        state().drawnReads.clear();
+    }
+
+    /**
+     * The row's values of the select aliases an expression around window calls reads beside them, by their names: over
+     * the FROM rows an item reads the items before it so. Null where it reads none, and over grouped rows, which
+     * carry them.
+     */
+    private Map<String, Object> aliasValuesBeside(final String text, final Row row, final Table table) {
+        if (state().groupedValues != null || state().windowSelectAliases.isEmpty() || table == null) {
+            return null;
+        }
+        final Map<String, Object> drawn = drawnValues(text, row, table);
+        Map<String, Object> values = drawn;
+        for (final String alias : aliasesNamed(text, table)) {
+            if (drawn == null || !drawn.containsKey(alias)) {
+                values = values == null ? new HashMap<String, Object>() : values;
+                final Object value = evaluateOverItsRow(
+                    expandAliasExpression(state().windowSelectAliases.get(alias), table), row, table);
+                values.put(alias, value);
+                values.put(alias.toUpperCase(Locale.ROOT), value);
+            }
+        }
+        return values;
+    }
+
+    private static boolean draws(final String text) {
+        try {
+            return VolatileCalls.writes(ExpressionEvaluator.parse(text));
+        } catch (final RuntimeException unparsed) {
+            return false;
+        }
+    }
+
+    /** The select aliases an expression names bare where no column of the relation is named so. */
+    private Set<String> aliasesNamed(final String text, final Table table) {
+        final Set<String> names = new LinkedHashSet<>();
+        try {
+            collectAliasNames(AntlrExpressionParser.parseTree(text), table, names);
+        } catch (final RuntimeException unparsed) {
+            // An expression that does not parse on its own is evaluated as written.
+        }
+        return names;
     }
 
     /**
@@ -1239,6 +1371,7 @@ final class WindowFunctionEvaluator {
         final Map<String, String> saved = state().windowSelectAliases;
         state().savedCanonicalScopes.push(state().windowSelectItemCanonicalIndex);
         state().windowSelectAliases = buildSelectAliasMap(ctx);
+        forgetDrawnAliases();
         state().windowKeysReadThroughAliases = new IdentityHashMap<>();
         state().windowSelectItemCanonicalIndex =
             rowsAreProjected ? buildSelectItemCanonicalIndex(ctx) : new HashMap<>();
@@ -1461,6 +1594,7 @@ final class WindowFunctionEvaluator {
     /** Restore the alias scope saved by {@link #beginWindowAliasScope}. */
     void endWindowAliasScope(final Map<String, String> saved) {
         state().windowSelectAliases = saved;
+        forgetDrawnAliases();
         state().windowKeysReadThroughAliases = new IdentityHashMap<>();
         state().windowSelectItemCanonicalIndex =
             state().savedCanonicalScopes.isEmpty() ? new HashMap<>() : state().savedCanonicalScopes.pop();
@@ -1579,6 +1713,42 @@ final class WindowFunctionEvaluator {
                                                 final List<FrostlakeParser.ExpressionContext> extraOrderKeyTrees,
                                                 final Map<Row, Object[]> extraKeyValuesOut,
                                                 final WhereAliasValues whereAliasValues) {
+        if (!rowsAreProjected && whereAliasValues != null && extraOrderKeyExprs != null
+                && !extraOrderKeyExprs.isEmpty()) {
+            // A key reads an item that draws anew each time as the row shows it: such an item is computed ahead of the
+            // projection, row by row, and kept for it.
+            final Map<String, String> savedAliases = beginWindowAliasScope(ctx, false);
+            final WhereAliasValues savedValues = beginAliasValues(whereAliasValues);
+            final Map<Row, Long> savedNumbers = beginRowNumbers(rows);
+            try {
+                if (!drawnAliases(table).isEmpty()) {
+                    for (final Row row : rows) {
+                        for (final String key : extraOrderKeyExprs) {
+                            drawnValues(key, row, table);
+                        }
+                    }
+                    return projectedWithKeys(rows, windowFunctionResults, ctx, table, baseTable, false,
+                        extraOrderKeyExprs, extraOrderKeyTrees, extraKeyValuesOut, whereAliasValues);
+                }
+            } finally {
+                endRowNumbers(savedNumbers);
+                endAliasValues(savedValues);
+                endWindowAliasScope(savedAliases);
+            }
+        }
+        return projectedWithKeys(rows, windowFunctionResults, ctx, table, baseTable, rowsAreProjected,
+            extraOrderKeyExprs, extraOrderKeyTrees, extraKeyValuesOut, whereAliasValues);
+    }
+
+    /** {@link #addWindowFunctionsToRows}, the select aliases a key reads in scope where any draws anew. */
+    private List<Row> projectedWithKeys(final List<Row> rows,
+                                        final Map<Integer, Map<Integer, Object>> windowFunctionResults,
+                                        final FrostlakeParser.SelectClauseContext ctx, final Table table,
+                                        final Table baseTable, final boolean rowsAreProjected,
+                                        final List<String> extraOrderKeyExprs,
+                                        final List<FrostlakeParser.ExpressionContext> extraOrderKeyTrees,
+                                        final Map<Row, Object[]> extraKeyValuesOut,
+                                        final WhereAliasValues whereAliasValues) {
         final List<Row> resultRows = new ArrayList<>();
         final Map<FrostlakeParser.OverClauseContext, Map<List<Object>, List<Row>>> extraKeyOverCache =
             new HashMap<>();
@@ -1923,7 +2093,14 @@ final class WindowFunctionEvaluator {
             ev.setMultiTableContext(winAliasToTable, executor.currentWindowAllTables());
         }
         ev.setResultContext(resultContext);
-        ev.setOuterLateralContext(state().outerRow);
+        final Map<String, Object> aliases = aliasValuesBeside(exprText, allRows.get(currentRowIndex), table);
+        if (aliases != null && state().outerRow != null) {
+            final Map<String, Object> around = new HashMap<>(state().outerRow);
+            around.putAll(aliases);
+            ev.setOuterLateralContext(around);
+        } else {
+            ev.setOuterLateralContext(aliases != null ? aliases : state().outerRow);
+        }
         // Over grouped rows the names around the calls are the group's keys first, read where the group holds them:
         // a joined relation's g.dept is no column of the row the select list made.
         final Object overKeys = valueOverGroupKeys(exprText, allRows.get(currentRowIndex), resultContext);
@@ -2084,6 +2261,118 @@ final class WindowFunctionEvaluator {
             throw new RuntimeException("Boolean value '" + value + "' is not recognized");
         }
         return read.booleanValue();
+    }
+
+    /**
+     * Every row's ROW_NUMBER, worked out in one pass, for a window whose keys are columns of the one relation the
+     * rows are read from: each key is then read once a row, where the row by row evaluation reads it for the
+     * partition, for the sort and for the peers. Null where the call is any other, and where a key raises, which the
+     * row by row evaluation then raises in its own order.
+     *
+     * @param call  the window call
+     * @param rows  the rows, in the order they came
+     * @param table the relation they are read from
+     * @return one number a row, or null
+     */
+    List<Object> rowNumbersOverColumns(final FrostlakeParser.FunctionCallExprContext call, final List<Row> rows,
+                                       final Table table) {
+        final FrostlakeParser.OverClauseContext over = call.overClause();
+        if (over == null || over.windowFrame() != null || rows.isEmpty() || table == null
+                || !"ROW_NUMBER".equalsIgnoreCase(call.functionName().getText())
+                || call.functionArgList() != null && !call.functionArgList().functionArg().isEmpty()
+                || state().groupedValues != null || !state().windowSelectItemCanonicalIndex.isEmpty()
+                || executor.currentWindowAllTables() != null) {
+            return null;
+        }
+        final List<String> partitionTexts = new ArrayList<>();
+        if (over.partitionByClause() != null) {
+            for (final ParserRuleContext key : KeyContexts.partitionKeys(over.partitionByClause())) {
+                partitionTexts.add(ParseTreeText.getOriginalText(key));
+            }
+        }
+        final List<FrostlakeParser.OrderItemContext> items = over.orderByClause() == null
+            ? new ArrayList<FrostlakeParser.OrderItemContext>() : over.orderByClause().orderItem();
+        final List<String> orderTexts = new ArrayList<>();
+        final boolean[] ascending = new boolean[items.size()];
+        final Boolean[] nullsFirst = new Boolean[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            orderTexts.add(ParseTreeText.getOriginalText(KeyContexts.of(items.get(i))));
+            ascending[i] = items.get(i).DESC() == null;
+            nullsFirst[i] = ValueComparisons.nullsFirstFlag(items.get(i));
+        }
+        final Expression[] partitionKeys = columnsNamed(partitionTexts, table);
+        final Expression[] orderKeys = columnsNamed(orderTexts, table);
+        if (partitionKeys == null || orderKeys == null) {
+            return null;
+        }
+        for (final boolean variant : keyVariants(orderTexts, table)) {
+            if (variant) {
+                return null;
+            }
+        }
+        rejectFileWindowKeys(over, table);
+        try {
+            return rowNumbers(rows, rowEvaluator(table), partitionKeys, keyCollations(partitionTexts, table), orderKeys,
+                keyCollations(orderTexts, table), ascending, nullsFirst);
+        } catch (final RuntimeException raised) {
+            return null;
+        }
+    }
+
+    /** The keys parsed, each a bare name of one of the relation's columns; null where any is another expression. */
+    private static Expression[] columnsNamed(final List<String> texts, final Table table) {
+        final Expression[] keys = new Expression[texts.size()];
+        for (int i = 0; i < keys.length; i++) {
+            final String text = texts.get(i).trim();
+            if (!isSimpleIdentifier(text) || !table.hasColumn(canonicalName(text))) {
+                return null;
+            }
+            keys[i] = ExpressionEvaluator.parse(text);
+            if (!(keys[i] instanceof ColumnReferenceExpression)) {
+                return null;
+            }
+        }
+        return keys;
+    }
+
+    private static List<Object> rowNumbers(final List<Row> rows, final WindowRowEvaluator reader,
+                                           final Expression[] partitionKeys, final CollationSpec[] partitionRules,
+                                           final Expression[] orderKeys, final CollationSpec[] orderRules,
+                                           final boolean[] ascending, final Boolean[] nullsFirst) {
+        final RowNumbers numbers = new RowNumbers(rows.size());
+        for (int place = 0; place < rows.size(); place++) {
+            final List<Object> key = new ArrayList<>(partitionKeys.length);
+            for (int i = 0; i < partitionKeys.length; i++) {
+                key.add(CollatedKey.of(ValueComparisons.canonicalGroupKeyValue(
+                    reader.evaluate(partitionKeys[i], rows.get(place))), partitionRules[i]));
+            }
+            numbers.deal(place, key);
+        }
+        final int[] starts = new int[numbers.partitionCount() + 1];
+        final int[] places = numbers.placesByPartition(starts);
+        final Object[] answers = new Object[rows.size()];
+        for (int partition = 0; partition < starts.length - 1; partition++) {
+            final int from = starts[partition];
+            final int to = starts[partition + 1];
+            if (orderKeys.length > 0) {
+                final Object[][] keys = new Object[to - from][orderKeys.length];
+                for (int at = from; at < to; at++) {
+                    for (int i = 0; i < orderKeys.length; i++) {
+                        // The key is read over a partition of one row too: a cell whose value faults raises there.
+                        keys[at - from][i] = CollatedKey.of(
+                            reader.evaluate(orderKeys[i], rows.get(places[at])), orderRules[i]);
+                    }
+                }
+                if (to - from > 1) {
+                    RowNumbers.order(places, from, to, keys, ascending, nullsFirst);
+                }
+            }
+            for (int at = from; at < to; at++) {
+                answers[places[at]] = Long.valueOf(at - from + 1L);
+            }
+        }
+        numbers.numbered();
+        return Arrays.asList(answers);
     }
 
     /**
@@ -5179,7 +5468,7 @@ final class WindowFunctionEvaluator {
             final FrostlakeParser.QualifiedNameExprContext name = (FrostlakeParser.QualifiedNameExprContext) node;
             final String[] parts = ParseTreeText.qualifiedNameParts(name.qualifiedName());
             if (parts.length == 1 && state().windowSelectAliases.containsKey(parts[0])
-                    && (table == null || !table.hasColumn(parts[0]))) {
+                    && !drawnAliases(table).contains(parts[0]) && (table == null || !table.hasColumn(parts[0]))) {
                 out.add(new TextReplacement(name,
                     "(" + expandAliasExpression(state().windowSelectAliases.get(parts[0]), table) + ")"));
             }
@@ -5201,7 +5490,9 @@ final class WindowFunctionEvaluator {
         for (int pass = 0; pass < 5; pass++) {
             String next = text;
             for (final Map.Entry<String, String> alias : state().windowSelectAliases.entrySet()) {
-                if (table != null && table.hasColumn(alias.getKey())) {
+                // A drawn alias stays a name, which reads the value kept for the row.
+                if (table != null && table.hasColumn(alias.getKey())
+                        || drawnAliases(table).contains(alias.getKey())) {
                     continue;
                 }
                 next = SqlIdentifierSubstitution.substitute(next, alias.getKey(), "(" + alias.getValue() + ")");

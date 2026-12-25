@@ -124,6 +124,8 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
     private List<List<Object>> refreshImage;
     /** The identities of {@link #refreshImage}'s rows, in its order, or null when not known. */
     private List<String> refreshImageIds;
+    /** The refresh {@link #refreshImage} holds the rows of, or null where that is not known. */
+    private transient DynamicTableRefresh refreshImageOf;
     /** The number given last to a change of a source no DML writes (see {@link #getChangesNumbered}). */
     private long changesNumbered;
 
@@ -1069,9 +1071,27 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
         this.changesNumbered = number;
     }
 
+    /**
+     * Whether the stream's image is known to hold the very rows of a refresh: it was taken from that refresh, or from
+     * one that holds the same lists. The refresh then changes nothing for the stream.
+     *
+     * @param refresh a refresh of the stream's dynamic table
+     * @return false where the two must be compared
+     */
+    public boolean imageHoldsRowsOf(final DynamicTableRefresh refresh) {
+        final DynamicTableRefresh of = refreshImageOf;
+        return of != null && of.holdsSameAs(refresh);
+    }
+
+    /** Notes the refresh the image just set holds the rows of (see {@link #imageHoldsRowsOf}). */
+    public void setRefreshImageOf(final DynamicTableRefresh refresh) {
+        this.refreshImageOf = refresh;
+    }
+
     public void setRefreshImage(final List<List<Object>> refreshImage) {
         this.refreshImage = refreshImage;
         this.refreshImageIds = null;
+        this.refreshImageOf = null;
     }
 
     /**
@@ -1083,6 +1103,7 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
      */
     public void setRefreshImage(final List<List<Object>> refreshImage, final List<String> ids) {
         this.refreshImage = refreshImage;
+        this.refreshImageOf = null;
         this.refreshImageIds = ids == null || refreshImage == null || ids.size() != refreshImage.size() ? null
             : new ArrayList<>(ids);
     }
@@ -1127,6 +1148,7 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
         versions.clear();
         versions.addAll(source.versions);
         initialRecords = source.initialRecords == null ? null : new ArrayList<>(source.initialRecords);
+        refreshImageOf = null;
         refreshImage = source.refreshImage == null ? null : new ArrayList<>(source.refreshImage);
         refreshImageIds = source.refreshImageIds == null ? null : new ArrayList<>(source.refreshImageIds);
         changesNumbered = source.changesNumbered;

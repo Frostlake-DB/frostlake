@@ -336,9 +336,7 @@ final class MergeExecutor {
             if (rewriteTxn != null) {
                 rewriteTxn.recordTableTouch(fullyQualifiedTargetName);
             }
-            final TableStorage targetStorage =
-                executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
-            List<Row> targetRows = targetStorage.scan();
+            List<Row> targetRows = null;
             final TransactionWriteSet mergeWriteSet = executor.isDeferredApply()
                 ? executor.getTransactionManager().getCurrentTransaction().getWriteSet() : null;
             // Deferred mode: the MERGE must see its TARGET through the transaction overlay — pending
@@ -351,28 +349,17 @@ final class MergeExecutor {
             List<Long> targetRowIds = null;          // aligned with targetRows; null entry = pending insert
             List<Integer> targetPendingIdx = null;   // aligned with targetRows; -1 = base row
             if (executor.isDeferredApply()) {
-                // Index iteration under the engine lock — the scan copy above plus a rowIds copy
-                // were built only to be re-walked here.
-                final int baseCount = targetStorage.getRowCount();
-                targetRows = new ArrayList<>(baseCount);
-                targetRowIds = new ArrayList<>(baseCount);
-                targetPendingIdx = new ArrayList<>(baseCount);
-                for (int i = 0; i < baseCount; i++) {
-                    final long id = targetStorage.getRowId(i);
-                    if (mergeWriteSet.isDeleted(fullyQualifiedTargetName, id)) {
-                        continue;
-                    }
-                    final Row pending = mergeWriteSet.pendingUpdate(fullyQualifiedTargetName, id);
-                    targetRows.add(pending != null ? pending : targetStorage.getRow(i));
-                    targetRowIds.add(id);
-                    targetPendingIdx.add(-1);
-                }
+                final TargetScan scan = TargetScan.of(executor, targetTable, fullyQualifiedTargetName, mergeWriteSet);
                 final List<Row> pendingInsertRows = mergeWriteSet.pendingInserts(fullyQualifiedTargetName);
+                targetRows = scan.with(pendingInsertRows);
+                targetRowIds = scan.ids();
+                targetPendingIdx = new ArrayList<>(Collections.nCopies(scan.rows().size(), Integer.valueOf(-1)));
                 for (int i = 0; i < pendingInsertRows.size(); i++) {
-                    targetRows.add(pendingInsertRows.get(i));
                     targetRowIds.add(null);
                     targetPendingIdx.add(i);
                 }
+            } else {
+                targetRows = TargetScan.of(executor, targetTable, fullyQualifiedTargetName, null).rows();
             }
             final List<Long> mergeTargetRowIds = targetRowIds;
             // A target row is judged only against the source rows its key equals, and a source row against the target
@@ -386,6 +373,14 @@ final class MergeExecutor {
             final SelectPlan plan = new SelectPlan(executor, executor.getFunctionRegistry());
             plan.source(targetRows, "TARGET[" + targetTableName + "]");
             guards.police(plan, targetTable);
+            // A target row whose chunk the clustering key's statistics prove the ON condition FALSE for joins no source.
+            plan.add(new StageOperator("MERGE TARGET[" + targetTableName + "]") {
+                @Override
+                protected List<Row> apply(final List<Row> targets) {
+                    return shapeFor(targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias, false)
+                        .mayJoin(ExpressionEvaluator.parse(onCondition), targets);
+                }
+            });
             // A source row that joins to ANY target is "matched", so WHEN NOT MATCHED must skip it. Determine
             // this fully up front: the per-target update loop below stops at each target's FIRST matching
             // source, so relying on it to populate the matched set would leave a second source that matches
@@ -658,7 +653,9 @@ final class MergeExecutor {
                     // An inserted row is judged against the keys the table holds as the statement writes it, what its
                     // WHEN MATCHED clauses and the transaction changed included, as an INSERT's row is.
                     final DeferredInsertGuard insertGuard = executor.isDeferredApply() && !notMatchedClauses.isEmpty()
-                        ? new DeferredInsertGuard(targetTable, targetStorage, mergeWriteSet, fullyQualifiedTargetName,
+                        ? new DeferredInsertGuard(targetTable,
+                            executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName), mergeWriteSet,
+                            fullyQualifiedTargetName,
                             executor.getStorageEngine().isEnforcePrimaryKey(),
                             executor.getStorageEngine().isEnforceUniqueKey())
                         : null;

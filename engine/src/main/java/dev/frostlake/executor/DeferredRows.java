@@ -56,6 +56,20 @@ final class DeferredRows extends AbstractList<Row> implements ChunkDescribed {
     }
 
     @Override
+    public List<Object> keptBounds(final int column) {
+        final ChunkDescribed scan = described();
+        return scan == null ? null : scan.keptBounds(column);
+    }
+
+    @Override
+    public void keepBounds(final int column, final List<Object> leastAndGreatest) {
+        final ChunkDescribed scan = described();
+        if (scan != null) {
+            scan.keepBounds(column, leastAndGreatest);
+        }
+    }
+
+    @Override
     public int chunks() {
         final ChunkDescribed scan = described();
         return scan == null ? 0 : scan.chunks();

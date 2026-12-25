@@ -57,6 +57,11 @@ A chunk is skipped only where such a conjunct is FALSE for every row of it; the 
 evaluated one by one as before. The filter of a common table expression or a derived table written
 `SELECT … FROM t WHERE …` is reached, because that is its own scan.
 
+The WHERE of an UPDATE or a DELETE of one table, and the conjuncts on the target that open a MERGE's `ON`, are judged
+the same way over the target's rows. A filter over a view or a derived table reaches the chunks where every item of
+its body is a plain column, renamed or not, and the body has no filter of its own; so it does through a view of such
+views, a secure view included, and the rows of the chunks skipped are never projected.
+
 **What it is not, and does not do.**
 
 - It is not an index: no structure maps a value to rows or to positions, a chunk that may match is read whole,
@@ -64,8 +69,9 @@ evaluated one by one as before. The filter of a common table expression or a der
 - A conjunct on the key behind one that may fault - a function, a division, a conversion - does not count:
   `WHERE UPPER(state) = 'ACTIVE' AND tenant_id = 'x'` reads every row (written the other way round it skips). A row left unevaluated is one the filter answers FALSE having evaluated
   nothing but those comparisons - no function, subquery or faulting conversion is left out.
-- The WHERE of an UPDATE, a DELETE or a MERGE is evaluated for every row, and so is a filter over a join, in a join's `ON`, outside a view or a derived table, on an expression of the key, with
-  `OR`, or reading a select alias is evaluated for every row.
+- A filter over a join, in a query's join `ON`, on an expression of the key, with `OR`, or reading a select alias is
+  evaluated for every row, and so are the filters of `UPDATE … FROM` and `DELETE … USING`. A filter outside a view or a
+  derived table that computes an item, filters, or selects a TIMESTAMP_LTZ or TIMESTAMP_TZ column is too.
 - Inside an open transaction that has written the table, at a past point (`AT`, `BEFORE`), through a stream, under
   a masking or row access policy and over a table with virtual columns the rows are read whole.
 - `SYSTEM$CLUSTERING_INFORMATION`, `SYSTEM$CLUSTERING_DEPTH` and EXPLAIN's `partitionsTotal` /

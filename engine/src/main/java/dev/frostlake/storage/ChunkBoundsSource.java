@@ -15,6 +15,8 @@
  */
 package dev.frostlake.storage;
 
+import java.util.List;
+
 /**
  * Rows that never change, kept in chunks of {@link ScannedRows#CHUNK_ROWS} by position, which know each chunk's
  * statistics of a column: a table's rows as a snapshot took them, a dynamic table's as a refresh left them.
@@ -29,4 +31,25 @@ public interface ChunkBoundsSource {
      * @return the statistics
      */
     ChunkBounds boundsOf(int chunk, int column);
+
+    /**
+     * The least and the greatest value of a column over all the rows, as they were read before.
+     *
+     * @param column the column's position in a row
+     * @return the two values, none where a row holds a NULL or there is no row; null where they were not read yet or
+     *         are not kept here
+     */
+    default List<Object> columnBounds(final int column) {
+        return null;
+    }
+
+    /**
+     * Keeps the least and the greatest value of a column for as long as the rows are kept, which never change.
+     *
+     * @param column           the column's position in a row
+     * @param leastAndGreatest the two values, none where a row holds a NULL or there is no row
+     */
+    default void keepColumnBounds(final int column, final List<Object> leastAndGreatest) {
+        // A table's own columns are answered by the table (see TableStorage#columnBounds).
+    }
 }

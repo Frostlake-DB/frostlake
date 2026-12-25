@@ -18,6 +18,7 @@ package dev.frostlake.features;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableRefresh;
+import dev.frostlake.stream.StreamManager;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -96,6 +97,29 @@ public class DynamicTableDeltaCostTest extends BaseDatabaseTest {
         assertEquals("UNCHANGED read=0 mapped=0 keys=0", refreshed("latest"));
         assertHoldsItsQuery("latest", query);
         assertEquals(read + 6, table("LATEST").getQueryReads(), "each refresh by change read the query once");
+    }
+
+    @Test
+    public void aRefreshThatFindsNothingNewComparesNoRow() {
+        engine.execute("CREATE DYNAMIC TABLE latest" + OPTIONS + "SELECT row_id, k, v FROM raw"
+            + " QUALIFY 1 = ROW_NUMBER() OVER (PARTITION BY k ORDER BY row_id DESC)");
+        engine.execute("CREATE DYNAMIC TABLE kept" + OPTIONS + "SELECT row_id, v FROM raw WHERE v > 0");
+        engine.execute("CREATE STREAM of_kept ON DYNAMIC TABLE kept");
+        refreshed("latest");
+        refreshed("kept");
+        final long compared = DynamicTableRefresh.rowsCompared();
+        final long tracked = StreamManager.refreshRowsCompared();
+        final int refreshes = table("KEPT").getRefreshes().size();
+        assertEquals("UNCHANGED read=0 mapped=0 keys=0", refreshed("latest"));
+        assertEquals("UNCHANGED read=0 mapped=0 keys=0", refreshed("kept"));
+        assertEquals(0L, DynamicTableRefresh.rowsCompared() - compared);
+        assertEquals(0L, StreamManager.refreshRowsCompared() - tracked);
+        assertEquals(refreshes + 1, table("KEPT").getRefreshes().size(), "the refresh is kept for time travel");
+        // The stream follows the next change as before.
+        engine.execute("INSERT INTO raw VALUES (20000, 1, 2, NULL)");
+        assertEquals("DELTA read=1 mapped=" + ROWS + " keys=0", refreshed("kept"));
+        assertEquals("20000|INSERT", engine.executeQuery("SELECT row_id || '|' || METADATA$ACTION FROM of_kept")
+            .getRows().get(0).getValue(0));
     }
 
     @Test

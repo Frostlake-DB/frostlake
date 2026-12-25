@@ -25,6 +25,8 @@ import dev.frostlake.executor.expressions.ColumnReferenceExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
+import dev.frostlake.executor.expressions.RowOrdinal;
+import dev.frostlake.executor.expressions.RowOrdinalCell;
 import dev.frostlake.executor.expressions.SortKeyRole;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.SubqueryExpression;
@@ -43,8 +45,10 @@ import dev.frostlake.types.VariantType;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -144,6 +148,19 @@ final class OrderByExecutor {
         final FrostlakeParser.SelectClauseContext keyedClause = aliasValues == null ? null : firstClauseOf(ctx);
         final SortItemValues itemValues = keyedClause == null || keyedClause.selectList() == null ? null
             : new SortItemValues(executor, keyedClause, table, aliasToTable, allTables, aliasValues);
+        // A key written over such items reads them by their names: its text as evaluated, and the items.
+        final String[] keysOverItems = new String[orderColumns.size()];
+        final List<Set<Integer>> itemsRead = new ArrayList<>();
+        final Set<Integer> drawnItems = itemValues == null ? Collections.<Integer>emptySet() : itemValues.keptItems();
+        for (int i = 0; i < orderColumns.size(); i++) {
+            final Set<Integer> read = new LinkedHashSet<>();
+            final ParserRuleContext key = KeyContexts.of(ctx.orderByClause().orderItem(i));
+            if (!drawnItems.isEmpty() && presetSlots.get(i).intValue() < 0) {
+                final String text = outputNames.expandKeeping(key, drawnItems, read);
+                keysOverItems[i] = read.isEmpty() ? null : text;
+            }
+            itemsRead.add(read);
+        }
         if (aliasValues != null) {
             int k = 0;
             // Over a join only a drawn item's value is kept; any other is read as the key reads it, as it always was.
@@ -195,8 +212,12 @@ final class OrderByExecutor {
                 // A key that carries a collation sorts under it, not by code point.
                 final CollationSpec[] keyRules = keyCollations(orderColumns, table, aliasToTable, allTables);
                 final boolean[] keyVariants = keyVariants(orderColumns, table, aliasToTable, allTables);
+                final RowOrdinalCell ordinals = RowOrdinal.cell();
                 for (int r = 0; r < rows.size(); r++) {
                     final Row row = rows.get(r);
+                    // A SEQ call a key reads is the row's place among the rows sorted, as they came.
+                    final Long displacedOrdinal = ordinals.begin(r);
+                    try {
                     for (int i = 0; i < keyCount; i++) {
                         final SourcePosition displaced = keyOrigins.get(i) == null ? null
                             : ExpressionSource.beginNested(keyOrigins.get(i));
@@ -206,6 +227,18 @@ final class OrderByExecutor {
                                 value = itemValues.valueOf(row, keptItems[i]);
                             } else if (keptAliases[i] != null && aliasValues.holds(row, keptAliases[i])) {
                                 value = aliasValues.valueOf(row, keptAliases[i]);
+                            } else if (keysOverItems[i] != null) {
+                                if (keyEvaluator[i] == null) {
+                                    keyEvaluator[i] = itemValues.evaluator();
+                                }
+                                try {
+                                    value = itemValues.keyOver(keysOverItems[i], itemsRead.get(i), row,
+                                        keyEvaluator[i]);
+                                } catch (final UnsupportedSubqueryException unsupported) {
+                                    throw unsupported;
+                                } catch (final RuntimeException failed) {
+                                    throw unresolvableKey(orderColumns.get(i), failed, keyHoldsSubquery[i]);
+                                }
                             } else {
                                 value = resolveOrderValuePlanned(row, orderColumns.get(i), table, aliasToTable,
                                     allTables, keyKind, keyIndex, keyEvaluator, i, keyHoldsSubquery[i]);
@@ -221,6 +254,9 @@ final class OrderByExecutor {
                                 ExpressionSource.end(displaced);
                             }
                         }
+                    }
+                    } finally {
+                        ordinals.end(displacedOrdinal);
                     }
                 }
 

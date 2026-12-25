@@ -57,6 +57,7 @@ import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.LiteralType;
 import dev.frostlake.executor.expressions.MultiColumnScalarSubqueryException;
 import dev.frostlake.executor.expressions.NamedCallRewrite;
+import dev.frostlake.executor.expressions.ObjectAccessExpression;
 import dev.frostlake.executor.expressions.OuterNameBindings;
 import dev.frostlake.executor.expressions.ParsedEchoPrinter;
 import dev.frostlake.executor.expressions.PerGroupNegations;
@@ -324,6 +325,7 @@ import dev.frostlake.storage.Row;
 import dev.frostlake.storage.RowReads;
 import dev.frostlake.storage.RowsCopiedOnRead;
 import dev.frostlake.storage.RowsLocked;
+import dev.frostlake.storage.RowsProjectedOnRead;
 import dev.frostlake.storage.ScannedRows;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StatementReadSet;
@@ -1835,9 +1837,10 @@ public class QueryExecutor implements ImportLocalizer {
      * completed.
      *
      * @param statement the statement
+     * @param produced  whether the statement answered a row
      * @return whether the statistics answered it
      */
-    boolean answeredFromStatistics(final FrostlakeParser.StatementContext statement) {
+    boolean answeredFromStatistics(final FrostlakeParser.StatementContext statement, final boolean produced) {
         final CountStatisticsBound bound = lastRunBound.get();
         lastRunBound.remove();
         final FrostlakeParser.SelectStatementContext query = StatementHistoryCells.outermostQuery(statement);
@@ -1849,7 +1852,7 @@ public class QueryExecutor implements ImportLocalizer {
             level = level.selectOperand().get(0).selectStatement();
         }
         return level.selectOperand().size() == 1 && level.selectOperand().get(0).selectClause() == bound.clause()
-            && bound.answersFromStatistics();
+            && bound.answersFromStatistics(produced);
     }
 
     /**
@@ -6924,6 +6927,9 @@ public class QueryExecutor implements ImportLocalizer {
                                 : rightJoinTable.getName());
                         if (whereKeys != null) {
                             whereKeys.applyTo(joinOp);
+                        } else {
+                            joinOp.withMemberKey(whereMemberKey(ctx, table, rightJoinTable, aliasToTable, allTables,
+                                rightData.alias != null ? rightData.alias : rightJoinTable.getName()));
                         }
                         plan.add(joinOp, opContext);
 
@@ -7700,12 +7706,17 @@ public class QueryExecutor implements ImportLocalizer {
                     && !(hasAggregates && !hasGroupBy)) {
                 final OrderKeyOutputNames outputNames =
                     orderByExecutor.outputNames(stmtCtx, table, aliasToTable, allTables);
+                // A key written over an item that draws anew each time reads it by its name, as the row shows it.
+                final Set<Integer> drawnItems = projectedAliasValues == null || hasGroupBy || hasAggregates
+                    ? Collections.<Integer>emptySet() : new SortItemValues(this, ctx, table, aliasToTable, allTables,
+                        projectedAliasValues).keptItems();
                 for (final FrostlakeParser.OrderItemContext oi : orderByExecutor.unmatchedOrderItems(stmtCtx)) {
                     final String txt = getOriginalText(KeyContexts.of(oi));
                     if (!windowOrderKeyIndex.containsKey(txt)) {
                         // A name the select list gives an output column is that column's expression, which the
                         // window stage computes like any other key — a window call's alias included.
-                        final String read = outputNames.expand(KeyContexts.of(oi));
+                        final String read = outputNames.expandKeeping(KeyContexts.of(oi), drawnItems,
+                            new HashSet<Integer>());
                         windowOrderKeyIndex.put(txt, windowOrderKeyExprs.size());
                         windowOrderKeyExprs.add(read);
                         windowOrderKeyTrees.add(read.equals(txt) ? KeyContexts.asExpression(KeyContexts.of(oi))
@@ -8223,7 +8234,8 @@ public class QueryExecutor implements ImportLocalizer {
                     try {
                         final List<Row> rows = plan.execute();
                         logger.trace("Selected {} rows from table: {}", rows.size(), tableName);
-                        final ResultSet selected = new ResultSet(columns, rows);
+                        final ResultSet selected = rows instanceof RowsProjectedOnRead
+                            ? ResultSet.ofScan(columns, (RowsProjectedOnRead) rows) : new ResultSet(columns, rows);
                         selected.setRelationStatistics(shape.getRelationStatistics());
                         selected.setCarriedFloors(shape.getCarriedFloors());
                         selected.setPolicedTraits(shape.getPolicedTraits());
@@ -15704,14 +15716,7 @@ public class QueryExecutor implements ImportLocalizer {
         // the shared parse-cache monitor for every row.
         final Expression parsedWhere = evaluator.withNarrowingCastEqualitiesAnswered(ExpressionEvaluator.parse(whereExpr));
         evaluator.markPredicate(parsedWhere);
-        final List<Row> filtered = new ArrayList<>();
-        for (final Row row : rows) {
-            final Object result = evaluator.evaluate(parsedWhere, row);
-            if (SqlTruth.isTrue(result)) {
-                filtered.add(row);
-            }
-        }
-        return filtered;
+        return new TargetRowFilter(evaluator, parsedWhere).keptOf(rows);
     }
 
     /**
@@ -21224,9 +21229,10 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * The select aliases whose values a QUALIFY hands the projection as it read them: a volatile item — a sequence's
-     * NEXTVAL, RANDOM(), UUID_STRING() — that the predicate names, computed once for its row (live-verified). Any
-     * other item the projection computes as before; a SEQ reads the row's place where the projection computes it.
+     * The select aliases whose values a QUALIFY hands the projection as it read them: an item that draws anew each
+     * time it is computed — a sequence's NEXTVAL, RANDOM(), UUID_STRING(), and a SEQ, which reads the row's place among
+     * the rows at hand — that the predicate names, itself or through an item it names, computed once for its row
+     * (live-verified). Any other item the projection computes as before.
      *
      * @param qualifyExpr the predicate's text
      * @param aliases     the non-window select aliases the predicate may read, by upper-cased alias
@@ -21239,29 +21245,30 @@ public class QueryExecutor implements ImportLocalizer {
         if (carry == null || aliases.isEmpty()) {
             return carried;
         }
-        final Set<String> read = new HashSet<>();
-        final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
-        try {
-            ExpressionEvaluator.parse(qualifyExpr).accept(names);
-        } catch (final RuntimeException unparsed) {
-            return carried;
-        }
-        for (final ColumnReferenceExpression reference : names.references()) {
-            if (!reference.isQualified()) {
-                read.add(reference.getColumnName().toUpperCase(Locale.ROOT));
-            }
-        }
-        for (final Map.Entry<String, String> alias : aliases.entrySet()) {
-            if (!read.contains(alias.getKey())) {
-                continue;
-            }
+        final Set<String> seen = new HashSet<>();
+        final Deque<String> texts = new ArrayDeque<>();
+        texts.push(qualifyExpr);
+        while (!texts.isEmpty()) {
+            final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
             try {
-                final Expression item = ExpressionEvaluator.parse(alias.getValue());
-                if (VolatileCalls.writes(item) && !VolatileCalls.readsRowPlace(item)) {
-                    carried.add(alias.getKey());
-                }
+                ExpressionEvaluator.parse(texts.pop()).accept(names);
             } catch (final RuntimeException unparsed) {
                 // Left to the projection.
+                continue;
+            }
+            for (final ColumnReferenceExpression reference : names.references()) {
+                final String name = reference.isQualified() ? null : reference.getColumnName().toUpperCase(Locale.ROOT);
+                if (name == null || !aliases.containsKey(name) || !seen.add(name)) {
+                    continue;
+                }
+                texts.push(aliases.get(name));
+                try {
+                    if (VolatileCalls.writes(ExpressionEvaluator.parse(aliases.get(name)))) {
+                        carried.add(name);
+                    }
+                } catch (final RuntimeException unparsed) {
+                    // Left to the projection.
+                }
             }
         }
         return carried;
@@ -21343,15 +21350,30 @@ public class QueryExecutor implements ImportLocalizer {
             // A select alias an inline window reads over the FROM rows is computed once a row and kept for the
             // projection to show, as a select-list window keeps it (live-verified).
             final WhereAliasValues savedAliasValues = windowEvaluator.beginAliasValues(rowsAreBaseShape ? carry : null);
+            Map<Row, Long> displacedNumbers = null;
+            boolean numbered = false;
             try {
                 for (final FrostlakeParser.FunctionCallExprContext wfn : inlineWindowFns) {
-                    final List<Object> perRowValues = new ArrayList<>(rows.size());
-                    for (int r = 0; r < rows.size(); r++) {
-                        perRowValues.add(evaluateWindowFunction(wfn, rows, r, ctx, table, overCache));
+                    List<Object> perRowValues = windowEvaluator.rowNumbersOverColumns(wfn, rows, table);
+                    if (perRowValues == null) {
+                        if (!numbered && rowsAreBaseShape) {
+                            // A SEQ call a key or an argument reads is the row's place among the rows read here, and
+                            // the select items the windows read are computed in the order the rows came.
+                            numbered = true;
+                            displacedNumbers = windowEvaluator.beginRowNumbers(rows);
+                            windowEvaluator.keepAliasesRead(rows, ctx, table, inlineWindowFns);
+                        }
+                        perRowValues = new ArrayList<>(rows.size());
+                        for (int r = 0; r < rows.size(); r++) {
+                            perRowValues.add(evaluateWindowFunction(wfn, rows, r, ctx, table, overCache));
+                        }
                     }
                     inlineWindowValues.put(getOriginalText(wfn), perRowValues);
                 }
             } finally {
+                if (numbered) {
+                    windowEvaluator.endRowNumbers(displacedNumbers);
+                }
                 windowEvaluator.endAliasValues(savedAliasValues);
                 windowEvaluator.endWindowAliasScope(savedAliases);
             }
@@ -21374,6 +21396,16 @@ public class QueryExecutor implements ImportLocalizer {
         final QualifyEvaluator qualifyEvaluator = new QualifyEvaluator() {
             @Override
             public boolean evaluate(final Expression condition, final Row row, final int rowIndex) {
+                // A SEQ call of the predicate, or of an item it reads, is the row's place among the rows it filters.
+                final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
+                try {
+                    return keeps(condition, row, rowIndex);
+                } finally {
+                    RowOrdinal.end(displacedOrdinal);
+                }
+            }
+
+            private boolean keeps(final Expression condition, final Row row, final int rowIndex) {
                 final Map<Integer, Object> rowWindowResults = windowFunctionResults.get(rowIndex);
                 final Map<String, Object> rc = new HashMap<>();
                 windowEvaluator.putGroupAggregateValues(groupAggregates, row, rc);
@@ -21433,9 +21465,12 @@ public class QueryExecutor implements ImportLocalizer {
                         GroupingSetScope.leave(outerGrouping);
                     }
                 }
-                if (kept && carry != null && !computed.isEmpty()) {
-                    // The projection shows the values the predicate read (see WhereAliasValues).
-                    carry.keep(row, computed);
+                if (kept && carry != null) {
+                    // The projection shows the values the predicate read, beside those a window read before it (see
+                    // WhereAliasValues).
+                    for (final Map.Entry<String, Object> value : computed.entrySet()) {
+                        carry.remember(row, value.getKey(), value.getValue());
+                    }
                 }
                 return kept;
             }
@@ -23942,7 +23977,7 @@ public class QueryExecutor implements ImportLocalizer {
      * The positions of the columns a relation's clustering key names as they are (see {@link ClusteringColumns}),
      * or null where it names none or clustering keys are switched off.
      */
-    private int[] clusteringColumns(final List<String> keys, final List<TableColumn> columns) {
+    int[] clusteringColumns(final List<String> keys, final List<TableColumn> columns) {
         if (keys.isEmpty() || engineConfig != null && !engineConfig.isStorageClustering()) {
             return null;
         }
@@ -25367,18 +25402,14 @@ public class QueryExecutor implements ImportLocalizer {
             }
             return new RowsCopiedOnRead(stored, grouped == null ? last.rowBounds() : grouped.bounds(), keyColumns);
         }
-        final List<Row> rows = keyColumns == null ? new ArrayList<>(held) : new ScannedRows(held);
+        if (width >= 0 && held > 0 && last.rowsWidth() != width) {
+            return null;
+        }
+        final ScannedRows rows = new ScannedRows(held);
         for (int i = 0; i < held; i++) {
-            final List<Object> values = last.rowAt(i);
-            if (width >= 0 && values.size() != width) {
-                return null;
-            }
-            rows.add(Row.of(values));
+            rows.add(Row.of(last.rowAt(i)));
         }
-        if (keyColumns != null) {
-            ((ScannedRows) rows).describedBy(last.rowBounds(), held, keyColumns);
-        }
-        return rows;
+        return rows.describedBy(last.rowBounds(), held, keyColumns == null ? new int[0] : keyColumns);
     }
 
     /**
@@ -27079,7 +27110,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
         if (streamManager != null && left != null && !streamManager.streamsOver(StreamSourceType.DYNAMIC_TABLE,
                 qualified).isEmpty()) {
-            streamManager.trackDynamicTableRefresh(qualified, left.getRows(), left.getRowIds());
+            streamManager.trackDynamicTableRefresh(qualified, left);
         }
         if (look.logged != null) {
             // Last, holding the engine still: nobody has seen the refresh before a restart would bring it back.
@@ -33487,7 +33518,8 @@ public class QueryExecutor implements ImportLocalizer {
     /**
      * Refuses a table function's argument that reads a bare name two relations to its left carry, ahead of the
      * argument's type: {@code FROM p, q, LATERAL FLATTEN(INPUT => id)} is {@code ambiguous column name 'ID'} whatever
-     * type the two columns have. A USING or NATURAL join's relations are one scope and share no such name.
+     * type the two columns have. So is a name both sides of a USING or NATURAL join carry, its merged keys aside: an
+     * argument reads the relations to its left and not the relation the join makes of them.
      */
     private void rejectAmbiguousArgumentNames(final List<ParserRuleContext> arguments, final Table table,
                                               final List<Table> allTables) {
@@ -33500,11 +33532,29 @@ public class QueryExecutor implements ImportLocalizer {
             ExpressionEvaluator.parse(getOriginalText(argument)).accept(names);
             for (final ColumnReferenceExpression name : names.references()) {
                 if (!name.isQualified() && name.getPositionalOrdinal() <= 0
-                        && scopes.scopesCarrying(name.getColumnName()) > 1) {
+                        && (scopes.scopesCarrying(name.getColumnName()) > 1
+                            || sharedBesideKeys(name.getColumnName(), table, allTables))) {
                     throw new AmbiguousColumnException(name.getColumnName());
                 }
             }
         }
+    }
+
+    /** Whether two relations carry a name that is no USING or NATURAL key of the relation joined of them. */
+    private static boolean sharedBesideKeys(final String name, final Table joined, final List<Table> relations) {
+        if (joined.getJoinKeyNames() != null && joined.getJoinKeyNames().contains(name)) {
+            return false;
+        }
+        int carriers = 0;
+        for (final Table relation : relations) {
+            for (int i = 0; i < relation.columnCount(); i++) {
+                if (relation.columnAt(i).getName().equals(name)) {
+                    carriers++;
+                    break;
+                }
+            }
+        }
+        return carriers > 1;
     }
 
     /** The values written after each named argument's arrow, where a value is an expression. */
@@ -35832,8 +35882,8 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final Expression value = ((FunctionCallExpression) leading).getArguments().get(0);
         final Expression array = ((FunctionCallExpression) leading).getArguments().get(1);
-        final int valueSide = keyExpressionSide(value, leftTable, rightTable, aliasToTable, tables);
-        final int arraySide = keyExpressionSide(array, leftTable, rightTable, aliasToTable, tables);
+        final int valueSide = keyExpressionSide(rootOf(value), leftTable, rightTable, aliasToTable, tables);
+        final int arraySide = keyExpressionSide(rootOf(array), leftTable, rightTable, aliasToTable, tables);
         if (valueSide < 0 || arraySide < 0 || valueSide == arraySide) {
             return null;
         }
@@ -35854,6 +35904,40 @@ public class QueryExecutor implements ImportLocalizer {
             sideKeyReader(keyEval, value, valueSide == 0 ? 0 : leftWidth, valueSide == 0 ? rightWidth : 0),
             sideKeyReader(keyEval, array, arraySide == 0 ? 0 : leftWidth, arraySide == 0 ? rightWidth : 0),
             valueSide == 0, leading == condition);
+    }
+
+    /** What the paths and casts written around an operand are read from: {@code b.v} for {@code b.v:tags::ARRAY}. */
+    private static Expression rootOf(final Expression operand) {
+        Expression root = operand;
+        while (root.getClass() == ObjectAccessExpression.class || root.getClass() == CastExpression.class) {
+            root = root.getClass() == CastExpression.class ? ((CastExpression) root).getExpression()
+                : ((ObjectAccessExpression) root).getBase();
+        }
+        return root;
+    }
+
+    /**
+     * {@link #arrayMemberKey} for a comma join, whose condition is the WHERE applied to the rows it answers; null where
+     * the WHERE reads the place of a row among them, which the pairs left out would move.
+     */
+    private ArrayMemberKey whereMemberKey(final FrostlakeParser.SelectClauseContext ctx, final Table leftTable,
+                                          final Table rightTable, final Map<String, Table> aliasToTable,
+                                          final List<Table> allTables, final String rightAlias) {
+        final FrostlakeParser.WhereClauseContext where = getWhereClause(ctx);
+        if (where == null || where.booleanExpr() == null) {
+            return null;
+        }
+        final Map<String, Table> scoped = new HashMap<>(aliasToTable);
+        scoped.put(rightAlias, rightTable);
+        final List<Table> tables = new ArrayList<>(allTables);
+        tables.add(rightTable);
+        try {
+            final Expression condition = ExpressionEvaluator.parse(getOriginalText(where.booleanExpr()));
+            return VolatileCalls.readsRowPlace(condition) ? null
+                : arrayMemberKey(condition, leftTable, rightTable, scoped, tables);
+        } catch (final RuntimeException notLiftable) {
+            return null;
+        }
     }
 
     /**
@@ -36649,20 +36733,20 @@ public class QueryExecutor implements ImportLocalizer {
         final String upperExpr = expr.toUpperCase(Locale.ROOT);
         if (lateralContext.containsKey(upperExpr)) {
             noteEnclosingRead(lateralContext, upperExpr);
-            return lateralContext.get(upperExpr);
+            return OuterNameBindings.read(lateralContext.get(upperExpr), upperExpr);
         }
 
         // Try qualified name lookup (e.g., "n.n" or "N.N")
         if (lateralContext.containsKey(expr)) {
             noteEnclosingRead(lateralContext, expr);
-            return lateralContext.get(expr);
+            return OuterNameBindings.read(lateralContext.get(expr), expr);
         }
 
         // Check all keys in lateral context for case-insensitive match
         for (final Map.Entry<String, Object> entry : lateralContext.entrySet()) {
             if (entry.getKey().equalsIgnoreCase(expr)) {
                 noteEnclosingRead(lateralContext, entry.getKey());
-                return entry.getValue();
+                return OuterNameBindings.read(entry.getValue(), entry.getKey());
             }
         }
 

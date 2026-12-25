@@ -17,6 +17,8 @@ package dev.frostlake.executor;
 
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableRefresh;
+import dev.frostlake.metastore.model.PartitionRuns;
+import dev.frostlake.metastore.model.PartitionRunsBuilder;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.values.RecentTimestamps;
@@ -224,11 +226,9 @@ final class DynamicTableRefreshRecorder {
         if (partitions != null && partitions.size() == held) {
             return partitions;
         }
-        final List<Long> whole = new ArrayList<>(held);
-        for (int i = 0; i < held; i++) {
-            whole.add(DynamicTableRefreshComputed.WHOLE);
-        }
-        return whole;
+        final PartitionRunsBuilder whole = new PartitionRunsBuilder();
+        whole.add(DynamicTableRefreshComputed.WHOLE, held);
+        return whole.build();
     }
 
     /**
@@ -269,15 +269,8 @@ final class DynamicTableRefreshRecorder {
         dynamicTable.setRefreshImage(computed.image);
         dynamicTable.setRefreshedRows(computed.image.size());
         final Long fresh = computed.changed == null ? null : Long.valueOf(SnapshotSequence.mark());
-        final List<Long> laid = computed.laid;
-        for (int r = 0; r < laid.size(); r++) {
-            final Long partition = laid.get(r);
-            if (partition == DynamicTableRefreshComputed.FRESH) {
-                laid.set(r, fresh);
-            } else if (partition == DynamicTableRefreshComputed.WHOLE) {
-                laid.set(r, whole);
-            }
-        }
+        final PartitionRuns laid = PartitionRuns.of(computed.laid).renumbered(new Long[] {
+            DynamicTableRefreshComputed.FRESH, DynamicTableRefreshComputed.WHOLE}, new Long[] {fresh, whole});
         dynamicTable.setImagePartitions(laid);
         return computed.changed;
     }

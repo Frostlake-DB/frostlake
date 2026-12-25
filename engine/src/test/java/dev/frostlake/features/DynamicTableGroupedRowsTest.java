@@ -105,9 +105,9 @@ public class DynamicTableGroupedRowsTest extends BaseDatabaseTest {
         assertEquals("0 copied=10", copies("SELECT * FROM dt WHERE k = 77"));
         // A filter on the key that every chunk may hold rows for reads, and copies, every row.
         assertEquals("10240 copied=10240", copies("SELECT id FROM dt WHERE k <> 77"));
-        // And so does one that goes on to compare a column the chunks keep no statistics of: what the statement
-        // records of itself asks that column's least and greatest value of every row.
-        assertEquals("293 copied=10240", copies("SELECT id FROM dt WHERE k = 3 AND v = 1"));
+        // One that goes on to compare a column the chunks keep no statistics of copies no more: a row answered tells
+        // what the statement records of itself.
+        assertEquals("293 copied=2056", copies("SELECT id FROM dt WHERE k = 3 AND v = 1"));
         // Any other read is handed its rows copied beforehand, as it always was.
         assertEquals("10240 copied=0", copies("SELECT * FROM dt"));
         assertEquals("1463 copied=0", copies("SELECT * FROM dt WHERE v = 1"));

@@ -30,8 +30,9 @@ import org.junit.jupiter.api.function.Executable;
 
 /**
  * A snapshot list holds what its list held when it was taken, whatever changed the list before and after, while
- * sharing with the snapshot before it every chunk below the lowest position changed in between: an append to a
- * long list copies its last chunk alone, a change in the middle the chunks from there on, and no change nothing.
+ * sharing with the snapshot before it every chunk that holds what it held: an append to a long list copies its last
+ * chunk alone, an element replaced where it stands its own chunk, one that comes or goes in the middle the chunks from
+ * there on, and no change nothing.
  */
 public class ChunkedListTest {
 
@@ -112,7 +113,7 @@ public class ChunkedListTest {
     }
 
     @Test
-    public void aChangeInTheMiddleCopiesFromItsChunkOn() {
+    public void anElementReplacedCopiesItsChunkAndOneThatGoesTheChunksFromThereOn() {
         final TrackedList<Integer> live = new TrackedList<Integer>();
         for (int i = 0; i < 10 * ChunkedList.CHUNK; i++) {
             live.add(Integer.valueOf(i));
@@ -120,12 +121,42 @@ public class ChunkedListTest {
         final ChunkedList<Integer> first = take(live, null);
         live.set(4 * ChunkedList.CHUNK + 3, Integer.valueOf(-1));
         final ChunkedList<Integer> second = take(live, first);
-        assertEquals(4, second.chunksSharedWith(first));
+        assertEquals(9, second.chunksSharedWith(first));
+        assertEquals(4 * ChunkedList.CHUNK, second.leadingSharedWith(first));
         live.remove(7 * ChunkedList.CHUNK);
         final ChunkedList<Integer> third = take(live, second);
         assertEquals(7, third.chunksSharedWith(second));
         assertEquals(Integer.valueOf(4 * ChunkedList.CHUNK + 3), first.get(4 * ChunkedList.CHUNK + 3));
         assertEquals(Integer.valueOf(-1), second.get(4 * ChunkedList.CHUNK + 3));
+    }
+
+    @Test
+    public void everyChunkSharedHoldsWhatTheListHoldsAfterElementsAreReplacedAndMoved() {
+        final Random random = new Random(20261225L);
+        final TrackedList<Integer> live = new TrackedList<Integer>();
+        for (int i = 0; i < 12 * ChunkedList.CHUNK + 100; i++) {
+            live.add(Integer.valueOf(i));
+        }
+        ChunkedList<Integer> last = take(live, null);
+        int next = 1_000_000;
+        int shared = 0;
+        for (int step = 0; step < 400; step++) {
+            for (int change = random.nextInt(4); change > 0; change--) {
+                final int kind = random.nextInt(10);
+                if (kind < 7) {
+                    live.set(random.nextInt(live.size()), Integer.valueOf(next++));
+                } else if (kind == 7) {
+                    live.remove(live.size() / 2 + random.nextInt(live.size() / 2));
+                } else {
+                    live.add(live.size() - random.nextInt(live.size() / 3), Integer.valueOf(next++));
+                }
+            }
+            final ChunkedList<Integer> taken = take(live, last);
+            assertEquals(new ArrayList<>(live), taken, "step " + step);
+            shared += taken.chunksSharedWith(last) * ChunkedList.CHUNK > taken.leadingSharedWith(last) ? 1 : 0;
+            last = taken;
+        }
+        assertTrue(shared > 100, "chunks past the first change were shared in " + shared + " steps");
     }
 
     @Test

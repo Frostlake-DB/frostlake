@@ -62,6 +62,29 @@ public class ArrayContainsJoinTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void aCommaJoinIsPairedByItsWhere() {
+        // The first pair is judged in any case.
+        assertCompared("[200, 19900, 9900]", 200,
+            "SELECT COUNT(*), SUM(a.id), SUM(b.id) FROM a, b WHERE ARRAY_CONTAINS(a.x::VARIANT, b.arr)");
+        assertCompared("[100]", 200,
+            "SELECT COUNT(*) FROM a, b WHERE ARRAY_CONTAINS(a.x::VARIANT, b.arr) AND a.id >= 100");
+        assertCompared("[0]", 1, "SELECT COUNT(*) FROM a, b WHERE ARRAY_CONTAINS((a.x || 'z')::VARIANT, b.arr)");
+        assertCompared("[299]", 0,
+            "SELECT COUNT(*) FROM a, b WHERE (ARRAY_CONTAINS(a.x::VARIANT, b.arr) OR a.id = 299) AND a.id + b.id < 398");
+    }
+
+    @Test
+    public void anArrayReadByAPathIsPairedToo() {
+        engine.execute("CREATE TABLE docs AS SELECT id, OBJECT_CONSTRUCT('tags', arr, 'one', 'c' || id) AS v FROM b");
+        assertCompared("[200, 19900]", 200,
+            "SELECT COUNT(*), SUM(a.id) FROM a JOIN docs d ON ARRAY_CONTAINS(a.x::VARIANT, d.v:tags)");
+        assertCompared("[200, 19900]", 200,
+            "SELECT COUNT(*), SUM(a.id) FROM a, docs d WHERE ARRAY_CONTAINS(a.x::VARIANT, d.v:tags::ARRAY)");
+        assertCompared("[100, 4950]", 100,
+            "SELECT COUNT(*), SUM(b.id) FROM docs d JOIN b ON ARRAY_CONTAINS(d.v:one, b.arr)");
+    }
+
+    @Test
     public void aConjunctBehindIsJudgedForThosePairs() {
         assertCompared("[100]", 200,
             "SELECT COUNT(*) FROM a JOIN b ON ARRAY_CONTAINS(a.x::VARIANT, b.arr) AND a.id >= 100");

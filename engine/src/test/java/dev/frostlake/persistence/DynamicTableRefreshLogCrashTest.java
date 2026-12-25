@@ -318,6 +318,11 @@ public class DynamicTableRefreshLogCrashTest {
      * state than the engine was in when its refreshes looked.
      */
     private Path crashWithout(final String statement) throws IOException {
+        return crashWith(statement, null);
+    }
+
+    /** What a crash leaves, the record of one statement replaced by another statement's, or left out for null. */
+    private Path crashWith(final String statement, final String instead) throws IOException {
         final Path crash = engines.crash(data);
         final WriteAheadLog whole = new WriteAheadLog(crash.resolve("wal.log"));
         final List<WalRecord> records = whole.readAll();
@@ -330,6 +335,10 @@ public class DynamicTableRefreshLogCrashTest {
                 less.appendDynamicTableRefresh(record.getRefresh());
             } else if (record.getStatements().contains(statement)) {
                 left++;
+                if (instead != null) {
+                    less.appendTransaction(Collections.singletonList(instead), Collections.singletonList(
+                        record.getStatementInstant(0)), Collections.singletonList(record.getStatementContext(0)));
+                }
             } else {
                 less.appendTransaction(record.getStatements(), Collections.singletonList(
                     record.getStatementInstant(0)), Collections.singletonList(record.getStatementContext(0)));
@@ -370,6 +379,34 @@ public class DynamicTableRefreshLogCrashTest {
         recovered.say(REFRESH);
         assertTrue(path(recovered).startsWith("FULL: "), path(recovered));
         assertEquals("2 ;; 4 ;; 5", recovered.say(IDS));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void rowsAreKnownByNoIdentityWhereTheReplayStoredFewerRowsByThePublication(final boolean parallelWrites)
+            throws Exception {
+        final RefreshBesideEngine engine = start(parallelWrites);
+        engine.say("CREATE DYNAMIC TABLE few" + OPTIONS + "SELECT id, v FROM src WHERE id > 1");
+        engine.say("INSERT INTO src VALUES (5, 'c', 50)");
+        engine.say("CREATE TABLE unrelated (n INT)");
+        // Written after the refresh looked and before it is published: the look alone does not tell.
+        final String between = "INSERT INTO unrelated VALUES (1)";
+        engine.refresh("few", "FEW", between);
+        assertTrue(engine.table("FEW").lastRefresh().hasRowIds());
+        assertTrue(engines.recovered(data).table("FEW").lastRefresh().hasRowIds());
+        final RefreshBesideEngine recovered = engines.on(crashWith(between,
+            "INSERT INTO unrelated SELECT 1 FROM unrelated WHERE n = 7"), true);
+        assertEquals(Collections.emptyList(), recovered.concurrent().getEngine().getWalReplayFailures());
+        assertEquals(false, recovered.table("FEW").lastRefresh().hasRowIds());
+        final String read = "SELECT * FROM few ORDER BY id";
+        assertEquals("2|20 ;; 3|30 ;; 4|40 ;; 5|50", recovered.say(read));
+        // The next refresh that reads something reads the whole query, and the rows have identities again.
+        recovered.say("INSERT INTO src VALUES (6, 'c', 60)");
+        recovered.say("ALTER DYNAMIC TABLE few REFRESH");
+        assertEquals("FULL: the table's rows are not known by an identity as the query's answer would be",
+            recovered.table("FEW").getLastRefreshPath());
+        assertEquals("2|20 ;; 3|30 ;; 4|40 ;; 5|50 ;; 6|60", recovered.say(read));
+        assertTrue(recovered.table("FEW").lastRefresh().hasRowIds());
     }
 
     @ParameterizedTest

@@ -440,7 +440,7 @@ final class UpdateDeleteExecutor {
             final Map<String, ResultSet> cteResults, final Map<String, SourcePosition> assignmentOrigins,
             final SourcePosition whereOrigin, final String tableName) {
         final TableStorage updateStorage = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
-        final List<Row> rows = updateStorage.scan();
+        final List<Row> rows = TargetScan.of(executor, table, fullyQualifiedName, null).rows();
         plan.source(rows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
         if (whereExpr != null) {
@@ -553,27 +553,14 @@ final class UpdateDeleteExecutor {
             final Map<String, ResultSet> cteResults,
             final Map<String, SourcePosition> assignmentOrigins, final SourcePosition whereOrigin, final String writtenName) {
         final TransactionWriteSet writeSet = executor.getTransactionManager().getCurrentTransaction().getWriteSet();
-        final TableStorage tableStorage = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
         // This transaction's effective view of committed base rows (pending updates applied, pending deletes
         // removed), tracking each row's stable id so the change can be recorded by id.
-        // Index iteration under the engine lock — the scan()/getRowIds() copies were pure waste
-        // when the effective lists are built row by row anyway.
-        final int baseCount = tableStorage.getRowCount();
-        final List<Row> effective = new ArrayList<>(baseCount);
-        final List<Long> effectiveIds = new ArrayList<>(baseCount);
-        for (int i = 0; i < baseCount; i++) {
-            final long id = tableStorage.getRowId(i);
-            if (writeSet.isDeleted(fullyQualifiedName, id)) {
-                continue;
-            }
-            final Row pending = writeSet.pendingUpdate(fullyQualifiedName, id);
-            effective.add(pending != null ? pending : tableStorage.getRow(i));
-            effectiveIds.add(id);
-        }
+        final TargetScan scan = TargetScan.of(executor, table, fullyQualifiedName, writeSet);
+        final List<Row> effective = scan.rows();
+        final List<Long> effectiveIds = scan.ids();
         // Rows this transaction inserted but hasn't committed yet: modified in place in the write set.
         final List<Row> pendingInserts = writeSet.pendingInserts(fullyQualifiedName);
-        final List<Row> targetRows = new ArrayList<>(effective);
-        targetRows.addAll(pendingInserts);
+        final List<Row> targetRows = scan.with(pendingInserts);
         plan.source(targetRows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
         if (whereExpr != null) {
@@ -651,7 +638,7 @@ final class UpdateDeleteExecutor {
     private int executeDeleteImmediate(final SelectPlan plan, final Table table, final String fullyQualifiedName,
             final String targetAlias, final String whereExpr, final Map<String, ResultSet> cteResults) {
         final TableStorage storage = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
-        final List<Row> rows = storage.scan();
+        final List<Row> rows = TargetScan.of(executor, table, fullyQualifiedName, null).rows();
         plan.source(rows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
         if (whereExpr != null) {
@@ -710,24 +697,11 @@ final class UpdateDeleteExecutor {
             final String whereExpr, final Map<String, ResultSet> cteResults,
             final SourcePosition whereOrigin) {
         final TransactionWriteSet writeSet = executor.getTransactionManager().getCurrentTransaction().getWriteSet();
-        final TableStorage tableStorage = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
-        // Index iteration under the engine lock — the scan()/getRowIds() copies were pure waste
-        // when the effective lists are built row by row anyway.
-        final int baseCount = tableStorage.getRowCount();
-        final List<Row> effective = new ArrayList<>(baseCount);
-        final List<Long> effectiveIds = new ArrayList<>(baseCount);
-        for (int i = 0; i < baseCount; i++) {
-            final long id = tableStorage.getRowId(i);
-            if (writeSet.isDeleted(fullyQualifiedName, id)) {
-                continue;
-            }
-            final Row pending = writeSet.pendingUpdate(fullyQualifiedName, id);
-            effective.add(pending != null ? pending : tableStorage.getRow(i));
-            effectiveIds.add(id);
-        }
+        final TargetScan scan = TargetScan.of(executor, table, fullyQualifiedName, writeSet);
+        final List<Row> effective = scan.rows();
+        final List<Long> effectiveIds = scan.ids();
         final List<Row> pendingInserts = writeSet.pendingInserts(fullyQualifiedName);
-        final List<Row> targetRows = new ArrayList<>(effective);
-        targetRows.addAll(pendingInserts);
+        final List<Row> targetRows = scan.with(pendingInserts);
         plan.source(targetRows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
         if (whereExpr != null) {

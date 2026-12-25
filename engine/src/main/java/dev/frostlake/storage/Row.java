@@ -50,6 +50,16 @@ public class Row {
         return new Row(values.toArray(), true);
     }
 
+    /**
+     * Another row of the same values, which are not copied: what a relation that reads one row twice holds for the
+     * second time, so that what a statement knows of a row by its identity is known of each.
+     *
+     * @return the row
+     */
+    public Row again() {
+        return new Row(values, true);
+    }
+
     /** The values, as a fixed-size view: a value may be replaced through it, none added or removed. */
     public List<Object> getValues() {
         return Arrays.asList(values);

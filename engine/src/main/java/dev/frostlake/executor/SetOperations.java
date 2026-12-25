@@ -115,9 +115,13 @@ public final class SetOperations {
             return foldCollated(both, columnCoercions(leftRows, rightRows), collations, null, false);
         }
         if (all) {
-            // UNION ALL: keep all rows
-            final List<Row> result = new ArrayList<>(leftRows);
-            result.addAll(rightRows);
+            // UNION ALL: keep all rows. Two arms that read one relation hand over the very same row objects, and the
+            // stages behind tell rows by their identity: a row of a later arm is a row of its own.
+            final List<Row> result = new ArrayList<>(leftRows.size() + rightRows.size());
+            result.addAll(leftRows);
+            for (final Row row : rightRows) {
+                result.add(row.again());
+            }
             return result;
         }
 

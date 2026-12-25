@@ -43,6 +43,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Refreshes a dynamic table by the change of its input: the rows of the input that came, went or were rewritten
@@ -63,6 +64,9 @@ final class DynamicTableDeltaRefresher {
     /** The column a row of the input carries its place in; no name a table may hold. */
     static final String PLACE_COLUMN = "FL$ROW_PLACE";
 
+    /** How many input rows refreshes by change looked at one by one, in this JVM. */
+    private static final AtomicLong ROWS_STEPPED = new AtomicLong();
+
     private final QueryExecutor executor;
     private final Catalog catalog;
     private final StorageEngine storage;
@@ -76,6 +80,11 @@ final class DynamicTableDeltaRefresher {
         this.storage = storage;
         this.functions = functions;
         this.transactions = transactions;
+    }
+
+    /** How many input rows were looked at one by one to place what changed: a count for tests of what that costs. */
+    static long rowsStepped() {
+        return ROWS_STEPPED.get();
     }
 
     /**
@@ -381,6 +390,7 @@ final class DynamicTableDeltaRefresher {
         final List<List<Object>> addedValues = new ArrayList<>();
         final List<String> addedIds = last.hasRowIds() ? new ArrayList<String>() : null;
         int out = 0;
+        long stepped = 0;
         int old = 0;
         int r = 0;
         int a = 0;
@@ -389,6 +399,26 @@ final class DynamicTableDeltaRefresher {
             newFirst[place] = out;
             final boolean came = a < look.added.length && look.added[a] == place;
             final boolean wasAsked = e < asked.length && asked[e] == place;
+            if (!came && !wasAsked && (r >= look.removed.length || look.removed[r] != old)) {
+                // The input rows up to the next that came, went or was asked about keep what they answered: where
+                // it stands moves for all of them alike.
+                int length = Math.min(newSize - place, oldSize - old);
+                length = a < look.added.length ? Math.min(length, look.added[a] - place) : length;
+                length = e < asked.length ? Math.min(length, asked[e] - place) : length;
+                length = r < look.removed.length ? Math.min(length, look.removed[r] - old) : length;
+                if (length <= 0) {
+                    throw new IllegalStateException("A row of the input neither stayed nor came");
+                }
+                final int moved = out - first[old];
+                for (int i = 0; i < length; i++) {
+                    newFirst[place + i] = first[old + i] + moved;
+                }
+                old += length;
+                out = first[old] + moved;
+                place += length - 1;
+                continue;
+            }
+            stepped++;
             List<List<Object>> answered = null;
             if (came) {
                 a++;
@@ -446,6 +476,7 @@ final class DynamicTableDeltaRefresher {
             r++;
         }
         newFirst[newSize] = out;
+        ROWS_STEPPED.addAndGet(stepped);
         final int[] places = new int[addedAt.size()];
         for (int i = 0; i < places.length; i++) {
             places[i] = addedAt.get(i).intValue();

@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.storage.Row;
 
@@ -61,6 +62,17 @@ final class WindowRowEvaluator {
         try {
             evaluator.setOuterLateralContext(lateralAliases);
             return evaluator.evaluate(text, row);
+        } finally {
+            reading = false;
+        }
+    }
+
+    /** What a parsed key reads over one row, no alias standing beside it. */
+    Object evaluate(final Expression key, final Row row) {
+        reading = true;
+        try {
+            evaluator.setOuterLateralContext(null);
+            return evaluator.evaluate(key, row);
         } finally {
             reading = false;
         }

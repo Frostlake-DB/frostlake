@@ -43,6 +43,9 @@ final class RefreshRowBounds implements ChunkBoundsSource {
     private volatile int width = UNREAD;
     private final Map<Integer, ChunkBounds[]> byColumn = new ConcurrentHashMap<Integer, ChunkBounds[]>();
 
+    /** Each column's least and greatest value over all the rows, as far as a statement asked for them. */
+    private final Map<Integer, List<Object>> wholeColumns = new ConcurrentHashMap<Integer, List<Object>>();
+
     RefreshRowBounds(final List<List<Object>> rows) {
         this.rows = rows;
     }
@@ -57,6 +60,16 @@ final class RefreshRowBounds implements ChunkBoundsSource {
             byColumn.put(key, drawn);
         }
         return drawn[chunk];
+    }
+
+    @Override
+    public List<Object> columnBounds(final int column) {
+        return wholeColumns.get(Integer.valueOf(column));
+    }
+
+    @Override
+    public void keepColumnBounds(final int column, final List<Object> leastAndGreatest) {
+        wholeColumns.put(Integer.valueOf(column), leastAndGreatest);
     }
 
     /**

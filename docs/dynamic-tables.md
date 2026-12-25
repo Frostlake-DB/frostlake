@@ -126,7 +126,7 @@ second run shares the base table's rows, which a statement that writes the base 
 
 | Way | When | Cost |
 |---|---|---|
-| **Unchanged** | No input changed since the last refresh, and the query's answer depends on nothing else (or the table refreshes in `FULL`). | Nothing is read. `NO_DATA`. |
+| **Unchanged** | No input changed since the last refresh, and the query's answer depends on nothing else (or the table refreshes in `FULL`). | Nothing is read and no row is compared, whatever the table holds. `NO_DATA`. |
 | **By change** | An input changed, and the table follows the rule below. | The rows that changed and, for a keyed query, the other rows of their keys. |
 | **Whole query** | Everything else. | The table's query over its whole input, and a comparison of every row with the rows held. |
 
@@ -188,6 +188,12 @@ The table's rows stand in the order its query answers them, which is the order o
 a refresh by change puts each new row at the place of its input row. Which rows count as inserted, copied and
 deleted, and which micro-partition each row lies in, are computed as the whole query's comparison computes them -
 by matching rows of one content in order - for the contents the change touches alone.
+
+Beside the query, the refresh goes one by one through the rows that came, went or were asked about. What stands
+between two of them - rows, identities, the places input rows answered at - is taken over as a block of references,
+and micro-partitions are kept as runs of rows; so what follows the table's size is a copy of a few numbers and
+references a row, and one look at a row's kept hash. The change of a stored table is found in the chunks of 1,024 rows a write touched: an append and an
+update in place leave the other chunks as they were; a delete moves the rows behind it, which are then compared.
 
 After a refresh by the whole query the table does not know which input row answered which of its rows. The first
 refresh by change after it asks once, with a query that answers only the places (the condition and the window, no

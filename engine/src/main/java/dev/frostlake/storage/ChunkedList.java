@@ -18,7 +18,9 @@ package dev.frostlake.storage;
 import java.util.AbstractList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.RandomAccess;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -53,6 +55,8 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
     private final AtomicReferenceArray<Object[]> parts;
     private final int size;
     private final int copied;
+    /** Each column's least and greatest value over all the rows, as far as a statement read them. */
+    private final Map<Integer, List<Object>> wholeColumns = new ConcurrentHashMap<Integer, List<Object>>(4);
 
     private ChunkedList(final Object[][] chunks, final AtomicReferenceArray<ChunkBounds[]> bounds,
                         final AtomicReferenceArray<Object[]> parts, final int size, final int copied) {
@@ -82,9 +86,12 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
         final int shared = before == null ? 0 : Math.min(Math.min(changedFrom, before.size), size) >>> SHIFT;
         final AtomicReferenceArray<ChunkBounds[]> bounds = new AtomicReferenceArray<ChunkBounds[]>(count);
         final AtomicReferenceArray<Object[]> parts = new AtomicReferenceArray<Object[]>(count);
-        if (shared > 0) {
-            System.arraycopy(before.chunks, 0, chunks, 0, shared);
-            for (int chunk = 0; chunk < shared; chunk++) {
+        // The chunks below the first change, and past it every full one in which nothing was replaced or moved.
+        final int full = before == null ? 0 : Math.min(before.size, size) >>> SHIFT;
+        int copied = 0;
+        for (int chunk = 0; chunk < count; chunk++) {
+            if (chunk < shared || chunk < full && live.stood(chunk)) {
+                chunks[chunk] = before.chunks[chunk];
                 final ChunkBounds[] known = before.bounds.get(chunk);
                 if (known != null) {
                     bounds.set(chunk, known);
@@ -93,13 +100,23 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
                 if (told != null) {
                     parts.set(chunk, told);
                 }
+            } else {
+                final int from = chunk << SHIFT;
+                chunks[chunk] = live.copyOf(from, Math.min(size, from + CHUNK));
+                copied += chunks[chunk].length;
             }
         }
-        for (int chunk = shared; chunk < count; chunk++) {
-            final int from = chunk << SHIFT;
-            chunks[chunk] = live.copyOf(from, Math.min(size, from + CHUNK));
-        }
-        return new ChunkedList<T>(chunks, bounds, parts, size, Math.max(0, size - (shared << SHIFT)));
+        return new ChunkedList<T>(chunks, bounds, parts, size, copied);
+    }
+
+    @Override
+    public List<Object> columnBounds(final int column) {
+        return wholeColumns.get(Integer.valueOf(column));
+    }
+
+    @Override
+    public void keepColumnBounds(final int column, final List<Object> leastAndGreatest) {
+        wholeColumns.put(Integer.valueOf(column), leastAndGreatest);
     }
 
     /**
@@ -236,6 +253,12 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
             shared++;
         }
         return shared << SHIFT;
+    }
+
+    /** Whether a full chunk of this list is the very chunk another list keeps at its place. */
+    boolean sharesChunk(final int chunk, final ChunkedList<T> other) {
+        return chunk < chunks.length && chunk < other.chunks.length && chunks[chunk] == other.chunks[chunk]
+            && chunks[chunk].length == CHUNK;
     }
 
     /** How many of this list's chunks are the very chunks of another list. */
