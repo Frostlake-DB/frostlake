@@ -296,13 +296,13 @@ service stands behind an integration here. OVERLAP_POLICY is kept and read back,
 before the next run starts, so no run overlaps another. USER_TASK_TIMEOUT_MS is kept and shown and not enforced: a
 task's statement runs to completion.
 
-## Database replication — between the engines of one process
+## Database replication — between Frostlake accounts
 
 `ALTER DATABASE … ENABLE | DISABLE REPLICATION TO ACCOUNTS`, `CREATE DATABASE … AS REPLICA OF`, `ALTER DATABASE …
-REFRESH` and `SHOW REPLICATION DATABASES` work between Frostlake accounts that are engines of one process, and a
+REFRESH` and `SHOW REPLICATION DATABASES` work between Frostlake accounts, engines of one process or servers that reach each other over HTTP, and a
 secondary database is read-only and kept by snapshots and the write-ahead log: [replication.md](replication.md)
-has the statements, how an account finds another, and the rules. Not built: replication from a server at a URL
-(the peer can be configured and is known, nothing is fetched from it), failover (`ENABLE FAILOVER` keeps its
+has the statements, how an account finds another, and the rules. Not built: replication with a Snowflake account
+(the protocol between servers is Frostlake's own), failover (`ENABLE FAILOVER` keeps its
 accounts, `ALTER DATABASE … PRIMARY` is refused), the organization's `SYSTEM$GLOBAL_ACCOUNT_SET_PARAMETER`, the
 refresh and usage history functions, and rows of `SHOW REPLICATION ACCOUNTS`. A secondary database whose primary's
 account no peer is known for is declared and never refreshed, unless `replication.unknownAccounts=refuse` refuses

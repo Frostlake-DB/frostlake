@@ -19,6 +19,7 @@ package dev.frostlake.persistence;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.ObjectInputFilter;
 import java.io.OutputStream;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -184,7 +185,19 @@ public final class DatabaseCopy {
      * @throws IOException when the stream cannot be read or holds no copy
      */
     public static DatabaseCopy readFrom(final InputStream in) throws IOException {
-        return DatabaseCopyFormat.read(in);
+        return DatabaseCopyFormat.read(in, null);
+    }
+
+    /**
+     * {@link #readFrom(InputStream)} of a stream another process sent, which may hold objects of certain classes only.
+     *
+     * @param in      the stream, left open
+     * @param classes what refuses every other class before an object of it is made
+     * @return the copy
+     * @throws IOException when the stream cannot be read or holds no copy
+     */
+    public static DatabaseCopy readFrom(final InputStream in, final ObjectInputFilter classes) throws IOException {
+        return DatabaseCopyFormat.read(in, classes);
     }
 
     private static String key(final String schema, final String table) {

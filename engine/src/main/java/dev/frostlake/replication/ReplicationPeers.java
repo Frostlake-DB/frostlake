@@ -125,7 +125,7 @@ public final class ReplicationPeers {
             return null;
         }
         return new ConfiguredReplicationPeer(account, url.trim(), config.getProperty(property + ".user", null),
-            config.getProperty(property + ".password", null));
+            config.getProperty(property + ".password", null), config.getReplicationCopyWaitMillis());
     }
 
     /**

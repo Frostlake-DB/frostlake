@@ -15,7 +15,6 @@
  */
 package dev.frostlake.replication;
 
-import static dev.frostlake.replication.ReplicationAccounts.answer;
 import static dev.frostlake.replication.ReplicationAccounts.assertEngineAnswer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -283,7 +282,7 @@ public class DatabaseReplicationStatementsTest {
     }
 
     @Test
-    public void anAccountConfiguredAtAUrlIsKnownAndNothingIsFetchedFromIt() {
+    public void anAccountConfiguredAtAUrlIsKnown() {
         final EngineConfig config = ReplicationAccounts.config("ORG1", "ACC6", "LOC6");
         config.setProperty(EngineConfig.PROP_REPLICATION_UNKNOWN_ACCOUNTS, "refuse");
         config.setProperty(EngineConfig.PROP_REPLICATION_PEER_PREFIX + "ORG7.ACC7", "http://localhost:18581");
@@ -298,10 +297,6 @@ public class DatabaseReplicationStatementsTest {
             assertEquals(ConfiguredReplicationPeer.class, peer.getClass());
             assertEquals("http://localhost:18581|REPL|pw", ((ConfiguredReplicationPeer) peer).url() + "|"
                 + ((ConfiguredReplicationPeer) peer).user() + "|" + ((ConfiguredReplicationPeer) peer).password());
-            assertEngineAnswer(
-                "REFUSED Unsupported feature 'replication from account ORG7.ACC7 at http://localhost:18581'.",
-                engine, "CREATE DATABASE far AS REPLICA OF org7.acc7.somedb");
-            assertEquals("", answer(engine, "SHOW DATABASES LIKE 'FAR'"));
         } finally {
             engine.shutdown();
         }

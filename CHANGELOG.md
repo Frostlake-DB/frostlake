@@ -10,6 +10,15 @@ for exactly that reason.
 
 ## 0.8.1 — unreleased
 
+### Added
+
+- **Databases replicate between servers.** An account whose server is configured with `replication.peer.<ORG>.<ACCOUNT>`
+  is asked over HTTP: `CREATE DATABASE … AS REPLICA OF` checks the primary there and `ALTER DATABASE … REFRESH` fetches
+  a copy of it, where both were refused as an unsupported feature. The refreshing account's other sessions run on
+  meanwhile; an account that cannot be reached or an answer that breaks off leaves the secondary database as it was.
+  With `http.authentication=password` the peer's user has to be granted ACCOUNTADMIN. The protocol is Frostlake's own:
+  a Snowflake account does not take part ([docs/replication.md](docs/replication.md)).
+
 ## 0.8.0 — 2026-12-26
 
 ### Now refused (SQL that earlier versions accepted)

@@ -40,9 +40,8 @@ import dev.frostlake.persistence.PersistenceManager;
 import dev.frostlake.persistence.ReplicaRefreshFiles;
 import dev.frostlake.persistence.ReplicaRefreshListener;
 import dev.frostlake.persistence.ReplicaRefreshOutcome;
+import dev.frostlake.replication.EngineAside;
 import dev.frostlake.transaction.EngineLockRelease;
-import dev.frostlake.transaction.ScriptedRequest;
-import dev.frostlake.transaction.TableLockGate;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -73,10 +72,6 @@ import java.util.concurrent.TimeUnit;
  * it is appended under the same hold as the content is put in place.
  */
 final class DatabaseReplication {
-
-    /** How long a thread that may hold another engine waits for this one, in milliseconds. */
-    static final String PROP_COPY_WAIT_MILLIS = "replication.copyWaitMillis";
-    private static final String DEFAULT_COPY_WAIT_MILLIS = "60000";
 
     private final DatabaseEngine engine;
     /** Which copy each secondary database's content in place was made of, by the database's own name. */
@@ -110,7 +105,7 @@ final class DatabaseReplication {
             // A database replicated into its own account: the refreshing statement holds this very engine.
             look = looked(databaseName, held);
         } else {
-            final EngineLockRelease aside = asideOfStatement();
+            final EngineLockRelease aside = EngineAside.ofStatement();
             if (aside != null) {
                 aside.release();
                 final DatabaseReader displaced = DatabaseReads.bind(null);
@@ -202,8 +197,7 @@ final class DatabaseReplication {
         }, "frostlake-replication-copy");
         looking.setDaemon(true);
         looking.start();
-        final long wait = Long.parseLong(engine.getConfig().getProperty(PROP_COPY_WAIT_MILLIS,
-            DEFAULT_COPY_WAIT_MILLIS));
+        final long wait = engine.getConfig().getReplicationCopyWaitMillis();
         try {
             if (!done.await(wait, TimeUnit.MILLISECONDS)) {
                 throw new RuntimeException("Database '" + databaseName + "' could not be read for a refresh: its"
@@ -218,19 +212,6 @@ final class DatabaseReplication {
             throw failed[0];
         }
         return taken[0];
-    }
-
-    /**
-     * What the statement the calling thread runs gives up to hold nothing of its engine, or null where it keeps
-     * what it holds: inside a block or a procedure, inside an open transaction, and where it holds more than the
-     * engine alone.
-     */
-    private static EngineLockRelease asideOfStatement() {
-        if (ScriptedRequest.active()) {
-            return null;
-        }
-        final EngineLockRelease release = TableLockGate.givenUpToWait();
-        return release != null && release.givesAllUp() ? release : null;
     }
 
     /**
@@ -269,7 +250,7 @@ final class DatabaseReplication {
         final String owner = standing.getOwner();
         final Map<String, String> remembered = given != null ? given : standing.getReplicaIdentities();
         final EngineLockRelease aside = holds && !engine.getTransactionManager().hasActiveTransaction()
-            ? asideOfStatement() : null;
+            ? EngineAside.ofStatement() : null;
         final ReplicaRefreshFiles files = engine.replays() ? null : engine.replicaFiles();
         final long buildFrom = System.nanoTime();
         final BuiltReplica built;

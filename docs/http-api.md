@@ -440,6 +440,22 @@ for no credentials and reads no data, so it suits a liveness probe. Give the pro
 connection as a server that is not there: a server that cannot serve closes its port, it does not keep it open (see
 below).
 
+## `POST /api/replication/check`, `POST /api/replication/copy`
+
+What another Frostlake account's server asks for a database replicated to it ([replication.md](replication.md)); not
+meant for other clients, and its answer may change with any version. The body names the account asked, the database
+and the account that asks:
+
+```json
+{"account": "MYORG.ACCOUNT1", "database": "SALES",
+ "askingOrganization": "MYORG", "askingAccount": "ACCOUNT2", "askingLocator": "LOC2"}
+```
+
+`check` answers `200` with `{}`, `copy` answers `200` with the database as `application/x-frostlake-database-copy`,
+packed where the request accepts `gzip`. A refusal is `422` with its sentence in `errorMessage`. Where sessions are
+signed in to, both ask for `Authorization: Basic` of a user granted ACCOUNTADMIN: `401` without one, `403` for
+another user.
+
 ## Scheduled work: dynamic tables, tasks and alerts
 
 The engine's scheduler is what refreshes a dynamic table once its target lag has passed, fires a started task on its
@@ -835,7 +851,7 @@ reaches. So before any handler runs, a request is refused for the three things o
 |---|---|---|
 | `Host` | `421` | A server bound to the loopback interface (the default, `http.host=localhost`) answers to `localhost`, `127.0.0.1`, `[::1]` and the configured `http.host`, with any port. Another name is one pointed at the machine from outside. A server bound to any other address checks no name. |
 | `Origin` | `403` | A request that names an origin — every request a page sends across origins, and every `POST` — is served only for an origin listed in `http.cors.allowedOrigins`, or, where the server serves its own page (`http.ui.enabled`, see [web-ui.md](web-ui.md)), for the origin the request itself is sent to. A request without the header is no page's: a driver, `curl`. |
-| `Content-Type` | `415` | A body sent to `/api/execute` or `/api/sessions` has to be declared `application/json` (parameters such as `; charset=utf-8` allowed). |
+| `Content-Type` | `415` | A body sent to `/api/execute`, `/api/sessions` or `/api/replication` has to be declared `application/json` (parameters such as `; charset=utf-8` allowed). |
 
 A body is read at most to `http.maxRequestBytes` bytes (256 MiB by default; 0 sets no bound), as sent and, for a
 `Content-Encoding: gzip` body - the Snowflake driver's - once unzipped, so a small body that unzips a thousandfold is

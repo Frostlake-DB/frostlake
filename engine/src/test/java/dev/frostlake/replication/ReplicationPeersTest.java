@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.AccountIdentity;
@@ -109,14 +110,14 @@ public class ReplicationPeersTest {
     @Test
     public void anAccountAtAConfiguredUrlIsKnownAfterTheEnginesOfTheProcess() {
         final EngineConfig config = ReplicationAccounts.config("PEERS", "ASK3", "PL7");
-        config.setProperty(EngineConfig.PROP_REPLICATION_PEER_PREFIX + "PEERS.FAR", " http://far.example:18082 ");
+        config.setProperty(EngineConfig.PROP_REPLICATION_PEER_PREFIX + "PEERS.FAR", " http://localhost:1 ");
         config.setProperty(EngineConfig.PROP_REPLICATION_PEER_PREFIX + "PEERS.NEAR", "http://near.example:18082");
         final DatabaseEngine asking = new DatabaseEngine(config);
         final DatabaseEngine near = ReplicationAccounts.account("PEERS", "NEAR", "PL8");
         try {
             final ReplicationPeer far = ReplicationPeers.find("PEERS", "FAR", asking);
             assertEquals(ConfiguredReplicationPeer.class, far.getClass());
-            assertEquals("http://far.example:18082", ((ConfiguredReplicationPeer) far).url());
+            assertEquals("http://localhost:1", ((ConfiguredReplicationPeer) far).url());
             assertNull(((ConfiguredReplicationPeer) far).user());
             assertEquals("PEERS|FAR", far.identity().getOrganization() + "|" + far.identity().getAccountName());
             assertEquals(0, far.replicationDatabases().size());
@@ -126,8 +127,8 @@ public class ReplicationPeersTest {
                     far.copyOf("DB", AccountIdentity.of(asking.getConfig()));
                 }
             });
-            assertEquals("Unsupported feature 'replication from account PEERS.FAR at http://far.example:18082'.",
-                refused.getMessage());
+            assertTrue(refused.getMessage().startsWith(
+                "Account 'PEERS.FAR' could not be asked at http://localhost:1: "), refused.getMessage());
             // An engine of the process answers before a URL configured for the same account.
             assertSame(near, engineOf(ReplicationPeers.find("PEERS", "NEAR", asking)));
         } finally {

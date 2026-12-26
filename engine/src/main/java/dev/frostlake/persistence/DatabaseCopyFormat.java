@@ -25,6 +25,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.OutputStream;
@@ -89,7 +90,7 @@ final class DatabaseCopyFormat {
         objects.flush();
     }
 
-    static DatabaseCopy read(final InputStream stream) throws IOException {
+    static DatabaseCopy read(final InputStream stream, final ObjectInputFilter classes) throws IOException {
         final DataInputStream in = new DataInputStream(new BufferedInputStream(stream));
         if (in.readInt() != MAGIC) {
             throw new IOException("The stream does not hold a copy of a database");
@@ -106,6 +107,9 @@ final class DatabaseCopyFormat {
         final Instant takenAt = Instant.ofEpochSecond(in.readLong(), in.readInt());
         final int tableCount = in.readInt();
         final ObjectInputStream objects = new SavedObjectStream(in);
+        if (classes != null) {
+            objects.setObjectInputFilter(classes);
+        }
         try {
             final DatabaseCopy copy = new DatabaseCopy(organization, account, database, run, sequence, takenAt,
                 (DatabaseSnapshot) objects.readObject());

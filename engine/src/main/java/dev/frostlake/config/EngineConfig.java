@@ -111,6 +111,11 @@ public class EngineConfig {
      */
     public static final String PROP_REPLICATION_UNKNOWN_ACCOUNTS = "replication.unknownAccounts";
     /**
+     * How long, in milliseconds, a refresh that cannot let its own engine go waits for the primary's account to be
+     * free, and the longest an account's server may stay silent while a copy is asked for and sent.
+     */
+    public static final String PROP_REPLICATION_COPY_WAIT_MILLIS = "replication.copyWaitMillis";
+    /**
      * What the statement timeout of an interactive warehouse does: {@code enforce}, the default, cancels a statement
      * that outlives it where no fallback warehouse takes it over; {@code report} only shows it in SHOW PARAMETERS.
      */
@@ -618,6 +623,15 @@ public class EngineConfig {
         }
         throw new IllegalArgumentException(PROP_INTERACTIVE_STATEMENT_TIMEOUT + " is 'enforce' or 'report', not '"
             + value + "'");
+    }
+
+    /**
+     * How long a refresh waits for the primary's account.
+     *
+     * @return the time in milliseconds, 60000 unless set
+     */
+    public int getReplicationCopyWaitMillis() {
+        return getIntProperty(PROP_REPLICATION_COPY_WAIT_MILLIS, 60_000);
     }
 
     /**

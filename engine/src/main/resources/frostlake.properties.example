@@ -72,7 +72,7 @@ account.id=ABC12345
 # three settings above, and the engines of one process find each other by it: false keeps this engine out.
 #replication.register=true
 # Another account at a server, the names in upper case, with the user and the password a server that asks for them
-# takes. The account is then known to this engine; nothing is fetched from it yet.
+# takes (one granted ACCOUNTADMIN). Secondary databases here are created and refreshed from it.
 #replication.peer.MYORG.ACCOUNT1=http://account1.internal:18082
 #replication.peer.MYORG.ACCOUNT1.user=REPLICATOR
 #replication.peer.MYORG.ACCOUNT1.password=
@@ -81,7 +81,8 @@ account.id=ABC12345
 # refresh is refused. refuse: the account does not exist.
 #replication.unknownAccounts=accept
 # How long an ALTER DATABASE ... REFRESH that cannot let its own engine go meanwhile (one inside a block or a
-# procedure) waits, in milliseconds, for the primary's account to be free before it is refused.
+# procedure) waits, in milliseconds, for the primary's account to be free before it is refused; also the longest
+# another account's server may stay silent.
 #replication.copyWaitMillis=60000
 
 # A statement that outlives the STATEMENT_TIMEOUT_IN_SECONDS of the interactive warehouse it runs in (five seconds at

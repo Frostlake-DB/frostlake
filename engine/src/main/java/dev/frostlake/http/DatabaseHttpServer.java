@@ -32,6 +32,7 @@ import dev.frostlake.http.streaming.StreamingIngestHandler;
 import dev.frostlake.persistence.DataDirectory;
 import dev.frostlake.persistence.DataDirectoryException;
 import dev.frostlake.persistence.RestoredData;
+import dev.frostlake.replication.ReplicationProtocol;
 import java.io.File;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -238,6 +239,7 @@ public class DatabaseHttpServer {
         target.createContext("/api/execute", counted(new ExecuteSqlHandler(engine), guard, true));
         target.createContext("/api/health", counted(new HealthCheckHandler(engine), guard, false));
         target.createContext("/api/sessions", counted(new SessionInfoHandler(engine), guard, true));
+        target.createContext(ReplicationProtocol.CONTEXT, counted(new ReplicationHandler(engine), guard, true));
         target.createContext(RestApiHandler.CONTEXT, counted(new RestApiHandler(engine, restResults), guard, false));
         target.createContext(PresignedUrls.CONTEXT, counted(new PresignedFileHandler(), guard, false));
         target.createContext(BuildStageFileUrl.CONTEXT, counted(new StageFileUrlHandler(engine), guard, false));

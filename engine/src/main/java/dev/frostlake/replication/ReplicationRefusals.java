@@ -19,6 +19,9 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.QualifiedName;
 
+import java.io.IOException;
+import java.net.UnknownHostException;
+
 /** The sentences the replication statements refuse in. */
 public final class ReplicationRefusals {
 
@@ -135,14 +138,29 @@ public final class ReplicationRefusals {
     }
 
     /**
-     * A peer that is a configured URL, which nothing fetches from.
+     * A server that could not be asked, or whose answer could not be read whole.
      *
-     * @param account the peer's account
-     * @param url     the configured URL
+     * @param account the account it is configured as
+     * @param url     its URL
+     * @param failure what went wrong
      * @return the refusal
      */
-    public static RuntimeException urlNotAvailable(final AccountName account, final String url) {
-        return new RuntimeException("Unsupported feature 'replication from account " + account.spelled() + " at "
-            + url + "'.");
+    public static RuntimeException unreachable(final AccountName account, final String url,
+                                               final IOException failure) {
+        final String said = failure.getMessage();
+        return new RuntimeException("Account '" + account.spelled() + "' could not be asked at " + url + ": "
+            + (failure instanceof UnknownHostException ? "the host is unknown"
+                : said == null ? failure.getClass().getSimpleName() : said), failure);
+    }
+
+    /**
+     * A server that is not the account a request was meant for.
+     *
+     * @param meant the account the request names
+     * @param own   the account the server is
+     * @return the refusal
+     */
+    public static RuntimeException anotherAccount(final AccountName meant, final AccountName own) {
+        return new RuntimeException("The server is account '" + own.spelled() + "', not '" + meant.spelled() + "'.");
     }
 }

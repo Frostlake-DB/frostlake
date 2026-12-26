@@ -67,9 +67,8 @@ A statement that names another account looks for it in this order:
    replication.peer.MYORG.ACCOUNT1.password=…
    ```
 
-   The account is then known, and **nothing is fetched from it yet**: a statement that needs its answer - `CREATE
-   DATABASE … AS REPLICA OF` one of its databases, a refresh - is refused as an unsupported feature. Replication
-   works between the engines of one process.
+   `CREATE DATABASE … AS REPLICA OF` and every refresh ask that server: see
+   [Two accounts on two servers](#two-accounts-on-two-servers).
 
 **An account no peer is known for** is taken at its word by default: `ENABLE REPLICATION TO ACCOUNTS` keeps the
 account, `CREATE DATABASE … AS REPLICA OF` declares the secondary database with its primary, and only a refresh is
@@ -106,6 +105,57 @@ secondary.execute("ALTER DATABASE sales REFRESH");
 Neither a network nor a login stands between the two. The same holds for the engines one JDBC driver shares by
 name (`jdbc:frostlake:direct:<name>`) and for any host that serves several engines, as long as each engine's
 configuration carries an identity of its own: engines left at the default identity are all `ABCORG.ABC12345`.
+
+### Two accounts on two servers
+
+Each account is a server in a process of its own, on one machine or on two. The one that holds the primary needs its
+identity:
+
+```properties
+organization.name=MYORG
+account.name=ACCOUNT1
+account.id=LOC1
+```
+
+The one that holds the secondary needs its own, and where the other one is:
+
+```properties
+organization.name=MYORG
+account.name=ACCOUNT2
+account.id=LOC2
+replication.peer.MYORG.ACCOUNT1=http://account1.internal:18082
+```
+
+The statements are those of [above](#the-statements): `ENABLE REPLICATION TO ACCOUNTS myorg.account2` on the first,
+`CREATE DATABASE … AS REPLICA OF myorg.account1.sales` and `ALTER DATABASE … REFRESH` on the second. Only the
+secondary's account calls the other one, so only the primary's has to be reachable. A task refreshes on a schedule; it
+stands in another database than the secondary, which is read-only:
+
+```sql
+CREATE TASK ops.public.refresh_sales SCHEDULE = '10 MINUTE' AS ALTER DATABASE sales REFRESH;
+ALTER TASK ops.public.refresh_sales RESUME;
+```
+
+- **The protocol is Frostlake's own**, not Snowflake's, which is not published: a Frostlake server does not replicate
+  with a Snowflake account. Run the same version on both sides: a copy holds the engine's own saved objects, and one
+  that this version cannot read is refused.
+- **A copy is whole every time**, packed on its way: a refresh sends every row, changed or not. 1.5 million rows of
+  four columns took about 2.5 seconds between two servers of one machine, and 24 MB.
+- **What goes wrong changes nothing.** An account that cannot be reached, a server that is another account than the
+  one named, an answer that breaks off: the refresh is refused (`Account 'MYORG.ACCOUNT1' could not be asked at
+  http://account1.internal:18082: Connection refused`) and the secondary stays as it was and readable. A server that
+  stays silent for `replication.copyWaitMillis` is given up, and a cancel or the statement's timeout ends a refresh on
+  its way. The other sessions of the secondary's account run on while a copy is waited for and read.
+- **Who may ask.** A server that asks for no sign-in (`http.authentication=none`, the default) hands an enabled
+  database to whoever names an account it is enabled for, as it answers every client's statements. With
+  `http.authentication=password` the user configured for the peer has to be one the role ACCOUNTADMIN is granted to: a
+  copy holds the rows as they are stored, whatever masking and row access policies are set on them. The policies
+  travel with the copy and hold on the secondary.
+- **Between machines use `https://`** (`http.tls.port` on the primary's server): over `http://` the password and the
+  rows are readable on the way. The certificate has to be one the secondary's Java trusts; for one of your own name a
+  trust store with `-Djavax.net.ssl.trustStore=…`.
+- The secondary's server takes objects of the engine's own classes and plain Java values from an answer, and refuses
+  any other class. Configure only servers you trust all the same: their functions and procedures run in the secondary.
 
 ## A secondary database is read-only
 
@@ -209,14 +259,15 @@ this record stops its replay at the first one it meets and lists what it left ou
 |---|---|---|
 | `organization.name`, `account.name`, `account.id` | `ABCORG`, the locator, `ABC12345` | the account's identity |
 | `replication.register` | `true` | whether the engine is findable by the other engines of its process |
-| `replication.peer.<ORG>.<ACCOUNT>` (`.user`, `.password`) | none | another account at a URL, names in upper case; known, not yet fetched from |
+| `replication.peer.<ORG>.<ACCOUNT>` (`.user`, `.password`) | none | another account's server, names in upper case, with who to sign in as where it asks |
 | `replication.unknownAccounts` | `accept` | `refuse` answers a statement that names an account no peer is known for as a missing account |
-| `replication.copyWaitMillis` | `60000` | how long a refresh that cannot let its own engine go - one inside a block or a procedure - waits for the primary's account to be free |
+| `replication.copyWaitMillis` | `60000` | how long a refresh that cannot let its own engine go - one inside a block or a procedure - waits for the primary's account to be free, and the longest another account's server may stay silent |
 
 ## What is not there
 
-- **Replication over HTTP**: a configured URL is known and not fetched from; both accounts must be engines of one
-  process.
+- **Replication with a Snowflake account**: the protocol between servers is Frostlake's own.
+- **The other side's rows in `SHOW REPLICATION DATABASES`** where it is another process: the statement asks no server,
+  so a secondary is listed without its primary's row, and a primary without its secondaries'.
 - **Failover**: `ENABLE | DISABLE FAILOVER` keep their accounts for the listing, `ALTER DATABASE … PRIMARY` is
   refused, and no secondary is ever promoted.
 - **Replication and failover groups**: `CREATE | ALTER | DROP REPLICATION GROUP | FAILOVER GROUP` are kept as
