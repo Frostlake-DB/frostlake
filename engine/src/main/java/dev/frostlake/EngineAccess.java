@@ -33,12 +33,14 @@ import dev.frostlake.metastore.DatabaseReads;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionSettings;
+import dev.frostlake.storage.RowsLocked;
 import dev.frostlake.transaction.EngineLockRelease;
 import dev.frostlake.transaction.OptimisticReadGate;
 import dev.frostlake.transaction.ScriptedLocks;
 import dev.frostlake.transaction.SharedRefresh;
 import dev.frostlake.transaction.SharedRefreshHolds;
 
+import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -417,13 +419,14 @@ public final class EngineAccess {
         // So may a DML statement of an open transaction: its changes stay in the transaction's write set, and
         // it holds the data alone only to settle which tables the transaction holds from then on.
         EngineComputingGate computing = !readOnly && parallelWrites && ParallelDmlRequest.candidate(sql)
-            ? new EngineComputingGate(dataLock, beside) : null;
+            ? new EngineComputingGate(dataLock) : null;
         // A COMMIT or a ROLLBACK of a transaction that holds nothing but rows applies or drops them holding
-        // the data alone, as a statement that computed its changes does.
+        // alone what the transaction's end writes, as a block's COMMIT does: the rows of the tables it changed
+        // and the streams that record them, or all of the data where its end reaches more.
         final boolean endsRows = !readOnly && parallelWrites && computing == null
             && session.isInTransaction() && ParallelDmlRequest.endsTransaction(sql);
         if (endsRows) {
-            computing = new EngineComputingGate(dataLock, false);
+            computing = new EngineComputingGate(dataLock);
         }
         // A block or a procedure may run its statements beside other sessions' requests, each taking what
         // it needs as it begins (see ScriptedRequest). On an engine that logs, each of its statements goes to
@@ -507,7 +510,8 @@ public final class EngineAccess {
                     // than tables' rows runs alone, before anything of it has run.
                     if (endsRows) {
                         if (engine.getTransactionManager().endsOverRowsOnly(session.getTransactionId())) {
-                            computing.takeExclusive();
+                            computing.takeExclusiveOver(engine.getTransactionManager().rowsToHold(
+                                session.getTransactionId()), Collections.<RowsLocked>emptySet());
                         } else {
                             engineLock.readLock().unlock();
                             lockAlone();

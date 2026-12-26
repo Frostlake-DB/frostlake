@@ -18,6 +18,7 @@ package dev.frostlake.executor.expressions;
 
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.functions.scalar.JsonTypeHelper;
+import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
 
 import tools.jackson.databind.JsonNode;
@@ -94,7 +95,7 @@ final class SemiStructuredCasts {
     private static RuntimeException objectCastFailure(final Object value) {
         if (value instanceof VariantValue) {
             return new RuntimeException("Failed to cast variant value "
-                + ((VariantValue) value).text() + " to OBJECT");
+                + VariantJsonText.castEchoOf((VariantValue) value) + " to OBJECT");
         }
         if (quotedJsonStringText(value) != null) {
             // A string member read out of a VARIANT is still that variant's value: "Failed to cast variant

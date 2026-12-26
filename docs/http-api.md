@@ -1,8 +1,10 @@
 # HTTP API
 
-`dev.frostlake.http.DatabaseHttpServer` (`data/start-http-server.sh [PORT] [-f init.sql]`, default port
-18082) serves the engine as JSON over HTTP. Every Frostlake driver speaks this protocol, and so does the JDBC
-driver's `jdbc:frostlake://host:port/db` transport. Nothing is authenticated — see [scope.md](scope.md).
+`dev.frostlake.http.DatabaseHttpServer` (`data/start-http-server.sh [PORT] [--data dir] [-f init.sql]`,
+default port 18082) serves the engine as JSON over HTTP. With `--data <dir>` its data outlives it - see
+[persistence.md](persistence.md); without, it ends with the server. `DatabaseHttpServer <port> <file>` reads its
+configuration from a named properties file, and does not start where that file cannot be read. Every Frostlake driver speaks this protocol, and so does the
+JDBC driver's `jdbc:frostlake://host:port/db` transport. Nothing is authenticated — see [scope.md](scope.md).
 
 The same server also answers Snowflake's REST APIs for resource management under `/api/v2` — see
 [rest-api.md](rest-api.md) — and the endpoints the Snowflake JDBC driver itself talks to, so that driver
@@ -67,7 +69,8 @@ fails as the account fails it: 200 with `success: false` and `SQL compilation er
 Several statements in one request are **refused unless the caller asks for them**, as the account refuses them:
 `Actual statement count 2 did not match the desired statement count 1.` Ask with `multiStatementCount` on the
 request, or with `ALTER SESSION SET MULTI_STATEMENT_COUNT = n` for the session; `0` allows any number. The count
-is matched in both directions, so declaring 2 and sending 1 is refused too. What the account does not count does
+is matched in both directions, so declaring 2 and sending 1 is refused too. A request refused for its count is
+listed in QUERY_HISTORY as a failed query. What the account does not count does
 not count here either: a trailing `;`, an empty statement, a `;` inside a string, a quoted identifier, a comment
 or a `$$…$$` body, and a scripting block counts as one statement. The text is compiled before it is
 counted, as the account compiles it: a text that will not parse is refused with its syntax error whatever its
@@ -451,7 +454,7 @@ do nothing:
   `INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY` with `REFRESH_TRIGGER = 'SCHEDULED'`, the refreshes of the
   dynamic tables it reads first among them;
 - the tasks and alerts that were started (`ALTER TASK … RESUME`, `ALTER ALERT … RESUME`) when a server that keeps its
-  state (`durability.walEnabled`, `persistence.enabled`) stopped are armed again when it starts, and the dynamic
+  state (`--data <dir>`, `durability.walEnabled`, `persistence.enabled`) stopped are armed again when it starts, and the dynamic
   tables it restored are refreshed as their lags pass.
 
 `tasks.autostart=false` in the server's configuration (with the launch script,
@@ -488,7 +491,8 @@ engine: no statement waits for one to begin, and what each step of a refresh hol
 ## Running out of memory
 
 Every row lies in the one heap all sessions share, and a heap that is full fails whichever thread asks for memory
-next. What the server does then depends on which thread that is. (A JVM started with `-XX:+ExitOnOutOfMemoryError`,
+next. Before that happens the server [stops the statement that holds the most](#the-statement-that-fills-the-heap).
+Where the heap runs out all the same, what the server does depends on which thread that is. (A JVM started with `-XX:+ExitOnOutOfMemoryError`,
 as the launch script starts it, ends at the first such Error instead - see [Launch flags](#launch-flags).)
 
 - **A statement.** The statement fails, alone: `SQL execution error: the statement ran out of memory. Set
@@ -513,6 +517,38 @@ as the launch script starts it, ends at the first such Error instead - see [Laun
     `setFailureHandler(…)` has the application told - `new ExitOnServerFailure()` is the standalone server's
     answer, for an application that wants the same.
 
+### The statement that fills the heap
+
+One oversized statement would fail its neighbours too, and have them wait for one full garbage collection after the
+other. So once a full collection leaves 90% of the heap in use, the running statement that holds the most is canceled:
+
+```
+SQL execution canceled: the server had 95% of its 900 MB of memory in use and this statement held the most, about 640 MB.
+Give the server more memory (-Xmx), or have such a statement refused earlier with query.memory.limitMb;
+query.memory.guard and query.memory.guardPercent govern this stop.
+```
+
+It ends as any canceled statement does - vendor code 604, SQLSTATE 57014, its changes undone, its locks let go, its
+session and its session's transaction going on, and no handler of a block goes on past it - and the log has a WARN line
+with its query ID, its session, about what it held and how full the heap was.
+
+- **What counts is data, not garbage.** Only a collection of the whole heap says how much of it is in use, and the JVM
+  makes one when it has no room left. A server with much table data and a heap that collections empty loses no statement.
+  (Under the Parallel collector the size named is less than `-Xmx`: what its survivor spaces leave.)
+- **Which statement** is estimated: what each collection leaves more than the one before is laid to the statements that
+  allocated meanwhile, less to one whose earlier allocations came and went. Of several large statements side by side
+  the second largest may be the one stopped.
+- **One at a time.** The next is looked for only if a collection after the first one's end finds the heap full still.
+- **Not a statement that holds less than a twentieth of the heap**: where the tables themselves fill the heap, stopping
+  statements frees nothing. Nor one that is committing, nor a statement a restart replays from the log.
+- **It cannot help** against one allocation larger than what is left - an array or a text of hundreds of megabytes -
+  which fails its own statement as below, nor under ZGC and Shenandoah, whose collections do not tell data from
+  garbage; it stops nothing there. A `LANGUAGE PYTHON` handler run by CPython holds its memory in another process.
+
+`query.memory.guard=false` turns it off, and `query.memory.guardPercent` (90) sets when it acts: lower stops earlier,
+while the neighbours still have room, and higher lets a large statement that would just fit end. `query.memory.limitMb`
+is the limit for each statement, whatever the heap holds; it is judged first, and off by default.
+
 A heap filled by one statement is free again once that statement has failed. A heap filled by the tables themselves
 is not, and every statement that needs memory then fails until rows are deleted or the server is started with more
 (`-Xmx`).
@@ -533,8 +569,9 @@ FROSTLAKE_JAVA_OPTS="-XX:-ExitOnOutOfMemoryError" data/start-http-server.sh     
   because an Error can end more than a listener: a timer of the server that meets one - the sweep that refreshes
   dynamic tables, a task's schedule, the periodic save - stops for good without a word, and the server would go on
   answering with that part of it gone. The price is that a statement which would have failed alone takes the server
-  with it, and with it every table that is not persisted; `query.memory.limitMb` keeps such a statement from
-  reaching the heap's end either way.
+  with it, and with it every table that is not persisted (`--data <dir>` persists them); `query.memory.limitMb` keeps such a statement from
+  reaching the heap's end either way, and [the guard](#the-statement-that-fills-the-heap) stops most of the others
+  before it, but not one that asks for more at once than is left.
 - `-XX:-ExitOnOutOfMemoryError` leaves the handling above in force: a statement fails alone, and the process ends
   only when a listener is lost.
 - `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=<dir>` writes the heap to a file first, to see what filled it.
@@ -655,14 +692,19 @@ and on how it reached the server:
   of `ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')`), and a file enters its stage only once it has arrived whole. The address
   holds an identifier that only the statement's answer gives away, and is forgotten an hour after its last use. The
   driver reaches it at the host the statement was sent to: `http://<host>` over plain HTTP, the bare host over TLS,
-  which the drivers reach over HTTPS. JDBC, Go, .NET and Node.js move files this way over TLS; the Python
-  connector 5.x does not read the transfer's answer. `http.maxRequestBytes` does not bound these files.
-- **Through the stage's directory**: every other driver over plain HTTP, and any request through a proxy that says it
-  forwards (`X-Forwarded-Proto`, `X-Forwarded-Host`, `Forwarded`), whose address the server cannot vouch for. It is
-  given the stage's own directory on this machine as its local-filesystem stage type, so the client and the server
-  have to share one file system; the files move unencrypted, `encryption` is empty, a statement may meet a file that is
-  still being written, and a stage file that other names continue (`dir` beside `dir/g`) goes by its place in the
-  stage's directory.
+  which the drivers reach over HTTPS. JDBC, Go, .NET and Node.js move files this way over TLS.
+  `http.maxRequestBytes` does not bound these files.
+- **Through the same store, as Google Cloud Storage's**: the Python connector from version 5, which takes no directory,
+  sends and fetches the files this way over plain HTTP and over TLS, and the Go driver fetches a GET's files this way
+  over plain HTTP. The files move unencrypted and `encryption` is empty; the rest is as above. The part of the
+  interface served is a file's HEAD, its upload with `x-goog-meta-*` metadata and `x-goog-if-generation-match: 0`, and
+  its download, whole or one `Range` of it.
+- **Through the stage's directory**: every other driver over plain HTTP, the Go driver's PUT, and any request through a
+  proxy that says it forwards (`X-Forwarded-Proto`, `X-Forwarded-Host`, `Forwarded`), whose address the server cannot
+  vouch for. It is given the stage's own directory on this machine as its local-filesystem stage type, so the client and
+  the server have to share one file system; the files move unencrypted, `encryption` is empty, a statement may meet a
+  file that is still being written, and a stage file that other names continue (`dir` beside `dir/g`) goes by its place
+  in the stage's directory.
 
 Each answer carries the statement type the driver tells a result set from an update count by, so `execute()` answers
 as against the account: rows for a query, SHOW, DESCRIBE, CALL, LIST, GET, PUT and REMOVE, an update count for DML,

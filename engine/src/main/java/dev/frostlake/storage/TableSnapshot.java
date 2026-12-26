@@ -62,4 +62,51 @@ public class TableSnapshot {
         this.layout = layout;
         this.asTakenRows = asTakenRows != null ? asTakenRows : this.rows;
     }
+
+    /**
+     * A snapshot read back from a disk, sharing with the one taken before it the chunks both hold, as the two did in
+     * the engine that took them.
+     *
+     * @param epochMillis when it was taken
+     * @param sequence    its place in the order snapshots are taken in
+     * @param rows        the rows
+     * @param rowIds      their identities
+     * @param layout      the table's shape when it was taken, or null
+     * @param asTakenRows the rows in that shape, or null when {@code rows} are
+     * @param before      the snapshot before it, or null for the first
+     * @return the snapshot
+     */
+    @SuppressWarnings("unchecked")
+    public static TableSnapshot restored(final long epochMillis, final long sequence, final List<Row> rows,
+                                         final List<Long> rowIds, final TableStructure layout,
+                                         final List<Row> asTakenRows, final TableSnapshot before) {
+        return new TableSnapshot(epochMillis, sequence,
+            ChunkedList.sharing(rows, before == null ? null : (ChunkedList<Row>) before.rows),
+            ChunkedIds.sharing(rowIds, before == null ? null : (ChunkedIds) before.rowIds), layout, asTakenRows);
+    }
+
+    /**
+     * How many rows from a position on this snapshot holds in the very chunk another one holds them in, their
+     * identities too.
+     *
+     * @param from  the position
+     * @param other another snapshot of the table
+     * @return the count, a whole chunk's, or 0 where the position begins no chunk both hold
+     */
+    public int sharedFrom(final int from, final TableSnapshot other) {
+        if (from % ChunkedList.CHUNK != 0 || !(rows instanceof ChunkedList) || !(other.rows instanceof ChunkedList)
+                || !(rowIds instanceof ChunkedIds) || !(other.rowIds instanceof ChunkedIds)) {
+            return 0;
+        }
+        final int chunk = from / ChunkedList.CHUNK;
+        @SuppressWarnings("unchecked")
+        final boolean shared = ((ChunkedList<Row>) rows).sharesChunk(chunk, (ChunkedList<Row>) other.rows)
+            && ((ChunkedIds) rowIds).sharesChunk(chunk, (ChunkedIds) other.rowIds);
+        return shared ? ChunkedList.CHUNK : 0;
+    }
+
+    /** How many references to rows the snapshot keeps for itself, those of chunks it shares left out. */
+    int ownRows() {
+        return rows instanceof ChunkedList ? ((ChunkedList<?>) rows).copied() : rows.size();
+    }
 }

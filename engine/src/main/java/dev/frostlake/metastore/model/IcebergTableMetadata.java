@@ -16,6 +16,9 @@
 
 package dev.frostlake.metastore.model;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * What makes a table an Iceberg table: the external volume and base location its files would live in, the
  * catalog that manages it ({@code SNOWFLAKE} for a Snowflake-managed table) and its storage settings. The rows
@@ -37,6 +40,7 @@ public final class IcebergTableMetadata {
     private String catalogTableName;
     private String catalogNamespace;
     private String metadataFilePath;
+    private final Map<String, String> parameters = new LinkedHashMap<>();
 
     /** A copy, for a table cloned or created like this one. */
     public IcebergTableMetadata copy() {
@@ -50,6 +54,7 @@ public final class IcebergTableMetadata {
         copy.catalogTableName = catalogTableName;
         copy.catalogNamespace = catalogNamespace;
         copy.metadataFilePath = metadataFilePath;
+        copy.parameters.putAll(parameters);
         return copy;
     }
 
@@ -165,5 +170,13 @@ public final class IcebergTableMetadata {
     /** Sets the metadata file path. */
     public void setMetadataFilePath(final String metadataFilePath) {
         this.metadataFilePath = metadataFilePath;
+    }
+
+    /**
+     * The table parameters set on the table itself, by canonical name, each spelled as the statement gave it: a
+     * volume written {@code '"EV"'} is reported with its quotes. One that is not here comes from a container.
+     */
+    public Map<String, String> getParameters() {
+        return parameters;
     }
 }

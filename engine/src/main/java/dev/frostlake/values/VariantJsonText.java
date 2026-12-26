@@ -116,6 +116,18 @@ public final class VariantJsonText {
     }
 
     /**
+     * A value as the refusal of its cast echoes it: an OBJECT and an ARRAY as a client reads them, {@code Failed to
+     * cast variant value {"a":1.000000000000000e+00} to REAL} (live-verified), any other value by its canonical text.
+     *
+     * @param value the value
+     * @return the text echoed
+     */
+    public static String castEchoOf(final VariantValue value) {
+        return value.node() != null && (value.node().isObject() || value.node().isArray()) ? clientTextOf(value)
+            : value.text();
+    }
+
+    /**
      * The client text of a DOUBLE read out of a semi-structured value, or null when {@code value} is not
      * one. An element or a path result arrives unwrapped, a Double under its VARIANT column, and the
      * account still spells it as the VARIANT it is: the fifteen-decimal form, a non-finite value as its

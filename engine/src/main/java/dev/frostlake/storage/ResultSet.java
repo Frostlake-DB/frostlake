@@ -44,6 +44,8 @@ public class ResultSet {
     private Set<PolicedTrait> policedTraits = Collections.emptySet();
     /** Whether these are one step's rows of a recursive CTE, which its term reads with no interval known. */
     private boolean recursiveStep;
+    /** Whether a select with no FROM answers this (see {@link #markFromless}). */
+    private List<String> fromlessItems;
     /** Whether this is the answer a Snowflake Scripting RETURN handed its CALL or block. */
     private boolean scriptingAnswer;
     /** How many rows a planned result's row stands for, or -1 (see {@link #markCountedRows}). */
@@ -256,6 +258,27 @@ public class ResultSet {
     /** Sets what {@link #getPolicedTraits} answers. */
     public void setPolicedTraits(final Set<PolicedTrait> traits) {
         this.policedTraits = traits;
+    }
+
+    /** Whether a select with no FROM answers this (see {@link #markFromless}). */
+    public boolean isFromless() {
+        return fromlessItems != null;
+    }
+
+    /** The items of the select with no FROM answering this, as written; empty where they are not told, null for any other. */
+    public List<String> getFromlessItems() {
+        return fromlessItems;
+    }
+
+    /**
+     * Mark this as the answer of a select with no FROM, whose constants a query reading it folds as its own.
+     *
+     * @param items the select's items as written, or an empty list where a query reading them is not told them
+     * @return this result
+     */
+    public ResultSet markFromless(final List<String> items) {
+        this.fromlessItems = items;
+        return this;
     }
 
     /** Whether these are one step's rows of a recursive CTE (see {@link #markRecursiveStep}). */

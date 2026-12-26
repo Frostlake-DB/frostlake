@@ -282,7 +282,7 @@ public class SystemViews {
                         // The retention SHOW TABLES reports: the table's own, else its container's; a temporary
                         // table keeps no history.
                         rowCount, 0L, table.isTemporary() ? Long.valueOf(0L)
-                            : Long.valueOf(RetentionChain.effectiveDays(db, schema, table)),
+                            : Long.valueOf(RetentionChain.effectiveDays(catalog, db, schema, table)),
                         null, null, null, null, null, YES_NO_TRUE, YES_NO_TRUE, null,
                         table.getCreatedTime(), table.getLastAlteredTime(), table.getLastDdlTime(),
                         // A table with a clustering key is reclustered unless that was suspended.
@@ -304,13 +304,13 @@ public class SystemViews {
                     final boolean keyed = !view.getClusterKeys().isEmpty();
                     result.addRow(shapedRow(db, schema, view.getName(), view.getOwner(), view.getLastDdlBy(),
                         "MATERIALIZED VIEW", view.getCreatedTime(), view.getLastDdlTime(), view.getComment(), null,
-                        Long.valueOf(RetentionChain.effectiveDays(db, schema, null)),
+                        Long.valueOf(RetentionChain.effectiveDays(catalog, db, schema, null)),
                         keyed ? "LINEAR(" + String.join(", ", view.getClusterKeys()) + ")" : null,
                         keyed && !view.isReclusterSuspended() ? YES_NO_TRUE : YES_NO_FALSE));
                 }
                 for (final DynamicTable dynamicTable : schema.getDynamicTables()) {
                     result.addRow(dynamicTableRow(db, schema, dynamicTable,
-                        Long.valueOf(RetentionChain.dynamicTableDays(db, schema, dynamicTable))));
+                        Long.valueOf(RetentionChain.dynamicTableDays(catalog, db, schema, dynamicTable))));
                 }
             }
         }
@@ -1488,12 +1488,13 @@ public class SystemViews {
 
     /**
      * A routine's PACKAGES cell: the packages it takes from its artifact repository - for a Python routine that
-     * writes ARTIFACT_REPOSITORY_PACKAGES those, told even when there are none - or null when it names none.
+     * writes ARTIFACT_REPOSITORY_PACKAGES those, told even when there are none - or null when it writes no PACKAGES
+     * clause.
      */
     private String packages(final RoutineEnvironment environment, final List<String> packages) {
         final RoutineEnvironment described = environment.copy();
         described.setPackages(packages);
-        if (described.getArtifactRepositoryPackages() != null) {
+        if (described.getArtifactRepositoryPackages() != null || described.isPackagesDeclared()) {
             return JsonTextList.of(described.repositoryPackages());
         }
         return listOrNull(packages);

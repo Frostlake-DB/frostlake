@@ -25,6 +25,7 @@ import dev.frostlake.executor.QueryResultCache;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
+import dev.frostlake.executor.StatementCountMismatch;
 import dev.frostlake.executor.commands.FailureCode;
 import dev.frostlake.executor.commands.SessionParameterLiteral;
 import dev.frostlake.jdbc.JdbcMarshaling;
@@ -99,6 +100,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     /** The first version of the JDBC driver that moves files through the server's object store. */
     private static final int OBJECT_STORE_JDBC = 4;
+    /** The first major version of the Python connector that takes no directory for a stage. */
+    private static final int OBJECT_STORE_PYTHON = 5;
     private static final String TOKEN_TAG = "Token=\"";
     /**
      * What names a request: the driver sends each statement under an id of its own, in the address, and a cancel
@@ -126,7 +129,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private final ConcurrentDatabaseEngine engine;
     private final StageTransfers transfers;
     /** The sessions whose driver moves files through the server's object store (see {@link StageObjectHandler}). */
-    private final Set<String> objectClients = ConcurrentHashMap.newKeySet();
+    private final Map<String, StageClient> objectClients = new ConcurrentHashMap<String, StageClient>();
     /** The most bytes a request body may hold, as sent and once unzipped; 0 for no bound. */
     private final long maxRequestBytes;
     /** The client each session logged in as, its CLIENT_APP_ID, by session ID. */
@@ -285,25 +288,34 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     }
 
     /**
-     * Whether a login's driver moves files through the server's object store: any driver that logged in over TLS, and
-     * Snowflake's JDBC driver from its version 4 over plain HTTP too. The other drivers reach an object store over
-     * HTTPS only. A request that came through a proxy is still given the stage's directory (see
-     * {@link SnowflakeRequest#clientAddress}).
+     * How a login's driver reaches the files of a PUT and a GET. The Python connector from its version 5, which takes
+     * no directory, reaches the server's object store as Google's; so does any other driver that logged in over TLS,
+     * and Snowflake's JDBC driver from its version 4 over plain HTTP too, as Amazon's. The other drivers reach an
+     * object store over HTTPS only, but for the Go driver, which is told where each file it downloads is. A request
+     * that came through a proxy is still given the stage's directory (see {@link SnowflakeRequest#clientAddress}).
      */
-    private boolean movesObjects(final JsonNode data, final boolean overTls) {
+    private StageClient stageClient(final JsonNode data, final boolean overTls) {
         if (transfers == null) {
-            return false;
+            return StageClient.LOCAL;
         }
-        if (overTls) {
-            return true;
+        final String client = data.path("CLIENT_APP_ID").asString("");
+        final int version = majorVersion(data.path("CLIENT_APP_VERSION").asString(""));
+        if ("PythonConnector".equals(client) && version >= OBJECT_STORE_PYTHON) {
+            return StageClient.GCS;
         }
-        final String version = data.path("CLIENT_APP_VERSION").asString("");
+        if (overTls || "JDBC".equals(client) && version >= OBJECT_STORE_JDBC) {
+            return StageClient.S3;
+        }
+        return "Go".equals(client) ? StageClient.GCS_DOWNLOADS : StageClient.LOCAL;
+    }
+
+    /** The first number of a client's version, or 0 where it has none. */
+    private static int majorVersion(final String version) {
         final int dot = version.indexOf('.');
         try {
-            return "JDBC".equals(data.path("CLIENT_APP_ID").asString(""))
-                && Integer.parseInt(dot < 0 ? version : version.substring(0, dot)) >= OBJECT_STORE_JDBC;
+            return Integer.parseInt(dot < 0 ? version : version.substring(0, dot));
         } catch (final NumberFormatException unnumbered) {
-            return false;
+            return 0;
         }
     }
 
@@ -325,8 +337,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         // sets none.
         session.getSettings().setDefaultJsonIndent(Integer.valueOf(ACCOUNT_JSON_INDENT));
         clients.put(session.getSessionId(), data.path("CLIENT_APP_ID").asString(""));
-        if (movesObjects(data, overTls)) {
-            objectClients.add(session.getSessionId());
+        final StageClient stageClient = stageClient(data, overTls);
+        if (stageClient != StageClient.LOCAL) {
+            objectClients.put(session.getSessionId(), stageClient);
         }
         final String user = engine.requiresSignIn() ? engine.sessionUser(session)
             : data.path("LOGIN_NAME").isMissingNode() ? engine.currentUser() : data.path("LOGIN_NAME").asString();
@@ -567,8 +580,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             } catch (final RuntimeException syntaxError) {
                 return refusal(syntaxError.getMessage(), syntaxError);
             }
-            return failure("000008", "Actual statement count " + actual + " did not match the desired statement count "
-                + desired + ".", "0A000");
+            final StatementCountMismatch mismatch = new StatementCountMismatch(actual, desired);
+            engine.recordRefusedRequest(written, session, mismatch);
+            return failure("000008", mismatch.getMessage(), "0A000");
         }
         if (body.path("describeOnly").asBoolean()) {
             // A prepared statement's describe: its columns worked out without running it (see SnowflakeDescribe).
@@ -587,8 +601,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (only != null && SnowflakeFileTransfer.isTransfer(only)) {
             // The driver moves a PUT's or a GET's files itself: it is answered with the transfer, not run.
             try {
+                final StageClient stageClient = objectClients.get(session.getSessionId());
                 return success(SnowflakeFileTransfer.describe(engine, session, only, QueryResultCache.newQueryId(),
-                    objectClients.contains(session.getSessionId()) ? transfers : null, address));
+                    transfers, address, stageClient == null ? StageClient.LOCAL : stageClient));
             } catch (final IOException | RuntimeException refused) {
                 return refusal(refused.getMessage(), refused);
             }

@@ -80,8 +80,8 @@ public class WalUnreadableCheckpointTest {
             }
         }
         assertNotNull(snapshot, "the checkpoint must write its snapshot");
-        final Path catalogFile = snapshot.resolve("catalog.dat");
-        try (RandomAccessFile file = new RandomAccessFile(catalogFile.toFile(), "rw")) {
+        final Path stateFile = snapshot.resolve("state");
+        try (RandomAccessFile file = new RandomAccessFile(stateFile.toFile(), "rw")) {
             file.setLength(file.length() / 2);
         }
         return snapshot;
@@ -108,7 +108,7 @@ public class WalUnreadableCheckpointTest {
             assertTrue(recovered.getWalReplayFailures().get(0).getMessage().contains(
                 "checkpoint snapshot " + snapshot.getFileName()), String.valueOf(recovered.getWalReplayFailures()));
             recovered.checkpoint();
-            assertTrue(Files.isRegularFile(snapshot.resolve("catalog.dat")),
+            assertTrue(Files.isRegularFile(snapshot.resolve("state")),
                 "a later checkpoint must keep the snapshot recovery could not read");
         } finally {
             recovered.shutdown();

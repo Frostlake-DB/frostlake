@@ -30,6 +30,7 @@ import dev.frostlake.values.BinaryValue;
 import dev.frostlake.values.DayTimeInterval;
 import dev.frostlake.values.HexDoubleText;
 import dev.frostlake.values.NonFiniteDoubles;
+import dev.frostlake.values.TextOrder;
 import dev.frostlake.values.VariantBooleans;
 import dev.frostlake.values.VariantJsonNulls;
 import dev.frostlake.values.VariantJsonText;
@@ -1039,7 +1040,7 @@ public final class ExpressionArithmetic {
         if (comparesAsItsText(left, right)) {
             // The pair meets none of the rules below but the last, which orders the two texts.
             if (left instanceof String) {
-                return ((String) left).compareTo((String) right);
+                return TextOrder.compare((String) left, (String) right);
             }
             if (left instanceof LocalTime) {
                 return ((LocalTime) left).compareTo((LocalTime) right);
@@ -1095,7 +1096,7 @@ public final class ExpressionArithmetic {
             // Two vectors compare byte-wise over their elements' encodings (see VectorValue#compareTo).
             return ((VectorValue) left).compareTo((VectorValue) right);
         }
-        return left.toString().compareTo(right.toString());
+        return TextOrder.compare(left.toString(), right.toString());
     }
 
     /**
@@ -1173,10 +1174,10 @@ public final class ExpressionArithmetic {
      */
     private static Integer variantVsText(final Object left, final Object right) {
         if (left instanceof VariantValue && right instanceof CharSequence) {
-            return variantDisplayText((VariantValue) left).compareTo(right.toString());
+            return TextOrder.compare(variantDisplayText((VariantValue) left), right.toString());
         }
         if (left instanceof CharSequence && right instanceof VariantValue) {
-            return left.toString().compareTo(variantDisplayText((VariantValue) right));
+            return TextOrder.compare(left.toString(), variantDisplayText((VariantValue) right));
         }
         return null;
     }
@@ -1385,34 +1386,26 @@ public final class ExpressionArithmetic {
         if (text == null) {
             return null;
         }
+        final Object number = text == right ? left : right;
+        if (ApproximateValues.isApproximate(number)) {
+            // Against a FLOAT the text converts to FLOAT, as a cast to FLOAT reads it, so digits past the double's
+            // precision tell nothing apart: 0.1::FLOAT = '0.10000000000000001' is TRUE. A hexadecimal number, a type
+            // suffix and the words inf, -inf and NaN read too - 1.5::FLOAT = '1.5d' is TRUE (live-verified).
+            final double converted = ApproximateValues.written(text).doubleValue();
+            final double held = ((Number) number).doubleValue();
+            return text == right ? ApproximateValues.compare(held, converted)
+                : ApproximateValues.compare(converted, held);
+        }
         final BigDecimal leftValue;
         final BigDecimal rightValue;
         try {
             leftValue = DecimalText.parse(left.toString().trim());
             rightValue = DecimalText.parse(right.toString().trim());
         } catch (final NumberFormatException notANumericString) {
-            // Against a FLOAT the text converts to FLOAT, as a cast to FLOAT reads it: a hexadecimal number, a
-            // type suffix and the words inf, -inf and NaN read too - 1.5::FLOAT = '1.5d' is TRUE (live-verified).
-            final Object number = text == right ? left : right;
-            Number asFloat = null;
-            if (ApproximateValues.isApproximate(number)) {
-                try {
-                    asFloat = ApproximateValues.written(text);
-                } catch (final RuntimeException spellsNoNumber) {
-                    asFloat = null;
-                }
-            }
-            if (asFloat != null) {
-                return text == right
-                    ? ApproximateValues.compare(((Number) left).doubleValue(), asFloat.doubleValue())
-                    : ApproximateValues.compare(asFloat.doubleValue(), ((Number) right).doubleValue());
-            }
             throw new RuntimeException("Numeric value '" + text + "' is not recognized");
         }
-        if (!ApproximateValues.isApproximate(text == right ? left : right)) {
-            // Beside an exact number the text converts to one (see NumericRangeRefusal.fixedTextRefusal).
-            requireFixedText(text, text == right ? rightValue : leftValue);
-        }
+        // Beside an exact number the text converts to one (see NumericRangeRefusal.fixedTextRefusal).
+        requireFixedText(text, text == right ? rightValue : leftValue);
         return leftValue.compareTo(rightValue);
     }
 
@@ -1431,7 +1424,9 @@ public final class ExpressionArithmetic {
 
     static Object negate(final Number value) {
         if (value instanceof Long) {
-            return -(Long) value;
+            final long whole = ((Long) value).longValue();
+            // The least long has no counterpart in the carrier: its negation is 9223372036854775808.
+            return whole == Long.MIN_VALUE ? BigDecimal.valueOf(whole).negate() : Long.valueOf(-whole);
         }
         // A double negates AS a double: that keeps the carrier a FLOAT arrived in, and it keeps the sign
         // of zero — -(0.0::FLOAT) is -0 on the account, which a BigDecimal has no way to hold.

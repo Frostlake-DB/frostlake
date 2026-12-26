@@ -575,7 +575,8 @@ public final class StatementSeparation {
     /**
      * The fault of a statement run into a complete ALTER whose statement live gives up further back: the lines
      * {@link AlterStatementAnchor} names, or those {@link AlterPropertyListLines} tells for a schema's, a database's
-     * or a view's property list — {@code ALTER VIEW v SET COMMENT = 'y' SELECT 1} is the COMMENT, {@code ALTER
+     * or a view's property list, or {@link AlterKindTrailLines} for a dynamic table's, a materialized view's or an
+     * external table's — {@code ALTER VIEW v SET COMMENT = 'y' SELECT 1} is the COMMENT, {@code ALTER
      * SCHEMA s SET COMMENT = 'y' SET COMMENT = 'z'} the COMMENT and the ''y'' (live-verified). Nothing of the statement
      * run in is read on. A property list's lines stand only where the statement run in parses whole: a word that
      * opens no statement — {@code ALTER SCHEMA s UNSET MAX_DATA_EXTENSION_TIME_IN_DAYS DATA_RETENTION_TIME_IN_DAYS} —
@@ -604,7 +605,8 @@ public final class StatementSeparation {
             }
             // Nothing of the statement run in is told after the list's own lines.
             final List<String> told = new ArrayList<>();
-            final List<String> listed = AlterPropertyListLines.lines(spoken, word.getTokenIndex(), told);
+            final List<String> listed = AlterPropertyListLines.lines(spoken, word.getTokenIndex(),
+                AlterKindTrailLines.lines(spoken, word.getTokenIndex(), told));
             if (listed != told) {
                 lines.addAll(listed);
             }

@@ -183,7 +183,8 @@ public final class ConnectByExpander {
                 values.add(c < rootRow.getValues().size() ? rootRow.getValue(c) : null);
             }
             values.add(Collections.unmodifiableList(path));
-            result.add(new Row(values));
+            result.add(QueryMemory.charge(new Row(values), row));
+            QueryMemory.gatherRows(path.size());
 
             // Children are pushed in reverse so the walk emits them in source order.
             for (int i = baseRows.size() - 1; i >= 0; i--) {

@@ -22,14 +22,18 @@ import dev.frostlake.executor.ProjectionSlot;
 import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.RelationBody;
 import dev.frostlake.executor.ViewBodyRows;
+import dev.frostlake.executor.expressions.BinaryOperationExpression;
+import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.LiteralExpression;
+import dev.frostlake.executor.expressions.MemberReading;
 import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
 import dev.frostlake.executor.expressions.RowOrdinalCell;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
+import dev.frostlake.metastore.model.MergedKeyPlaces;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.storage.ChunkDescribed;
 import dev.frostlake.storage.Row;
@@ -75,6 +79,7 @@ public class ProjectOperator implements Operator {
     /** The WHERE of the query this select list belongs to, where {@link #queryFilterKnown}; null for none. */
     private Expression queryFilter;
     private boolean queryFilterKnown;
+    private ProjectionOrder faultOrder;
 
     /**
      * Create a PROJECT operator.
@@ -189,6 +194,15 @@ public class ProjectOperator implements Operator {
     }
 
     /** The input-row slot item {@code index} reads, or -1 when it evaluates its expression. */
+    /**
+     * The order the account computes the items' rows in, which tells the fault it meets first.
+     *
+     * @param faultOrder the order, or null for the rows as they come
+     */
+    public void setFaultOrder(final ProjectionOrder faultOrder) {
+        this.faultOrder = faultOrder;
+    }
+
     private int slotOf(final int index) {
         return sourceSlots != null && index < sourceSlots.size() ? sourceSlots.get(index) : -1;
     }
@@ -217,6 +231,7 @@ public class ProjectOperator implements Operator {
             return onRead;
         }
         final RowOrdinalCell ordinals = RowOrdinal.cell();
+        final boolean limited = QueryMemory.isLimited();
         // The select list names its query's WHERE for the rows it computes; whatever runs inside a row and names
         // another gives this one back before the row is done, so it is named once for them all.
         final Object[] displacedFilters = queryFilterKnown ? OuterFilters.beginSelectList(queryFilter) : null;
@@ -242,19 +257,22 @@ public class ProjectOperator implements Operator {
                         // refused in the view's name (see ViewBodyRows).
                         value = ViewBodyRows.hold((UnsupportedSubqueryException) failed);
                     } else if (!RelationBody.isActive() || !DeferredFault.deferrable(failed)) {
-                        throw firstFaultInItemOrder(failed, i, input, rowIndex, parsedExpressions, context);
+                        throw firstFault(failed, i, input, rowIndex, parsedExpressions, context);
                     } else {
                         // A relation's item waits for its reader: the fault stays in the cell.
                         value = new DeferredFault(failed);
                     }
                 }
                 projectedValues.add(value);
+                if (limited) {
+                    chargeCell(parsedExpressions.get(i), value, row);
+                }
                 if (aliasKeys[i] != null) {
                     rowAliasValues.put(aliasKeys[i], value);
                 }
             }
 
-            projectedRows.add(QueryMemory.charged(Row.of(projectedValues)));
+            projectedRows.add(QueryMemory.charge(Row.of(projectedValues), row));
             } finally {
                 ordinals.end(displacedOrdinal);
             }
@@ -269,6 +287,15 @@ public class ProjectOperator implements Operator {
             input.size(), projectedRows.size(), projectionExpressions.size());
 
         return projectedRows;
+    }
+
+    /** Counts a large value of a row being projected; a member read out of a document belongs to the document. */
+    private static void chargeCell(final Expression item, final Object value, final Row row) {
+        if (MemberReading.ofColumn(item)) {
+            QueryMemory.sharedValue(value);
+        } else {
+            QueryMemory.chargeValue(value, row);
+        }
     }
 
     /**
@@ -375,6 +402,9 @@ public class ProjectOperator implements Operator {
         if (slot >= 0 && slot < row.getValues().size()) {
             return row.getValue(slot);
         }
+        if (MergedKeyPlaces.isKeySlot(slot)) {
+            return context.getTable().getMergedKeyPlaces().get(MergedKeyPlaces.keyOf(slot)).read(row);
+        }
         // If the expression is exactly a previously-defined alias, reuse that value — but only
         // when no FROM-source column has that name: the real column takes precedence over a
         // same-named sibling alias (what makes a swap projection `SELECT t AS s, s AS t` read
@@ -404,6 +434,103 @@ public class ProjectOperator implements Operator {
     }
 
     /**
+     * The fault the projection reports: the first of the rows as they come, or as the query's ORDER BY puts them (see
+     * {@link ProjectionOrder}).
+     */
+    private RuntimeException firstFault(final RuntimeException failed, final int item, final List<Row> input,
+                                        final int rowIndex, final List<Expression> parsedExpressions,
+                                        final OperatorContext context) {
+        if (faultOrder != null && DeferredFault.deferrable(failed)) {
+            final List<Row> sorted;
+            try {
+                sorted = faultOrder.sorted(input, expressionEvaluator);
+            } catch (final RuntimeException unread) {
+                return firstFaultInItemOrder(failed, item, input, rowIndex, parsedExpressions, context);
+            }
+            for (int r = 0; r < sorted.size(); r++) {
+                final Object[] raised = rowFault(sorted.get(r), r, parsedExpressions.size(), parsedExpressions, context);
+                if (raised != null) {
+                    return firstFaultInItemOrder((RuntimeException) raised[0], ((Integer) raised[1]).intValue(), sorted,
+                        r, parsedExpressions, context);
+                }
+            }
+        }
+        return firstFaultInItemOrder(failed, item, input, rowIndex, parsedExpressions, context);
+    }
+
+    /** The fault one of a row's first items raises with that item's index, or null where none does. */
+    private Object[] rowFault(final Row row, final int rowIndex, final int items,
+                              final List<Expression> parsedExpressions, final OperatorContext context) {
+        final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
+        try {
+            final Map<String, Object> rowAliasValues = beginRowAliases();
+            for (int i = 0; i < items; i++) {
+                final Object value;
+                try {
+                    value = cellValue(i, row, rowAliasValues, parsedExpressions, context);
+                } catch (final RuntimeException raised) {
+                    return new Object[] {raised, Integer.valueOf(i)};
+                }
+                if (aliasKeys[i] != null) {
+                    rowAliasValues.put(aliasKeys[i], value);
+                }
+            }
+            return null;
+        } finally {
+            RowOrdinal.end(displacedOrdinal);
+        }
+    }
+
+    /**
+     * The fault an item reports, operand by operand rather than row by row: a sum's first operand is computed over the
+     * batch before its second, so {@code column1::NUMBER(10,4) + column2::NUMBER(10,4)} over {@code VALUES (1,
+     * 7654321.4321), (1234567.1234, 1)} names 1234567.1234 (live-verified).
+     *
+     * @param expr   the item, or the operand looked into
+     * @param failed the fault it raised for row {@code from}
+     * @param item   the item's index
+     */
+    private RuntimeException firstFaultInOperands(final Expression expr, final RuntimeException failed, final int item,
+                                                  final List<Row> input, final int from, final int batchEnd,
+                                                  final List<Expression> parsedExpressions,
+                                                  final OperatorContext context) {
+        if (!(expr instanceof BinaryOperationExpression)
+                || !isArithmetic(((BinaryOperationExpression) expr).getOperator())) {
+            return failed;
+        }
+        final Expression[] operands = {((BinaryOperationExpression) expr).getLeft(),
+            ((BinaryOperationExpression) expr).getRight()};
+        for (final Expression operand : operands) {
+            for (int r = from; r < batchEnd; r++) {
+                if (rowFault(input.get(r), r, item, parsedExpressions, context) != null) {
+                    return failed;
+                }
+                final Long displacedOrdinal = RowOrdinal.begin(r);
+                final SourcePosition displaced = ExpressionSource.beginNested(originOf(item));
+                try {
+                    evaluateExpression(operand, input.get(r));
+                } catch (final RuntimeException raised) {
+                    if (!DeferredFault.deferrable(raised)) {
+                        return failed;
+                    }
+                    // The row that failed the whole item failed it in this operand: its fault stands as it was raised.
+                    return firstFaultInOperands(operand, r == from ? failed : raised, item, input, r, batchEnd,
+                        parsedExpressions, context);
+                } finally {
+                    ExpressionSource.end(displaced);
+                    RowOrdinal.end(displacedOrdinal);
+                }
+            }
+        }
+        return failed;
+    }
+
+    private static boolean isArithmetic(final BinaryOperator operator) {
+        return operator == BinaryOperator.ADD || operator == BinaryOperator.SUBTRACT
+            || operator == BinaryOperator.MULTIPLY || operator == BinaryOperator.DIVIDE;
+    }
+
+    /**
      * The fault the projection reports, item by item rather than row by row: the account computes one select item
      * over a batch of {@value #BATCH_ROWS} rows before the next, so of the faults a batch's rows raise the first
      * item's first row's is reported — {@code SELECT column1::NUMBER(10,4), column2::NUMBER(10,4) FROM VALUES
@@ -427,32 +554,19 @@ public class ProjectOperator implements Operator {
                                                    final OperatorContext context) {
         RuntimeException first = failed;
         int firstItem = item;
+        int firstRow = rowIndex;
         if (DeferredFault.deferrable(failed)) {
             final int batchEnd = Math.min(input.size(), (rowIndex / BATCH_ROWS + 1) * BATCH_ROWS);
             for (int r = rowIndex + 1; r < batchEnd && firstItem > 0; r++) {
-                final Row row = input.get(r);
-                final Long displacedOrdinal = RowOrdinal.begin(r);
-                try {
-                    final Map<String, Object> rowAliasValues = beginRowAliases();
-                    for (int i = 0; i < firstItem; i++) {
-                        final Object value;
-                        try {
-                            value = cellValue(i, row, rowAliasValues, parsedExpressions, context);
-                        } catch (final RuntimeException earlier) {
-                            if (DeferredFault.deferrable(earlier)) {
-                                first = earlier;
-                                firstItem = i;
-                            }
-                            break;
-                        }
-                        if (aliasKeys[i] != null) {
-                            rowAliasValues.put(aliasKeys[i], value);
-                        }
-                    }
-                } finally {
-                    RowOrdinal.end(displacedOrdinal);
+                final Object[] earlier = rowFault(input.get(r), r, firstItem, parsedExpressions, context);
+                if (earlier != null && DeferredFault.deferrable((RuntimeException) earlier[0])) {
+                    first = (RuntimeException) earlier[0];
+                    firstItem = ((Integer) earlier[1]).intValue();
+                    firstRow = r;
                 }
             }
+            first = firstFaultInOperands(parsedExpressions.get(firstItem), first, firstItem, input, firstRow, batchEnd,
+                parsedExpressions, context);
         }
         // Note which item this was on the way out, so a DML wrapping this query can
         // name the target column the projection was feeding — see ProjectionSlot.

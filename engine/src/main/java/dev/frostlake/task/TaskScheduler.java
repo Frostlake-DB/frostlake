@@ -100,6 +100,8 @@ public class TaskScheduler {
     // The task whose body is executing on this thread — read by SYSTEM$SET_RETURN_VALUE /
     // SYSTEM$GET_PREDECESSOR_RETURN_VALUE / SYSTEM$CURRENT_USER_TASK_NAME.
     private static final ThreadLocal<Task> CURRENT_TASK = new ThreadLocal<>();
+    // The scheduler key of that task, for the log of what its body runs.
+    private static final ThreadLocal<String> CURRENT_KEY = new ThreadLocal<>();
     // The configuration of the graph run executing on this thread — the root's CONFIG with an EXECUTE TASK …
     // USING CONFIG merged over it — read by SYSTEM$GET_TASK_GRAPH_CONFIG in every task of the run.
     private static final ThreadLocal<String> CURRENT_GRAPH_CONFIG = new ThreadLocal<>();
@@ -126,6 +128,41 @@ public class TaskScheduler {
     /** The task whose body is executing on the current thread, or null outside a task run. */
     public static Task currentTask() {
         return CURRENT_TASK.get();
+    }
+
+    /** The scheduler key of the task whose body is executing on the current thread, or null outside a task run. */
+    public static String currentTaskKey() {
+        return CURRENT_KEY.get();
+    }
+
+    /**
+     * The statement the calling thread replays from the write-ahead log ran in a task's body: what it asks of its task
+     * - its name, its graph's configuration, what its predecessor returned, who it runs as - is answered as inside it,
+     * until {@link #leaveReplayedTask}.
+     *
+     * @param key    the task's scheduler key
+     * @param config the configuration of the graph run, or null
+     */
+    public void enterReplayedTask(final String key, final String config) {
+        final Schema schema = schemaOrNull(key);
+        final String name = QualifiedName.parse(key).last();
+        Task task = null;
+        for (final Task held : schema == null ? new ArrayList<Task>() : schema.getTasks()) {
+            if (held.getName().equals(name)) {
+                task = held;
+            }
+        }
+        // A task its own body dropped before the statement still names it.
+        CURRENT_TASK.set(task != null ? task : new Task(name, null, null, null, null));
+        CURRENT_KEY.set(key);
+        CURRENT_GRAPH_CONFIG.set(config);
+    }
+
+    /** The statement {@link #enterReplayedTask} was called for has replayed. */
+    public void leaveReplayedTask() {
+        CURRENT_TASK.remove();
+        CURRENT_KEY.remove();
+        CURRENT_GRAPH_CONFIG.remove();
     }
 
     /** The configuration of the graph run executing on the current thread, or null when it has none. */
@@ -594,9 +631,15 @@ public class TaskScheduler {
             if (NewDataReads.replaced(catalog, alert.getNewDataWatch())) {
                 watchNewData(schema.getDatabaseName(), schema.getName(), alert, true);
             }
-            if (alert.getNewDataWatch().getArrivals().getUnconsumedCount() > 0) {
+            final NewDataWatch watch = alert.getNewDataWatch();
+            // The commits there now, one evaluation for each: what the action itself adds waits for the next round.
+            final long commitsTo = watch.getArrivals().recordCount();
+            while (alert.getNewDataWatch() == watch && watch.getArrivals().getUnconsumedCount() > 0) {
                 new AlertRunner(catalog, taskExecutor).run(schema.getDatabaseName(), schema.getName(), alert,
                     AlertRunner.TRIGGER);
+                if (watch.getArrivals().getCurrentOffset() >= commitsTo) {
+                    break;
+                }
             }
         } catch (final RuntimeException failure) {
             logger.error("Alert {} evaluation failed: {}", schema.qualifiedName(alert.getName()),
@@ -978,6 +1021,9 @@ public class TaskScheduler {
 
     /** EXECUTE ALERT: the alert is evaluated now, in the calling thread, whatever its state. */
     public AlertExecution executeAlertNow(final String databaseName, final String schemaName, final Alert alert) {
+        if (taskExecutor.ranAlready()) {
+            return null;
+        }
         return new AlertRunner(catalog, taskExecutor).run(databaseName, schemaName, alert, "EXECUTE ALERT");
     }
 
@@ -1237,9 +1283,13 @@ public class TaskScheduler {
      */
     private void countFailures(final String rootKey, final Task root, final Schema schema, final TaskExecution began) {
         if (!graphRunFailed(schema, root, began)) {
-            root.resetFailedGraphRuns();
+            if (root.getFailureCount() > 0) {
+                root.resetFailedGraphRuns();
+                tell(rootKey, root, null, false);
+            }
             return;
         }
+        boolean suspended = false;
         final int failures = root.countFailedGraphRun();
         if (root.getSuspendTaskAfterNumFailures() > 0 && failures >= root.getSuspendTaskAfterNumFailures()) {
             logger.warn("Task {} reached {} failed graph runs in a row — suspending", rootKey, failures);
@@ -1247,9 +1297,11 @@ public class TaskScheduler {
             final TaskExecution last = TaskGraphs.lastRunWithin(root, began.getStartInstant(), null, 0);
             if (root.isActive() && last != null && TaskExecutionState.FAILED.name().equals(last.getState())) {
                 last.suspending(true);
+                suspended = true;
             }
             suspendTask(rootKey, root);
         }
+        tell(rootKey, root, null, suspended);
     }
 
     /** The schema a scheduler key's task is in, or null when the key names no schema there is. */
@@ -1332,6 +1384,36 @@ public class TaskScheduler {
         }
     }
 
+    /** Records a task's run in its history, and tells what keeps it across a restart. */
+    private void record(final String key, final Task task, final TaskExecution run) {
+        task.recordExecution(run);
+        tell(key, task, run, false);
+    }
+
+    /**
+     * Tells what keeps the tasks across a restart of a run, or of a change of a task's state: under the key the
+     * catalog holds the task by now, which its own statements may have moved it from. One it no longer holds is no
+     * task a restart brings back.
+     */
+    private void tell(final String key, final Task task, final TaskExecution run, final boolean suspended) {
+        final Schema schema = schemaOrNull(key);
+        final boolean stands = schema != null
+            && schema.getTasks().contains(task) && QualifiedName.parse(key).last().equals(task.getName());
+        final String held = stands ? key : heldTasks().get(task);
+        if (held != null) {
+            taskExecutor.taskRan(held, task, run, suspended);
+        }
+    }
+
+    /** {@link #schemaOfKey}, or null where the database or the schema is gone. */
+    private Schema schemaOrNull(final String key) {
+        try {
+            return schemaOfKey(key);
+        } catch (final RuntimeException gone) {
+            return null;
+        }
+    }
+
     /** A run's stamp: an instant at the account's millisecond resolution. */
     private static Instant stamp(final Instant instant) {
         return instant.truncatedTo(ChronoUnit.MILLIS);
@@ -1398,7 +1480,7 @@ public class TaskScheduler {
                             && !"0".equals(condVal.toString());
                     if (!condMet) {
                         logger.debug("Task {} WHEN condition evaluated to false, skipping", qualifiedTaskName);
-                        task.recordExecution(skipped(scheduledTime, trigger));
+                        record(qualifiedTaskName, task, skipped(scheduledTime, trigger));
                         return;
                     }
                 }
@@ -1407,7 +1489,7 @@ public class TaskScheduler {
                 // run — it must not fall through and execute the body unconditionally.
                 logger.warn("Failed to evaluate WHEN condition for task {} — the run fails: {}",
                     qualifiedTaskName, e.getMessage());
-                task.recordExecution(conditionFailed(scheduledTime, trigger, e));
+                record(qualifiedTaskName, task, conditionFailed(scheduledTime, trigger, e));
                 return;
             }
         }
@@ -1415,6 +1497,7 @@ public class TaskScheduler {
         // Execute the body once, recorded in the task history as the attempt of its graph run this is. A failure is
         // retried, and counted toward the root's suspension, for the graph run as a whole (see runGraph).
         CURRENT_TASK.set(task);
+        CURRENT_KEY.set(qualifiedTaskName);
         final Integer retried = CURRENT_ATTEMPT.get();
         final int graphAttempt = retried == null ? 1 : retried.intValue();
         try {
@@ -1431,7 +1514,7 @@ public class TaskScheduler {
             try {
                 final int rowsAffected = taskExecutor.execute(task.getSqlStatement());
 
-                task.recordExecution(ranAs(task, new TaskExecution(scheduledTime, startTime, stamp(Instant.now()),
+                record(qualifiedTaskName, task, ranAs(task, new TaskExecution(scheduledTime, startTime, stamp(Instant.now()),
                     TaskExecutionState.SUCCEEDED, null, rowsAffected, trigger, graphAttempt)));
 
                 // Calculate next run time (only for interval-scheduled tasks — a CRON task
@@ -1449,7 +1532,7 @@ public class TaskScheduler {
                 run.succeeded(task);
                 runDependentTasks(qualifiedTaskName, task, run, trigger);
             } catch (final Exception e) {
-                task.recordExecution(ranAs(task, new TaskExecution(scheduledTime, startTime, stamp(Instant.now()),
+                record(qualifiedTaskName, task, ranAs(task, new TaskExecution(scheduledTime, startTime, stamp(Instant.now()),
                     TaskExecutionState.FAILED, e.getMessage(), 0, trigger, graphAttempt)));
                 logger.error("Task {} failed (attempt {}): {}", qualifiedTaskName, graphAttempt, e.getMessage());
             } finally {
@@ -1457,6 +1540,7 @@ public class TaskScheduler {
             }
         } finally {
             CURRENT_TASK.remove();
+            CURRENT_KEY.remove();
         }
     }
 
@@ -1541,6 +1625,9 @@ public class TaskScheduler {
      */
     public void executeTaskManually(final String qualifiedTaskName, final boolean retryLast,
                                     final String retryGraphRunGroup, final String usingConfig) {
+        if (taskExecutor.ranAlready()) {
+            return;
+        }
         // A run EXECUTE TASK starts is scheduled by the user who ran the statement (live-verified).
         SCHEDULED_BY.set(taskExecutor.currentUser());
         try {

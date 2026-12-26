@@ -186,7 +186,8 @@ public final class DynamicTableRefreshReason {
             true, query);
         final String kind = judged.walk(query);
         if (kind == null) {
-            return null;
+            return splitsLaterally(query) ? SqlCompilationError.of(
+                "Invalid refresh mode 'INCREMENTAL': Change query contains unsupported operation.") : null;
         }
         final String place = judged.fixedPlace != null
             ? "line " + judged.fixedPlace[0] + " at position " + judged.fixedPlace[1]
@@ -354,12 +355,38 @@ public final class DynamicTableRefreshReason {
         return false;
     }
 
+    /**
+     * Whether the query calls SPLIT_TO_TABLE after LATERAL, which an INCREMENTAL refresh does not follow
+     * (live-verified).
+     */
+    private static boolean splitsLaterally(final ParseTree node) {
+        if (node instanceof FrostlakeParser.TableReferenceContext) {
+            final FrostlakeParser.TableReferenceContext reference = (FrostlakeParser.TableReferenceContext) node;
+            final FrostlakeParser.TableFunctionExprContext call =
+                isLateral(reference) && reference.tableSource() != null ? reference.tableSource().tableFunctionExpr() : null;
+            final String[] name = call == null || call.functionName() == null ? null
+                : ParseTreeText.functionNameParts(call.functionName());
+            if (name != null && "SPLIT_TO_TABLE".equals(name[name.length - 1])) {
+                return true;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (splitsLaterally(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a FROM item is written after LATERAL, in a list or in a join. */
+    private static boolean isLateral(final FrostlakeParser.TableReferenceContext reference) {
+        return reference.LATERAL() != null || reference.getParent() instanceof FrostlakeParser.JoinClauseContext
+            && ((FrostlakeParser.JoinClauseContext) reference.getParent()).LATERAL() != null;
+    }
+
     /** Whether a FROM item is a subquery written after LATERAL, in a list or in a join. */
     private static boolean isLateralQuery(final FrostlakeParser.TableReferenceContext reference) {
-        final boolean lateral = reference.LATERAL() != null || reference.getParent()
-            instanceof FrostlakeParser.JoinClauseContext
-            && ((FrostlakeParser.JoinClauseContext) reference.getParent()).LATERAL() != null;
-        return lateral && reference.tableSource() != null && reference.tableSource().selectStatement() != null;
+        return isLateral(reference) && reference.tableSource() != null && reference.tableSource().selectStatement() != null;
     }
 
     private static String calledName(final FrostlakeParser.FunctionCallExprContext call) {

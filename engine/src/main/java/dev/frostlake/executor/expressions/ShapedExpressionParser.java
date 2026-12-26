@@ -99,6 +99,24 @@ public final class ShapedExpressionParser {
         return built;
     }
 
+    /**
+     * Whether a text's expression is a function of its shape and its literals alone, so that a tree read of one text
+     * serves another of its shape.
+     *
+     * @param expression the expression text, trimmed
+     * @return whether it holds no query and no literal spanning lines
+     */
+    static boolean isShareable(final String expression) {
+        if (expression.length() > 4096 || expression.indexOf(LITERAL_MARK) >= 0) {
+            return false;
+        }
+        try {
+            return shapeOf(expression, tokensOf(expression)) != null;
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
+    }
+
     /** Every token of a text, its end of input last. */
     private static List<Token> tokensOf(final String expression) {
         final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(expression));

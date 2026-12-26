@@ -86,6 +86,11 @@ public class ShowCommandExecutor {
             }
 
             @Override
+            public boolean holds(final String objectType, final String objectName, final String owner) {
+                return securityManager == null || securityManager.holdsAnyPrivilege(objectType, objectName, owner);
+            }
+
+            @Override
             public String missedContainer(final String databaseName, final String schemaName) {
                 return securityManager == null ? null : securityManager.missedUnseenContainer(databaseName, schemaName);
             }
@@ -393,7 +398,9 @@ public class ShowCommandExecutor {
 
     public ResultSet describeTableStage(final String name) {
         final Table described = catalog.resolveTableAsWritten(name, "Table");
-        return infraExecutor.describeTableStage(described.getStageFileFormat(), described.getStageCopyOptions());
+        return described.getExternalMetadata() != null
+            ? infraExecutor.describeExternalTableStage(described.getExternalMetadata())
+            : infraExecutor.describeTableStage(described.getStageFileFormat(), described.getStageCopyOptions(), null);
     }
 
     public boolean namesDynamicTable(final String name) {

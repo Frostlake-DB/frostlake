@@ -340,9 +340,13 @@ public class SyntaxErrorListener extends BaseErrorListener {
             if (taskComment != null) {
                 reported = taskComment;
             }
+            final Token twiceTerse = secondTerse(recognizer, reported);
+            if (twiceTerse != null) {
+                reported = twiceTerse;
+            }
             // ★ A WHEN AFTER A SELECT ITEM'S EXPRESSION is the item's bare alias, so what follows it is the token refused,
             // and nothing more is reported for the statement: SELECT 1 WHEN 2 names the '2', SELECT 1 WHEN (2) the '('
-            // (live-verified).
+            // (live-verified). A CASE there is the alias too: SELECT 1 CASE 2 names the '2'.
             final Token afterBareWhen = afterBareWhenAlias(recognizer, e, reported);
             if (afterBareWhen != null) {
                 reported = afterBareWhen;
@@ -1809,25 +1813,74 @@ public class SyntaxErrorListener extends BaseErrorListener {
 
     /** The default-channel token before token index {@code before}, or null at the start. */
     /**
-     * The token after a WHEN that a select item's expression is followed by, where the parse could read the WHEN as
-     * neither the item's alias nor anything else; null for any other fault. The WHEN is the alias there, as it is
-     * where nothing follows it, so the token after it is the one refused.
+     * The token after a WHEN or a CASE that a select item's expression is followed by, where the parse could read the
+     * word as neither the item's alias nor anything else; null for any other fault. The word is the alias there, as
+     * it is where nothing follows it, so the token after it is the one refused.
      */
     private static Token afterBareWhenAlias(final Recognizer<?, ?> recognizer, final RecognitionException e,
                                             final Token reported) {
-        if (!(e instanceof NoViableAltException) || !(recognizer instanceof Parser)
-                || reported.getType() != FrostlakeLexer.WHEN
-                || !(((Parser) recognizer).getContext() instanceof FrostlakeParser.SelectItemContext)) {
+        if (!(recognizer instanceof Parser)) {
             return null;
         }
+        final ParserRuleContext reader = ((Parser) recognizer).getContext();
         final TokenStream stream = ((Parser) recognizer).getInputStream();
-        final Token before = previousSpoken(stream, reported.getTokenIndex());
+        final Token word = reader instanceof FrostlakeParser.CaseStatementContext
+            && followsSelectItem(stream, reader.getStart()) ? reader.getStart()
+            : e instanceof NoViableAltException && reported.getType() == FrostlakeLexer.WHEN
+                && reader instanceof FrostlakeParser.SelectItemContext ? reported : null;
+        if (word == null) {
+            return null;
+        }
+        final Token before = previousSpoken(stream, word.getTokenIndex());
         if (before == null || before.getType() == FrostlakeLexer.SELECT || before.getType() == FrostlakeLexer.COMMA
                 || before.getType() == FrostlakeLexer.DISTINCT || before.getType() == FrostlakeLexer.ALL) {
             return null;
         }
-        final Token after = nextSpoken(stream, reported.getTokenIndex());
+        final Token after = nextSpoken(stream, word.getTokenIndex());
         return after == null || after.getType() == Token.EOF || after.getType() == FrostlakeLexer.SEMI ? null : after;
+    }
+
+    /** Whether a word stands straight after a literal, a name or a ')' ending an item of a select list. */
+    private static boolean followsSelectItem(final TokenStream stream, final Token word) {
+        final Token last = previousSpoken(stream, word.getTokenIndex());
+        if (last == null || last.getType() != FrostlakeLexer.INTEGER_LITERAL
+                && last.getType() != FrostlakeLexer.FLOAT_LITERAL && last.getType() != FrostlakeLexer.STRING_LITERAL
+                && last.getType() != FrostlakeLexer.IDENTIFIER && last.getType() != FrostlakeLexer.QUOTED_IDENTIFIER
+                && last.getType() != FrostlakeLexer.RPAREN) {
+            return false;
+        }
+        int depth = 0;
+        for (Token at = last; at != null; at = previousSpoken(stream, at.getTokenIndex())) {
+            if (at.getType() == FrostlakeLexer.RPAREN) {
+                depth++;
+            } else if (at.getType() == FrostlakeLexer.LPAREN) {
+                depth--;
+            }
+            if (depth < 0 || depth == 0 && (at.getType() == FrostlakeLexer.FROM || at.getType() == FrostlakeLexer.SEMI)) {
+                return false;
+            }
+            if (depth == 0 && at.getType() == FrostlakeLexer.SELECT) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The second TERSE of a SHOW TERSE TERSE where the word after it is refused, or null: the listing reads one
+     * TERSE, so the second is what is refused (live-verified).
+     */
+    private static Token secondTerse(final Recognizer<?, ?> recognizer, final Token reported) {
+        if (!(recognizer instanceof Parser) || reported.getType() == Token.EOF) {
+            return null;
+        }
+        final TokenStream stream = ((Parser) recognizer).getInputStream();
+        final Token second = previousSpoken(stream, reported.getTokenIndex());
+        final Token first = second == null || second.getType() != FrostlakeLexer.TERSE ? null
+            : previousSpoken(stream, second.getTokenIndex());
+        final Token show = first == null || first.getType() != FrostlakeLexer.TERSE ? null
+            : previousSpoken(stream, first.getTokenIndex());
+        return show != null && show.getType() == FrostlakeLexer.SHOW ? second : null;
     }
 
     private static Token previousSpoken(final TokenStream stream, final int before) {
@@ -2857,6 +2910,11 @@ public class SyntaxErrorListener extends BaseErrorListener {
             ? null : NumberDotLines.lines(spokenTokens, offendingIndexes.get(0).intValue());
         if (numberDot != null) {
             return numberDot;
+        }
+        final List<String> bracketedListing = spokenTokens == null || offendingIndexes.isEmpty() || !statementParse
+            ? null : BracketedListingLines.lines(spokenTokens, offendingIndexes.get(0).intValue());
+        if (bracketedListing != null) {
+            return bracketedListing;
         }
         final List<String> statementWord = spokenTokens == null || offendingIndexes.isEmpty() || !statementParse
             ? null : StatementWordInFromLines.lines(spokenTokens, offendingIndexes.get(0).intValue());

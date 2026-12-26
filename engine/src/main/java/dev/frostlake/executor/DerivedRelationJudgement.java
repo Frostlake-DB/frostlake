@@ -83,6 +83,10 @@ final class DerivedRelationJudgement {
                 || !executor.restrictsCorrelatedSubqueries()) {
             return null;
         }
+        final RuntimeException besideLateral = RowlessLateralMemberships.refusal(executor, clause);
+        if (besideLateral != null) {
+            return besideLateral;
+        }
         final DerivedRelationJudgement judgement = new DerivedRelationJudgement(executor, statement);
         if (!judgement.readFrom(clause.tableExpression()) || judgement.bodies.isEmpty()) {
             return null;
@@ -100,8 +104,7 @@ final class DerivedRelationJudgement {
         for (final FrostlakeParser.ScalarSubqueryExprContext subquery : subqueries) {
             if (judgement.refuses(subquery, statementPruned)) {
                 final Token at = SubqueryAnchor.of(subquery);
-                return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be"
-                    + " evaluated at line " + at.getLine() + ", position " + at.getCharPositionInLine()));
+                return UnsupportedSubqueryException.at(at.getLine(), at.getCharPositionInLine());
             }
         }
         return null;

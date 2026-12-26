@@ -163,6 +163,16 @@ final class StageCredentials {
         return keys;
     }
 
+    /**
+     * The AWS_KEY_ID a judged CREDENTIALS list holds.
+     *
+     * @param list the list, or null
+     * @return the key's id, or null where the list holds none
+     */
+    static String awsKeyId(final FrostlakeParser.ParenOptionListContext list) {
+        return list == null ? null : read(list).get(AWS_KEY_ID);
+    }
+
     /** The refusal of a set of keys at a location, or null where the location takes them. */
     private static String misplaced(final Map<String, String> keys, final String location) {
         final int colon = location.indexOf(':');

@@ -222,18 +222,12 @@ final class SetOperationPlanNode {
         if (parts.length == 1 && DerivedRelationPins.cteNamed(reference, parts[0]) != null) {
             return null;
         }
-        final Table table;
-        try {
-            table = executor.getCatalog().resolveTable(ParseTreeText.getQualifiedName(source.tableQualifiedName()));
-        } catch (final RuntimeException noTable) {
-            return null;
-        }
-        if (table == null || !table.isCatalogResident()) {
+        final Table table = executor.statisticsTable(source);
+        final List<Row> rows = table == null || !table.isCatalogResident() ? null : executor.statisticsRowsFor(table);
+        if (rows == null) {
             return null;
         }
         final String relation = GeneratorBounds.qualifierOf(reference);
-        final List<Row> rows = executor.statisticsRowsFor(executor.getFullyQualifiedTableName(
-            ParseTreeText.getQualifiedName(source.tableQualifiedName())));
         for (final FrostlakeParser.SelectItemContext item : select.selectList().selectItem()) {
             final ParseTree value = item instanceof FrostlakeParser.ExprItemContext
                 ? valueOf(((FrostlakeParser.ExprItemContext) item).booleanExpr()) : null;
@@ -244,7 +238,7 @@ final class SetOperationPlanNode {
                 ((FrostlakeParser.QualifiedNameExprContext) value).qualifiedName());
             final String column = named[named.length - 1];
             if (named.length > 2 || named.length == 2 && !named[0].toUpperCase(Locale.ROOT).equals(relation)
-                    || !table.hasColumn(column)) {
+                    || !executor.tellsOfColumn(table, column)) {
                 return null;
             }
             final String declared = table.getColumn(column).getName();

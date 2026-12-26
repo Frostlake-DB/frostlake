@@ -83,11 +83,48 @@ public final class RefreshRowsFiles {
      * @throws IOException when the file cannot be renamed
      */
     public String publish(final Path written) throws IOException {
-        final String name = written.getFileName().toString();
-        final String ref = name.substring(0, name.length() - UNFINISHED.length()) + LOGGED;
+        final String ref = nameOf(written);
         Files.move(written, directory.resolve(ref), StandardCopyOption.ATOMIC_MOVE);
         DurableFiles.syncDirectory(directory);
         return ref;
+    }
+
+    /**
+     * The name {@link #publish} gives a file.
+     *
+     * @param written the file {@link #begin} named
+     * @return the name a record is to hold
+     */
+    public static String nameOf(final Path written) {
+        final String name = written.getFileName().toString();
+        return name.substring(0, name.length() - UNFINISHED.length()) + LOGGED;
+    }
+
+    /**
+     * Gives a file written whole the name a statement about to be logged knows it by, durably.
+     *
+     * @param ref the name, as {@link #nameOf} answered it
+     * @return the file's size
+     * @throws IOException when the file cannot be renamed
+     */
+    public long publishNamed(final String ref) throws IOException {
+        final Path written = unpublished(ref);
+        final long size = Files.size(written);
+        publish(written);
+        return size;
+    }
+
+    /**
+     * Lets a file go that no record names, by the name it was to have; one that has that name stays.
+     *
+     * @param ref the name, as {@link #nameOf} answered it
+     */
+    public void discardNamed(final String ref) {
+        discard(unpublished(ref));
+    }
+
+    private Path unpublished(final String ref) {
+        return directory.resolve(ref.substring(0, ref.length() - LOGGED.length()) + UNFINISHED);
     }
 
     /**

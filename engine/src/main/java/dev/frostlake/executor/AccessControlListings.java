@@ -34,6 +34,7 @@ import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.Role;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
+import dev.frostlake.metastore.model.ShareGrantee;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.Table;
@@ -181,6 +182,10 @@ public final class AccessControlListings {
                 continue;
             }
             for (final Privilege privilege : entry.getValue()) {
+                if (privilege == Privilege.REFERENCE_USAGE) {
+                    // No listing names it: SHOW GRANTS leaves it out.
+                    continue;
+                }
                 // A row for each grantor's instance of the privilege (live-verified).
                 for (final String grantor : role.privilegeGrantors(objectType, objectName, privilege)) {
                     final Instant granted = role.getPrivilegeGrantTime(objectType, objectName, privilege, grantor);
@@ -194,8 +199,10 @@ public final class AccessControlListings {
                 }
             }
         }
-        addOwnershipRows(rows, role instanceof DatabaseRole ? ((DatabaseRole) role).getQualifiedName()
-            : role.getName(), granteeKind, granteeName);
+        if (!(role instanceof ShareGrantee)) {
+            addOwnershipRows(rows, role instanceof DatabaseRole ? ((DatabaseRole) role).getQualifiedName()
+                : role.getName(), granteeKind, granteeName);
+        }
         return new ResultSet(grantsToColumns(), sortedGrants(rows));
     }
 
@@ -394,6 +401,9 @@ public final class AccessControlListings {
                 addHolder(rows, holder, qualified, shown, DATABASE_ROLE, holder.getName());
             }
         }
+        for (final ShareGrantee holder : catalog.shareGrantees()) {
+            addHolder(rows, holder, qualified, shown, "SHARE", shareName(holder));
+        }
         for (final User user : catalog.getAllUsers()) {
             final String grantor = user.getDatabaseRoleGrants().get(qualified);
             if (grantor != null) {
@@ -408,6 +418,29 @@ public final class AccessControlListings {
                 "APPLICATION", SystemDatabase.NAME, "")));
         }
         return new ResultSet(columns, rows);
+    }
+
+    /**
+     * A share as the grant listings name a grantee: after its account's locator, {@code ABC12345.S}.
+     *
+     * @param share what the share holds
+     * @return the name
+     */
+    public String shareName(final ShareGrantee share) {
+        return catalog.getAccountLocator() + "." + share.getName();
+    }
+
+    /**
+     * SHOW GRANTS OF SHARE: the accounts that made a database from the share - none, as no account reads a share of
+     * this one.
+     */
+    public ResultSet grantsOfShare() {
+        return new ResultSet(Arrays.asList(
+            new ResultSetColumn("created_on", ShowResultHelpers.CREATED_ON),
+            new ResultSetColumn("share", StringType.VARCHAR),
+            new ResultSetColumn("granted_to", StringType.VARCHAR),
+            new ResultSetColumn("grantee_name", StringType.VARCHAR),
+            new ResultSetColumn("granted_by", StringType.VARCHAR)), new ArrayList<Row>());
     }
 
     private static void addHolder(final List<Row> rows, final Role holder, final String qualified,
@@ -470,6 +503,14 @@ public final class AccessControlListings {
                 for (final DatabaseRole holder : database.getDatabaseRoles()) {
                     addUsage(rows, holder.getDatabaseRoleGrants().get(name), holder.getDatabaseRoleGrantTime(name),
                         holder, kind, shown, DATABASE_ROLE);
+                }
+            }
+            for (final ShareGrantee holder : catalog.shareGrantees()) {
+                final String grantor = holder.getDatabaseRoleGrants().get(name);
+                if (grantor != null) {
+                    rows.add(new Row(Arrays.<Object>asList(ShowResultHelpers.createdOn(
+                        holder.getDatabaseRoleGrantTime(name)), "USAGE", kind, shown, "SHARE", shareName(holder),
+                        "false", grantor, ShowResultHelpers.OWNER_ROLE_TYPE)));
                 }
             }
             for (final User user : catalog.getAllUsers()) {

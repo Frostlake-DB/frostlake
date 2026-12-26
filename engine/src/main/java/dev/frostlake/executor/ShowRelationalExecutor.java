@@ -152,7 +152,7 @@ final class ShowRelationalExecutor {
     /** The retention SHOW reports, resolved through the chain ({@link RetentionChain}). */
     private String effectiveRetention(final Database database, final Schema schema,
                                       final Table table) {
-        return String.valueOf(RetentionChain.effectiveDays(database, schema, table));
+        return String.valueOf(RetentionChain.effectiveDays(catalog, database, schema, table));
     }
 
     private Database databaseOrNull(final String name) {
@@ -290,14 +290,15 @@ final class ShowRelationalExecutor {
                 db.getName(),
                 "N",
                 current ? "Y" : "N",
-                system ? SystemDatabase.ORIGIN : db.getReplicaOf() != null ? db.getReplicaOf() : "",
+                system ? SystemDatabase.ORIGIN : db.getReplicaOf() != null ? db.getReplicaOf()
+                    : ShowResultHelpers.text(db.getSharedFrom()),
                 system ? "" : db.getOwner(),
                 ShowResultHelpers.text(db.getComment()),
                 // options is where SHOW spells transience: the word TRANSIENT, or nothing at all for
                 // a permanent object — not a YES/NO cell like INFORMATION_SCHEMA's.
                 db.isTransientObject() ? "TRANSIENT" : "",
                 system ? "0" : effectiveRetention(db, null, null),
-                system ? "APPLICATION" : "STANDARD",
+                system ? "APPLICATION" : db.getSharedFrom() != null ? "IMPORTED DATABASE" : "STANDARD",
                 system ? "" : ShowResultHelpers.OWNER_ROLE_TYPE,
                 null, null, null
             ));
@@ -641,7 +642,7 @@ final class ShowRelationalExecutor {
                         dt.getRefreshedRows(),
                         0L,
                         ShowResultHelpers.text(dt.getOwner()),
-                        String.valueOf(RetentionChain.dynamicTableDays(databaseOrNull(dbName), schema, dt)),
+                        String.valueOf(RetentionChain.dynamicTableDays(catalog, databaseOrNull(dbName), schema, dt)),
                         "OFF",
                         // A dynamic table tracks its changes whether it was asked to or not: the
                         // refresh that keeps it current is what reads them.
@@ -1439,7 +1440,8 @@ final class ShowRelationalExecutor {
                     // plain TABLE — SHOW TABLES is the one that spells the transience.
                     dbName, scName, "TABLE", dt.getComment(), "", dt.getRefreshedRows(),
                     ShowResultHelpers.text(dt.getOwner()),
-                    String.valueOf(RetentionChain.dynamicTableDays(databaseOrNull(dbName), schema, dt)), false, true));
+                    String.valueOf(RetentionChain.dynamicTableDays(catalog, databaseOrNull(dbName), schema, dt)),
+                    false, true));
             }
         }
         return new ResultSet(columns, new ArrayList<>(byName.values()));
@@ -1695,6 +1697,12 @@ final class ShowRelationalExecutor {
         );
     }
 
+    /** Whether an external table is partitioned by a column (live-verified). */
+    private static boolean isPartitionColumn(final Table table, final TableColumn column) {
+        return table.getExternalMetadata() != null
+            && table.getExternalMetadata().getPartitionColumns().contains(column.getName());
+    }
+
     private ResultSet describeTableColumns(final Table described) {
         // An Iceberg table's columns carry one cell more, the name mapping, ahead of the write default
         // (live-verified).
@@ -1724,7 +1732,7 @@ final class ShowRelationalExecutor {
             final List<Object> cells = new ArrayList<>(Arrays.asList(
                 col.getName(),
                 typeText,
-                col.isVirtual() ? "VIRTUAL" : "COLUMN",
+                isPartitionColumn(described, col) ? "PARTITION" : col.isVirtual() ? "VIRTUAL" : "COLUMN",
                 col.isNullable() ? "Y" : "N",
                 describeDefaultText(col),
                 col.isPrimaryKey() ? "Y" : "N",

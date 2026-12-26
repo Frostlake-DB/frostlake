@@ -25,6 +25,7 @@ import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.metastore.TableLoads;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.RowsAtPoint;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.types.DataType;
 import dev.frostlake.values.AggregationFloor;
@@ -45,7 +46,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
-public class Table extends SqlObject implements SessionScoped, ContactHolder {
+public class Table extends SqlObject implements SessionScoped, ContactHolder, Cloneable {
 
     /** What an IDENTITY column's draws are recorded under, before its table's name (see StatementDraws). */
     public static final String IDENTITY_COUNTER_PREFIX = "IDENTITY:";
@@ -183,6 +184,8 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     private boolean catalogResident;
     // Set only on a self-join's second instance of a table: the catalog table it was copied from.
     private Table copiedFrom;
+    // Set only on a table read AT or BEFORE a point (see readAs): the rows it held there.
+    private RowsAtPoint version;
     // The table's own number, and the number of the table its clone line starts at (0: itself).
     private long tableId = TableIds.next();
     private long cloneGroupId;
@@ -201,9 +204,11 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
     // reads the first NON-NULL of its per-side copies — the merged column of an outer join. Null for
     // every ordinary table.
     private List<String> joinKeyNames;
+    private List<MergedKeyPlaces> mergedKeyPlaces = Collections.emptyList();
     // Set only on a DERIVED relation that still carries the statistics of the catalog table beneath
     // it — a subquery, CTE or view projecting that table's rows. Null for every other table.
     private RelationStatistics relationStatistics;
+    private List<String> fromlessItems;
     private List<AggregationFloor> carriedFloors = Collections.emptyList();
     /** Whether this relation is a recursive CTE's step as its term reads it (see {@link #markRecursiveStep}). */
     private boolean recursiveStep;
@@ -259,6 +264,20 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         return recursiveStep;
     }
 
+    /** Whether this relation is a derived table or a common table expression of a select with no FROM. */
+    public boolean isFromless() {
+        return fromlessItems != null;
+    }
+
+    /** The items of that select as written; empty where they are not told, null for any other relation. */
+    public List<String> getFromlessItems() {
+        return fromlessItems;
+    }
+
+    public void setFromlessItems(final List<String> items) {
+        this.fromlessItems = items;
+    }
+
     /** Mark this relation as a recursive CTE's step as its term reads it. */
     public void markRecursiveStep() {
         this.recursiveStep = true;
@@ -311,6 +330,40 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
      */
     public void markCopiedFrom(final Table source) {
         this.copiedFrom = source;
+    }
+
+    /**
+     * This table as a relation reading it AT or BEFORE a point sees it: the same table in all it declares, its rows
+     * and what they tell the plan (see {@link #getVersion}) those of the version. The catalog's own instance is left
+     * as it is, so a statement reading the table both ways plans each reading by its own rows.
+     *
+     * @param read the version read
+     * @return the table so read
+     */
+    public Table readAs(final RowsAtPoint read) {
+        final Table copy;
+        try {
+            copy = (Table) clone();
+        } catch (final CloneNotSupportedException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        copy.version = read;
+        return copy;
+    }
+
+    /** The version of the rows this relation reads (see {@link #readAs}), or null where it reads the table as it is. */
+    public RowsAtPoint getVersion() {
+        return version;
+    }
+
+    /**
+     * Whether another relation is this table, read at whatever point.
+     *
+     * @param other the other relation, or null
+     * @return whether both are one table of the catalog
+     */
+    public boolean isSameTable(final Table other) {
+        return this == other || other != null && catalogResident && other.catalogResident && tableId == other.tableId;
     }
 
     /** What COPY has loaded into this table (see {@link TableLoads}). */
@@ -368,6 +421,16 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
 
     public void setJoinKeyNames(final List<String> joinKeyNames) {
         this.joinKeyNames = joinKeyNames;
+    }
+
+    /** The merged keys of a join's relation that no name reads, in the order {@code SELECT *} shows them; may be empty. */
+    public List<MergedKeyPlaces> getMergedKeyPlaces() {
+        return mergedKeyPlaces;
+    }
+
+    /** Records the merged keys of a join's relation that no name reads. */
+    public void setMergedKeyPlaces(final List<MergedKeyPlaces> mergedKeyPlaces) {
+        this.mergedKeyPlaces = mergedKeyPlaces;
     }
 
     /**
@@ -1561,7 +1624,7 @@ public class Table extends SqlObject implements SessionScoped, ContactHolder {
         dataChanges.incrementAndGet();
     }
 
-    /** How many statements have written this table's rows: what a snapshot keeps beside {@link #getLastDataChange}. */
+    /** How many writes have reached this table's rows: what a snapshot keeps beside {@link #getLastDataChange}. */
     public long getDataChangeCount() {
         return dataChanges.get();
     }

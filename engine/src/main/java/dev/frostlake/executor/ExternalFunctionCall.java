@@ -19,25 +19,34 @@ package dev.frostlake.executor;
 import dev.frostlake.types.DataType;
 
 /**
- * A call of a user-defined function written in JavaScript as a plan writes it: the function's name and its parameters,
- * each with its type, {@code FN(X FLOAT)}, in place of the arguments (live-verified), and the type it answers.
+ * A call of a user-defined function written in JavaScript, Java or Python as a plan writes it: the function's name and
+ * its parameters, each with its type, {@code FN(X FLOAT)}, in place of the arguments (live-verified), and the type it
+ * answers.
  */
 final class ExternalFunctionCall {
 
     private final String text;
     private final DataType returnType;
+    private final String handler;
 
     /**
      * @param text       the call as the plan writes it
      * @param returnType the type the function answers, or null where it is not known
+     * @param handler    the function's name where an operator of the plan's own computes it, or null
      */
-    ExternalFunctionCall(final String text, final DataType returnType) {
+    ExternalFunctionCall(final String text, final DataType returnType, final String handler) {
         this.text = text;
         this.returnType = returnType;
+        this.handler = handler;
     }
 
     String getText() {
         return text;
+    }
+
+    /** The name the plan's ExtensionFunction operator lists for the function, or null where it lists none. */
+    String getHandler() {
+        return handler;
     }
 
     DataType getReturnType() {

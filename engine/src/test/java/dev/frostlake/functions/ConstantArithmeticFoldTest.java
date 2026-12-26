@@ -197,4 +197,22 @@ public class ConstantArithmeticFoldTest extends MeasuredCellsTestSupport {
                 "1"},
         });
     }
+
+    @Test
+    public void relationlessSubqueriesOverATablesRows() {
+        engine.execute("CREATE OR REPLACE TABLE fold_p (id INT, k INT)");
+        engine.execute("INSERT INTO fold_p VALUES (1, 1), (2, 2), (3, 3)");
+        assertCells(new String[][] {
+            {"SELECT (SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) - (SELECT "
+                + "1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) FROM fold_p WHERE k > 1",
+                "0.000000 ;; 0.000000"},
+            {"SELECT 1 FROM fold_p WHERE (SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) - "
+                + "(SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) = 0",
+                "1 ;; 1 ;; 1"},
+            {"SELECT 1 FROM VALUES (1) WHERE 1 + (SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) = 0",
+                ""},
+            {"SELECT 1 FROM fold_p WHERE 1 + (SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) = 0",
+                "", ENGINE_ONLY},
+        });
+    }
 }

@@ -139,14 +139,15 @@ public class LeftRowLayoutTest {
         assertEquals(1, LeftRowLayout.laidOut() - before);
         assertEquals(true, layout.fits(new Row(Arrays.<Object>asList("1", "2"))));
         assertEquals(false, layout.fits(new Row(Arrays.<Object>asList("1"))));
-        assertEquals(Arrays.asList("A", "T.A", "X.A", "B", "T.B", "X.B", "b", "T.b", "X.b"), Arrays.asList(layout.names()));
+        assertEquals(Arrays.asList("A", "X.A", "B", "X.B", "b", "X.b"), Arrays.asList(layout.names()));
         assertEquals(true, layout.holds("X.b"));
         assertEquals(false, layout.holds("x.b"));
         final LeftRowNames names = layout.bind(new Row(Arrays.<Object>asList("1", "2")), null);
         assertNotNull(names);
         assertEquals("2", names.get("B"));
         assertEquals("2", names.get("X.b"));
-        assertEquals("1", names.get("T.A"));
-        assertEquals(9, names.size());
+        assertEquals("1", names.get("X.A"));
+        assertEquals(false, names.containsKey("T.A"));
+        assertEquals(6, names.size());
     }
 }

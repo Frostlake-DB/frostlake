@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.values.TextOrder;
+
 import java.text.Collator;
 import java.text.Normalizer;
 import java.text.ParseException;
@@ -308,7 +310,7 @@ public final class CollationSpec {
         final String a = comparable(left);
         final String b = comparable(right);
         if (collator == null) {
-            return a.compareTo(b);
+            return TextOrder.compare(a, b);
         }
         if (baseLetters != null) {
             final int letters = baseLetters.compare(a, b);

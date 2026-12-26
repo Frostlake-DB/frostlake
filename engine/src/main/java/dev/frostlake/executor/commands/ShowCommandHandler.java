@@ -1356,6 +1356,10 @@ public class ShowCommandHandler implements CommandHandler {
             }
             throw describeUnmodelled(unmodelled, parts);
         }
+        if (ctx.DATABASE() != null && ctx.ROLE() != null) {
+            // A database role is described by none, whatever is named (live-verified under EXPLAIN).
+            throw new RuntimeException("Unsupported feature 'TOK_DATABASE_ROLE'.");
+        }
         if (ctx.ROLE() != null) {
             final RuntimeException refusal = describeRole(ctx);
             if (refusal != null) {
@@ -1383,6 +1387,10 @@ public class ShowCommandHandler implements CommandHandler {
                 DescribeProperties.describesStage(ctx, queryExecutor);
                 throw describeUnmodelled(UnmodelledDropKind.valueOf(ctx.IDENTIFIER().getText()
                     .toUpperCase(Locale.ROOT)), ParseTreeText.qualifiedNameParts(ctx.qualifiedName()));
+            }
+            if (UnmodelledKindWords.is(ctx.IDENTIFIER().getSymbol(), "LISTING")
+                    && ctx.describeTypeProperty() == null) {
+                return new ListingCommandHandler(catalog, queryExecutor).describe(ctx);
             }
             DescribeProperties.refuseAfterBareName(ctx.describeTypeProperty());
             throw new RuntimeException("Unsupported feature 'DESCRIBE "

@@ -441,7 +441,7 @@ final class ShowSessionExecutor {
 
     /**
      * SHOW PARAMETERS IN DATABASE: the parameters a database can set on itself, each with the value in force —
-     * the database's own (level {@code DATABASE}) or the account default (level empty).
+     * the database's own (level {@code DATABASE}), the account's (level {@code ACCOUNT}) or the default (level empty).
      */
     public ResultSet showParametersInDatabase(final String databaseName, final String likePattern) {
         final Database database = catalog.databaseExact(databaseName);
@@ -452,16 +452,14 @@ final class ShowSessionExecutor {
                 continue;
             }
             final String own = containerValue(key, database.getDataRetentionTimeInDays(), database.getParameters());
-            rows.add(new Row(Arrays.asList(key, own != null ? own : parameter.getDefaultValue(),
-                parameter.getDefaultValue(), own != null ? "DATABASE" : "", parameter.getDescription(),
-                parameter.getType())));
+            rows.add(own != null ? parameterRow(parameter, own, "DATABASE") : accountRow(parameter));
         }
         return new ResultSet(parameterColumns(), rows);
     }
 
     /**
      * SHOW PARAMETERS IN SCHEMA: the parameters a schema can set on itself, each with the value in force — the
-     * schema's own (level {@code SCHEMA}), its database's (level {@code DATABASE}) or the account default.
+     * schema's own (level {@code SCHEMA}), its database's (level {@code DATABASE}), the account's or the default.
      */
     public ResultSet showParametersInSchema(final String databaseName, final String schemaName,
                                             final String likePattern) {
@@ -479,12 +477,7 @@ final class ShowSessionExecutor {
                 value = containerValue(key, database.getDataRetentionTimeInDays(), database.getParameters());
                 level = "DATABASE";
             }
-            if (value == null) {
-                value = parameter.getDefaultValue();
-                level = "";
-            }
-            rows.add(new Row(Arrays.asList(key, value, parameter.getDefaultValue(), level,
-                parameter.getDescription(), parameter.getType())));
+            rows.add(value == null ? accountRow(parameter) : parameterRow(parameter, value, level));
         }
         return new ResultSet(parameterColumns(), rows);
     }
@@ -560,13 +553,13 @@ final class ShowSessionExecutor {
      * One parameter's row for a table or a dynamic table: its own value at the TABLE level, else its schema's, else
      * its database's, else the default.
      */
-    private static Row inheritedRow(final SessionParameterRow parameter, final String own, final Schema schema,
+    private Row inheritedRow(final SessionParameterRow parameter, final String own, final Schema schema,
                                     final Database database) {
         return inheritedRow(parameter, own, "TABLE", schema, database);
     }
 
     /** One parameter's row for an object of a schema, its own value told at the level given. */
-    private static Row inheritedRow(final SessionParameterRow parameter, final String own, final String ownLevel,
+    private Row inheritedRow(final SessionParameterRow parameter, final String own, final String ownLevel,
                                     final Schema schema, final Database database) {
         final String key = parameter.getName();
         String value = own;
@@ -579,12 +572,20 @@ final class ShowSessionExecutor {
             value = containerValue(key, database.getDataRetentionTimeInDays(), database.getParameters());
             level = "DATABASE";
         }
-        if (value == null) {
-            value = parameter.getDefaultValue();
-            level = "";
-        }
-        return new Row(Arrays.asList(key, value, parameter.getDefaultValue(), level, parameter.getDescription(),
-            parameter.getType()));
+        return value == null ? accountRow(parameter) : parameterRow(parameter, value, level);
+    }
+
+    /** The row of a parameter no object sets: what ALTER ACCOUNT set, at level ACCOUNT, or the default at none. */
+    private Row accountRow(final SessionParameterRow parameter) {
+        final String set = AccountParameters.value(catalog, parameter.getName());
+        return set != null ? parameterRow(parameter, set, "ACCOUNT")
+            : parameterRow(parameter, parameter.getDefaultValue(), "");
+    }
+
+    /** One parameter's row: the value in force and the level it comes from. */
+    private static Row parameterRow(final SessionParameterRow parameter, final String value, final String level) {
+        return new Row(Arrays.asList(parameter.getName(), value, parameter.getDefaultValue(), level,
+            parameter.getDescription(), parameter.getType()));
     }
 
     /** A dynamic table's own setting of a parameter, or null when it inherits it. */
@@ -615,7 +616,7 @@ final class ShowSessionExecutor {
         if ("DATA_METRIC_SCHEDULE".equals(key)) {
             return table.getDataMetricSchedule();
         }
-        return null;
+        return table.getIcebergMetadata() == null ? null : table.getIcebergMetadata().getParameters().get(key);
     }
 
     /** A container's own setting of a parameter, or null when it inherits it; the retention is kept apart. */

@@ -26,10 +26,19 @@ public class TableHistoryPoint implements Serializable {
 
     public long epochMillis;
     public long sequence;
-    /** Each row: a stored row's place as {@code -(place + 1)}, or a past row's index. */
+    /**
+     * Each row: a stored row's place as {@code -(place + 1)}, or a past row's index. Written in {@link #runs} since a
+     * point's places took a number for every row of the table; read from a snapshot written before that.
+     */
     public List<Integer> rows = new ArrayList<>();
+    /** The places of {@link #rows} as runs of following ones (see {@link PlaceRuns}); null in an older snapshot. */
+    public int[] runs;
     /** The shape the snapshot was taken in, as its index among the history's structures; null for the current one. */
     public Integer layout;
     /** The rows as the snapshot took them, as indexes into the history's taken rows; null where they are its rows. */
     public List<Integer> takenRows;
+    /** Its rows, as a list of the table's {@link StoredRows}, where the checkpoint writes the rows apart. */
+    int storedRows;
+    /** The rows as the snapshot took them, alike; -1 where they are its rows. */
+    int storedTakenRows = -1;
 }

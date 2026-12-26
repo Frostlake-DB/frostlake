@@ -30,7 +30,9 @@ import java.util.List;
  * every record written before it; a {@link WalRecordType#COUNTERS} record carries where counters stood once a
  * statement drew from them (see {@link CounterMark}); a {@link WalRecordType#REPLICA_REFRESH} record names the file
  * that holds what a refresh gave a secondary database; a {@link WalRecordType#DYNAMIC_TABLE_REFRESH} record carries what
- * a refresh of a dynamic table published (see {@link LoggedRefreshRecord}). See {@link WriteAheadLog}.
+ * a refresh of a dynamic table published (see {@link LoggedRefreshRecord}); a {@link WalRecordType#RUN} record carries what a
+ * task's run or an alert's evaluation left beside what its statements changed (see {@link LoggedRun}). See
+ * {@link WriteAheadLog}.
  */
 public final class WalRecord {
 
@@ -41,16 +43,17 @@ public final class WalRecord {
     private final List<WalStatementContext> statementContexts;
     private final List<CounterMark> counterMarks;
     private final LoggedRefreshRecord refresh;
+    private final byte[] run;
 
     private WalRecord(final WalRecordType type, final List<String> statements, final String checkpointRef,
                       final List<Instant> statementInstants, final List<WalStatementContext> statementContexts) {
         this(type, statements, checkpointRef, statementInstants, statementContexts,
-            Collections.<CounterMark>emptyList(), null);
+            Collections.<CounterMark>emptyList(), null, null);
     }
 
     private WalRecord(final WalRecordType type, final List<String> statements, final String checkpointRef,
                       final List<Instant> statementInstants, final List<WalStatementContext> statementContexts,
-                      final List<CounterMark> counterMarks, final LoggedRefreshRecord refresh) {
+                      final List<CounterMark> counterMarks, final LoggedRefreshRecord refresh, final byte[] run) {
         this.type = type;
         this.statements = statements;
         this.checkpointRef = checkpointRef;
@@ -58,6 +61,7 @@ public final class WalRecord {
         this.statementContexts = statementContexts;
         this.counterMarks = counterMarks;
         this.refresh = refresh;
+        this.run = run;
     }
 
     /** A committed-transaction record holding the given statements (in execution order). */
@@ -88,6 +92,12 @@ public final class WalRecord {
             new ArrayList<>(statementInstants), new ArrayList<>(statementContexts));
     }
 
+    /** The place of a transaction whose record was taken back: it did not apply, and a replay passes over it. */
+    public static WalRecord takenBack() {
+        return new WalRecord(WalRecordType.TAKEN_BACK, Collections.<String>emptyList(), null,
+            Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList());
+    }
+
     /** A checkpoint marker referencing a durable state snapshot. */
     public static WalRecord checkpoint(final String checkpointRef) {
         return new WalRecord(WalRecordType.CHECKPOINT, Collections.<String>emptyList(), checkpointRef,
@@ -107,7 +117,7 @@ public final class WalRecord {
     public static WalRecord counters(final List<CounterMark> marks) {
         return new WalRecord(WalRecordType.COUNTERS, Collections.<String>emptyList(), null,
             Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList(), new ArrayList<>(marks),
-            null);
+            null, null);
     }
 
     /**
@@ -119,7 +129,24 @@ public final class WalRecord {
     public static WalRecord dynamicTableRefresh(final LoggedRefreshRecord refresh) {
         return new WalRecord(WalRecordType.DYNAMIC_TABLE_REFRESH, Collections.<String>emptyList(), null,
             Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList(),
-            Collections.<CounterMark>emptyList(), refresh);
+            Collections.<CounterMark>emptyList(), refresh, null);
+    }
+
+    /**
+     * A record of what a task's run or an alert's evaluation left beside what its statements changed.
+     *
+     * @param run the run, as {@link LoggedRun#toBytes} writes it
+     * @return the record
+     */
+    public static WalRecord run(final byte[] run) {
+        return new WalRecord(WalRecordType.RUN, Collections.<String>emptyList(), null,
+            Collections.<Instant>emptyList(), Collections.<WalStatementContext>emptyList(),
+            Collections.<CounterMark>emptyList(), null, run);
+    }
+
+    /** What a {@link WalRecordType#RUN} record keeps; null for any other record. */
+    public byte[] getRun() {
+        return run;
     }
 
     /** What a {@link WalRecordType#DYNAMIC_TABLE_REFRESH} record keeps; null for any other record. */

@@ -34,8 +34,11 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The dropped tables, dynamic tables, tags, schemas and databases UNDROP can still restore, through an engine clone
@@ -59,15 +62,17 @@ final class DroppedObjectSnapshots {
      *
      * @param catalog       the catalog
      * @param storageEngine where the versions' tables' storage waits
+     * @param rowsWriter    writes the storage's rows apart, or null to have the saved versions hold them
      * @return the saved versions
-     * @throws IOException never in practice: no rows are written through a store
+     * @throws IOException when the rows cannot be written apart
      */
-    static List<DroppedObjectSnapshot> save(final Catalog catalog, final StorageEngine storageEngine)
-            throws IOException {
+    static List<DroppedObjectSnapshot> save(final Catalog catalog, final StorageEngine storageEngine,
+                                            final TableRowsWriter rowsWriter) throws IOException {
         final List<DroppedObjectSnapshot> out = new ArrayList<>();
         for (final Map.Entry<String, List<DroppedObject>> entry : catalog.droppedVersions().entrySet()) {
             for (final DroppedObject version : entry.getValue()) {
-                final DroppedObjectSnapshot saved = save(entry.getKey(), version, storageEngine);
+                final DroppedObjectSnapshot saved = save(entry.getKey(), version, storageEngine,
+                    rowsWriter);
                 if (saved != null) {
                     out.add(saved);
                 } else {
@@ -79,7 +84,8 @@ final class DroppedObjectSnapshots {
     }
 
     private static DroppedObjectSnapshot save(final String key, final DroppedObject version,
-                                              final StorageEngine storageEngine) throws IOException {
+                                              final StorageEngine storageEngine,
+                                              final TableRowsWriter rowsWriter) throws IOException {
         final int colon = key.indexOf(':');
         if (colon < 0) {
             return null;
@@ -117,10 +123,7 @@ final class DroppedObjectSnapshots {
         } else {
             return null;
         }
-        saved.rows = values(version.getRows());
-        saved.tableRows = values(version.getTableRows());
-        saved.hiddenTableRows = values(version.getHiddenTableRows());
-        saved.keptTables = keptTables(version, storageEngine);
+        saved.keptTables = keptTables(version, storageEngine, rowsWriter);
         final String setAside = version.getStorageSetAside();
         if ("TABLE".equals(kind) && setAside != null && object instanceof Table) {
             // Storage set aside for the transactions that wrote the table holds what they committed since the drop:
@@ -128,22 +131,73 @@ final class DroppedObjectSnapshots {
             final TableStorage storage = storageEngine.retiredStorage(setAside);
             if (storage != null) {
                 saved.keptTables.put(key.substring(colon + 1),
-                    CatalogSnapshotWriter.buildTableData(parts[0], parts[1], (Table) object, storage));
+                    CatalogSnapshotWriter.buildTableData(parts[0], parts[1], (Table) object, storage, rowsWriter));
             }
         }
+        final Map<String, TableStorage> held = rowsWriter == null ? new HashMap<>()
+            : storagesOf(version, key.substring(colon + 1), saved.keptTables.keySet(), storageEngine);
+        saved.rowsInKept = rowsWriter != null;
+        saved.rows = isHeld(version.getRows(), held.get(key.substring(colon + 1))) ? null
+            : values(version.getRows());
+        saved.tableRows = values(notHeld(version.getTableRows(), held));
+        saved.hiddenTableRows = values(version.getHiddenTableRows());
         return saved;
     }
 
     /** The storage of each of a version's tables that waits with it, by the table's fully-qualified name. */
     private static HashMap<String, TableDataSnapshot> keptTables(final DroppedObject version,
-                                                                final StorageEngine storageEngine) {
+                                                                final StorageEngine storageEngine,
+                                                                final TableRowsWriter rowsWriter)
+            throws IOException {
         final HashMap<String, TableDataSnapshot> out = new HashMap<>();
         for (final Map.Entry<String, String> kept : version.keptStorages().entrySet()) {
             final String[] parts = QualifiedName.parse(kept.getKey()).parts();
             final Table table = parts.length == 3 ? tableIn(version.getObject(), parts) : null;
             final TableStorage storage = storageEngine.retiredStorage(kept.getValue());
             if (table != null && storage != null) {
-                out.put(kept.getKey(), CatalogSnapshotWriter.buildTableData(parts[0], parts[1], table, storage));
+                out.put(kept.getKey(), CatalogSnapshotWriter.buildTableData(parts[0], parts[1], table, storage,
+                    rowsWriter));
+            }
+        }
+        return out;
+    }
+
+    /** The storages a version's saved tables were read from, by the table's fully-qualified name. */
+    private static Map<String, TableStorage> storagesOf(final DroppedObject version, final String name,
+                                                        final Set<String> saved, final StorageEngine storageEngine) {
+        final Map<String, TableStorage> storages = new HashMap<>();
+        for (final Map.Entry<String, String> kept : version.keptStorages().entrySet()) {
+            storages.put(kept.getKey(), storageEngine.retiredStorage(kept.getValue()));
+        }
+        if (version.getStorageSetAside() != null) {
+            storages.put(name, storageEngine.retiredStorage(version.getStorageSetAside()));
+        }
+        storages.keySet().retainAll(saved);
+        return storages;
+    }
+
+    /** Whether a version's rows are those its storage holds, the row objects themselves. */
+    private static boolean isHeld(final List<Row> rows, final TableStorage storage) {
+        if (rows == null || storage == null) {
+            return false;
+        }
+        final List<Row> held = storage.scan();
+        boolean same = held.size() == rows.size();
+        for (int i = 0; same && i < rows.size(); i++) {
+            same = held.get(i) == rows.get(i);
+        }
+        return same;
+    }
+
+    private static Map<String, List<Row>> notHeld(final Map<String, List<Row>> tables,
+                                                  final Map<String, TableStorage> held) {
+        if (tables == null) {
+            return null;
+        }
+        final Map<String, List<Row>> out = new LinkedHashMap<>();
+        for (final Map.Entry<String, List<Row>> table : tables.entrySet()) {
+            if (!isHeld(table.getValue(), held.get(table.getKey()))) {
+                out.put(table.getKey(), table.getValue());
             }
         }
         return out;
@@ -177,6 +231,7 @@ final class DroppedObjectSnapshots {
         if (saved == null) {
             return;
         }
+        final Map<Schema, SchemaSnapshot> schemas = new IdentityHashMap<>();
         for (final DroppedObjectSnapshot version : saved) {
             try {
                 final Object object = rebuild(version, catalog, s3Resolver);
@@ -184,13 +239,37 @@ final class DroppedObjectSnapshots {
                     logger.warn("Dropped version not restored: {}", version.key);
                     continue;
                 }
-                final DroppedObject restored = DroppedObject.restored(object, rows(version.rows),
-                    rows(version.tableRows), rows(version.hiddenTableRows), version.retentionDays, version.droppedOn,
-                    version.stageToken);
-                keepTables(restored, version.keptTables, storageEngine);
+                final Map<String, String> kept = keepTables(object, version.keptTables, storageEngine);
+                final DroppedObject restored = DroppedObject.restored(object, rowsOf(version, kept, storageEngine),
+                    tableRowsOf(version, kept, storageEngine), rows(version.hiddenTableRows), version.retentionDays,
+                    version.droppedOn, version.stageToken);
+                for (final Map.Entry<String, String> table : kept.entrySet()) {
+                    restored.keepStorage(table.getKey(), table.getValue());
+                }
                 catalog.recordDropped(keyOf(version, object), restored);
+                addSchemas(version, object, schemas);
             } catch (final IOException | ClassNotFoundException | RuntimeException e) {
                 logger.warn("Dropped version not restored: {}: {}", version.key, e.getMessage());
+            }
+        }
+        // A stream may be bound to a table of any version, so none is bound before they all are back.
+        for (final Map.Entry<Schema, SchemaSnapshot> schema : schemas.entrySet()) {
+            CatalogSnapshotReader.restoreStreamBindings(schema.getKey(), schema.getValue(), catalog);
+        }
+    }
+
+    /** Adds each schema a restored version is or holds, with what its snapshot saved of it. */
+    private static void addSchemas(final DroppedObjectSnapshot version, final Object object,
+                                   final Map<Schema, SchemaSnapshot> into) {
+        if (object instanceof Schema) {
+            into.put((Schema) object, version.schema);
+        } else if (object instanceof Database && version.droppedDatabase.schemas != null) {
+            for (final SchemaSnapshot held : version.droppedDatabase.schemas) {
+                for (final Schema schema : ((Database) object).getAllSchemas()) {
+                    if (schema.getName().equals(held.name)) {
+                        into.put(schema, held);
+                    }
+                }
             }
         }
     }
@@ -200,22 +279,47 @@ final class DroppedObjectSnapshots {
      * and the history the snapshot saved; a snapshot written before it was kept restores none, and the UNDROP fills
      * the tables with their rows.
      */
-    private static void keepTables(final DroppedObject restored, final Map<String, TableDataSnapshot> kept,
-                                   final StorageEngine storageEngine) {
+    private static Map<String, String> keepTables(final Object object, final Map<String, TableDataSnapshot> kept,
+                                                  final StorageEngine storageEngine) {
+        final Map<String, String> keys = new LinkedHashMap<>();
         if (kept == null) {
-            return;
+            return keys;
         }
         for (final Map.Entry<String, TableDataSnapshot> table : kept.entrySet()) {
             final String[] parts = QualifiedName.parse(table.getKey()).parts();
-            final Table dropped = parts.length == 3 ? tableIn(restored.getObject(), parts) : null;
+            final Table dropped = parts.length == 3 ? tableIn(object, parts) : null;
             if (dropped == null) {
                 logger.warn("Dropped table storage not restored: {}", table.getKey());
                 continue;
             }
             final String key = storageEngine.keepRestored(table.getKey(), dropped);
             CatalogSnapshotReader.fillTableData(storageEngine.retiredStorage(key), dropped, table.getValue());
-            restored.keepStorage(table.getKey(), key);
+            keys.put(table.getKey(), key);
         }
+        return keys;
+    }
+
+    /** A dropped table's rows: the saved ones, or those of the storage just put back. */
+    private static List<Row> rowsOf(final DroppedObjectSnapshot version, final Map<String, String> kept,
+                                    final StorageEngine storageEngine) {
+        final String key = kept.get(version.key.substring(version.key.indexOf(':') + 1));
+        return version.rows != null || !version.rowsInKept || key == null || !version.key.startsWith("TABLE:")
+            ? rows(version.rows) : new ArrayList<>(storageEngine.retiredStorage(key).scan());
+    }
+
+    /** The rows of a dropped schema's or database's tables, alike. */
+    private static Map<String, List<Row>> tableRowsOf(final DroppedObjectSnapshot version,
+                                                      final Map<String, String> kept,
+                                                      final StorageEngine storageEngine) {
+        final Map<String, List<Row>> tables = rows(version.tableRows);
+        if (tables != null && version.rowsInKept) {
+            for (final Map.Entry<String, String> table : kept.entrySet()) {
+                if (!tables.containsKey(table.getKey())) {
+                    tables.put(table.getKey(), new ArrayList<>(storageEngine.retiredStorage(table.getValue()).scan()));
+                }
+            }
+        }
+        return tables;
     }
 
     /**

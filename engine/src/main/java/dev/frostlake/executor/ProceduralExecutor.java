@@ -341,6 +341,18 @@ public class ProceduralExecutor {
     /** Whether the outermost expression being evaluated converts to a declared type, or false when none is. */
     private boolean expressionConverted;
 
+    /** Where the typed declaration's value being evaluated stands, compiled inside its conversion, or null. */
+    private BaseExpression initialiserPlace;
+
+    /** Where the block's own expression being evaluated stands, where a part of it is evaluated by itself, or null. */
+    private BaseExpression expressionPlace;
+
+    /** The types in scope where the recorded expression failed inside a FOR loop's body, or null for none. */
+    private Map<String, DataType> failureTypes;
+
+    /** The declared types FOR counters of the same names stand in front of, keyed as {@link #counterTypes}. */
+    private final Map<String, DataType> typesBehindCounters = new HashMap<>();
+
     /** The block depth an EXECUTE IMMEDIATE's dynamic text started at; blocks inside it nest from here. */
     private int dynamicFrameBase;
     /** The thread that started the block now running; null when none runs. */
@@ -488,6 +500,29 @@ public class ProceduralExecutor {
         }
     }
 
+    /**
+     * Sets the CONTINUE handlers of the running blocks aside: while a handler of one of them runs, and while a body
+     * that is a frame of its own does, none of them takes an error raised inside. It ends that body, or the block
+     * whose handler it is, and is the enclosing statement's failure.
+     *
+     * @return the handlers, innermost first, to be handed back to {@link #restoreContinueHandlers}
+     */
+    public List<ContinueHandler> setAsideContinueHandlers() {
+        final List<ContinueHandler> running = new ArrayList<ContinueHandler>(continueHandlers);
+        continueHandlers.clear();
+        return running;
+    }
+
+    /**
+     * Puts back the CONTINUE handlers {@link #setAsideContinueHandlers()} set aside.
+     *
+     * @param running the value that call returned
+     */
+    public void restoreContinueHandlers(final List<ContinueHandler> running) {
+        continueHandlers.clear();
+        continueHandlers.addAll(running);
+    }
+
     /** Offer an exception to the innermost active CONTINUE handler; true if it handled it (caller continues). */
     public boolean tryContinueHandler(final Exception e) {
         // A statement's timeout or cancel ends the whole statement: no handler continues past it.
@@ -541,6 +576,7 @@ public class ProceduralExecutor {
                 }
             }
         } finally {
+            QueryTextAnswers.bodyRan();
             compoundDepth--;
             exitScope();
         }
@@ -555,18 +591,36 @@ public class ProceduralExecutor {
     public void executeStatement(final Statement stmt) {
         final String queryIdBefore = lastQueryIdOfSession();
         final boolean unrecorded = failureLine < 0;
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
+        final MemoryMark memory = QueryMemory.mark();
         try {
             dispatchStatement(stmt);
+            endStatementMemory(memory);
         } catch (final RuntimeException failure) {
+            QueryMemory.failBlockStatement(memory);
             if (unrecorded && failureLine > 0 && stmt instanceof SqlStatement
                     && ((SqlStatement) stmt).isNestedBlock()) {
                 placeInWritingText(stmt.getSourceLine(), stmt.getSourcePosition());
             }
             recordStatementFailure(stmt.getSourceLine(), stmt.getSourcePosition());
             throw failure;
+        } finally {
+            QueryTextAnswers.restore(outerAnswers);
         }
         clearStatementFailure();
         noteStatementQueryId(queryIdBefore);
+    }
+
+    /**
+     * Lets go, in the running statement's memory budget, of what a statement of a block built but what the block's
+     * variables and cursors hold of it.
+     *
+     * @param mark what the budget held before the statement ran, or null with no budget
+     */
+    public void endStatementMemory(final MemoryMark mark) {
+        if (mark != null) {
+            QueryMemory.endBlockStatement(mark, scope.openScopes(), cursorManager.openResults());
+        }
     }
 
     /**
@@ -858,7 +912,9 @@ public class ProceduralExecutor {
     /**
      * Whether a simple CASE's operand equals a WHEN's value as {@code IF (operand = value)} compares the two: a
      * NUMBER, a FLOAT and a text holding one number are equal whatever their scales, and NULL equals nothing, NULL
-     * included. The operand is evaluated once, whatever number of WHENs it is compared with.
+     * included. Two texts compare as a block's variables hold them, without a collation: {@code CASE (COLLATE('a',
+     * 'en-ci')) WHEN 'A'} does not match, where the CASE expression does (live-verified). The operand is evaluated
+     * once, whatever number of WHENs it is compared with.
      */
     private boolean equalsAsIf(final BaseExpression operand, final Object operandValue, final BaseExpression when,
                                final Object whenValue) {
@@ -1062,6 +1118,7 @@ public class ProceduralExecutor {
         refuseCounterOutOfRange(from, stmt.isReverse() ? stmt.getToExpression() : stmt.getIterable());
         final String key = VariableKey.of(varName);
         final DataType shadowed = counterTypes.put(key, COUNTER_TYPE);
+        final DataType behind = typesBehindCounters.put(key, variableTypes.get(key));
         try {
             for (long v = from; stmt.isReverse() ? v >= to : v <= to; v += step) {
                 executeLoopBody(stmt.getBlock(), varName, Long.valueOf(v));
@@ -1074,6 +1131,11 @@ public class ProceduralExecutor {
                 counterTypes.remove(key);
             } else {
                 counterTypes.put(key, shadowed);
+            }
+            if (behind == null) {
+                typesBehindCounters.remove(key);
+            } else {
+                typesBehindCounters.put(key, behind);
             }
         }
     }
@@ -1262,6 +1324,9 @@ public class ProceduralExecutor {
                 return;
             }
             final Object value = answer != null ? answer : evaluateExpression(expression);
+            // A body the value ran - a procedure's, a function's - returned under types of its own.
+            returnedDeclaredType = null;
+            returnedStaticType = null;
             if (returnsAsText(expression)) {
                 returnValue = asReturnedText(value);
             } else if (takesDeclaredReturnType(expression, value)) {
@@ -1618,7 +1683,14 @@ public class ProceduralExecutor {
         typesInScope.put("SQLROWCOUNT", StringType.VARCHAR);
         // SQLID holds a query ID, a text.
         typesInScope.put(SQLID, StringType.VARCHAR);
-        typesInScope.putAll(variableTypes);
+        for (final Map.Entry<String, DataType> declared : variableTypes.entrySet()) {
+            // A counter stands in front of the variable of its name declared outside its loop, and behind one a block
+            // inside the loop declares.
+            if (!counterTypes.containsKey(declared.getKey())
+                    || declared.getValue() != typesBehindCounters.get(declared.getKey())) {
+                typesInScope.put(declared.getKey(), declared.getValue());
+            }
+        }
         return typesInScope;
     }
 
@@ -1777,7 +1849,16 @@ public class ProceduralExecutor {
                 || "DATETIME".equals(targetName)) {
             return variantTemporal((VariantValue) source, targetName);
         }
-        if (target instanceof BooleanType || target instanceof NumericType || target instanceof BinaryType) {
+        if (target instanceof BinaryType) {
+            final Object read = ValueCaster.castValue(source, SqlTypeNames.canonical(BinaryType.BINARY));
+            if (read instanceof BinaryValue && ((BinaryValue) read).length() > ((BinaryType) target).getMaxLength()) {
+                // The VARIANT's own cast fails rather than the width of the type (live-verified).
+                throw new RuntimeException("Failed to cast variant value \"" + ((BinaryValue) read).toHex()
+                    + "\" to BINARY");
+            }
+            return read;
+        }
+        if (target instanceof BooleanType || target instanceof NumericType) {
             return ValueCaster.castValue(source, SqlTypeNames.canonical(target));
         }
         return source;
@@ -2100,15 +2181,18 @@ public class ProceduralExecutor {
                 queryExecutor.setFlowChainResults(stages);
             }
             try {
-                // A statement that keeps its :names is still held to what a statement can bind.
+                // A statement that keeps its :names is still held to what a statement can bind. A block binds each
+                // as its own statement runs: what the block declares, assigns and loops over is not known here.
                 final List<int[]> binds = new ArrayList<>();
-                final String substituted = bindSubstitutor.substitute(stmt.getSql(), true, binds);
+                final String substituted = stmt.isNestedBlock() ? null
+                    : bindSubstitutor.substitute(stmt.getSql(), true, binds);
                 // An assignment of a CALL's answer is read again from its own text, and its CALL stands where
                 // the block wrote it.
                 assignedCallPlace = stmt.keepsWrittenBinds()
                     ? new int[] {stmt.getSourceLine(), stmt.getSourcePosition()} : null;
                 for (final ResultSet result
-                        : stmt.keepsWrittenBinds() ? issue(stmt.getSql()) : issuePlaced(substituted, binds, 0)) {
+                        : stmt.keepsWrittenBinds() || stmt.isNestedBlock() ? issue(stmt.getSql())
+                            : issuePlaced(substituted, binds, 0)) {
                     recordSqlRowCount(result);
                     if (result != null) {
                         sawResult = true;
@@ -2623,7 +2707,8 @@ public class ProceduralExecutor {
         final boolean enclosingConverted = expressionConverted;
         if (enclosingRoot == null) {
             expressionRoot = expr;
-            expressionConverted = target != null;
+            expressionConverted = target != null || initialiserPlace != null;
+            expressionPlace = initialiserPlace;
         }
         // An expression that reads a query goes on over what the query read, each of its parts evaluated in turn:
         // a wait anywhere in it keeps the engine, where one in an expression of values gives it up. It is slept
@@ -3428,6 +3513,7 @@ public class ProceduralExecutor {
         // An account runs a block's own expression as a query of its own, so a handler it calls keeps nothing from
         // the block's earlier evaluations: a loop's next turn starts afresh (live-verified).
         final HandlerStateScope handlerStates = StatementHandlerStates.begin();
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.beginQuery();
         try {
             // The whole expression compiles before any of it runs (see BlockExpressionSubqueries).
             if (!compiledSubqueryHolders.contains(expr.getExpression())) {
@@ -3445,6 +3531,7 @@ public class ProceduralExecutor {
             }
             return ev.evaluate(expr.getExpression(), EMPTY_ROW);
         } finally {
+            QueryTextAnswers.restore(outerAnswers);
             StatementHandlerStates.end(handlerStates);
             blockExpressionDepth--;
         }
@@ -3456,7 +3543,7 @@ public class ProceduralExecutor {
      * its own column on a later one. A part of no known place stands where the expression does.
      */
     private SourcePosition itemPlace(final BaseExpression part) {
-        final BaseExpression root = expressionRoot;
+        final BaseExpression root = expressionPlace != null ? expressionPlace : expressionRoot;
         final SourcePosition item = expressionConverted ? CONVERTED_EXPRESSION_ITEM : BLOCK_EXPRESSION_ITEM;
         if (root == null || root.getSourceLine() <= 0 || part.getSourceLine() < root.getSourceLine()
                 || part.getSourceLine() == root.getSourceLine()
@@ -4180,6 +4267,11 @@ public class ProceduralExecutor {
         // the whole expression - RETURN 1 + 1/0 at the 1, IF (NULL OR 1/0 = 1) at the NULL - never on the
         // operand that raised it. A statement's record is still never taken over.
         if (line > 0 && (failureLine < 0 || "EXPRESSION_ERROR".equals(failureKind))) {
+            if (!counterTypes.isEmpty()) {
+                failureTypes = judgedTypes();
+            } else if (failureLine != line || failurePosition != position) {
+                failureTypes = null;
+            }
             failureLine = line;
             failurePosition = position;
             failureKind = "EXPRESSION_ERROR";
@@ -4198,6 +4290,31 @@ public class ProceduralExecutor {
         failureLine = -1;
         failurePosition = -1;
         failureKind = "STATEMENT_ERROR";
+        failureTypes = null;
+    }
+
+    /**
+     * The types of the names in scope where the recorded expression failed: a FOR counter is among them though its
+     * loop has been left since.
+     *
+     * @return the types, keyed as the resolver folds the names
+     */
+    public Map<String, DataType> typesAtFailure() {
+        return failureTypes != null ? failureTypes : judgedTypes();
+    }
+
+    /**
+     * Have what is evaluated placed in the value of a typed declaration, inside the conversion to its type: {@code
+     * LET r VARCHAR := fd(p => v)} is refused at position 15 and {@code LET r VARCHAR := 'a' || fd(p => v)} at 22,
+     * where {@code RETURN fd(p => v)} is at 7 (live-verified).
+     *
+     * @param place an expression standing where the value starts, or null for none
+     * @return the place it displaces, for the value's end to put back
+     */
+    BaseExpression placeInitialiser(final BaseExpression place) {
+        final BaseExpression displaced = initialiserPlace;
+        initialiserPlace = place;
+        return displaced;
     }
 
     /**
@@ -4240,7 +4357,7 @@ public class ProceduralExecutor {
         final ProcedureFrame caller = new ProcedureFrame(procedureFrameBase, failureLine, failurePosition,
             failureKind, setAsideHandledExceptions(), scopedBase,
             new ArrayList<Map<String, UserDefinedException>>(exceptionScopes), cursorManager.setAside(),
-            handlerLets.setAside(), new ArrayList<AsyncJob>(asyncJobs));
+            handlerLets.setAside(), new ArrayList<AsyncJob>(asyncJobs), setAsideContinueHandlers());
         // The body starts no job of its caller's, and awaits none: its jobs are its own.
         asyncJobs.clear();
         // The body declares its exceptions and its cursors for itself and sees none of the caller's.
@@ -4337,6 +4454,7 @@ public class ProceduralExecutor {
         openBodyFrames--;
         scopedBase = caller.getScopedBase();
         restoreHandledExceptions(caller.getHandled());
+        restoreContinueHandlers(caller.getContinueHandlers());
         exceptionScopes.clear();
         for (final Map<String, UserDefinedException> scope : caller.getExceptionScopes()) {
             exceptionScopes.addLast(scope);

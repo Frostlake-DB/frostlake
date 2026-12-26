@@ -21,6 +21,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.functions.scalar.AutoTemporalParser;
 import dev.frostlake.metastore.AccountObjectRegistry;
 import dev.frostlake.metastore.Catalog;
@@ -80,6 +81,7 @@ public final class ResourceMonitorCommandHandler {
                 throw missing(name);
             }
             AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
+            requireInterval(ctx.resourceMonitorClause(), standing);
             apply(standing, ctx.resourceMonitorClause());
             return StatusResults.of(StatusResults.EXECUTED);
         }
@@ -89,6 +91,7 @@ public final class ResourceMonitorCommandHandler {
         final ResourceMonitor monitor = new ResourceMonitor(name);
         monitor.setOwner(catalog.currentRoleForOwner());
         apply(monitor, ctx.resourceMonitorClause());
+        requireInterval(ctx.resourceMonitorClause(), null);
         AccountPrivileges.requireAdministrator(queryExecutor, catalog);
         if (standing != null && ctx.or_replace() == null) {
             if (ctx.if_not_exists() != null) {
@@ -164,6 +167,27 @@ public final class ResourceMonitorCommandHandler {
         }
     }
 
+    /**
+     * A FREQUENCY and a START_TIMESTAMP are set together, each asking for the other (documented); an ALTER may set
+     * one where the monitor has the other.
+     */
+    private static void requireInterval(final List<FrostlakeParser.ResourceMonitorClauseContext> clauses,
+                                        final ResourceMonitor standing) {
+        boolean frequency = standing != null && standing.getFrequency() != null;
+        boolean start = standing != null && standing.getStartTime() != null;
+        boolean written = false;
+        for (final FrostlakeParser.ResourceMonitorClauseContext clause : clauses) {
+            final String key = clause.triggersWord != null ? "TRIGGERS" : ObjectProperties.key(clause.optionKey());
+            frequency |= "FREQUENCY".equals(key);
+            start |= "START_TIMESTAMP".equals(key);
+            written |= "FREQUENCY".equals(key) || "START_TIMESTAMP".equals(key);
+        }
+        if (written && frequency != start) {
+            throw new RuntimeException(SqlCompilationError.of(
+                "FREQUENCY and START_TIMESTAMP of a resource monitor are set together."));
+        }
+    }
+
     /** A TRIGGERS clause replaces the monitor's triggers: each is ON n PERCENT DO NOTIFY, SUSPEND or SUSPEND_IMMEDIATE. */
     private static void triggers(final ResourceMonitor monitor, final FrostlakeParser.ResourceMonitorClauseContext clause) {
         requireWord(clause.triggersWord, "TRIGGERS");
@@ -172,7 +196,8 @@ public final class ResourceMonitorCommandHandler {
         Integer suspendImmediatelyAt = null;
         for (final FrostlakeParser.ResourceMonitorTriggerContext trigger : clause.resourceMonitorTrigger()) {
             requireWord(trigger.percentWord, "PERCENT");
-            final Integer threshold = Integer.valueOf(trigger.INTEGER_LITERAL().getText());
+            final Integer threshold = Integer.valueOf(WrittenInteger.ofProperty(trigger.INTEGER_LITERAL().getText(),
+                "TRIGGERS"));
             if (trigger.SUSPEND() != null) {
                 suspendAt = threshold;
             } else if (UnmodelledKindWords.is(trigger.actionWord, "SUSPEND_IMMEDIATE")) {
@@ -259,8 +284,49 @@ public final class ResourceMonitorCommandHandler {
         return rows;
     }
 
-    /** WAREHOUSE for a monitor a warehouse is assigned to, and nothing for one no warehouse names. */
+    /**
+     * Whether an ALTER ACCOUNT names the account's resource monitor, which it does alone (documented).
+     *
+     * @param action the statement's SET or UNSET
+     * @return whether RESOURCE_MONITOR is all it names
+     */
+    static boolean isOfAccount(final FrostlakeParser.SessionActionContext action) {
+        final FrostlakeParser.SessionParameterContext name = action.SET() == null
+            ? action.sessionParameter().size() == 1 ? action.sessionParameter(0) : null
+            : action.sessionAssignment().size() == 1 ? action.sessionAssignment(0).sessionParameter() : null;
+        return name != null && name.identifier() != null && name.identifier().RESOURCE_MONITOR() != null;
+    }
+
+    /**
+     * ALTER ACCOUNT SET RESOURCE_MONITOR = m, which makes the monitor the account's in place of the one that was, and
+     * UNSET RESOURCE_MONITOR, which leaves the account none.
+     *
+     * @param action the statement's SET or UNSET
+     */
+    void alterAccount(final FrostlakeParser.SessionActionContext action) {
+        ResourceMonitor chosen = null;
+        if (action.SET() != null) {
+            final FrostlakeParser.SessionValueContext value = action.sessionAssignment(0).sessionValue();
+            if (value.identifier().size() != 1) {
+                throw new RuntimeException(SqlCompilationError.invalidValueForProperty(value.getText(),
+                    "RESOURCE_MONITOR"));
+            }
+            final String name = SqlIdentifiers.canonical(value.identifier(0));
+            chosen = registry().find(name);
+            if (chosen == null) {
+                throw missing(name);
+            }
+        }
+        for (final ResourceMonitor monitor : registry().all()) {
+            monitor.setAccountLevel(monitor == chosen);
+        }
+    }
+
+    /** ACCOUNT for the account's monitor, WAREHOUSE for one a warehouse names, and nothing for any other. */
     private String level(final ResourceMonitor monitor) {
+        if (monitor.isAccountLevel()) {
+            return "ACCOUNT";
+        }
         for (final Warehouse warehouse : catalog.getAllWarehouses()) {
             if (monitor.getName().equalsIgnoreCase(warehouse.getResourceMonitor())) {
                 return "WAREHOUSE";

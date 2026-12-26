@@ -12,6 +12,78 @@ for exactly that reason.
 
 ### Now refused (SQL that earlier versions accepted)
 
+- **An operator beside a row takes the row before the comparison does**: `(1, 2) = (1, 2)::VARCHAR`, `(1, 2) = (1, 2) ||
+  'x'`, `(1, 2) = (1, 2) IS NULL` and `TRUE = (1, 2) = (1, 2)` are refused over the row the operator is given, as
+  `ROW(1, 2)` is, and `(1, 2) = (1, 2) OVER ()` is `invalid function 'ROW(1, 2)'`. The operator was applied to the whole
+  comparison. The other way round `((1, 2)) = (1, 2) = TRUE` and `(1, 2) IS DISTINCT FROM (1, 2) = TRUE` are answered.
+- **A CREATE EXTERNAL TABLE's FILE_FORMAT list is judged**: an unknown word, `FOO = 1` or a COMMENT in it, is `invalid
+  parameter 'FOO'`, an option of another type `Option SKIP_HEADER is not valid for file format type JSON.`, a named
+  format's type counted, and a SKIP_HEADER that is no number `invalid value ['x'] for parameter 'SKIP_HEADER'`, the
+  last in every FILE_FORMAT list. They were taken.
+- **An external table's partitions are judged**: GET, or a path into VALUE, in a partition column is `Function GET is
+  not supported in an external table partition column expression.` (91310), PARTITION_TYPE = USER_SPECIFIED without
+  PARTITION BY `External table with user-specified partitions must contain partition columns.` (91301), and COPY
+  GRANTS with nothing replaced `Invalid operation COPY GRANTS without specifying source object.` (2008).
+- **`USE_PRIVATELINK_ENDPOINT = (TRUE)` of a stage** is `Invalid value specified for property
+  'USE_PRIVATELINK_ENDPOINT'`; the list was read as its one value.
+- **`ALTER FUNCTION | PROCEDURE … SET PACKAGES` and `SET ARTIFACT_REPOSITORY_PACKAGES`** are `Unsupported feature
+  'ALTER FUNCTION SET PACKAGES'.`
+- **An UNPIVOT list naming a column its relation does not have** is `invalid identifier 'ZZ'` at the name.
+- **The ST_ relations take two values of one kind**: `ST_COVERS('POINT(1 1)', 'POINT(1 1)')` is `Invalid argument types
+  for function 'ST_COVERS': (VARCHAR(10), VARCHAR(10))` at the call; it answered NULL. A call of one argument and one
+  mixing GEOGRAPHY with GEOMETRY are refused the same way, and so is `ST_DWITHIN` over GEOMETRY, which answered.
+- **A GEOGRAPHY whose points differ in their number of coordinates** is refused by `ST_ASWKT`, `ST_ASEWKT`, `ST_ASWKB`
+  and `ST_ASEWKB`, `Error converting GeoJSON to WKT: GeoJSON::LineString: points in 'coordinates' should have the same
+  dimension.` (100252, WKB 100253); it was written malformed. A point of four numbers and a third coordinate that is
+  no number (`GeoJSON::Point: point coordinate is of non numeric type: 'TEXT'.`) are refused there too.
+- **An invalid polygon is refused by TO_GEOMETRY and TO_GEOGRAPHY** and is NULL to TRY_TO_GEOMETRY and TRY_TO_GEOGRAPHY,
+  unless their `allow_invalid` argument is TRUE. A GEOMETRY polygon may have no spike, no ring that encloses no area and
+  no edges that cross or run along each other, those of two polygons of one value included: `Geometry validation failed:
+  Geometry has invalid self-intersections. A self-intersection point was found at (1, 1)` (100383). Nor may a ring touch
+  itself where the polygon falls apart, a hole lie outside its outer ring (`Geometry has interior rings defined outside
+  the outer boundary`) or inside another hole (`Geometry has nested interior rings`), or a polygon inside another one of
+  the value (`Multi-polygon has intersecting interiors`). A GEOGRAPHY ring may not cross itself, `Geography validation
+  failed: Edge (0.000000,0.000000) -- (1.000000,1.000000) crosses edge …` (100217), nor another ring of its polygon:
+  `Loop 0 edge (…) -- (…) crosses loop 1 edge (…) -- (…)`.
+- **A VARIANT holding a FLOAT does not cast to DECFLOAT**: `TO_VARIANT(0.1::FLOAT)::DECFLOAT` is `DecFloat not supported`
+  (100320), as TO_DECFLOAT of it is.
+- **DIV with a BOOLEAN argument** is `Invalid argument types for function 'DIV': (BOOLEAN, NUMBER(1,0))` (1044) at the
+  call, a NULL beside it or not.
+- **DESCRIBE PROCEDURE of a procedure the session's roles hold no privilege on** is `Insufficient privileges to operate
+  on procedure 'P1'. …`; it answered an empty body.
+- **A resource monitor's FREQUENCY and START_TIMESTAMP are set together** (documented); one alone was kept.
+- **REFERENCE_USAGE is granted to shares alone**, and a database made from a share takes no privilege but IMPORTED
+  PRIVILEGES (documented).
+- **A NOT IN that is a select item of a derived table is judged** as one of the outer query is: `SELECT * FROM (SELECT
+  id, k NOT IN (SELECT k FROM t2) AS r FROM t)` over a `t2.k` holding a NULL is `Unsupported subquery type cannot be
+  evaluated`; it answered NULL for the rows it does not decide. Over a column storing no NULL a NULL subject answers
+  FALSE there, not NULL.
+- **An EXISTS or IN testing an outer value for NULL is refused in more places**, a JOIN's or LEFT JOIN's ON, a SET
+  value, a CASE condition in one, and a DML's `(k IN (…)) IS NULL`, as it is in a select list.
+  `query.correlatedSubqueries=any` answers them.
+- **A membership over a QUALIFY query inside COUNT_IF or an aggregated IFF** is `Unsupported subquery type cannot be
+  evaluated`; `MAX(k IN (…))` is answered.
+- **TRY_CAST and TRY_TO_DECFLOAT take no FLOAT into a DECFLOAT**: `Function TRY_CAST cannot be used with arguments of
+  types FLOAT and DECFLOAT(38)` (1065).
+- **A date part's word alone in VALUES names a column**: `SELECT * FROM VALUES (day)` is `invalid identifier 'DAY'`;
+  it answered the word.
+- **SELECT DISTINCT over a derived table grouped by an ordinal** refuses the column its groups do not hold,
+  `'"values".Y' in select clause is neither an aggregate nor in the group by clause.`; the grouping was dropped as
+  redundant and the query answered.
+- **A GENERATOR bound written without its name that is a VARIANT**, `GENERATOR(3::VARIANT)`, is `argument 1 to
+  function GENERATOR needs to be constant, found 'CAST(3 AS VARIANT)'`; it made no row. `ROWCOUNT => {*}` is `Use of *
+  as a function argument is only allowed in the SELECT clause.`
+- **DECODE of a number beside a VARIANT reads its text search values as JSON**: `DECODE(NULL::INT, 'x', 'a',
+  PARSE_JSON('null'), 'jn', 'miss')` is `Error parsing JSON: unknown keyword "x", pos 2`.
+- **ARRAY_AGG over the running frame takes one ORDER BY key**: `ARRAY_AGG(a) OVER (ORDER BY a, b)` is `Window frame
+  'RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW' allows only one ORDER BY expression.` (10053); it answered a
+  growing array. A ROWS frame takes any number of keys.
+- **The ON of a join written after a comma reads its own item only**: `FROM a, b JOIN c ON a.x = c.z` is `invalid
+  identifier 'A.X'`, whatever the join's kind, the join binding tighter than the comma.
+- **A lateral item is no left side of a RIGHT or a FULL join**: `FROM a, LATERAL SPLIT_TO_TABLE(a.x, ',') t RIGHT JOIN c
+  ON …` is `Lateral View cannot be on the left side of join` (1072).
+- **OBJECT_AGG(DISTINCT k, v) OVER () refuses a key met with two values**, `Duplicate field key 'a'`, as the grouped call
+  does; the window kept the first value.
 - **A statement in an interactive warehouse is held to the warehouse's timeout** (documented): one that outlives its
   STATEMENT_TIMEOUT_IN_SECONDS, five seconds at most, is `Statement reached its statement or warehouse timeout of 5
   second(s) and was canceled.` where no fallback warehouse takes it over; the timeout was reported and ended nothing.
@@ -334,8 +406,107 @@ for exactly that reason.
   PRIVACY POLICY` by a role holding nothing on the policy are `Privacy policy 'DB.S.P' does not exist or not
   authorized.` The check is the sibling policies'; the account's answer was not measured.
 
+- **An alias replaces the table's name in every place a query reads a column** (live-verified: over `lz x`, `LISTAGG(x.b)
+  WITHIN GROUP (ORDER BY lz.b)` is `invalid identifier 'LZ.B'`): the keys of a WITHIN GROUP, whose unknown names ordered
+  nothing, a hierarchy's CONNECT BY and CONNECT_BY_ROOT, and the arguments of a table function joined to the relation
+  took a column by the replaced name, and by a name no relation has. `FLATTEN(INPUT => t.a)` over `t x` is refused.
+- **A JSON file is not read from a table's stage** (live-verified): a query over `@%t` with a JSON format, one of its
+  METADATA$ columns alone among them, and INFER_SCHEMA over it are `JSON file format can produce one and only one column of
+  type variant, object, or array. …` (2019 / 0A000), even for a table of one VARIANT column. COPY INTO goes on reading it.
+- **SYSTEM$ABORT_SESSION names its session as the statement compiles** (live-verified): `SELECT SYSTEM$ABORT_SESSION(g)
+  FROM t` is `argument 0 to function SqlIdentifier{qualifierNames=[], identifierName=SYSTEM$ABORT_SESSION} needs to be
+  constant, found 'T.G'`; it ended the session of every row.
+- **A `->>` among several statements of one request fails the request there** (live-verified): `select 3; select 1 ->>
+  select 362` runs its two queries and fails on the statement `->> select 362` with `syntax error line 1 at position 0
+  unexpected '->>'.`; it ran the chain. A request that is one chain, and a chain in a block, run as before.
+- **EXISTS is no operand of a comparison** (live-verified): on the right of `=`, `<>`, `<`, LIKE or IS [NOT] DISTINCT FROM,
+  as a bound of BETWEEN and under a sign it is a syntax error at the EXISTS; `(x IN (SELECT …)) = EXISTS (SELECT …)`
+  answered. In parentheses, beside AND and OR, in a list and as an argument it is answered as before.
+- **A LATERAL query is refused for a subquery that reads the row to its left itself** (live-verified), under the default
+  `query.correlatedSubqueries = restricted`: `u y, LATERAL (SELECT (SELECT MAX(z.k) FROM u z WHERE z.k <= y.k))` is
+  `Unsupported subquery type cannot be evaluated`, and so are a membership of a value of that row in a lateral query with no
+  FROM and an IN over the lateral query's own relation under its aggregate. `any` computes them.
+
+- **An UPDATE's EXPLAIN and a DELETE's refuse a correlated subquery the statement itself is refused for**, placed at the
+  subquery's query, and an `UPDATE … FROM` is refused for the subquery of its SET whatever rows its WHERE keeps.
+- **An EXISTS whose select item reads the outer query's aggregate is refused where the value is read**: under a DISTINCT,
+  a GROUP BY or an aggregate at the EXISTS, under a UNION or by a HAVING at the subquery. The HAVING form was answered.
+  `SELECT (SELECT x FROM (SELECT (SELECT MAX(o.i) FROM g) AS x)) FROM o` over one row is refused too.
+- **An IN over a query that joins a `LATERAL (SELECT …)` is refused** in a statement with no FROM, over a derived table
+  and in a join's ON, and so is such a query in an UPDATE's SET.
+- **An EXISTS filtering a derived UNION ALL of the outer row is refused behind a `SELECT *` around it** as it is without.
+- **A correlated NOT IN meets the faults of the rows the correlation leaves out**: `w NOT IN (SELECT b.j FROM b WHERE
+  b.k = a.id AND b.j / b.z > a.v)` is `Division by zero` for a zero in a row no outer row reaches, though a WHERE of the
+  outer query names the rows, and so is an aggregate over such rows inside a COUNT. An equality no pair of rows
+  satisfies now keeps the query from every row, so no fault is met.
+- **A block is refused before it runs** for a call under a database that does not exist
+  (`NOSUCH.INFORMATION_SCHEMA.UPPER('a')`), for a quoted location of no known URL prefix (`LIST 'st/x/'`), for a property
+  ALTER SCHEMA sets twice, and for an untyped LET over a call no overload takes; a handler caught them, or a branch
+  never reached hid them.
+- **FIELD_DELIMITER = 1 in a STAGE_FILE_FORMAT** is `invalid value [1] for parameter 'FIELD_DELIMITER'` in CREATE TABLE, ALTER
+  TABLE and CREATE DYNAMIC TABLE, before the table is looked up; a file format named there is looked up first too.
+- **REFRESH_MODE = INCREMENTAL over `LATERAL SPLIT_TO_TABLE(…)`** is `Invalid refresh mode 'INCREMENTAL': Change query contains
+  unsupported operation.`, and over a LATERAL query with a LIMIT inside the refusal of a LATERAL join.
+- **SHOW COMPUTE POOLS and SHOW MANAGED ACCOUNTS** refuse `IN x.y.z` (`account identifier 'X.Y.Z' has too many
+  qualifiers`) and a second ACCOUNT word.
+
 ### Added
 
+- **The statement that fills the heap is stopped before the others fail** (`query.memory.guard`, on by default): once a
+  full garbage collection leaves `query.memory.guardPercent` (90) percent of the heap in use, the running statement that
+  holds the most is canceled, `SQL execution canceled: the server had 95% of its 900 MB of memory in use and this
+  statement held the most, about 640 MB. …` (604, SQLSTATE 57014), undone as a canceled statement is, and the sessions
+  beside it go on. One oversized statement used to fail its neighbours with it and to hold them up for seconds. Garbage
+  does not count, a statement that holds less than a twentieth of the heap is never stopped, and nothing changes for a
+  server whose heap has room (`docs/http-api.md`, *Running out of memory*).
+- **Snowflake's Python connector 5 moves files**: PUT, GET and `write_pandas` work over plain HTTP and over TLS, the files
+  travelling through the server; they were `Unknown location type: LOCAL_FS`. Snowflake's Go driver can GET over plain
+  HTTP, where it answered `264011: not implemented`. The server's object store answers a `Range` of a file.
+- **A backup policy carries tags**: `CREATE BACKUP POLICY … [WITH] TAG (…)`, `ALTER BACKUP POLICY … SET TAG` and `UNSET
+  TAG`, SYSTEM$GET_TAG and INFORMATION_SCHEMA.TAG_REFERENCES.
+- **A COPY transformation reads a stage written in quotes**, `COPY INTO t FROM (SELECT $1 FROM '@st/sp ace/')`.
+- **PIVOT and UNPIVOT follow each other in any number and order**: `FROM t UNPIVOT (…) PIVOT (…)`, `PIVOT (…) UNPIVOT
+  (…)` and two of one kind each reshape what the one before made, aliases after any of them. The column list of an
+  alias inside the chain renames nothing the next step reads. A materialized view that unpivots a PIVOT is
+  `Aggregation/Distinct inside an unpivot.` (2254).
+- **NULL as a property's value** in CREATE SCHEMA and in a stage's options: DATA_RETENTION_TIME_IN_DAYS,
+  DEFAULT_DDL_COLLATION and COPY_OPTIONS are left unset, the other stage options refused each in its own words,
+  `invalid value [NULL] for parameter 'URL'`, `Parameter for directory requires property list. …`. All were syntax
+  errors.
+- **`CREATE TABLE … [WITH] CONTACT (purpose = contact, …)`** attaches contacts to the table, a missing one refused by
+  name.
+- **EXPLAIN plans an EXISTS or a constant IN as a step of its own**: an uncorrelated `[NOT] EXISTS (…)` or `1 IN
+  (SELECT …)` of a WHERE is step 1, the query step 2 with a Filter `Subquery(Step1) > 0`. The TEXT plan numbers its
+  lines by step and the JSON plan lists each step apart.
+- **DESCRIBE STAGE tells the key an S3 stage signs with**, `STAGE_CREDENTIALS | AWS_KEY_ID`, empty where it has none.
+- **`SEMANTIC_VIEW( … )` in a FROM clause queries a semantic view** (documented): METRICS, DIMENSIONS and FACTS in any
+  order, with aliases, `table.*`, expressions and a WHERE applied before the metrics. The metrics of a table are
+  aggregated over its own rows, joined to the asked dimensions along the view's relationships; those of several tables
+  are aggregated apart. The view's tables are read with its owner's rights. A plain SELECT from a semantic view is
+  refused naming the clause; it said the object does not exist. Window function metrics are not read.
+- **External listings** (documented): `CREATE EXTERNAL LISTING … [SHARE s] AS '<manifest>'`, `ALTER LISTING` with a new
+  manifest, PUBLISH, UNPUBLISH, REVIEW, RENAME TO and the comment, `DROP LISTING`, and rows in `SHOW LISTINGS` and
+  `DESCRIBE LISTING`. A listing that targets accounts is published at once; one of the marketplace waits for a review
+  nobody makes.
+- **Privileges are granted to and revoked from a share** (documented), one object or all of a kind in a schema or a
+  database, and `SHOW GRANTS TO SHARE`, `DESCRIBE SHARE` and `INFORMATION_SCHEMA.SHARES` tell them. `CREATE OR
+  REPLACE | OR ALTER SHARE`, `SECURE_OBJECTS_ONLY` and a share's tags are read.
+- **`CREATE DATABASE … FROM SHARE`** (documented) declares the read-only database of another account's share, listed as
+  an `IMPORTED DATABASE` with its origin; `GRANT IMPORTED PRIVILEGES` opens it to a role. It holds nothing: no share of
+  another account is read.
+- **`ALTER ACCOUNT SET RESOURCE_MONITOR`** and its UNSET give the account its monitor, listed at level `ACCOUNT`.
+- **`ALTER FAILOVER GROUP … MOVE DATABASES | SHARES … TO FAILOVER GROUP …`** (documented).
+- **`DROP MANAGED ACCOUNT IF EXISTS`** passes over an account that is not there.
+- **`--data <dir>` keeps a server's data across restarts** (`docs/persistence.md`): one argument of
+  `data/start-http-server.sh` and `DatabaseHttpServer`, or the property `data.directory`, where it took several
+  settings. The directory is the one `jdbc:frostlake:file:<dir>` keeps, and each opens what the other wrote: the
+  write-ahead log, its checkpoints, the internal stages and a lock against a second process. A start prints where the
+  data is, how much was restored and how long that took, and refuses with one line a directory that is in use, is not
+  writable, holds something else, was written by a later version or by snapshots, and a setting that contradicts it.
+- **`durability.checkpointInterval=auto`** writes a checkpoint when the log has outgrown the last one - 64 MB and half
+  its size, or 10 seconds and five times its writing in statements' processor time - and one as the engine shuts down
+  where that is cheaper than the replay it spares. What a data directory starts with; other engines keep `0`.
+- **`DatabaseEngine.getRestoredData()`** tells what an engine found in its data directory.
 - **Database replication between accounts** (documented; `docs/replication.md`): `ALTER DATABASE … ENABLE REPLICATION
   TO ACCOUNTS <org>.<account>, … [IGNORE EDITION CHECK]` makes a database a primary and keeps the accounts, `DISABLE
   REPLICATION [TO ACCOUNTS …]` takes them away, and `ALTER DATABASE … REFRESH` is read on a secondary database; all
@@ -517,8 +688,7 @@ for exactly that reason.
   stream takes the stream with the tables it writes, and a request that reads a stream shares it. A statement
   takes all of the data as before where it must wait for another session's transaction, where it runs again over
   rows that moved, where its transaction emptied more than one table and so has more than one load history to
-  forget at its end (one is forgotten holding the table), and on an engine that logs or keeps a snapshot; a COMMIT
-  or ROLLBACK sent for itself rather than in a block takes all of it too. Statements that change the catalog take
+  forget at its end (one is forgotten holding the table), and on an engine that logs or keeps a snapshot. Statements that change the catalog take
   all of it as they did.
 - With `concurrency.parallelWrites` on, a block's INSERT, UPDATE, DELETE or MERGE that reads through
   `TABLE(TO_QUERY(...))` is computed beside other sessions' statements where the text is written out or held by a
@@ -540,6 +710,16 @@ for exactly that reason.
   of a routine was walked from the routine's whole body for each relation it read, each time it ran. What a column
   name is written as where a star stands for it is read once for each name; a name that reads as no expression of
   its own was refused by the grammar, at full cost, for every star that met it.
+- **A SQL function called for every row costs a third to a fifth of what it did.** What its body is - a query, a
+  block or an expression - is settled once for the function. An arithmetic, comparing or conditional body over
+  numbers, texts and booleans is read once and evaluated over each row's arguments as over a row's columns; any
+  other expression body is taken over from the call before it where the arguments are written alike, only their
+  literals changed. Each call parsed and prepared the body with its arguments written in. A call the first way would
+  refuse is evaluated the second way, which answers in the words it always did.
+- **A text key beside a number key is looked up, not compared pair by pair**, in a correlated subquery, in `IN` over
+  a query and in a join whose key is computed, as it is in a join of two columns: `EXISTS (SELECT 1 FROM t WHERE
+  t.k = n.k)` over a VARCHAR and a NUMBER. Only where every text is written in plain digits; with any other text
+  among them the rows are compared as before, so a text that is no number is refused by the same row.
 - **A SQL function whose body selects one value is cheaper to call.** A body that is `SELECT <expression>` with no
   FROM and nothing after it - no aggregate, window or query of its own inside - is evaluated as that expression,
   whose grammar is read once for each shape, where each call parsed and planned the query anew with its arguments
@@ -750,6 +930,364 @@ for exactly that reason.
 
 ### Fixed
 
+- **`query.memory.limitMb` counts whatever a statement holds, while it grows**, not only the rows of its joins,
+  projections and groupings: what an aggregate or a window collects (`ARRAY_AGG`, `COUNT(DISTINCT …)`), group and set
+  operation keys, the rows of `GENERATOR(ROWCOUNT => …)`, `FLATTEN`, `SPLIT_TO_TABLE`, a recursive CTE, `CONNECT BY` and
+  `MATCH_RECOGNIZE`, the parts `SPLIT` or `PARSE_JSON` makes of one text, the large values of one row, the answers of
+  subqueries kept for the rows to come, the new rows of `UPDATE`, `MERGE` and `INSERT`, and the variables, result sets
+  and cursors of a block. Such a statement filled the heap under a limit far below it.
+- **A statement that holds little is no longer refused by `query.memory.limitMb`** for looking large: a value many rows
+  share - a window's `LISTAGG` over its partition, a joined row's texts, a member read out of a stored document - counts
+  once, and a row counts what it takes. Several relations read one after another by a block do not add up, and what an
+  exception handler runs after a refusal has the budget the failed statement let go.
+- **The refusal of an UPDATE by `query.memory.limitMb` is that refusal alone**, without `DML operation to table … failed
+  on column …` before it.
+- **A cancel or a timeout ends GENERATOR, FLATTEN, SPLIT and SPLIT_TO_TABLE while they build their rows**: a call of
+  millions of them ran to its end first.
+- **The next version opens every data directory a released one wrote.** A saved object is known by its class and that
+  class's number, and the numbers of the engine's types were computed from their source, so that adding a method changed
+  one and the saved data was refused. Every saved class now has its number written down, NUMBER's the one 0.6.0 and 0.7.0
+  saved it under. **What 0.5.0 saved opens again**, a snapshot or a checkpoint: that number differed there, so 0.6.0 and
+  0.7.0 refused the snapshot, and started from a write-ahead log without what its checkpoint held. A directory a build of
+  the source after 0.7.0 wrote opens too.
+- **Backup policies and code bundles survive a restart**, from a snapshot and from a checkpoint of the write-ahead log,
+  and pass to the role that drops their owner. They were lost.
+- **A Python routine's `os.chdir` moves the routine alone** on GraalPy: the working directory it takes is its own, its
+  threads' and its child processes', where the whole JVM moved for the rest of the call. On Linux; where the process may
+  not call `unshare`, as in a container under the default seccomp profile, and on other systems it still moves the JVM.
+- **A Snowpark `save_as_table` with `mode='overwrite'` stands a DROP of its table by another session**: the statements it
+  is made of failed on the missing table where the account writes in one. The frame is written again.
+- **A view stream's re-bind survives a crash while another session's transaction is open**, which holds the checkpoint
+  off: the write-ahead log keeps the re-bind itself, and the changes captured since are read after the restart.
+- **A stage's quoted location in COPY INTO names its stage as a bare one does**, a double-quoted name included:
+  `COPY INTO t FROM '@"My stage"/a/'` was a stage that does not exist. The stage's privileges are asked for there too.
+- **One value in parentheses beside a comparison is that value**: `(a) > (b) + 1` compares with `b + 1` and
+  `(5) > (3)::INT` is a BOOLEAN; what followed the right parenthesis was applied to the whole comparison. Before IN the
+  same holds: `1 + (a) IN (6)` tests the sum. A join on `(l.a) = (r.b)` is joined by its key.
+- **A row in parentheses of its own IN a list of rows**, `((1, 2)) IN ((1, 2))`, is the row it holds.
+- **EXPLAIN drops a condition the table's statistics prove**: `n > 0` over the values 1 and 2 is no Filter, `n IS
+  NULL` over no NULL a Generator of no rows. Only where a query reads one table.
+- **EXPLAIN drops a proven condition in more places**: over a derived table or a common table expression of plain
+  columns, over one of several tables joined by commas or inner joins, and in the WHERE of an UPDATE or a DELETE, whose
+  every row is then deleted without a partition assigned. A table of more than two million rows is not read for it, nor
+  for the width of a literal beside its column.
+- **EXPLAIN of a condition no row satisfies** by the table's statistics reads a Generator of no rows, in a query, a join,
+  an UPDATE and a DELETE: `n = 1` over the values NULL and 2.
+- **EXPLAIN places a condition over one table below the join** that reads it, and a comparison of a join key with a
+  constant below the join on both sides: `a JOIN b ON a.n = b.n WHERE b.n > 1` filters `A.N > 1` and `B.N > 1`.
+- **EXPLAIN of the subqueries beside a condition**: what tests a step stands first in its Filter, of several EXISTS over
+  tables that hold rows all but one are `RowCount(ConstantSubquery0) > 0` and no step, and an EXISTS over a GROUP BY
+  lists its keys without the aggregates nobody reads.
+- **EXPLAIN of set operations over operands that read no row**: a UNION leaves such an operand out as a UNION ALL does,
+  an INTERSECT with one reads a Generator of no rows, and an EXCEPT names the operand's columns.
+- **EXPLAIN of a MERGE lists the keys of its ON**, the columns its clauses read, the groupKeys of a NOT MATCHED clause's
+  target and the NULL checks of keys that hold one, the side of fewer rows first and under its alias. A value of a
+  VALUES source of one row that the ON compares stands in a Filter of the target under a CartesianJoin.
+- **A DISTINCT aggregate's refused WITHIN GROUP key shows the operands it converts**: `(CAST(LA.B AS BOOLEAN)) AND (LA.Y
+  > 1)` for a BOOLEAN column beside a condition, `(CAST(LA.Y AS VARCHAR(134217728))) LIKE '1%'` for a number.
+- **EXPLAIN of queries over no row**: a GROUP BY with aggregates under a false WHERE is a Result over a Generator of
+  none, and an operand that reads no row is left out of a UNION ALL. A derived table of plain columns is counted as
+  its table.
+- **EXPLAIN of a MERGE that only deletes what matches a VALUES source** lists the keys of its ON, checks the target's
+  against NULL and reads the target first.
+- **EXPLAIN writes a Java or Python function's call as its parameters**, `FNJV(X NUMBER)`, over an ExtensionFunction
+  operator.
+- **An external table's partition column** is listed with the kind PARTITION and its conversion as
+  `CAST(METADATA$FILENAME AS DATE)`, `DESCRIBE EXTERNAL TABLE … TYPE = STAGE` answers the table's own format and
+  location, and its own tags are kept. A missing file format is named before a missing tag, and
+  `GET_DDL('external_table', …)` is 2030.
+- **An option no routine has** is `invalid property 'foo' for 'FUNCTION'`, spelled as written, where it was a syntax
+  error; `PACKAGES = ()` is listed as `[]`, and a missing artifact repository is 2001 / 02000.
+- **The syntax errors told after an ALTER's first fault** follow the account's: a clause run into a property list, a
+  word after a tag, `HYBRID TABLE`, `ALTER SEMANTIC VIEW x ADD x`. `SET COMMENT = :v` is `Bind variable v not set.`
+  (2049), and `ALTER SEMANTIC VIEW t SET TAG` reaches a table of the name.
+- **`DESCRIBE DATABASE ROLE`** is `Unsupported feature 'TOK_DATABASE_ROLE'.`, `ALTER APPLICATION … SET UPGRADE_AFTER =
+  '…'` is judged by its type, and `CREATE "CONNECTION" c` is read.
+- **A materialized view over an UNPIVOT** is compiled before its hidden column refuses it, so a type conflict or a
+  wrong column count is told first.
+- **A constant column nothing reads is not computed** under a DISTINCT, nor for an `IS NULL` or a comparison with a number
+  that its digits decide: `SELECT y FROM (SELECT DISTINCT <a product past NUMBER(38,3)> AS x, 1 AS y)` answers 1 and
+  `… WHERE x IS NULL` no row; each was `Numeric value '…' is not recognized`.
+- **The value a refused select list names** is the first one an operand meets over the batch, `a::NUMBER(10,4) +
+  b::NUMBER(10,4)` computing the first cast for every row before the second, and a list ordered by a plain item is
+  computed in that order.
+- **A '#' or an '&' in an unquoted stage name** is a character of it: `LIST @st#x` reads the stage `"ST#X"`; it was a
+  syntax error.
+- **Places of syntax errors**: `SHOW TERSE TERSE TABLES` at the second TERSE, `SELECT 1 CASE 2` at the 2, `WITH c AS (LIST
+  @s)` at the stage, `ALTER MODEL m UNSET TAG t COMMENT` at the tag, a stray word after `ALTER APPLICATION PACKAGE …
+  LABEL = 'l'` at the word, `EXPLAIN DESCRIBE ROLE r junk` at the end, `DESC WORKLOAD x` and `DESC ALIAS x` at the DESC,
+  `SHOW USER KEY PAIRS FOR ROLE r` at both words and `… FOR USER IDENTIFIER(` at the end. What EXPLAIN of a SHOW, a
+  DESCRIBE or a LIST refuses is placed in the whole statement.
+- **IDENTIFIER() that holds no whole reference**: `COMMENT ON TABLE IDENTIFIER(UPPER('a'))` is refused at the string, for a
+  USER, an ALERT and a NOTEBOOK too, `COMMENT ON TABLE IDENTIFIER()` is `Unsupported feature 'TOK_UDF_TARGET'.`,
+  `COMMENT ON WAREHOUSE IDENTIFIER()` names the warehouse IDENTIFIER, and `ADD ROW ACCESS POLICY IDENTIFIER(UPPER('p'))`
+  is refused at both parentheses.
+- **A SQL function's query body that does not read** is refused at what its brackets hold as well as at its first word:
+  `SELECT UPPER(a) FROM` at the `a`, `SELECT (1) +` at the `1` and the closing parenthesis.
+- **A refused VALUES item is echoed as the plan holds it**: `RANDOM(1 + 1)` as `RANDOM(2)`, `1 + 'abc'` as `1 +
+  (CAST(TO_NUMBER('abc', 18, 5) AS NUMBER(18,5)))`, a session variable as `$V`, a bind as `:v`. The argument types of the
+  items before a refused function are judged first: `VALUES (BOOLAND(TRUE, TRUE), RANDOM())` is refused for BOOLAND.
+- **ARRAYS_OVERLAP tells long numbers apart**: an exact number and a DOUBLE are one member where they hash alike, or
+  where a whole number is what the double's seventeen significant digits read. `[12345678901234567890]` and
+  `[1.2345678901234567e19]` no longer overlap.
+- **HASH of an exact number with a fraction past what a double holds** differs from that of its DOUBLE:
+  `HASH(12345678901234567.8)`.
+- **ST_COVERS, ST_COVEREDBY, ST_INTERSECTS and ST_DISJOINT place a point inside a GEOGRAPHY polygon's edge** on one side
+  of the edge, always the same: of two polygons sharing the edge exactly one holds the point. The square of `(0 0)` and
+  `(10 10)` covers `POINT(10 5)` and does not meet `POINT(5 0)`. A line's vertex is placed alike: the square covers
+  `LINESTRING(10 5,5 5)` and does not meet `LINESTRING(0 5,-5 5)`, nor `POLYGON((0 2,0 5,-5 5,0 2))`.
+- **A time in an array or object literal keeps its own scale** under a bare `FF`, as in ARRAY_CONSTRUCT, and a text in
+  one stays the text it is: `[c]` over the text `[1,2]` held an array.
+- **A join with a one-row subquery on VARIANT keys** compares them as `=` does, where the subquery reads no relation
+  and the join is no outer one.
+- **More joins key two VARIANTs by their exact values**: `a.v = b.v::FLOAT`, and `a.v = b.v OR a.n = 99` where the stored
+  values rule the other arm out.
+- **TO_DATE with a weekday and no day** reads the first such weekday of the month, `TO_DATE('Mon 202001', 'DYYYYYMM')`
+  being 0202-01-04, and a space after two digits ends a year of four places, `TO_DATE('01 20 20', 'MMYYYYDD')` and
+  `TO_DATE('0120 20', 'MMYYYYDD')` being 0020-01-20.
+- **DIV over a CASE or IFF whose every branch is NULL, or over a scalar subquery selecting NULL**, is NULL, and a DIV
+  that folds to NULL is a NUMBER(2,0), a DECFLOAT beside a DECFLOAT, or a FLOAT beside a text or a FLOAT.
+- **A sum or difference of scalar subqueries that read no relation is computed as one number** for a table's rows and in
+  a WHERE as well: `(SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) - (SELECT …)` is 0, where it was refused for the
+  product alone. Compared with a constant, `1 + (SELECT 1e17::NUMBER(38,3) * 1e17::NUMBER(38,3)) = 0`, it is compared
+  exactly, whether or not its type holds the number.
+- **`ENCRYPT('msg', 'key') IN (SELECT ENCRYPT('msg', 'key') FROM t)`** is TRUE where the query answers a row, under a
+  WHERE too.
+- **A masked column's update is no change to a stream on a view that joins**: an update of a row the join repeats, hidden
+  by the view's masking policy, was listed.
+- **A sequence named without NEXTVAL is refused after every other name of the select list**: `SELECT s, zz` is `invalid
+  identifier 'ZZ'`. `SELECT * FROM VALUES (s)` names the sequence too where its name is also a date part's word.
+- **A stream on a view keeps the tables it was bound to across a restart** when its schema or its database was dropped
+  meanwhile and is undropped after it.
+- **The parameters of an Iceberg table** are listed at the values its CREATE and ALTER gave them, and an externally
+  managed table tells what names it in its catalog.
+- **ALTER CONNECTION … SET COMMENT needs no current database**; it was refused for the lack of one.
+- **Equal instants written at several offsets are one TIMESTAMP_TZ group reported at the smallest offset**: `10:00 +01:00` and
+  `09:00 Z` group as `09:00 Z` in either order, and SELECT DISTINCT answers `09:00 Z`, where the first row's offset was
+  reported. MIN of them is the one at the smallest offset and MAX the one at the greatest.
+- **A filter comparing with a subquery's MIN or MAX the statistics rule out is answered**: `i.k = (SELECT MAX(k) + MIN(k)
+  FROM one WHERE one.k = (SELECT MAX(k) FROM nn WHERE nn.k = i.k))` answers no row where the sum lies outside `i.k`'s
+  values; it was refused as an unsupported subquery.
+- **Correlated subqueries that were refused and are answered**: a MERGE's SET and an `UPDATE … FROM`'s IN whose text
+  columns' ranges never meet, a MERGE source read `AT(…)`, a filter mixing the outer row with a column that holds one
+  value, an EXISTS over a select without FROM listing the outer column, and a block's `n IS NULL AND x NOT IN (…)` for an
+  `n` that holds a value.
+- **A MERGE source whose alias lists its columns** resolves a name the source's query has to that column in the ON.
+- **Refusals inside a block are placed in the statement that failed**, `Unsupported subquery type` among them; in the
+  value of a typed LET or DECLARE, and beside a FOR counter, they are placed as the account places them, a counter
+  winning over a variable of its name.
+- **Codes and SQLSTATEs of refusals that carried none**: TIME_SLICE of a TIMESTAMP_TZ (2016), a window call outside its
+  clauses (2063), `IDENTIFIER(?)` without a bind (2129), a dynamic table not initialized (2741), RESULT_SCAN of a column
+  (1095, placed at the column), a SHOW's LIMIT of 0 (90037) or above 10,000 (90154), and a dynamic table's missing
+  warehouse (90080).
+- **A window call's refusal prints a cast as planned**, `SUM(TO_NUMBER(FY.S))`, a cast that changes nothing left out.
+- **A VARIANT a cast refuses prints its DOUBLEs in full**: `Failed to cast variant value {"a":1.000000000000000e+00} to REAL`.
+- **SHOW TERSE COMPUTE POOLS and SHOW COMPUTE POOLS HISTORY** list the pools.
+- **A request the server refuses for its statement count is listed in QUERY_HISTORY** as a failed query.
+- **A COMMIT that fails is not there after a restart**, on an engine that keeps a write-ahead log. Its record is written
+  before its changes are put in place, and stayed in the log where that failed afterwards: the client was told `Failed
+  to commit transaction` and the next start ran the transaction again. The record is now taken back on the disk before the
+  client is told. A record the disk refuses half-way is cut off as before. Where the disk refuses the correction as well
+  the message says that the outcome is not certain, and nothing more is logged until the log is put right.
+- **A COMMIT answered as done is on the disk with everything it builds on.** Where the write-ahead log could not take the
+  record of a DDL statement already applied, and no checkpoint could be written, another session's `COMMIT` was still logged
+  and answered, and reads told of the statement's work, which a restart lost. The `COMMIT` now rolls back and says why,
+  and every other statement is refused, reads too, until a checkpoint is written, which the engine tries by itself. The
+  failed statement says that its work is applied and not on the disk.
+- **A log a later version wrote is refused and left as it is**, in one line that names the version that wrote it and what to
+  do. It was replayed as far as it could be read and then cut there, which lost what the later version had committed.
+  A whole record of an unknown kind is refused the same way; a record a crash tore is cut as before.
+- **COPY INTO a table, a pipe's load, a write that scans staged files and EXECUTE IMMEDIATE FROM write no checkpoint**: what
+  they read goes to the log with the statement, larger reads in a file of their own beside it (`wal-refreshes`). Each
+  wrote everything the engine holds while every statement waited. A restart reads none of the files again, and
+  `PURGE = TRUE` deletes them at once. A `COPY` that fails in a block that goes on still writes a checkpoint.
+- **ALTER ACCOUNT SET DATA_RETENTION_TIME_IN_DAYS is the retention of everything that sets none** (documented), whenever it
+  was created: SHOW PARAMETERS IN DATABASE, SCHEMA and TABLE tell it at level `ACCOUNT`, as they do any other parameter
+  ALTER ACCOUNT set that an object inherits, `retention_time` lists it, time travel reaches as far back as it says, and
+  what is dropped while it is 0 cannot be undropped. The value was kept and read by streams alone.
+- **A database, schema or table dropped with no retention is listed by SHOW … HISTORY for a day** after its drop. It stayed
+  listed for as long as the engine ran, a row for every database a test run made and dropped.
+- **An alert on new data is evaluated once for each inserting statement** (live-verified), over the rows of that statement
+  alone; the rows of every statement since the scheduler's last round were judged as one.
+- **`TABLE(` closed by nothing after a bare name** - `SELECT 1 FROM TABLE(INFORMATION_SCHEMA` - is a syntax error at the end
+  of the text; the parser failed on `token index 7 out of range 0..6`.
+- **A date format of `D` alone refuses a text it cannot read** in the words of every other format, `Can't parse 'x' as date
+  with format 'D'`; the caller was told `Index -1 out of bounds for length 1`.
+- **A number past the range its property keeps is refused as a value the property does not take**: the START and INCREMENT of
+  a sequence or an identity column, the counts and seconds of a warehouse, a compute pool's nodes, `SIZE_LIMIT`,
+  `SUSPEND_ALERT_AFTER_NUM_FAILURES`, an exception's code and others told `For input string: "99999999999999999999999"`. A
+  retention that large is past the 90 days, `$99999999999` names no column, and `AT(OFFSET => …)` of that many seconds
+  reaches before the table instead of into the future. A sequence may START WITH -9223372036854775808.
+- **Words that name no privilege are a syntax error where they stop naming one**: `GRANT INSERT INSERT ON …` at the second
+  INSERT, `GRANT CREATE MASKING ON …` at ON; the refusal was the text of an exception, `No enum constant …`.
+- **Two deletions of one engine's stage files at the exit of its JVM both end well**: the engine's shutdown and its own exit
+  hook delete the same directory at once, and one of them printed an uncaught `NoSuchFileException`.
+- **ALTER SEMANTIC VIEW IDENTIFIER('…') RENAME TO renames the view**; it reported success and renamed nothing.
+- **UPDATE and MERGE write FALSE for an EXISTS over a source's column holding NULL**; NULL was written. An EXISTS over
+  the target's own NULL column stays NULL.
+- **HASH pairs an exact number with its DOUBLE as the account does**: a whole number hashes every digit
+  (`HASH(12345678901234567000)` is no longer `HASH` of its DOUBLE), any other number the double nearest to it, and a
+  number inside an ARRAY or OBJECT hashes alike in either type. Values stored from an earlier HASH of such a number
+  differ.
+- **`= ALL` over a UNION ALL and over an IFF the stored values settle** tells a NULL subject as the account does:
+  FALSE over constants alone and over `IFF(k > 0, k, NULL)` of positive values, NULL over a union that reads a table.
+  `k < ALL (SELECT 'z')` of a NULL k is NULL.
+- **A NOT IN over a common table expression follows the column to its table**, through a star and a column list, so
+  one over a column storing no NULL is answered.
+- **More correlated memberships are settled by the stored values and answered**: a FLOAT or DATE filter no stored row
+  passes, an IFF over a text or DATE the values decide, `WHERE p.id = p.id`, `(o.k IS NULL) IS NOT NULL`, an item `k +
+  p.id * 0`, a NOT IN inside an IFF of RANDOM results tested for NULL, and a QUALIFY query under a WHERE that keeps no
+  row.
+- **ILIKE and ILIKE ANY keep an upper-case ESCAPE**: `'a%' ILIKE 'aX%' ESCAPE 'X'` is TRUE.
+- **`TO_DATE('1 2020', 'MOYYYY')` is read**, the space after a month of one digit skipped.
+- **APPROX_COUNT_DISTINCT counts one instant written in two zones once**, as COUNT(DISTINCT) does.
+- **`SPLIT_PART(s, '', -1)` is the whole text**, the one part an empty delimiter leaves, and the date parts `yyy` and
+  `nsecond` are known to DATEADD and its kin.
+- **A FLOAT constant read out of a FROM-less select or common table expression is exact in a DECFLOAT**, as the
+  constant itself is; it was rounded to 18 digits.
+- **ENCRYPT read out of a derived table, common table expression or view is one value with an equal call beside it**,
+  for a select with no FROM too: `SELECT x = ENCRYPT('msg', 'key') FROM (SELECT ENCRYPT('msg', 'key') AS x)` is TRUE,
+  and so is `x = ENCRYPT(m, k)` where x is drawn from the columns m and k.
+- **A correlated equality of two VARIANTs keys numbers by their exact values** in a scalar subquery, as a join does:
+  12345678901234567890 meets no 1.2345678901234567e19.
+- **Two times of one value and different types keep their own scales in an ARRAY or OBJECT** under a session format
+  with a bare FF.
+- **TO_VARCHAR of a FLOAT**: the sign of `'S TME'` stands at the digits, a refused model names REAL (100138), and a
+  subnormal prints ten digits of its exact value (`4.940656458e-324`).
+- **A VARIANT that does not convert is refused in the VARIANT's words**: MEDIAN over a text past nine digits (`Failed
+  to cast variant value "9300000000" to FIXED`) and a procedure's BINARY(n) result (`Failed to cast variant value
+  "414243" to BINARY`, 100071).
+- **GENERATOR's refusal of a VARIANT bound echoes the folded bound**: `NVL(3::VARIANT, 1)` as `CAST(3 AS VARIANT)`,
+  `IFF(TRUE, 3::VARIANT, NULL)` as `ENSURE_NULLABLE(CAST(3 AS VARIANT))`.
+- **UPDATE, DELETE and MERGE read a masked column of their target through its policy** (documented: a policy applies wherever
+  its column is referenced): the WHERE, the match with a FROM or USING source, a MERGE's ON and `WHEN MATCHED AND`, and the
+  values a SET writes. `UPDATE t SET w = w WHERE v < 100` counted the rows by the stored `v`, so the counts told the values
+  behind a mask; `SET v = v + 1` now adds to what the role sees. A column the statement does not set keeps its stored
+  value, the duplicate-row refusal prints the row as the role sees it, and a masked clustering key skips no chunk. A role
+  the policy answers the value to writes as before.
+- **A tag's masking policy masks a view's columns** (documented): the tag set on the view's column, on the view, on its
+  schema or on its database; such a column was read unmasked. The table's policy applies first and the view's to its
+  answer; a policy attached to the column wins, two tags' policies refuse a read of the column, and a conditional policy
+  that reads a column the view or table does not have is refused in the documented words. A materialized view, a dynamic
+  table and a stream or a CHANGES clause over such a view read alike, and POLICY_REFERENCES lists the view's columns.
+- **COPY INTO a location from a table a tag masks unloads the masked values**: it wrote the stored ones.
+- **A scheduled task's run and an alert's evaluation write no checkpoint** on an engine that keeps a write-ahead log
+  (`docs/persistence.md`, "Checkpoints"): each wrote the whole state, holding every statement meanwhile - 10 to 13 s at
+  1,500,000 rows of 1 KB, every minute for a task of every minute. The statements they run are logged as they commit, as a
+  procedure's are, and a short record keeps the row of the history and the state of the task or the alert; `EXECUTE TASK`
+  and `EXECUTE ALERT` alike. A run whose statement calls a handler function owes a checkpoint as before.
+  A crash inside a run keeps what the run had committed, where it lost all of it. **An engine with
+  `durability.checkpointInterval=0` whose log only its tasks' checkpoints cut should set an interval, `auto` say.**
+- **An alert's last evaluation outlives a crash**: its row was written after the checkpoint that was to keep it.
+- **How many graph runs of a task failed in a row, and what its last run returned**, are kept across a restart, so
+  `SUSPEND_TASK_AFTER_NUM_FAILURES` counts on; a restart counted afresh.
+- **A procedure's statements that are logged one by one replay with their own values**: a second statement drawing
+  `UUID_STRING()` or `RANDOM()` drew others at a restart than it had stored, and a `CURRENT_TIMESTAMP()` in it read the
+  time the CALL began.
+- **A query in a procedure owes no checkpoint** for a sequence it draws from or a handler function it calls, where the
+  procedure's statements are logged one by one (`concurrency.parallelWrites=true`).
+- **An engine with `durability.walEnabled=true` and no data directory locks its log's directory** against a second
+  process, which wrote the same log beside it. Engines of one process may share it as before.
+- **An error inside a called procedure ends the procedure**, whatever handler its caller has: a caller's `WHEN …
+  CONTINUE` handler took the errors of the callee's loops, which went on and let the CALL succeed. The handler takes the
+  CALL's failure and goes on after the CALL (documented); so for the block of an EXECUTE IMMEDIATE and for what a
+  JavaScript, Python, Java or Scala procedure sends.
+- **An error inside a handler ends the handler's block**, and an enclosing block's handler takes it (documented): one in
+  a loop of a CONTINUE handler, a bare RAISE among them, ran the same handler again until the stack ended.
+- **A block nested in an IF, a CASE or a loop binds `:name` where its statement runs**: its SQL statements read a
+  variable the block declares and a loop's counter as NULL, and one it assigns at its value from before the block.
+- **A procedure called through `TABLE(TO_QUERY('CALL p()'))` runs once** for each place of a statement that holds it: an
+  UPDATE's FROM and a DELETE's USING ran it twice and a subquery up to eight times, each with all it writes.
+- **A block returning a value that ran a body of its own keeps the value's type**: `RETURN f() || 'x'` over a function
+  declared to return a DATE was NULL, and a `RETURN (WITH p AS PROCEDURE … CALL p())` declared the type of `p`, which
+  Snowflake's JDBC driver then failed to read. The latter is a text, as what a query answers of it.
+- **A CALL of its own procedure standing as a value matches its arguments by their types**: a DATE or a BOOLEAN for an INT
+  parameter is `Invalid argument types for function 'P': (DATE)`, where the value's text failed to convert, and a number
+  reaches a VARIANT parameter.
+- **`CHANGES … AT(STREAM => 's') END(…)` stops at its END** over a table and over a view that joins none; it read on to the
+  latest change. **`CHANGES(INFORMATION => DEFAULT)` from an append-only stream's offset** lists updates and deletes too.
+- **ASOF JOIN … USING takes sides of any name**: a table with an alias, one joined with itself or a relation joined before
+  it was `invalid identifier 'Q.K'`. A key two relations to the left both show is ambiguous, as in any USING join.
+- **An UPDATE or a DELETE whose lines are short is refused for its correlated subqueries as one written on a line is**:
+  `DELETE FROM t` with its WHERE on the next line skipped the judgement.
+- **No plan rests on the values a policy keeps from the reader.** A condition read beside a subquery, a condition inside a
+  subquery's aggregate and an outer aggregate read in a subquery were settled by the stored values of a masked column
+  and by the rows a row access policy withholds: over a `v` masked to 1000 and stored as 7 and 8, `(SELECT MAX(a) FROM
+  one) = 1 AND v > 100` was FALSE, and `SELECT (SELECT COUNT(*) + MAX(x.v) FROM one) FROM t x` answered the greatest
+  value stored. A masked column - by a policy attached to it or to a tag, on the table, on a view or on a dynamic
+  table - and a table or a view behind a row access policy tell the plan nothing now: no answer, no refusal, no
+  `SYSTEM$TYPEOF` tag, which is the column's declared width, and no EXPLAIN text. A subquery only such values made
+  answerable is refused as `Unsupported subquery type cannot be evaluated`, a GENERATOR bound read from such a table as
+  no constant. Whether a NOT IN in a select list meets a NULL is told of the rows the reader is handed.
+- **A table read AT or BEFORE a point is planned by the rows it held there**, in a statement that reads it as it is now
+  too, inside a view, through a view read at the point and inside the transaction that changed it. A correlated EXISTS,
+  IN, NOT IN, COUNT or SUM looked its outer keys up in the table as it is now: `SELECT a.k FROM t AT(STATEMENT => 'q') a
+  WHERE EXISTS (SELECT 1 FROM s WHERE s.k = a.k)` lost the rows deleted since, and `(SELECT SUM(w) FROM s WHERE s.k =
+  a.k)` could answer another row's sum. `(SELECT SUM(IFF(v > 0, 1, 0)) FROM t AT(...))` was settled by today's values.
+- **A dynamic table is planned by the rows its refresh left**: a condition over one was settled by what the tables its
+  query reads hold now, and a correlated EXISTS lost its rows once those were written. Its columns' `SYSTEM$TYPEOF`
+  tags are their declared widths.
+- **A subquery's condition is settled by the relation its name reads where it stands.** An alias a nested query uses
+  again (`FROM g x WHERE EXISTS (SELECT 1 FROM h x ...)`), a derived table or a common table expression of the name of an
+  outer relation or of a stored table, and a relation an outer join extends with NULLs were read by another relation's
+  values: `(SELECT SUM(IFF(h.v IS NULL, 1, 0)) FROM g LEFT JOIN h ON ...)` was 0 whatever the join left unmatched.
+- **A table only the open transaction filled, or emptied, is planned by the transaction's own rows**: it was taken for the
+  committed ones, so a correlated subquery over it was answered where the same rows committed refuse it.
+- **A constant column a derived table hands to ORDER BY orders the rows by its value** where the arms of its UNION ALL
+  write different constants, where the key computes with it (`ORDER BY x + y`) and where an outer join answers NULL for
+  it: it was read as NULL, so `SELECT y FROM (SELECT 2 x, 'a' y UNION ALL SELECT 1, 'b') ORDER BY x LIMIT 1` was `a`.
+- **A RIGHT or a FULL JOIN of a table function after an inner join on FALSE answers the function's rows**: `a JOIN b ON
+  1 = 0 RIGHT JOIN TABLE(SPLIT_TO_TABLE('a,b,c', ',')) g ON TRUE` counted 0 for 3.
+- **A filter under a LIMIT reads its row by the relation's alias**: `SELECT * FROM t x WHERE EXISTS (SELECT 1 FROM s WHERE
+  s.k = x.k) LIMIT 10` was refused as `invalid identifier 'X.K'`. A SEQ call of such a filter numbers its rows.
+- **A second process no longer opens a data directory another one has open**: on Linux the lock of
+  `jdbc:frostlake:file:<dir>` was let go as soon as it was taken, because the engine read the lock file back, so two
+  processes wrote one directory and could lose each other's checkpoints. `frostlake.lock` now stays in the directory,
+  empty while nobody has it open.
+- **A checkpoint of a table many statements wrote is half the size and a quarter of the time**: it kept a number for every
+  row of the table in each of up to 200 time-travel points. 1,500,000 rows behind 1,200 statements: 1.5 GB in 11 s where
+  it was 3.0 GB in 50 s. After a restart the points share the rows they have in common again, where each held a list of
+  the whole table, and count towards `timeTravel.maxRetainedRows` only what each adds. An earlier version that opens such a
+  checkpoint reads the rows and refuses the points.
+- **A checkpoint cuts the log without reading it into memory first**, and one that fails removes what it had written.
+- **What a process killed while it wrote a checkpoint left behind** is removed at the next start.
+- **A log that holds transactions a start could not run again is copied to `wal.log.damaged`** before a checkpoint cuts
+  it; they were gone with the first one.
+- **A server that cannot start says why on standard error**; under the launch script it ended without a word. One that
+  cannot have its port shuts its engine down.
+- **MIN and MAX with an OVER clause order their values as the grouped calls do**: a VARIANT in the VARIANT order (`MAX` of
+  9 and 10 is 10), a TIMESTAMP_TZ by its moment, an interval by its span and a text under its collation, in every frame
+  and over grouped rows. Everything but numbers was compared as text. `COUNT(DISTINCT c) OVER`, `COUNT(DISTINCT c, d)`
+  with or without OVER, and a DISTINCT ARRAY_AGG or LISTAGG with OVER fold what the collation calls equal.
+- **`COUNT(DISTINCT a, b) OVER ()` counts each combination once**, and so does `COUNT(DISTINCT t.*) OVER ()`; the DISTINCT
+  was ignored.
+- **A join binds tighter than the comma**: `FROM a, b RIGHT JOIN c ON b.k = c.k`, and a FULL join there, answers every row
+  of `a` beside every row of the join, where `a` was joined to `b` first and answered NULL beside an unmatched row of
+  `c`. A NATURAL and a USING join after a comma take their keys from their own item, and `SELECT *` shows the merged key
+  first even where an earlier item has a column of its name, which was `ambiguous column name`. EXPLAIN shows an outer
+  join after a comma below the pairing. The FROM of an UPDATE and the USING of a DELETE are joined alike; they also read
+  a table named twice as two relations, where `UPDATE t SET … FROM a x, a y WHERE x.i = 2 AND y.i = 1` found no row.
+- **A join group in parentheses keeps its merged key**: `SELECT k FROM a JOIN (l RIGHT JOIN r USING (k)) ON TRUE` reads
+  the key of either side, and an ON may name it; it was NULL for a row of `r` alone, and ambiguous in the ON.
+- **A merged USING key keys a later join**: `FROM l FULL JOIN r USING (k), a WHERE a.x = k` is paired by the key's value,
+  not by comparing every pair.
+- **A text beside a FLOAT converts to FLOAT**: `9007199254740993::FLOAT = '9007199254740993'` and `1e0::FLOAT =
+  '1.0000000000000000001'` are TRUE, in a join, an IN, a BETWEEN, NULLIF and DECODE too; the digits were compared
+  exactly.
+- **Text orders by code points**: a character above U+FFFF comes after every one below it in `<`, ORDER BY, MIN, MAX,
+  GREATEST, LEAST, BETWEEN, windows, ARRAY_SORT, inside a VARIANT, in an object's sorted keys and in the statistics of a
+  clustering key; it came before the characters from U+E000 to U+FFFF.
+- **The negation of -9223372036854775808 is 9223372036854775808**, by the operator, by NEGATE and in a block; it was the
+  number itself.
+- **ARRAY_CONTAINS and ARRAY_POSITION tell a number from the text that spells it**: `ARRAY_CONTAINS(5::VARIANT, ['5'])` is
+  FALSE, as a condition of a join too.
+- **A percentile's fraction may stand in parentheses**: `APPROX_PERCENTILE(x, (0.5))` failed with a Java error and
+  `PERCENTILE_CONT((0.5))` was refused as no constant.
+- **An EXISTS whose HAVING, QUALIFY, INTERSECT or EXCEPT reads an aggregate over its own row and the outer one tests the
+  aggregate**: `EXISTS (SELECT MAX(o.id + g.v) AS m FROM g GROUP BY g.s HAVING m > 100)` was never true, the constant 1
+  standing in the aggregate's place.
+- **A select alias a join's ON reads raises what its expression raises**: `SELECT 10 / a.x AS z FROM a JOIN b ON z = b.y`
+  over a zero is `Division by zero`; it was `invalid identifier 'Z'`.
 - **An aliased item that draws anew has one value a row, whatever reads it**: `SELECT id, SEQ4() AS s FROM t QUALIFY
   ROW_NUMBER() OVER (ORDER BY s) > 0` showed `s = 0` on every row, and so did a `QUALIFY s < 10` read and an `ORDER BY s`
   beside a key that is no output. An expression over the alias - `RANK() OVER (ORDER BY HASH(s))`, `MAX(s + 1) OVER ()`,
@@ -2145,9 +2683,86 @@ for exactly that reason.
   SET LOG_LEVEL = WARN` was a syntax error at the word, and only a quoted level was read. LOG_LEVEL, LOG_EVENT_LEVEL,
   TRACE_LEVEL, METRIC_LEVEL and a procedure's AUTO_EVENT_LOGGING take the word as a session's parameter does; a word
   no level is refused as the string of the same letters is, and a word after any other name stays a syntax error.
+- **ALTER TABLE … SET takes NULL** (live-verified): `SET COMMENT = NULL` and `SET DATA_RETENTION_TIME_IN_DAYS = NULL` put the
+  property back to what a table has without one, `SET CHANGE_TRACKING = NULL` is `invalid value 'null' for property
+  'CHANGE_TRACKING'`, and a missing table is reported before either; each was a syntax error at the NULL.
+- **CREATE TABLE … CLONE of a dynamic table** makes a plain table of the rows its last refresh left (live-verified); the
+  dynamic table was reported missing. AT and BEFORE take the refresh standing at the point.
+- **A relation's own column names stay readable behind its alias column list** (live-verified): under the alias,
+  `SELECT s.column1 FROM VALUES (1) s (x)` is 1 and `s.k` over `t s (x, y)` the table's K, in a query, a MERGE, an UPDATE
+  and a DELETE; they were invalid identifiers. The source's name is asked first: `s.column2` over `VALUES (1, 2) s
+  (column2, z)` is 2, where it answered 1.
+- **A view or a common table expression read under an alias column list answers its values**: `SELECT s.y FROM v s (x, y)`
+  and `WITH c AS (SELECT 1 a, 2 b) SELECT s.y FROM c s (x, y)` answered NULL, the renamed column taken for one nothing
+  reads.
+- **A subquery's ORDER BY reads the row around it**: `i IN (SELECT i FROM g ORDER BY o.i)`, and under
+  `query.correlatedSubqueries = any` `(SELECT g.v FROM g ORDER BY o.i LIMIT 1)`, were `invalid identifier 'O.I'`, and a key
+  computed from the outer row read the subquery's own column of the same name. An EXISTS never computes the ORDER BY of
+  its query, beside a LIMIT too (live-verified): one that reads the outer row or orders by a subquery of several rows is TRUE over a row.
+- **A relation under UNPIVOT keeps its alias** (live-verified): `SELECT x.c, val FROM u x UNPIVOT (val FOR col IN (a, b))`
+  reads the kept column, where it was `invalid identifier 'X.C'`, and the replaced name `u.c` is the one refused. Under PIVOT
+  the alias stays unreadable.
+- **`x DIV y` is read as the call `DIV(x, y)`** (live-verified): NULL where a side is NULL and `Unsupported feature 'DIV'.`
+  otherwise, where it was a syntax error; a view keeps it. DIV stays a name everywhere.
+- **An outer row whose key is NULL reads NULL for ARRAY_AGG, ARRAY_UNIQUE_AGG, LISTAGG and OBJECT_AGG** (live-verified):
+  `(SELECT ARRAY_AGG(y.k) FROM u y WHERE y.k = x.n)` answered `[]` over a NULL `x.n`, a LISTAGG the empty text. A key no inner
+  row holds stays the empty value, as does an aggregate correlated by an inequality or in a query of its own.
+- **A VARIANT, an OBJECT or an ARRAY a statement turns into a text is compact at every JSON_INDENT** (live-verified): `v || 'x'`,
+  CONCAT, LPAD and LISTAGG laid it out across lines in a session of JSON_INDENT 2, as a cast never did; LENGTH counted the
+  layout. A value a client is shown is laid out as before.
+- **ORDER BY, DISTINCT and ORDER BY ALL over a join sort a key under its own column's collation** (live-verified): `ORDER
+  BY y.b` beside an `en-ci` `x.b` of the same name sorted case-insensitively. A VARIANT beside a text of its name sorts as
+  the VARIANT it is.
+- **A refused GENERATOR bound echoes a drawn value as its call** (live-verified): `(SELECT RANDOM() FROM gt)` over a table
+  of one row put a number of its own into the refusal, another on every run.
 
 ### Changed
 
+- **A checkpoint writes the rows that are new, not all of them** (`docs/persistence.md`, "Checkpoints"), on an engine that
+  keeps a write-ahead log: rows go once into files the checkpoints share, `wal-checkpoints/rows`, and each checkpoint's
+  own file `cp-<n>/state` names them. At 1,500,000 rows of 1 KB a checkpoint after a few changed rows takes 0.1 s where it
+  took 16 to 18 s, which is how long statements wait, and writes kilobytes where it wrote 1.6 GB; the first takes
+  2.3 s. Rows of clones, past points and dropped tables are the same rows, written once. Files that hold mostly rows
+  nothing names are written again a few at a time, so the directory takes up to about twice the size of its live rows,
+  and more for a moment. The first checkpoint writes everything; one after a column was added or dropped writes that
+  whole table, and so does one now and then after many scattered updates. Snapshots (`persistence.enabled`) are as
+  they were.
+- **There is no way back to an earlier version after the first checkpoint in that form.** A directory of an earlier
+  version opens, and its own checkpoint stays until this version writes one, which raises the log's format; earlier
+  versions refuse the directory from then on. Copy the folder, with the server stopped, before the first start.
+- **A checkpoint forces a few files to the disk, not one for each table**: with 1,000 empty tables one takes 0.1 s
+  where it took 9 s, with 5,000 0.2 s where it took 44 s.
+- **The write-ahead log is the file `log` in a directory named `wal.log`** (or as `durability.walFile` says), in a new
+  format. The first start moves an earlier version's log there once it has replayed it. Versions up to 0.7 refuse to open
+  such a directory and change nothing, where they cut a log of a later format; going back to one is not supported.
+- **A query of a dynamic table no longer runs again because a table beneath it was written meanwhile**
+  (`concurrency.parallelWrites`). Such a query answers the rows of the table's last refresh, but planning it asked the
+  base table how many rows it holds and what its columns range over, as if it read them. A query that reads without
+  holding the data runs again where a table it asked was written since, so under a streamed load nearly every query
+  of a dynamic table ran twice, the second time sharing the base table's rows, which each batch then waited for. The
+  table's query is now planned for its columns alone, without a look at the rows beneath and without computing its
+  CTEs, which every query of such a table did in full, in either mode; one that is refused that
+  way, because only those rows make it answerable, is planned as before. A refresh published between a query's plan
+  and its reading of the rows now makes it run again too: its plan had been told of the refresh before.
+- **A statement of an open transaction, and a COMMIT or ROLLBACK sent on its own, hold their tables' rows**
+  (`concurrency.parallelWrites`, on an engine without a write-ahead log and without a snapshot directory): an
+  INSERT, UPDATE, DELETE or MERGE inside `BEGIN … COMMIT` took all of the data alone to settle what its
+  transaction holds, and the COMMIT or ROLLBACK of a transaction that holds rows only took all of it to apply or
+  drop them. Each now takes alone the rows of the tables changed and of the streams that record them, as the same
+  statements inside a block already did, and all of the data only where the transaction's end reaches more.
+- **A configuration file that is named and cannot be read refuses the start**: `DatabaseHttpServer <port> <file>` prints
+  `Error: configuration file cannot be read: <file> (No such file or directory)` and ends with status 1, and
+  `new EngineConfig(path)` throws an IllegalArgumentException. The engine started on its defaults, with a warning in its log.
+  The files it looks for by itself stay optional.
+- **A transaction that updated or deleted rows of a table reads the table by one look at its committed rows**, and its COMMIT
+  writes a table once for its updates, once for its deletes and once for its inserts. Each row took the table's locks and
+  noted the read by itself, and each written row counted as a write of the table.
+- **`jdbc:frostlake:file:<dir>` writes checkpoints when they pay** (`durability.checkpointInterval=auto`) and as it
+  closes, where it wrote one after every 500 transactions however large the data. A directory that snapshots alone keep
+  (`?wal=false`) is refused without that parameter instead of opened empty, and so is one whose checkpoint cannot be read.
+- **The server refuses an argument that begins with `--` and is no option of its own**; it was taken for a port that is no
+  number.
+- **`data/start-http-server.sh` gives its process to the server**, so a signal sent to the script stops the server.
 - **An UPDATE, a DELETE and a MERGE skip the chunks of a clustered table their condition cannot match**, as a SELECT's
   filter does: every row of the target was evaluated. Over 500,000 rows clustered by tenant a DELETE that matches
   nothing takes 4 ms of processor time where it took 115, an UPDATE of one row 16 ms (119), a MERGE of 1,000 rows
@@ -2224,8 +2839,7 @@ for exactly that reason.
   input now lets the engine go while it computes on such an engine too. A refresh that failed stays in the history
   over a restart, and a refresh the replay of a `CREATE DYNAMIC TABLE` runs again has the time of the statement, not
   of the restart. **The schedule's refreshes no longer bound the log**: a server that runs for long should set
-  `durability.checkpointInterval`, which counts a refresh as a transaction. An engine of an earlier version stops its
-  replay at the first such record, says so and keeps a copy of the log. `docs/dynamic-tables.md`, "With the
+  `durability.checkpointInterval`, which counts a refresh as a transaction. `docs/dynamic-tables.md`, "With the
   write-ahead log".
 - **An engine inside an application starts no scheduler when it recovers from its write-ahead log**: the replay of an
   `ALTER TASK … RESUME` or `ALTER ALERT … RESUME` started the scheduler and armed the task or alert, where an engine
@@ -2348,8 +2962,8 @@ for exactly that reason.
   among them - took all of the data alone to apply what it had computed; it now takes alone the rows of the tables
   it changes and of the streams that record them, sharing the rows of the tables it read, as a block's statement
   does, so it waits only for statements that hold those tables: a query that holds the data keeps such a statement
-  from changing a table from its first read of that table on, no longer from its start. A COMMIT or ROLLBACK sent
-  on its own, and a statement of an open transaction, still take all of the data. Nothing changes with the switch off, or on an engine that logs or keeps a snapshot.
+  from changing a table from its first read of that table on, no longer from its start. Nothing changes with the
+  switch off, or on an engine that logs or keeps a snapshot.
 - **The scheduler holds the engine for one due dynamic table at a time**: a round of its sweep refreshed every due
   table in one hold of the engine, so with five tables due together every session's statement waited for all five
   refreshes. It takes the engine once for each due table - for its refresh and, inside it, those of the dynamic

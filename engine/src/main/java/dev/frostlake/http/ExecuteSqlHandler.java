@@ -25,6 +25,7 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ReadOnlyRequest;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
+import dev.frostlake.executor.StatementCountMismatch;
 import dev.frostlake.values.VariantJsonFormat;
 
 import org.slf4j.Logger;
@@ -213,8 +214,9 @@ final class ExecuteSqlHandler implements HttpHandler {
         } catch (final RuntimeException syntaxError) {
             return messageOf(syntaxError);
         }
-        return "Actual statement count " + actual + " did not match the desired statement count "
-            + desired + ".";
+        final StatementCountMismatch refusal = new StatementCountMismatch(actual, desired);
+        engine.recordRefusedRequest(request.getSql(), session, refusal);
+        return refusal.getMessage();
     }
 
     /** The query timeout a request sets in seconds, 0 for none: a negative one sets none either. */

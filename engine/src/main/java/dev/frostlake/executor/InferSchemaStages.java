@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.copy.CopyCommandExecutor;
 import dev.frostlake.executor.copy.InferenceFile;
 import dev.frostlake.executor.copy.InferredColumn;
 import dev.frostlake.executor.copy.SchemaInference;
@@ -69,6 +70,9 @@ public final class InferSchemaStages implements StagedFileSchemas {
         final StagePrefix staged = executor.resolveStagePrefix(location.canonical());
         final FileFormat format = InferSchemaArguments.resolveFileFormat(executor,
             String.valueOf(arguments.get("FILE_FORMAT")));
+        if (format != null && "JSON".equalsIgnoreCase(format.getType()) && staged.kind() == StageKind.TABLE) {
+            throw CopyCommandExecutor.oneColumnOnly("JSON");
+        }
         List<Path> paths = selectFiles(staged, location, arguments.get("FILES"), written);
         final long maxFiles = count(arguments.get("MAX_FILE_COUNT"));
         if (maxFiles > 0 && paths.size() > maxFiles) {

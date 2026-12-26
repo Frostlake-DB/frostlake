@@ -54,18 +54,8 @@ final class TargetScan {
                 executor.clusteringColumns(table.getClusterKeys(), table.getColumns()), ids);
             return new TargetScan(rows, ids);
         }
-        final int count = storage.getRowCount();
-        final List<Row> rows = new ArrayList<>(count);
-        final List<Long> ids = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            final long id = storage.getRowId(i);
-            if (writeSet.isDeleted(name, id)) {
-                continue;
-            }
-            final Row pending = writeSet.pendingUpdate(name, id);
-            rows.add(pending != null ? pending : storage.getRow(i));
-            ids.add(Long.valueOf(id));
-        }
+        final List<Long> ids = new ArrayList<>();
+        final List<Row> rows = writeSet.overlayCommitted(name, storage, ids);
         return new TargetScan(rows, ids);
     }
 

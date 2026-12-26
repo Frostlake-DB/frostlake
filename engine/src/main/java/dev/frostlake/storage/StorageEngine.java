@@ -739,6 +739,25 @@ public class StorageEngine {
         return storage;
     }
 
+    /**
+     * Whether a storage is still a table's, a hidden one's or a dropped one's that waits for its UNDROP.
+     *
+     * @param storage the storage
+     * @return whether the engine holds it
+     */
+    public boolean holds(final TableStorage storage) {
+        return holds(tables, storage) || holds(shadowed, storage) || holds(retired, storage);
+    }
+
+    private static boolean holds(final Map<String, TableStorage> stores, final TableStorage storage) {
+        for (final TableStorage held : stores.values()) {
+            if (held == storage) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void truncateTable(final String qualifiedName) {
         final TableStorage storage = getTableStorage(qualifiedName);
         storage.clear();
@@ -750,6 +769,6 @@ public class StorageEngine {
 
         // Copy all rows from source to target, each under its source identity.
         final List<Long> ids = new ArrayList<>();
-        targetStorage.insertCloned(sourceStorage.scanWithIds(ids), ids);
+        targetStorage.insertCloned(sourceStorage.scanWithIds(ids), ids, sourceStorage);
     }
 }

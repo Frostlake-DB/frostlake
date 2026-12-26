@@ -90,7 +90,8 @@ public final class LikeMatcher {
         final String written = likeText(pattern);
         final boolean matches;
         if (caseInsensitive) {
-            matches = matchesInFull(subject.toLowerCase(Locale.ROOT), written.toLowerCase(Locale.ROOT), escape);
+            matches = matchesInFull(subject.toLowerCase(Locale.ROOT), written.toLowerCase(Locale.ROOT),
+                foldedEscape(escape));
         } else {
             final Boolean simple = matchesSimply(subject, written, escape);
             matches = simple != null ? simple.booleanValue() : matchesInFull(subject, written, escape);
@@ -134,11 +135,12 @@ public final class LikeMatcher {
             final String folded = subject.toLowerCase(Locale.ROOT);
             for (final String pattern : patterns) {
                 if (pattern != null) {
-                    compiled(pattern.toLowerCase(Locale.ROOT), escape);
+                    compiled(pattern.toLowerCase(Locale.ROOT), foldedEscape(escape));
                 }
             }
             for (final String pattern : patterns) {
-                if (pattern != null && matchesInFull(folded, pattern.toLowerCase(Locale.ROOT), escape)) {
+                if (pattern != null
+                        && matchesInFull(folded, pattern.toLowerCase(Locale.ROOT), foldedEscape(escape))) {
                     return Boolean.TRUE;
                 }
             }
@@ -171,6 +173,14 @@ public final class LikeMatcher {
             }
         }
         return Boolean.FALSE;
+    }
+
+    /**
+     * The escape character of a pattern matched without regard to case, folded as the pattern is: {@code 'a%' ILIKE
+     * 'aX%' ESCAPE 'X'} is TRUE (live-verified).
+     */
+    private static Character foldedEscape(final Character escape) {
+        return escape == null ? null : Character.valueOf(Character.toLowerCase(escape.charValue()));
     }
 
     private static boolean matchesInFull(final String subject, final String pattern, final Character escape) {

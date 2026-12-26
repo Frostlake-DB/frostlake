@@ -45,6 +45,8 @@ public final class NewDataReads {
     private static final String ARRIVALS = "new data of the alert";
     /** The stream of the evaluation running on this thread. */
     private static final ThreadLocal<Stream> READING = new ThreadLocal<>();
+    /** Where the evaluation's read of the stream ends: the records captured by then, and the number past them. */
+    private static final ThreadLocal<long[]> READ_TO = new ThreadLocal<>();
 
     private NewDataReads() {
     }
@@ -130,14 +132,36 @@ public final class NewDataReads {
         return ARRIVALS.equals(name) ? READING.get() : null;
     }
 
-    /** Begins an evaluation on this thread: its condition reads the watch's rows until {@link #end}. */
+    /**
+     * Begins an evaluation on this thread: until {@link #end} its condition reads the rows of the first commit that
+     * the alert has not read yet. An alert is evaluated once for each inserting statement, over the rows of that
+     * statement alone (live-verified).
+     *
+     * @param watch the alert's watch
+     */
     public static void begin(final NewDataWatch watch) {
-        READING.set(watch.getArrivals());
+        final Stream arrivals = watch.getArrivals();
+        final long cut = arrivals.firstCommitCut();
+        READING.set(arrivals);
+        READ_TO.set(new long[] {cut, arrivals.offsetPast(cut)});
     }
 
-    /** Ends the evaluation {@link #begin} began. */
+    /** Ends the evaluation {@link #begin} began: the rows it read, or was to read, are new no more. */
     public static void end() {
+        final long[] readTo = READ_TO.get();
+        READING.get().consumeTo(readTo[0], readTo[1]);
         READING.remove();
+        READ_TO.remove();
+    }
+
+    /**
+     * Where the evaluation running on this thread reads its stream to.
+     *
+     * @param stream the stream read
+     * @return how many of its records were captured by then and the number past them, or null for any other stream
+     */
+    public static long[] readTo(final Stream stream) {
+        return READING.get() == stream ? READ_TO.get() : null;
     }
 
     private static String readingArrivals(final String condition, final FrostlakeParser.TableSourceContext source) {

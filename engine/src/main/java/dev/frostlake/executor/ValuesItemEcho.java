@@ -17,11 +17,13 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
+import dev.frostlake.executor.expressions.BindVariableExpression;
 import dev.frostlake.executor.expressions.CallEcho;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.ParsedEchoPrinter;
+import dev.frostlake.executor.expressions.SessionVarExpression;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.VariantType;
 
@@ -37,7 +39,7 @@ import java.util.Set;
  * value is a cast to the widest text, {@code TO_VARCHAR(PARSE_JSON('1'))} as {@code CAST(PARSE_JSON('1') AS
  * VARCHAR(134217728))}; and a call that reads a VARIANT converts an argument of any other type to one,
  * {@code TYPEOF([1])} as {@code TYPEOF(CAST(ARRAY_CONSTRUCT(1) AS VARIANT))} and {@code TO_JSON(1)} as
- * {@code TO_JSON(CAST(1 AS VARIANT))}. What a structured element converts is spelled as {@link StructuredElementEcho}
+ * {@code TO_JSON(CAST(1 AS VARIANT))}. A session variable is named in upper case, {@code $V}, and a bind as written. What a structured element converts is spelled as {@link StructuredElementEcho}
  * spells it, and what a drawing function's plan rewrites as {@link ValuesDrawEcho} spells it.
  */
 final class ValuesItemEcho implements CallEcho {
@@ -59,6 +61,12 @@ final class ValuesItemEcho implements CallEcho {
 
     @Override
     public String spellConstant(final Expression expression, final ParsedEchoPrinter printer) {
+        if (expression instanceof SessionVarExpression) {
+            return "$" + ((SessionVarExpression) expression).getVarName().toUpperCase(Locale.ROOT);
+        }
+        if (expression instanceof BindVariableExpression) {
+            return ":" + ((BindVariableExpression) expression).getVarName();
+        }
         final String drawn = draws.spellConstant(expression, printer);
         return drawn != null ? drawn : structured.spellConstant(expression, printer);
     }

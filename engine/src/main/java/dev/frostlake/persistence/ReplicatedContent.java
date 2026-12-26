@@ -174,6 +174,7 @@ final class ReplicatedContent {
         database.comment = null;
         database.owner = null;
         database.replicaOf = null;
+        database.sharedFrom = null;
         database.replicaIdentities = null;
         // Whom the primary replicates to is the primary's: a secondary stays a secondary.
         database.replicationPrimary = false;
@@ -276,6 +277,8 @@ final class ReplicatedContent {
         schema.imageRepositories.clear();
         schema.services.clear();
         schema.artifactRepositories.clear();
+        schema.backupPolicies.clear();
+        schema.codeBundles.clear();
     }
 
     private void keepTables(final SchemaSnapshot schema, final String home) {

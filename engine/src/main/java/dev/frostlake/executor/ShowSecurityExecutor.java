@@ -24,6 +24,7 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DatabaseRole;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.Role;
+import dev.frostlake.metastore.model.ShareGrantee;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
@@ -373,12 +374,17 @@ final class ShowSecurityExecutor {
         for (final Database database : catalog.readAllDatabases()) {
             holders.addAll(database.getDatabaseRoles());
         }
+        holders.addAll(catalog.shareGrantees());
         for (final Role role : holders) {
-            final boolean databaseRole = role instanceof DatabaseRole;
+            final String grantedTo = role instanceof DatabaseRole ? AccessControlListings.DATABASE_ROLE
+                : role instanceof ShareGrantee ? "SHARE" : "ROLE";
+            // A database role as GRANTEE is named bare, whichever listing shows it, and a share after its account.
+            final String grantee = role instanceof ShareGrantee
+                ? new AccessControlListings(catalog).shareName((ShareGrantee) role) : role.getName();
             final Set<Privilege> listed = new HashSet<>();
             for (final String spelling : spellings) {
                 for (final Privilege priv : role.getPrivileges(grantedOn, spelling)) {
-                    if (!listed.add(priv)) {
+                    if (!listed.add(priv) || priv == Privilege.REFERENCE_USAGE) {
                         continue;
                     }
                     final boolean ownership = priv == Privilege.OWNERSHIP;
@@ -389,9 +395,7 @@ final class ShowSecurityExecutor {
                             grantedOn(role, grantedOn, spelling, priv, grantor),
                             priv.displayName(),
                             grantedOn, reportedName,
-                            databaseRole ? AccessControlListings.DATABASE_ROLE : "ROLE",
-                            // A database role as GRANTEE is named bare, whichever listing shows it.
-                            role.getName(),
+                            grantedTo, grantee,
                             ownership || role.hasGrantOption(grantedOn, spelling, priv, grantor) ? "true" : "false",
                             ownership ? role.getName() : grantor,
                             // A grant made by no role, as the system roles' own ones are, names no grantor type.

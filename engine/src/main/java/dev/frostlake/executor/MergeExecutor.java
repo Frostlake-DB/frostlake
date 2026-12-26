@@ -373,12 +373,14 @@ final class MergeExecutor {
             final SelectPlan plan = new SelectPlan(executor, executor.getFunctionRegistry());
             plan.source(targetRows, "TARGET[" + targetTableName + "]");
             guards.police(plan, targetTable);
+            final TargetSight sight = new TargetSight(executor, targetTable);
             // A target row whose chunk the clustering key's statistics prove the ON condition FALSE for joins no source.
             plan.add(new StageOperator("MERGE TARGET[" + targetTableName + "]") {
                 @Override
                 protected List<Row> apply(final List<Row> targets) {
-                    return shapeFor(targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias, false)
-                        .mayJoin(ExpressionEvaluator.parse(onCondition), targets);
+                    // The chunks are described by the stored values, which a masked target's condition does not read.
+                    return sight.isMasked() ? targets
+                        : shapeFor(targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias, false).mayJoin(ExpressionEvaluator.parse(onCondition), targets);
                 }
             });
             // A source row that joins to ANY target is "matched", so WHEN NOT MATCHED must skip it. Determine
@@ -387,7 +389,8 @@ final class MergeExecutor {
             // the same target unmarked — and it would then be wrongly INSERTed as a duplicate.
             plan.add(new StageOperator("MERGE MATCH[" + onCondition + "]{" + mergeSourceDescription + "}") {
                 @Override
-                protected List<Row> apply(final List<Row> targets) {
+                protected List<Row> apply(final List<Row> stored) {
+                    final List<Row> targets = sight.ofAll(stored);
                     final KeyBuckets targetBuckets = onKeys == null ? null : KeyBuckets.of(valuesOf(targets), onKeys[0]);
                     for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
                         final Row sourceRow = mergeSourceRows.get(sourceIdx);
@@ -400,7 +403,7 @@ final class MergeExecutor {
                             }
                         }
                     }
-                    return targets;
+                    return stored;
                 }
             });
             // Snowflake refuses a MERGE whose target row more than one source row would change when one of them
@@ -414,7 +417,7 @@ final class MergeExecutor {
                     @Override
                     protected List<Row> apply(final List<Row> targets) {
                         for (int targetIdx = 0; targetIdx < targets.size(); targetIdx++) {
-                            final Row targetRow = targets.get(targetIdx);
+                            final Row targetRow = sight.of(targets.get(targetIdx));
                             int changingSources = 0;
                             boolean updated = false;
                             for (final Integer sourceIdx : sourceBuckets == null
@@ -459,11 +462,12 @@ final class MergeExecutor {
                     final List<Row> deleted = new ArrayList<>();
                     final List<Integer> deletedAt = new ArrayList<>();
                     for (final Row targetRow : targets) {
+                        final Row seenRow = sight.of(targetRow);
                         // Check if this target row matches any source row
                         for (final Integer sourceIdx : sourceBuckets == null ? everyPosition(mergeSourceRows.size())
-                                : sourceBuckets.candidates(targetRow.getValues(), onKeys[0])) {
+                                : sourceBuckets.candidates(seenRow.getValues(), onKeys[0])) {
                             final Row sourceRow = mergeSourceRows.get(sourceIdx.intValue());
-                            if (evaluateMergeCondition(onCondition, targetRow, sourceRow, targetTable, mergeSourceTable,
+                            if (evaluateMergeCondition(onCondition, seenRow, sourceRow, targetTable, mergeSourceTable,
                                     mergeTargetAlias, mergeSourceAlias)) {
                                 matchedSourceIndices.add(sourceIdx);
                                 // Try each WHEN MATCHED clause until one matches
@@ -474,7 +478,7 @@ final class MergeExecutor {
                                     if (matchedClause.booleanExpr() != null) {
                                         final String additionalCondition =
                                             executor.getOriginalText(matchedClause.booleanExpr());
-                                        conditionMatches = evaluateMergeCondition(additionalCondition, targetRow,
+                                        conditionMatches = evaluateMergeCondition(additionalCondition, seenRow,
                                             sourceRow, targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias);
                                     }
                                     if (conditionMatches) {
@@ -515,7 +519,7 @@ final class MergeExecutor {
                                                             instanceof DefaultMarkerExpression
                                                     ? executor.declaredDefaultFor(targetTable, colIndex,
                                                         fullyQualifiedTargetName)
-                                                    : evaluateMergeValue(valueExpr, targetRow, sourceRow, targetTable,
+                                                    : evaluateMergeValue(valueExpr, seenRow, sourceRow, targetTable,
                                                         mergeSourceTable, mergeTargetAlias, mergeSourceAlias);
                                                 newValues.set(colIndex, jsonValues.contains(assign.booleanExpr())
                                                     ? JsonTextWrites.storedOnColumn(newValue,
@@ -541,7 +545,7 @@ final class MergeExecutor {
                                                     writtenColumns), nullableWritten,
                                                 foldedWritten);
                                             changed.add(targetRow);
-                                            images.add(updatedRow);
+                                            images.add(QueryMemory.charge(updatedRow, targetRow));
                                             changedAt.add(targetPositions.take(targetRow));
                                             counts[1]++;
                                             acted = true;
@@ -776,7 +780,7 @@ final class MergeExecutor {
                                             null, targetTable, orderedValues));
                                     }
                                 }
-                                final Row newRow = new Row(orderedValues);
+                                final Row newRow = QueryMemory.charge(new Row(orderedValues), sourceRow);
                                 boolean[] jsonRead = null;
                                 for (int c = 0; c < targetTable.columnCount(); c++) {
                                     if (jsonInserted.contains(targetTable.columnsView().get(c).getName())) {

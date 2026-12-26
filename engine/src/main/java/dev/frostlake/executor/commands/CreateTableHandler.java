@@ -49,6 +49,7 @@ import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.RetentionChain;
 import dev.frostlake.metastore.TableShadows;
 import dev.frostlake.metastore.model.CheckConstraint;
+import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.ForeignKeyConstraint;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
@@ -304,13 +305,16 @@ public class CreateTableHandler implements CommandHandler {
             // its source's name copies the permanent table it is about to hide (live-verified).
             final String copySourceName = ctx.CLONE() != null || ctx.LIKE() != null
                 ? queryExecutor.searchPathQualified(queryExecutor.copySourceName(ctx)) : null;
+            // A dynamic table is cloned as the plain table its last refresh is (live-verified).
+            final DynamicTable dynamicSource = ctx.CLONE() == null || copySourceName == null ? null
+                : queryExecutor.clonedDynamicTable(copySourceName);
             final Table copySource = copySourceName == null ? null
-                : catalog.resolveTableAsWritten(copySourceName, "Object", ctx.CLONE() != null ? "CLONE" : "DUPLICATE");
+                : dynamicSource != null ? tableOf(dynamicSource) : catalog.resolveTableAsWritten(copySourceName, "Object", ctx.CLONE() != null ? "CLONE" : "DUPLICATE");
             if (copySource != null) {
                 // A clone reads the table, so it asks for SELECT; LIKE reads only its shape, and asks for any
                 // privilege on it at all (live-verified).
-                queryExecutor.requirePrivilege(ctx.CLONE() != null ? Privilege.SELECT : null, "TABLE", copySourceName,
-                    "Object");
+                queryExecutor.requirePrivilege(ctx.CLONE() != null ? Privilege.SELECT : null,
+                    dynamicSource != null ? "DYNAMIC TABLE" : "TABLE", copySourceName, "Object");
             }
             if (ctx.CLONE() != null && copySource != null && copySource.isEventTable()) {
                 throw new RuntimeException(SqlCompilationError.of(
@@ -318,13 +322,16 @@ public class CreateTableHandler implements CommandHandler {
             }
             // AT | BEFORE reads the source as of the point, refused as a SELECT at that point is: its shape then and
             // its rows in that shape.
-            final TableStorage copySourceStorage = ctx.CLONE() == null ? null
+            final TableStorage copySourceStorage = ctx.CLONE() == null || dynamicSource != null ? null
                 : queryExecutor.getStorageEngine().getTableStorage(ddl.resolveFullyQualifiedName(copySourceName));
-            final TableVersion cloneVersion = ctx.CLONE() == null || ctx.timeTravelClause() == null ? null
+            final TableVersion cloneVersion = ctx.CLONE() == null || dynamicSource != null
+                || ctx.timeTravelClause() == null ? null
                 : queryExecutor.versionAtClonePoint(copySource, copySourceStorage,
                     queryExecutor.clonePoint(ctx.timeTravelClause(), copySource));
             final List<Long> cloneRowIds = new ArrayList<>();
-            final List<Row> cloneRows = ctx.CLONE() == null ? null : cloneVersion != null
+            final List<Row> cloneRows = ctx.CLONE() == null ? null : dynamicSource != null
+                ? queryExecutor.clonedRowsOf(dynamicSource, copySourceName, ctx.timeTravelClause())
+                : cloneVersion != null
                 ? cloneVersion.getRows() : copySourceStorage.scanWithIds(cloneRowIds);
             if (cloneVersion != null && cloneVersion.getRowIds() != null) {
                 cloneRowIds.addAll(cloneVersion.getRowIds());
@@ -456,6 +463,7 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
@@ -479,7 +487,7 @@ public class CreateTableHandler implements CommandHandler {
 
                 // Each row keeps its source identity (see TableStorage#insertCloned).
                 queryExecutor.getStorageEngine().getTableStorage(fullyQualifiedName)
-                    .insertCloned(cloneRows, cloneRowIds);
+                    .insertCloned(cloneRows, cloneRowIds, copySourceStorage);
 
                 logger.trace("Cloned table: {} from {}", qualifiedName, sourceTableName);
             } else if (ctx.LIKE() != null) {
@@ -512,6 +520,7 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
@@ -605,6 +614,7 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
@@ -720,6 +730,7 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
@@ -767,6 +778,14 @@ public class CreateTableHandler implements CommandHandler {
             }
         }
         return null;
+    }
+
+    /** A dynamic table's shape as a plain table's: its columns with what is set on them, its key and its comment. */
+    private static Table tableOf(final DynamicTable source) {
+        final Table table = new Table(source.getName(), source.getResolvedColumns(), false, source.isTransient());
+        table.setClusterKeys(source.getClusterKeys(), source.getClusterByText());
+        table.setComment(source.getComment());
+        return table;
     }
 
     /**
@@ -936,7 +955,7 @@ public class CreateTableHandler implements CommandHandler {
         final TableStorage storage = queryExecutor.getStorageEngine().getTableStorage(fullyQualifiedName);
         final List<Row> rows = storage == null ? new ArrayList<Row>() : new ArrayList<Row>(storage.scan());
         return new DroppedObject(table, rows,
-            RetentionChain.effectiveDays(catalog.getDatabase(databaseName), schema, table));
+            RetentionChain.effectiveDays(catalog, catalog.getDatabase(databaseName), schema, table));
     }
 
     /**
@@ -1274,6 +1293,7 @@ public class CreateTableHandler implements CommandHandler {
             table.setClusterKeys(clusterKeys, clusterByText(ctx));
         }
         InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+        AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
         applyChangeTracking(ctx, table);
     }
 

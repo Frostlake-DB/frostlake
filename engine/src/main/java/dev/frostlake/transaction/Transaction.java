@@ -1060,6 +1060,7 @@ public class Transaction {
             }
             throw notApplied;
         }
+        // The transaction is committed from here on: its rows stand, and what is left to do cannot take them back.
         try {
             // A stream used as a source in a committed DML advances its offset on commit to the transaction's start:
             // the changes committed since, the transaction's own among them, stay unconsumed (live-verified).
@@ -1071,6 +1072,9 @@ public class Transaction {
             if (applied != null) {
                 storageEngine.snapshotDirtyTables();
             }
+        } catch (final RuntimeException | Error afterwards) {
+            // The tables written stay due their time-travel point, which the next statement's end takes.
+            logger.error("A committed transaction could not be completed", afterwards);
         } finally {
             if (applied != null) {
                 applied.end();

@@ -16,6 +16,7 @@
 package dev.frostlake.persistence;
 
 import java.io.Serializable;
+import java.util.LinkedHashMap;
 
 /** An Iceberg table's metadata, as a snapshot holds it. */
 public class IcebergMetadataSnapshot implements Serializable {
@@ -46,4 +47,7 @@ public class IcebergMetadataSnapshot implements Serializable {
 
     /** METADATA_FILE_PATH, or null. */
     public String metadataFilePath;
+
+    /** The table parameters set on the table itself; null on a snapshot written before they were kept. */
+    public LinkedHashMap<String, String> parameters;
 }

@@ -164,20 +164,10 @@ public final class ArrayMemberKey {
         return members;
     }
 
-    /**
-     * A value's buckets: the member's it is looked for as - a NULL's the array's own missing elements - and, for one
-     * read bare rather than as a VARIANT, its text's, which the function finds a string member by as well.
-     */
+    /** A value's one bucket: the member's it is looked for as - a NULL's the array's own missing elements. */
     private static Set<String> bucketsOf(final Object read) {
-        final String member =
-            VariantOrder.approximateKey(ArrayFunctionHelper.toElementNode(ArrayFunctionHelper.MAPPER, read));
-        if (read == null || read instanceof VariantValue || read instanceof String) {
-            return Collections.singleton(member);
-        }
-        final Set<String> buckets = new HashSet<>();
-        buckets.add(member);
-        buckets.add(VariantOrder.approximateKey(ArrayFunctionHelper.toNode(ArrayFunctionHelper.MAPPER, read.toString())));
-        return buckets;
+        return Collections.singleton(
+            VariantOrder.approximateKey(ArrayFunctionHelper.toElementNode(ArrayFunctionHelper.MAPPER, read)));
     }
 
     private static Set<String> elementsOf(final ArrayNode array) {

@@ -17,6 +17,7 @@
 package dev.frostlake.types;
 
 public class NumericType extends DataType {
+    private static final long serialVersionUID = -2910086558770150075L;
 
     private final int precision;
     private final int scale;

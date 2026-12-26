@@ -435,8 +435,7 @@ public final class ParsedEchoPrinter extends AstPrinterVisitor {
 
     @Override
     public String visitTupleIn(final TupleInExpression expr) {
-        final String value = expr.isScalarLeft() && expr.getValues().size() == 1
-            ? operand(expr.getValues().get(0)) : row(expr.getValues());
+        final String value = row(expr.getValues());
         if (expr.hasSubquery()) {
             return quantified(expr.isNot() ? "!=" : "=", value, expr.isNot() ? "ALL" : "ANY", expr.getSubquery());
         }
@@ -444,7 +443,7 @@ public final class ParsedEchoPrinter extends AstPrinterVisitor {
         final List<Boolean> plain = new ArrayList<>();
         if (expr.hasTupleRows()) {
             for (final List<Expression> member : expr.getTupleRows()) {
-                members.add(member.size() == 1 && expr.isScalarLeft() ? member.get(0).accept(this) : row(member));
+                members.add(row(member));
                 plain.add(Boolean.TRUE);
             }
         } else {
@@ -630,9 +629,16 @@ public final class ParsedEchoPrinter extends AstPrinterVisitor {
     }
 
     @Override
+    public String visitSessionVar(final SessionVarExpression expr) {
+        final String named = spelled == null ? null : spelled.spellConstant(expr, this);
+        return named != null ? named : super.visitSessionVar(expr);
+    }
+
+    @Override
     public String visitBindVariable(final BindVariableExpression expr) {
-        // A bind holds nothing while the body compiles.
-        return "null";
+        // A bind holds nothing while the body compiles; a clause that echoes it as written spells it.
+        final String named = spelled == null ? null : spelled.spellConstant(expr, this);
+        return named != null ? named : "null";
     }
 
     @Override

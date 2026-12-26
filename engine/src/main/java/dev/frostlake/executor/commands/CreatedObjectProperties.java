@@ -383,6 +383,7 @@ final class CreatedObjectProperties {
             // A staged format's or copy options' list is judged as a table's is (live-verified).
             final String key = ParameterRegistry.canonical(names.get(i));
             if ("STAGE_FILE_FORMAT".equals(key) && lists.get(i) != null) {
+                TableStageOptions.refuseNumberDelimiter(lists.get(i));
                 FileFormatClause.read(lists.get(i), new FileFormat("WRITTEN", "CSV"), true);
             } else if ("STAGE_COPY_OPTIONS".equals(key) && lists.get(i) != null) {
                 StageCopyOptions.read(lists.get(i));
@@ -940,6 +941,15 @@ final class CreatedObjectProperties {
             return ListValues.PROPERTY_LIST;
         }
         throw new RuntimeException(SqlCompilationError.invalidValueForParameter(ListValues.PROPERTY_LIST, key));
+    }
+
+    /** Refuses NULL given by ALTER TABLE … SET to one of a table's own switches, or to a property a list is written for. */
+    static void refuseNullSwitch(final String name) {
+        final String key = ParameterRegistry.canonical(name);
+        final String type = TABLE_PROPERTIES.get(key);
+        if (BOOLEAN.equals(type) || type == null && TABLE_PROPERTIES.containsKey(key)) {
+            throw new RuntimeException(SqlCompilationError.invalidValueForProperty("null", key));
+        }
     }
 
     /** The type of value a table's property or a parameter takes, or null when its value is judged elsewhere. */

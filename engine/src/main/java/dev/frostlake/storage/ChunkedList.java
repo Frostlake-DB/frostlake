@@ -151,6 +151,11 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
         return drawn;
     }
 
+    /** One chunk, which nothing changes. */
+    Object[] chunk(final int chunk) {
+        return chunks[chunk];
+    }
+
     /** How many chunks the list is kept in. */
     int chunkCount() {
         return chunks.length;
@@ -253,6 +258,60 @@ public final class ChunkedList<T> extends AbstractList<T> implements RandomAcces
             shared++;
         }
         return shared << SHIFT;
+    }
+
+    /**
+     * A list of given elements that keeps the chunks of another wherever both hold the very same elements at the same
+     * places: what a table's time-travel window shares again once it was read back from a disk.
+     *
+     * @param elements the elements
+     * @param before   the list to share with, or null for none
+     * @param <T>      what the list holds
+     * @return the list
+     */
+    static <T> ChunkedList<T> sharing(final List<T> elements, final ChunkedList<T> before) {
+        final int size = elements.size();
+        final int count = (size + MASK) >>> SHIFT;
+        final Object[][] chunks = new Object[count][];
+        int copied = 0;
+        for (int chunk = 0; chunk < count; chunk++) {
+            final int from = chunk << SHIFT;
+            final Object[] held = before != null && chunk < before.chunks.length ? before.chunks[chunk] : null;
+            final int length = Math.min(CHUNK, size - from);
+            boolean same = held != null && held.length == length;
+            for (int i = 0; same && i < length; i++) {
+                same = held[i] == elements.get(from + i);
+            }
+            if (same) {
+                chunks[chunk] = held;
+            } else {
+                chunks[chunk] = elements.subList(from, from + length).toArray();
+                copied += length;
+            }
+        }
+        return new ChunkedList<T>(chunks, new AtomicReferenceArray<ChunkBounds[]>(count),
+            new AtomicReferenceArray<Object[]>(count), size, copied);
+    }
+
+    /**
+     * A list of given chunks, all full but the last, some of them another list's.
+     *
+     * @param chunks the chunks, which nothing changes from now on
+     * @param before the list to tell the shared ones by, or null for none
+     * @param <T>    what the list holds
+     * @return the list
+     */
+    static <T> ChunkedList<T> ofChunks(final Object[][] chunks, final ChunkedList<T> before) {
+        int size = 0;
+        int copied = 0;
+        for (int chunk = 0; chunk < chunks.length; chunk++) {
+            size += chunks[chunk].length;
+            if (before == null || chunk >= before.chunks.length || before.chunks[chunk] != chunks[chunk]) {
+                copied += chunks[chunk].length;
+            }
+        }
+        return new ChunkedList<T>(chunks, new AtomicReferenceArray<ChunkBounds[]>(chunks.length),
+            new AtomicReferenceArray<Object[]>(chunks.length), size, copied);
     }
 
     /** Whether a full chunk of this list is the very chunk another list keeps at its place. */

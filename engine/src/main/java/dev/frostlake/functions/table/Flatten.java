@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.table;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.storage.ResultSet;
@@ -117,7 +118,7 @@ public class Flatten extends TableFunction {
                 values.add(index);
                 values.add(value);
                 values.add(container);
-                rows.add(new Row(values));
+                rows.add(QueryMemory.charge(new Row(values), null));
             }
         });
         return new ResultSet(columns, rows);

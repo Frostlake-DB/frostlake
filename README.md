@@ -15,6 +15,9 @@ MATCH_RECOGNIZE, Snowflake Scripting procedures, JS/Python/Scala UDFs, streams, 
 security — against a lightweight in-memory engine, so you can develop and test Snowflake
 SQL locally without a Snowflake account or credits.
 
+Data lives in memory and ends with the process; `data/start-http-server.sh --data <dir>`, or the URL
+`jdbc:frostlake:file:<dir>`, keeps it across restarts - see [`docs/persistence.md`](docs/persistence.md).
+
 ## Build
 
 ```bash

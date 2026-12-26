@@ -187,6 +187,60 @@ public class PersistenceManager {
     }
 
     /**
+     * The checkpoints of a write-ahead log.
+     *
+     * @param directory where they lie
+     * @return what writes and reads them
+     */
+    public CheckpointStore checkpoints(final Path directory) {
+        return new CheckpointStore(directory, cipher, new S3PathResolver(config));
+    }
+
+    /**
+     * Writes a write-ahead log's checkpoint: the rows that are new since the last one, and where all of them lie (see
+     * {@link CheckpointStore#write}). The log names it only after this returns.
+     *
+     * @param checkpoints   the log's checkpoints
+     * @param ref           the checkpoint's name
+     * @param sequence      its number
+     * @param catalog       the catalog
+     * @param storageEngine the tables' rows
+     * @throws IOException when it cannot be written
+     */
+    public void writeCheckpoint(final CheckpointStore checkpoints, final String ref, final long sequence,
+                                final Catalog catalog, final StorageEngine storageEngine) throws IOException {
+        // Written as no session's, as checkpointTo's is.
+        final Long session = StatementSession.current();
+        StatementSession.unbind();
+        try {
+            checkpoints.write(ref, sequence, catalog, storageEngine);
+        } finally {
+            StatementSession.bind(session);
+        }
+    }
+
+    /**
+     * Restores a write-ahead log's checkpoint, in this version's form or a former one's.
+     *
+     * @param checkpoints   the log's checkpoints
+     * @param dir           the checkpoint's directory
+     * @param sequence      its number
+     * @param catalog       the catalog
+     * @param storageEngine takes the rows
+     * @throws IOException            when it cannot be read
+     * @throws ClassNotFoundException when it holds what this version does not know
+     */
+    public void restoreCheckpoint(final CheckpointStore checkpoints, final Path dir, final long sequence,
+                                  final Catalog catalog, final StorageEngine storageEngine)
+            throws IOException, ClassNotFoundException {
+        if (CheckpointFiles.isFormer(dir)) {
+            restoreFrom(dir, catalog, storageEngine);
+        } else {
+            checkpoints.restore(dir.getFileName().toString(), sequence, catalog, storageEngine);
+        }
+    }
+
+    /**
      * Build the full engine state entirely in memory — the write half of an in-JVM engine clone.
      * The catalog snapshot is returned; every table's rows land in {@code tableData}.
      */

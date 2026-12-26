@@ -30,6 +30,7 @@ import dev.frostlake.values.VectorValue;
  * {@link #equals} compares both parameters.
  */
 public class VectorType extends DataType {
+    private static final long serialVersionUID = -5101798651089140167L;
 
     private final VectorElementType elementType;
     private final int dimension;

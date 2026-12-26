@@ -19,6 +19,8 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.model.Connection;
 import dev.frostlake.metastore.model.FailoverGroup;
+import dev.frostlake.metastore.model.Listing;
+import dev.frostlake.metastore.model.ListingState;
 import dev.frostlake.metastore.model.ResourceMonitor;
 import dev.frostlake.metastore.model.Share;
 
@@ -30,7 +32,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Saves and restores the account's resource monitors, shares, failover and replication groups and connections.
+ * Saves and restores the account's resource monitors, shares, failover and replication groups, connections and listings.
  * They were kept by the write-ahead log alone, so an engine that restored a snapshot - a checkpoint, an autosave -
  * came back without them.
  */
@@ -40,6 +42,7 @@ final class AccountObjectSnapshots {
     private static final String SHARE = "SHARE";
     private static final String FAILOVER_GROUP = "FAILOVER_GROUP";
     private static final String CONNECTION = "CONNECTION";
+    private static final String LISTING = "LISTING";
 
     private AccountObjectSnapshots() {
     }
@@ -57,11 +60,14 @@ final class AccountObjectSnapshots {
             set(snapshot, "notifyAt", new ArrayList<Integer>(monitor.getNotifyAt()));
             set(snapshot, "suspendAt", monitor.getSuspendAt());
             set(snapshot, "suspendImmediatelyAt", monitor.getSuspendImmediatelyAt());
+            set(snapshot, "accountLevel", Boolean.valueOf(monitor.isAccountLevel()));
             saved.add(snapshot);
         }
         for (final Share share : catalog.getShares().all()) {
             final AccountObjectSnapshot snapshot = common(SHARE, share);
             set(snapshot, "accounts", new ArrayList<String>(share.getAccounts()));
+            set(snapshot, "secureObjectsOnly", Boolean.valueOf(share.isSecureObjectsOnly()));
+            set(snapshot, "grantee", RestCatalogSnapshots.saveRole(share.getGrantee()));
             saved.add(snapshot);
         }
         for (final FailoverGroup group : catalog.getFailoverGroups().all()) {
@@ -76,6 +82,18 @@ final class AccountObjectSnapshots {
             set(snapshot, "errorIntegration", group.getErrorIntegration());
             set(snapshot, "primary", group.getPrimary());
             set(snapshot, "optimizedRefresh", Boolean.valueOf(group.isOptimizedRefresh()));
+            saved.add(snapshot);
+        }
+        for (final Listing listing : catalog.getListings().all()) {
+            final AccountObjectSnapshot snapshot = common(LISTING, listing);
+            set(snapshot, "globalName", listing.getGlobalName());
+            set(snapshot, "share", listing.getShare());
+            set(snapshot, "draft", listing.getDraft());
+            set(snapshot, "published", listing.getPublished());
+            set(snapshot, "state", listing.getState().name());
+            set(snapshot, "inReview", Boolean.valueOf(listing.isInReview()));
+            set(snapshot, "updatedOn", listing.getUpdatedOn());
+            set(snapshot, "publishedOn", listing.getPublishedOn());
             saved.add(snapshot);
         }
         for (final Connection connection : catalog.getConnections().all()) {
@@ -103,11 +121,31 @@ final class AccountObjectSnapshots {
                 monitor.getNotifyAt().addAll(numbers(snapshot, "notifyAt"));
                 monitor.setSuspendAt((Integer) snapshot.settings.get("suspendAt"));
                 monitor.setSuspendImmediatelyAt((Integer) snapshot.settings.get("suspendImmediatelyAt"));
+                monitor.setAccountLevel(Boolean.TRUE.equals(snapshot.settings.get("accountLevel")));
                 catalog.getResourceMonitors().put(restored(monitor, snapshot));
             } else if (SHARE.equals(snapshot.kind)) {
                 final Share share = new Share(snapshot.name);
                 share.getAccounts().addAll(texts(snapshot, "accounts"));
+                share.setSecureObjectsOnly(!Boolean.FALSE.equals(snapshot.settings.get("secureObjectsOnly")));
+                final RoleSnapshot grantee = (RoleSnapshot) snapshot.settings.get("grantee");
+                if (grantee != null) {
+                    for (final PrivilegeSnapshot privilege : grantee.privileges) {
+                        RestCatalogSnapshots.grant(share.getGrantee(), privilege);
+                    }
+                    RestCatalogSnapshots.restoreRoleGrants(grantee, share.getGrantee());
+                }
                 catalog.getShares().put(restored(share, snapshot));
+            } else if (LISTING.equals(snapshot.kind)) {
+                final Listing listing = new Listing(snapshot.name);
+                listing.setGlobalName((String) snapshot.settings.get("globalName"));
+                listing.setShare((String) snapshot.settings.get("share"));
+                listing.setDraft((String) snapshot.settings.get("draft"));
+                listing.setPublished((String) snapshot.settings.get("published"));
+                listing.setState(ListingState.valueOf((String) snapshot.settings.get("state")));
+                listing.setInReview(Boolean.TRUE.equals(snapshot.settings.get("inReview")));
+                listing.setUpdatedOn((Instant) snapshot.settings.get("updatedOn"));
+                listing.setPublishedOn((Instant) snapshot.settings.get("publishedOn"));
+                catalog.getListings().put(restored(listing, snapshot));
             } else if (FAILOVER_GROUP.equals(snapshot.kind)) {
                 final FailoverGroup group = new FailoverGroup(snapshot.name,
                     (String) snapshot.settings.get("groupType"));

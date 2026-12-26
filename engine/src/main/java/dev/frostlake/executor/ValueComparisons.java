@@ -25,6 +25,7 @@ import dev.frostlake.values.ApproximateValues;
 import dev.frostlake.values.DayTimeInterval;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.NonFiniteDoubles;
+import dev.frostlake.values.TextOrder;
 import dev.frostlake.values.VariantValue;
 import dev.frostlake.values.YearMonthInterval;
 import tools.jackson.databind.JsonNode;
@@ -228,6 +229,9 @@ public final class ValueComparisons {
             }
             return DecimalText.parse(v1.toString()).compareTo(DecimalText.parse(v2.toString()));
         }
+        if (v1 instanceof String && v2 instanceof String) {
+            return TextOrder.compare((String) v1, (String) v2);
+        }
         // A key that carries a collation orders by it, so one comparator serves every key site. A
         // collated key beside a plain string still compares under the collation: the key's rules are
         // the ones the query settled on.
@@ -263,12 +267,18 @@ public final class ValueComparisons {
             return ((Comparable) v1).compareTo(v2);
         }
 
-        return v1.toString().compareTo(v2.toString());
+        return TextOrder.compare(v1.toString(), v2.toString());
     }
 
     /** Whether a value is a zoned timestamp: a TIMESTAMP_LTZ's or a TIMESTAMP_TZ's. */
     private static boolean isZoned(final Object value) {
         return value instanceof OffsetDateTime || value instanceof ZonedDateTime;
+    }
+
+    /** The seconds a zoned timestamp is written ahead of UTC. */
+    private static int offsetSeconds(final Object zoned) {
+        return (zoned instanceof OffsetDateTime ? ((OffsetDateTime) zoned).getOffset()
+            : ((ZonedDateTime) zoned).getOffset()).getTotalSeconds();
     }
 
     /** A zoned timestamp's moment. */
@@ -295,6 +305,20 @@ public final class ValueComparisons {
             return ApproximateValues.compare(((Number) v1).doubleValue(), ((Number) v2).doubleValue());
         }
         return compareValues(v1, v2);
+    }
+
+    /**
+     * The comparison MIN and MAX use over rows: {@link #compareForExtreme}, with equal instants written at several
+     * offsets ordered by offset. Over 10:00 +0100, 04:00 -0500 and 09:00 Z, MIN is 04:00 -0500 and MAX 10:00 +0100
+     * whatever their order, where GREATEST and LEAST keep the first of them (live-verified).
+     *
+     * @param v1 one value
+     * @param v2 the other
+     * @return the comparison
+     */
+    public static int compareForRowExtreme(final Object v1, final Object v2) {
+        final int order = compareForExtreme(v1, v2);
+        return order == 0 && isZoned(v1) && isZoned(v2) ? Integer.compare(offsetSeconds(v1), offsetSeconds(v2)) : order;
     }
 
     private static boolean isIntegral(final Object value) {

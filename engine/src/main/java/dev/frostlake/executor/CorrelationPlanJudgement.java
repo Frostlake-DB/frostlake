@@ -40,6 +40,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.StatementReadSet;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.MapType;
@@ -56,6 +57,7 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -137,6 +139,8 @@ public final class CorrelationPlanJudgement {
     private final Set<String> refusedKeys = new LinkedHashSet<>();
     /** Whether the query judged stands for a DELETE's or an UPDATE's WHERE (see {@link #forDml}). */
     private boolean judgingDml;
+    /** Whether the select items alone are judged, the WHERE only pruning the rows (see {@link #forItems}). */
+    private boolean itemsAlone;
 
     private CorrelationPlanJudgement(final QueryExecutor executor, final FrostlakeParser.SelectStatementContext statement,
                                      final FrostlakeParser.SelectClauseContext clause, final Table table,
@@ -199,9 +203,58 @@ public final class CorrelationPlanJudgement {
             new CorrelationPlanJudgement(executor, statement, clause, table, relations, outerJoined, null, null);
         return judgement.judgedClauses().isEmpty()
                 && (where == null || judgement.subqueries(where.booleanExpr()).isEmpty())
-                && judgement.antiJoins().isEmpty() && judgement.outerJoinMemberships().isEmpty()
+                && judgement.antiJoins().isEmpty() && judgement.joinMemberships(false).isEmpty()
                 && !QualifiedQuantifiedSubqueries.joinHoldsAny(clause)
             ? null : judgement;
+    }
+
+    /**
+     * The judgement of a derived table's select over catalog tables, for its select items' anti-joins alone (see
+     * {@link DerivedItemAntiJoins}).
+     *
+     * @param executor  the executor
+     * @param statement the derived table's query
+     * @param clause    the select of it judged
+     * @param relations its tables by the names it gives them, upper-cased
+     * @return the judgement
+     */
+    static CorrelationPlanJudgement ofTables(final QueryExecutor executor,
+                                             final FrostlakeParser.SelectStatementContext statement,
+                                             final FrostlakeParser.SelectClauseContext clause,
+                                             final Map<String, Table> relations) {
+        boolean outerJoined = false;
+        for (final FrostlakeParser.JoinClauseContext join : clause.tableExpression().joinClause()) {
+            outerJoined |= join.joinType() != null && (join.joinType().LEFT() != null
+                || join.joinType().RIGHT() != null || join.joinType().FULL() != null);
+        }
+        return new CorrelationPlanJudgement(executor, statement, clause, relations.values().iterator().next(),
+            relations, outerJoined, null, null);
+    }
+
+    /**
+     * The refusal of the last anti-join of some of the select's items that live cannot evaluate, as
+     * {@link #conditionalNotInRefusal} reports the statement's own; null where the planner prunes the scan or reads
+     * one row.
+     *
+     * @param items the items judged
+     * @return the refusal, placed, or null
+     */
+    RuntimeException antiJoinItemRefusal(final List<FrostlakeParser.SelectItemContext> items) {
+        if (pruned() || readRowByRow()) {
+            return null;
+        }
+        final List<ParserRuleContext> held = new ArrayList<>();
+        for (final FrostlakeParser.SelectItemContext item : items) {
+            collectUnsettled(item, held);
+        }
+        final NullableAntiJoins antiJoins = new NullableAntiJoins(executor,
+            new CorrelatedSubqueryRule(executor, outerNames(), relations, null), relations).within(this);
+        for (int i = held.size() - 1; i >= 0; i--) {
+            if (antiJoins.refuses(held.get(i))) {
+                return placedRefusal(NullableAntiJoins.anchor(lastOfItsCase(held.get(i))));
+            }
+        }
+        return null;
     }
 
     /**
@@ -362,7 +415,8 @@ public final class CorrelationPlanJudgement {
         } catch (final RuntimeException notATable) {
             return null;
         }
-        return stored != null && stored.isCatalogResident() && executor.storedRowCount(stored.getQualifiedName()) >= 0
+        return stored != null && stored.isCatalogResident() && stored.getQualifiedName() != null
+            && executor.getStorageEngine().hasTable(stored.getQualifiedName()) && !StatementReadSet.liveRowsForbidden()
             ? stored : null;
     }
 
@@ -423,6 +477,17 @@ public final class CorrelationPlanJudgement {
     }
 
     /**
+     * Marks the query judged as the one an UPDATE's SET value is read into as a select item, whose WHERE is judged on
+     * its own.
+     *
+     * @return this judgement
+     */
+    CorrelationPlanJudgement forItems() {
+        itemsAlone = true;
+        return this;
+    }
+
+    /**
      * The refusal of the correlated subquery live cannot evaluate, or null. Of several it reports one, and which one
      * goes by why each is refused (live-verified):
      *
@@ -456,6 +521,14 @@ public final class CorrelationPlanJudgement {
         final RuntimeException conditioned = conditionedFeedRefusal(outerNames);
         if (conditioned != null) {
             return conditioned;
+        }
+        final RuntimeException nullTested = spared ? null : joinNullTestRefusal(outerNames);
+        if (nullTested != null) {
+            return nullTested;
+        }
+        final RuntimeException besideLateral = pruned ? null : joinLateralQueryRefusal(outerNames);
+        if (besideLateral != null) {
+            return besideLateral;
         }
         RuntimeException earlyInSelectList = null;
         RuntimeException earlyElsewhere = null;
@@ -673,7 +746,7 @@ public final class CorrelationPlanJudgement {
         if (NullableAntiJoins.isAntiJoin(node)) {
             into.add((ParserRuleContext) node);
         }
-        if (isConditional(node) && settlesToOneValue(node)) {
+        if (isConditional(node) && (settlesToOneValue(node) || testedOverNoNull(node))) {
             // One reading the outer row is judged still: IFF(k NOT IN (SELECT k FROM w3 WHERE p.id > 0), 1, 1) is
             // refused (live-verified).
             // A simple CASE folds whole: CASE k NOT IN (SELECT k FROM w3 WHERE p.id > 0) WHEN TRUE THEN 1 ELSE 1 END is
@@ -694,6 +767,37 @@ public final class CorrelationPlanJudgement {
         for (int i = 0; i < node.getChildCount(); i++) {
             collectUnsettled(node.getChild(i), into);
         }
+    }
+
+    /**
+     * Whether a node is an IFF tested for NULL whose two results are each a call that never answers NULL, which settles
+     * the test before the IFF's condition is planned: {@code IFF(k NOT IN (SELECT k FROM w3), RANDOM(), RANDOM()) IS
+     * NOT NULL} is answered (live-verified).
+     */
+    private static boolean testedOverNoNull(final ParseTree node) {
+        if (!(node instanceof FrostlakeParser.FunctionCallExprContext)
+                || !(node.getParent() instanceof FrostlakeParser.IsNullExprContext)) {
+            return false;
+        }
+        final FrostlakeParser.FunctionCallExprContext call = (FrostlakeParser.FunctionCallExprContext) node;
+        if (!"IFF".equalsIgnoreCase(call.functionName().getText()) || call.functionArgList() == null
+                || call.functionArgList().functionArg().size() != 3) {
+            return false;
+        }
+        final ResultNullability judge = new ResultNullability(null, null);
+        for (int i = 1; i < 3; i++) {
+            final Expression result;
+            try {
+                result = ExpressionEvaluator.parse(
+                    ParseTreeText.getOriginalText(call.functionArgList().functionArg(i)));
+            } catch (final RuntimeException unparsed) {
+                return false;
+            }
+            if (!(result instanceof FunctionCallExpression) || judge.of(result)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether a node is a CASE testing one subject against its WHEN values. */
@@ -786,18 +890,20 @@ public final class CorrelationPlanJudgement {
     }
 
     /**
-     * The memberships standing as conjuncts of the ON of an outer join, through AND and parentheses, each with its
-     * join, in the order written: IN, quantified comparisons and EXISTS.
+     * The memberships standing as conjuncts of a join's ON, through AND and parentheses, each with its join, in the
+     * order written: IN, quantified comparisons and EXISTS.
+     *
+     * @param outerOnly true for those of outer joins alone
      */
-    private List<ParseTree[]> outerJoinMemberships() {
+    private List<ParseTree[]> joinMemberships(final boolean outerOnly) {
         final List<ParseTree[]> found = new ArrayList<>();
         final FrostlakeParser.TableExpressionContext from = clause.tableExpression();
         if (from == null) {
             return found;
         }
         for (final FrostlakeParser.JoinClauseContext join : from.joinClause()) {
-            if (join.booleanExpr() == null || join.joinType() == null || join.joinType().LEFT() == null
-                    && join.joinType().RIGHT() == null && join.joinType().FULL() == null) {
+            if (join.booleanExpr() == null || outerOnly && (join.joinType() == null || join.joinType().LEFT() == null
+                    && join.joinType().RIGHT() == null && join.joinType().FULL() == null)) {
                 continue;
             }
             final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
@@ -814,6 +920,68 @@ public final class CorrelationPlanJudgement {
             }
         }
         return found;
+    }
+
+    /**
+     * The refusal of the first positive membership in a join's ON whose query tests the outer row for NULL, or null: it
+     * stands as a value there, as in a select list. {@code o JOIN nn ON nn.k = 1 AND EXISTS (SELECT 1 FROM i WHERE o.k
+     * IS NULL)}, the same IN and the LEFT JOIN are refused, where {@code … WHERE o.k IS NULL OR i.k = 1} and a test the
+     * statistics settle are answered (live-verified).
+     */
+    private RuntimeException joinNullTestRefusal(final Set<String> outerNames) {
+        for (final ParseTree[] found : joinMemberships(false)) {
+            final ParserRuleContext node = (ParserRuleContext) found[1];
+            final CorrelatedSubqueryRule rule = new CorrelatedSubqueryRule(executor, outerNames, relations,
+                outerJoined ? null : new CatalogRelationConstancy(executor, relations));
+            final Token at = nullTestAnchor(rule, node);
+            if (at != null) {
+                refusedKeys.add(PlannedCorrelations.membershipKey(ParseTreeText.getOriginalText(selectOf(node))));
+                return placedRefusal(at);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The refusal of the first IN of a join's ON whose query joins a lateral query, at that query, or null: {@code t x
+     * JOIN u z ON z.k = x.n AND x.n IN (SELECT l.v FROM u y, LATERAL (SELECT y.k v) l)} is refused as the same IN of a
+     * select list is, and {@code 1 IN (…)}, which reads no row, at no place (live-verified).
+     */
+    private RuntimeException joinLateralQueryRefusal(final Set<String> outerNames) {
+        for (final ParseTree[] found : joinMemberships(false)) {
+            final ParseTree node = found[1];
+            if (node instanceof FrostlakeParser.InSubqueryExprContext && refusedBesideLateralQuery(node, outerNames)) {
+                refusedKeys.add(PlannedCorrelations.membershipKey(ParseTreeText.getOriginalText(selectOf(node))));
+                return isConstantText(((FrostlakeParser.InSubqueryExprContext) node).expression())
+                    ? new UnsupportedSubqueryException(
+                        SqlCompilationError.of("Unsupported subquery type cannot be evaluated"))
+                    : placedRefusal(selectOf(node).getStart());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Where a positive membership is refused for the NULL test its query makes of the outer row: an EXISTS at its
+     * EXISTS, an IN at its query, an ANY at its quantifier; null for one that is not, and for any other node.
+     */
+    static Token nullTestAnchor(final CorrelatedSubqueryRule rule, final ParseTree node) {
+        if (node instanceof FrostlakeParser.ExistsExprContext) {
+            final FrostlakeParser.ExistsExprContext exists = (FrostlakeParser.ExistsExprContext) node;
+            return rule.refusedForNullTest(exists.selectStatement(), false) ? exists.EXISTS().getSymbol() : null;
+        }
+        if (node instanceof FrostlakeParser.InSubqueryExprContext) {
+            final FrostlakeParser.InSubqueryExprContext in = (FrostlakeParser.InSubqueryExprContext) node;
+            return in.NOT() == null && rule.refusedForNullTest(in.selectStatement(), true)
+                ? in.selectStatement().getStart() : null;
+        }
+        if (node instanceof FrostlakeParser.QuantifiedComparisonExprContext) {
+            final FrostlakeParser.QuantifiedComparisonExprContext any =
+                (FrostlakeParser.QuantifiedComparisonExprContext) node;
+            return any.selectStatement() != null && any.quantifier().ALL() == null
+                && rule.refusedForNullTest(any.selectStatement(), true) ? any.quantifier().getStart() : null;
+        }
+        return null;
     }
 
     /**
@@ -834,7 +1002,7 @@ public final class CorrelationPlanJudgement {
         }
         final Set<String> outerNames = outerNames();
         final CorrelatedSubqueryRule rule = new CorrelatedSubqueryRule(executor, outerNames, relations, null);
-        for (final ParseTree[] found : outerJoinMemberships()) {
+        for (final ParseTree[] found : joinMemberships(true)) {
             final FrostlakeParser.JoinClauseContext join = (FrostlakeParser.JoinClauseContext) found[0];
             final ParseTree node = found[1];
             final FrostlakeParser.SelectStatementContext query = selectOf(node);
@@ -930,7 +1098,7 @@ public final class CorrelationPlanJudgement {
         }
         for (final FrostlakeParser.QualifiedNameExprContext read : reads) {
             final Table owner = ownerOf(read.qualifiedName(), relations);
-            if (owner == null || executor.storedRowCount(owner.getQualifiedName()) != 1
+            if (owner == null || executor.storedRowCount(owner) != 1
                     || !boundedByStatistics(owner, read.qualifiedName())) {
                 return true;
             }
@@ -1277,6 +1445,16 @@ public final class CorrelationPlanJudgement {
         if (judgedForLateralOnly.contains(node)) {
             return null;
         }
+        if (node instanceof FrostlakeParser.ExistsExprContext && subquery.orderByClause() != null
+                && !rule.readsNoOuterName(subquery)) {
+            // What an EXISTS reads of the outer row in its ORDER BY alone it never reads (see countedBodyText).
+            final String unordered = rule.countedBodyText(subquery, true);
+            final FrostlakeParser.SelectStatementContext run =
+                unordered == null ? null : executor.subqueryStatement(unordered);
+            if (run != null && run.orderByClause() == null && rule.readsNoOuterName(run)) {
+                return null;
+            }
+        }
         final FrostlakeParser.FunctionCallExprContext havingAggregate =
             node instanceof FrostlakeParser.ScalarSubqueryExprContext
                 ? HavingAggregateSubqueries.enclosingAggregate(node, executor) : null;
@@ -1390,6 +1568,11 @@ public final class CorrelationPlanJudgement {
                 }
                 refusedKeys.add(PlannedCorrelations.fedKey(ParseTreeText.getOriginalText(subquery)));
             }
+            if (scalar && !standsInWhere(node) && rule.outerReadDepth() == 1 && filtersByAggregateChain(subquery)) {
+                refusedKeys.add(PlannedCorrelations.valueKey(ParseTreeText.getOriginalText(subquery)));
+                judgedForItsAggregate = false;
+                return placedRefusal(at);
+            }
             return null;
         }
         // A membership test keeps the order the aggregate shape has: of several the last is reported.
@@ -1436,14 +1619,61 @@ public final class CorrelationPlanJudgement {
     }
 
     /**
+     * Whether a subquery's WHERE holds an aggregated scalar subquery the account cannot evaluate because a query nested
+     * in it reads the subquery's own row: beside a filter reading the outer row, {@code (SELECT COUNT(*) FROM i WHERE
+     * i.k = o.k AND i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn WHERE nn.k = i.k)))} is refused
+     * as the statement compiles, at the outermost of them (live-verified).
+     */
+    private boolean filtersByAggregateChain(final FrostlakeParser.SelectStatementContext subquery) {
+        final FrostlakeParser.SelectClauseContext own = CorrelatedSubqueryRule.mainClause(subquery);
+        if (own == null || own.whereClause() == null || own.tableExpression() == null
+                || !own.tableExpression().joinClause().isEmpty()
+                || !plainTables(own.tableExpression().tableReference())) {
+            return false;
+        }
+        final Map<String, Table> read = new HashMap<>();
+        final Set<String> names = new HashSet<>();
+        for (final FrostlakeParser.TableReferenceContext reference : own.tableExpression().tableReference()) {
+            final Table stored = executor.statisticsTable(reference.tableSource());
+            if (stored == null || !stored.isCatalogResident()) {
+                return false;
+            }
+            final String name = (reference.aliasName() != null ? ParseTreeText.getIdentifier(reference.aliasName())
+                : reference.nonJoinKeywordIdentifier() != null
+                    ? SqlIdentifiers.canonicalText(reference.nonJoinKeywordIdentifier().getText())
+                    : stored.getName()).toUpperCase(Locale.ROOT);
+            read.put(name, stored);
+            for (final TableColumn column : stored.getColumns()) {
+                final String columnName = column.getName().toUpperCase(Locale.ROOT);
+                names.add(columnName);
+                names.add(name + "." + columnName);
+            }
+        }
+        for (final ParseTree nested : subqueries(own.whereClause().booleanExpr())) {
+            final FrostlakeParser.SelectStatementContext query =
+                nested instanceof FrostlakeParser.ScalarSubqueryExprContext ? selectOf(nested) : null;
+            final FrostlakeParser.SelectClauseContext inner =
+                query == null ? null : CorrelatedSubqueryRule.mainClause(query);
+            if (inner == null) {
+                continue;
+            }
+            final CorrelatedSubqueryRule rule = new CorrelatedSubqueryRule(executor, names, read,
+                new CatalogRelationConstancy(executor, read));
+            if (rule.aggregatesUngrouped(inner) && rule.refusesScalar(query) && rule.outerReadDepth() == 2) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * The refusal of a subquery the account cannot evaluate, placed at a token of the text being compiled: where
      * that text stands in its statement, as a query an EXPLAIN compiles stands after the EXPLAIN's words (see
      * {@link ExpressionSource#place}).
      */
     private static UnsupportedSubqueryException placedRefusal(final Token at) {
         final SourcePosition place = ExpressionSource.place(at.getLine(), at.getCharPositionInLine());
-        return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be evaluated"
-            + " at line " + place.getLine() + ", position " + place.getCharPositionInLine()));
+        return UnsupportedSubqueryException.at(place.getLine(), place.getCharPositionInLine());
     }
 
     /** Whether a subquery stands in the ORDER BY of a window call the QUALIFY clause holds. */
@@ -1554,7 +1784,8 @@ public final class CorrelationPlanJudgement {
         for (final FrostlakeParser.SelectItemContext item : clause.selectList().selectItem()) {
             judged.add(item);
         }
-        final FrostlakeParser.WhereClauseContext where = ParseTreeText.getWhereClause(clause);
+        final FrostlakeParser.WhereClauseContext where =
+            itemsAlone ? null : ParseTreeText.getWhereClause(clause);
         // A derived relation's own WHERE is the statement's too once the relation is merged into it.
         if (where != null && !foldsToFalse(where.booleanExpr()) && !limitedToNothing()
                 && !(body != null && body.whereClause() != null && foldsToFalse(body.whereClause().booleanExpr()))) {
@@ -1649,7 +1880,7 @@ public final class CorrelationPlanJudgement {
         }
         if (isConditional(node)) {
             final List<ParseTree> taken = takenOperands(node);
-            if (settlesToOneValue(node)) {
+            if (settlesToOneValue(node) || testedOverNoNull(node)) {
                 // A conditional whose every result is one constant folds to it before its conditions are judged; only
                 // a subquery reading the outer row, in an operand a constant does not pass over, is judged still:
                 // IFF(k NOT IN (SELECT k FROM w3), TRUE, TRUE) is answered where IFF(EXISTS (SELECT 1 FROM i WHERE
@@ -2074,7 +2305,8 @@ public final class CorrelationPlanJudgement {
             }
         }
         for (final FrostlakeParser.BooleanExprContext conjunct : conjuncts) {
-            if (provenFalse(conjunct, clause, relations)) {
+            if (provenFalse(conjunct, clause, relations)
+                    || new AggregateComparisonRange(executor).rulesOut(conjunct, relations)) {
                 return true;
             }
         }
@@ -2115,7 +2347,7 @@ public final class CorrelationPlanJudgement {
     /** Whether every table in the FROM holds at most one row: live then reads the subquery row by row. */
     private boolean readRowByRow() {
         for (final Table relation : relations.values()) {
-            final long rows = executor.storedRowCount(relation.getQualifiedName());
+            final long rows = executor.storedRowCount(relation);
             if (rows < 0 || rows > 1) {
                 return false;
             }
@@ -2183,7 +2415,7 @@ public final class CorrelationPlanJudgement {
         return false;
     }
 
-    private static boolean isConstant(final Expression expr) {
+    static boolean isConstant(final Expression expr) {
         if (expr instanceof LiteralExpression) {
             return true;
         }
@@ -2199,6 +2431,15 @@ public final class CorrelationPlanJudgement {
                 && (binary.getEscape() == null || isConstant(binary.getEscape()));
         }
         return false;
+    }
+
+    /** Whether an operand as written is a constant (see {@link #isConstant}). */
+    private static boolean isConstantText(final ParserRuleContext operand) {
+        try {
+            return isConstant(ExpressionEvaluator.parse(ParseTreeText.getOriginalText(operand)));
+        } catch (final RuntimeException unread) {
+            return false;
+        }
     }
 
     /** Whether a top-level conjunct of {@code filter} is proven false of every row (see {@link #provenFalse}). */
@@ -2331,7 +2572,7 @@ public final class CorrelationPlanJudgement {
     }
 
     /** A catalog table named as written: no LATERAL, column list, PIVOT, UNPIVOT, SAMPLE or time travel. */
-    private static boolean plainTable(final FrostlakeParser.TableReferenceContext reference) {
+    static boolean plainTable(final FrostlakeParser.TableReferenceContext reference) {
         final FrostlakeParser.TableSourceContext source = reference.tableSource();
         return reference.LATERAL() == null && reference.identifierList() == null && reference.pivotClause() == null
             && reference.unpivotClause() == null && reference.matchRecognizeClause() == null && reference.sampleClause() == null && source != null

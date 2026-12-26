@@ -206,6 +206,7 @@ public class CortexAgainstALocalModelTest extends BaseDatabaseTest {
             + " (1,'The battery lasts all day.'),"
             + " (2,'The screen is dim outdoors.'),"
             + " (3,'Shipping took two weeks.')");
+        engine.execute("CREATE WAREHOUSE IF NOT EXISTS wh");
         engine.execute("""
             CREATE CORTEX SEARCH SERVICE rsvc ON body
               WAREHOUSE = wh TARGET_LAG = '1 hour'

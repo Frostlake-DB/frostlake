@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.DmlTargetScope;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.operators.ChunkSkipping;
 import dev.frostlake.executor.operators.RowExpressionEvaluator;
@@ -159,6 +160,7 @@ public final class MergeRowShape {
         evaluator.setDeclaredTypeBase(targetTable, aliasToTable, relations);
         // The statement's compilation judged its correlated scalar subqueries over the two relations' statistics.
         evaluator.setCorrelationsPlanned(true);
+        evaluator.setDmlTarget(new DmlTargetScope(targetTable, targetAlias));
         return new MergeRowShape(mergedTable, evaluator, slotFromSource, slotIndex);
     }
 

@@ -17,6 +17,7 @@
 package dev.frostlake.executor.expressions;
 
 import dev.frostlake.executor.DeferredFault;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.values.VariantValue;
@@ -66,7 +67,13 @@ public class PreparedInSet {
     /** Whether every member that is not NULL is an exact number, or a VARIANT holding one. */
     private boolean onlyExactNumbers = true;
 
+    /** Whether every member that is not NULL is a text, none a VARIANT holding one. */
+    private boolean onlyBareTexts = true;
+    /** The numbers the members' texts spell, once asked for: null until then, and the set itself where one spells none. */
+    private volatile PreparedInSet spelledNumbers;
+
     public static PreparedInSet build(final List<Row> rows) {
+        QueryMemory.keepEntries(rows.size());
         final PreparedInSet set = new PreparedInSet();
         for (final Row row : rows) {
             final Object v = DeferredFault.read(row.getValue(0));
@@ -79,6 +86,7 @@ public class PreparedInSet {
             set.stringKeys.add(text != null ? text : v.toString());
             set.onlyNumbers = set.onlyNumbers && v instanceof Number;
             set.onlyTexts = set.onlyTexts && text != null;
+            set.onlyBareTexts = set.onlyBareTexts && v instanceof String;
             set.onlyExactNumbers = set.onlyExactNumbers && exact != null;
             if (exact != null) {
                 set.numericKeys.add(numericKey(exact));
@@ -136,6 +144,30 @@ public class PreparedInSet {
             return floatKeys.contains(probe) || !numericKeys.isEmpty() && exactAsDoubles().contains(probe);
         }
         return stringKeys.contains(value.toString());
+    }
+
+    /**
+     * The members as a number beside them reads them, where each is a text written in plain digits (see
+     * {@link SpelledNumberKeys}).
+     *
+     * @return the index of the numbers they spell, or null where some member is anything else
+     */
+    PreparedInSet spelledNumbers() {
+        PreparedInSet numbers = spelledNumbers;
+        if (numbers == null) {
+            numbers = new PreparedInSet();
+            numbers.containsNull = containsNull;
+            for (final String text : stringKeys) {
+                final BigDecimal number = onlyBareTexts ? SpelledNumberKeys.numberOf(text) : null;
+                if (number == null) {
+                    numbers = this;
+                    break;
+                }
+                numbers.numericKeys.add(numericKey(number));
+            }
+            spelledNumbers = numbers;
+        }
+        return numbers == this ? null : numbers;
     }
 
     /** The text of a text or of a VARIANT holding a plain string; null for any other value. */

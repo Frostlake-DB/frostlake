@@ -125,6 +125,15 @@ public class Task implements Named, Taggable, ContactHolder {
         return ++failureCount;
     }
 
+    /**
+     * Puts back how many graph runs of this root failed in a row, as a snapshot or the write-ahead log keeps it.
+     *
+     * @param failures the count
+     */
+    public void restoreFailedGraphRuns(final int failures) {
+        failureCount = failures;
+    }
+
     /** A graph run of this root succeeded, or the root was suspended: the failures in a row are counted afresh. */
     public void resetFailedGraphRuns() {
         failureCount = 0;

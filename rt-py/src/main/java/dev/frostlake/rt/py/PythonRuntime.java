@@ -189,6 +189,9 @@ public final class PythonRuntime {
      */
     private static final ThreadLocal<Boolean> RAN = new ThreadLocal<>();
 
+    /** Set on a thread that threw its interpreter away, which may have left the thread in another directory. */
+    private static final ThreadLocal<Boolean> ASTRAY = new ThreadLocal<>();
+
     /**
      * The runtime's own module, made on each interpreter as it is built: {@code enter} empties the interpreter's
      * module namespace for a routine about to run and answers what it held, {@code leave} puts that back, and
@@ -217,8 +220,11 @@ public final class PythonRuntime {
      * routine may have changed it before it is seen. What a routine put on {@code sys.modules} that no import made
      * goes (a module without a spec, or no module at all, unless its parent module holds it under that name, as
      * {@code pyexpat} holds {@code pyexpat.errors}), while a real module a routine imported stays: numpy cannot be
-     * imported twice in one process. The working directory and the decimal context are put back as well, and so is
-     * what decides where an import looks: the contents of {@code sys.path}, {@code sys.meta_path} and
+     * imported twice in one process. The working directory a routine moves is its own thread's, and that of the threads
+     * it starts: {@code chdir} is the operating system's, which moves every thread of the JVM, so the thread first
+     * takes a directory of its own ({@code unshare(CLONE_FS)}, on Linux where the process may call it; elsewhere the
+     * whole process moves), and what the snowpark emulation asks of the engine runs in the JVM's. That directory and the
+     * decimal context are put back as well, and so is what decides where an import looks: the contents of {@code sys.path}, {@code sys.meta_path} and
      * {@code sys.path_hooks}, changed in place or not ({@code sys.path.insert(0, d)} put a routine's planted module
      * before the standard library's for every later statement and every other engine on the thread), the importer cache
      * and the recursion limit.
@@ -233,6 +239,7 @@ public final class PythonRuntime {
         import datetime as _datetime
         import decimal as _decimal
         import json as _json
+        import threading as _threading
         _namespace = None
         _base = None
         _builtins_base = None
@@ -247,6 +254,63 @@ public final class PythonRuntime {
         _getcwd = _os.getcwd
         _chdir = _os.chdir
         _setcontext = _decimal.setcontext
+        _libc = None
+        _apart = set()
+        _sharing = set()
+        def _own_directory():
+            global _libc
+            ident = _threading.get_ident()
+            if ident in _apart or id(_threading._active.get(ident)) in _sharing:
+                return
+            _apart.add(ident)
+            if _sys.platform != 'linux':
+                return
+            try:
+                if _libc is None:
+                    import ctypes
+                    _libc = ctypes.CDLL(None)
+                _libc.unshare(0x200)
+            except Exception:
+                pass
+        def starting(thread):
+            _own_directory()
+            _sharing.add(id(thread))
+        def _moves(change):
+            def moved(*args, **kwargs):
+                _own_directory()
+                return change(*args, **kwargs)
+            moved.__name__ = moved.__qualname__ = change.__name__
+            moved.__doc__ = change.__doc__
+            return moved
+        def _watch_directory():
+            for name in ('chdir', 'fchdir'):
+                change = getattr(_os, name, None)
+                if change is not None:
+                    moved = _moves(change)
+                    setattr(_os, name, moved)
+                    if hasattr(_sys.modules.get('posix'), name):
+                        setattr(_sys.modules['posix'], name, moved)
+        def go_home():
+            try:
+                moved = _getcwd() != _cwd_base
+            except OSError:
+                moved = True
+            if moved:
+                _chdir(_cwd_base)
+        def at_home(call, argument):
+            if not _apart:
+                return call(argument)
+            try:
+                left = _getcwd()
+            except OSError:
+                left = _cwd_base
+            if left == _cwd_base:
+                return call(argument)
+            _chdir(_cwd_base)
+            try:
+                return call(argument)
+            finally:
+                _chdir(left)
         _cwd_base = None
         _decimal_base = None
         _path_base = None
@@ -261,6 +325,7 @@ public final class PythonRuntime {
             _base = dict((k, v) for k, v in namespace.items() if k.startswith('__') and k.endswith('__'))
             _builtins_base = dict(_builtins.__dict__)
             _environ_base = dict(_os.environ)
+            _watch_directory()
             _snapshot()
             _guard(runtime)
         def _standard_library():
@@ -286,7 +351,11 @@ public final class PythonRuntime {
             global _recursion_base
             _stdlib.extend(_standard_library())
             _modules_base.update(_sys.modules)
-            _cwd_base = _getcwd()
+            try:
+                _cwd_base = _os.readlink('/proc/self/cwd')
+            except OSError:
+                _cwd_base = _getcwd()
+            go_home()
             _decimal_base = _decimal.getcontext().copy()
             _path_base = list(_sys.path)
             _meta_path_base = list(_sys.meta_path)
@@ -326,12 +395,9 @@ public final class PythonRuntime {
                 if not _imported(key, modules[key]):
                     del modules[key]
             _put_back_import_system()
-            try:
-                moved = _getcwd() != _cwd_base
-            except OSError:
-                moved = True
-            if moved:
-                _chdir(_cwd_base)
+            go_home()
+            _apart.clear()
+            _sharing.clear()
             _setcontext(_decimal_base.copy())
         _decode = _json.JSONDecoder().decode
         # A SQL NULL a VARIANT parameter takes: a sqlNullWrapper, its type made where no module name is, so it has
@@ -442,6 +508,7 @@ public final class PythonRuntime {
         def module(name, source):
             before = set(_sys.modules)
             made = _types.ModuleType(name)
+            made._frostlake_at_home = at_home
             exec(compile(source, '<' + name + '>', 'exec'), made.__dict__)
             _guard(made)
             for key in [k for k in _sys.modules if k not in before]:
@@ -512,13 +579,14 @@ public final class PythonRuntime {
         exec(compile(__fl_runtime_source, '<frostlake>', 'exec'), __fl_runtime.__dict__)
         del __fl_types, __fl_runtime_source
         import threading as __fl_threading
-        def __fl_watch_threads(threading, starting):
+        def __fl_watch_threads(threading, starting, sharing):
             start = threading.Thread.start
             def started(self):
                 starting()
+                sharing(self)
                 return start(self)
             threading.Thread.start = started
-        __fl_watch_threads(__fl_threading, __fl_thread_starting)
+        __fl_watch_threads(__fl_threading, __fl_thread_starting, __fl_runtime.starting)
         del __fl_watch_threads, __fl_threading, __fl_thread_starting
         __fl_runtime.bind(globals(), __fl_runtime)
         """;
@@ -694,6 +762,10 @@ public final class PythonRuntime {
                 BUILT.incrementAndGet();
             }
             CONTEXT.set(context);
+            if (ASTRAY.get() != null) {
+                ASTRAY.remove();
+                RUNTIME.get().invokeMember("go_home");
+            }
         }
         RAN.set(Boolean.TRUE);
         return context;
@@ -986,6 +1058,7 @@ public final class PythonRuntime {
         if (CONTEXT.get() != null) {
             // It is neither in use nor idle from here on: another may be built in its place.
             KEPT.decrementAndGet();
+            ASTRAY.set(Boolean.TRUE);
         }
         closeContext();
     }

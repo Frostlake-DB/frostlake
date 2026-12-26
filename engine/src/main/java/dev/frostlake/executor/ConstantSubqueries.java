@@ -114,9 +114,8 @@ final class ConstantSubqueries {
                     || reference.tableSource().timeTravelClause() != null) {
                 return false;
             }
-            final String[] read = new String[1];
-            final Table table = passedThroughTable(executor, reference, read);
-            return table != null && answeredFromStatistics(executor, clause, reference, table, read[0]);
+            final Table table = passedThroughTable(executor, reference);
+            return table != null && answeredFromStatistics(executor, clause, reference, table);
         } catch (final RuntimeException unreadable) {
             return false;
         }
@@ -156,9 +155,8 @@ final class ConstantSubqueries {
                     || reference.sampleClause() != null || reference.tableSource().selectStatement() == null) {
                 return false;
             }
-            final String[] read = new String[1];
-            final Table table = passedOnWhole(executor, reference.tableSource().selectStatement(), read, true);
-            return table != null && answeredFromStatistics(executor, clause, reference, table, read[0]);
+            final Table table = passedOnWhole(executor, reference.tableSource().selectStatement(), true);
+            return table != null && answeredFromStatistics(executor, clause, reference, table);
         } catch (final RuntimeException unreadable) {
             return false;
         }
@@ -198,13 +196,12 @@ final class ConstantSubqueries {
                     || reference.tableSource().timeTravelClause() != null) {
                 return false;
             }
-            final String name = ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName());
-            final Table table = executor.getCatalog().resolveTableAsWritten(name, "Object");
+            final Table table = executor.statisticsTable(reference.tableSource());
             if (table == null || !table.isCatalogResident()) {
                 return false;
             }
-            final List<Row> rows = executor.statisticsRowsFor(executor.getFullyQualifiedTableName(name));
-            if (rows.size() != 1) {
+            final List<Row> rows = executor.statisticsRowsFor(table);
+            if (rows == null || rows.size() != 1 || !executor.tellsOfEveryColumn(table)) {
                 return false;
             }
             int aggregates = 0;
@@ -225,7 +222,6 @@ final class ConstantSubqueries {
             if (clause.whereClause() == null) {
                 return true;
             }
-            table.setQualifiedName(executor.getFullyQualifiedTableName(name));
             final ExpressionEvaluator evaluator = new ExpressionEvaluator(table, executor.getFunctionRegistry(),
                 executor.getCatalog(), executor);
             final Map<String, Table> relations = new HashMap<>();
@@ -311,21 +307,17 @@ final class ConstantSubqueries {
 
     /**
      * The catalog table a FROM item reads: the table it names, or the one table a view of the current schema it names
-     * passes on whole, its columns under their own names with nothing filtered; null for any other. The table's name
-     * as written lands in {@code read}.
+     * passes on whole, its columns under their own names with nothing filtered; null for any other.
      */
     private static Table passedThroughTable(final QueryExecutor executor,
-                                            final FrostlakeParser.TableReferenceContext reference,
-                                            final String[] read) {
+                                            final FrostlakeParser.TableReferenceContext reference) {
         final String name = ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName());
-        try {
-            final Table table = executor.getCatalog().resolveTableAsWritten(name, "Object");
-            if (table != null) {
-                read[0] = name;
-                return table.isCatalogResident() ? table : null;
-            }
-        } catch (final RuntimeException notATable) {
-            // a view, read below
+        if (executor.namesCte(reference.tableSource().tableQualifiedName())) {
+            return null;
+        }
+        final Table table = executor.statisticsTable(reference.tableSource());
+        if (table != null) {
+            return table.isCatalogResident() ? table : null;
         }
         if (ParseTreeText.qualifiedNameParts(reference.tableSource().tableQualifiedName()).length != 1) {
             return null;
@@ -336,19 +328,18 @@ final class ConstantSubqueries {
         } catch (final RuntimeException notAView) {
             return null;
         }
-        if (view == null || view.getDefinition() == null) {
+        if (view == null || view.getDefinition() == null || executor.readsThroughPolicies(view)) {
             return null;
         }
-        return passedOnWhole(executor, executor.parseSelectStatement(view.getDefinition()), read, false);
+        return passedOnWhole(executor, executor.parseSelectStatement(view.getDefinition()), false);
     }
 
     /**
      * The one catalog table a query passes on whole, its columns under their own names - every one of them through a
-     * star where {@code star} allows it - with nothing filtered; null for any other query. The table's name as
-     * written lands in {@code read}.
+     * star where {@code star} allows it - with nothing filtered; null for any other query.
      */
     private static Table passedOnWhole(final QueryExecutor executor, final FrostlakeParser.SelectStatementContext body,
-                                       final String[] read, final boolean star) {
+                                       final boolean star) {
         if (body.withClause() != null || body.orderByClause() != null || body.limitClause() != null
                 || body.fetchClause() != null || body.selectOperand().size() != 1
                 || body.selectOperand(0).selectClause() == null) {
@@ -381,13 +372,8 @@ final class ConstantSubqueries {
                 || inner.tableSource().timeTravelClause() != null) {
             return null;
         }
-        try {
-            read[0] = ParseTreeText.getQualifiedName(inner.tableSource().tableQualifiedName());
-            final Table table = executor.getCatalog().resolveTableAsWritten(read[0], "Object");
-            return table != null && table.isCatalogResident() ? table : null;
-        } catch (final RuntimeException notATable) {
-            return null;
-        }
+        final Table table = executor.statisticsTable(inner.tableSource());
+        return table != null && table.isCatalogResident() ? table : null;
     }
 
     /**
@@ -527,29 +513,23 @@ final class ConstantSubqueries {
     private static boolean answeredFromStatistics(final QueryExecutor executor,
                                                   final FrostlakeParser.SelectClauseContext clause,
                                                   final FrostlakeParser.TableReferenceContext reference) {
-        final String name = ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName());
-        final Table table;
-        try {
-            table = executor.getCatalog().resolveTableAsWritten(name, "Object");
-        } catch (final RuntimeException notATable) {
-            return false;
-        }
-        if (table == null || !table.isCatalogResident()) {
-            return false;
-        }
-        return answeredFromStatistics(executor, clause, reference, table, name);
+        final Table table = executor.statisticsTable(reference.tableSource());
+        return table != null && table.isCatalogResident()
+            && answeredFromStatistics(executor, clause, reference, table);
     }
 
-    /** {@link #answeredFromStatistics} over the catalog table the FROM item reads, by its name as written. */
+    /** {@link #answeredFromStatistics} over the catalog table the FROM item reads. */
     private static boolean answeredFromStatistics(final QueryExecutor executor,
                                                   final FrostlakeParser.SelectClauseContext clause,
                                                   final FrostlakeParser.TableReferenceContext reference,
-                                                  final Table table, final String name) {
+                                                  final Table table) {
         final FrostlakeParser.GroupByClauseContext groupBy = clause.groupByClause();
         if (groupBy != null && groupBy.ALL() == null) {
             return false;
         }
-        table.setQualifiedName(executor.getFullyQualifiedTableName(name));
+        if (!executor.tellsOfRows(table)) {
+            return false;
+        }
         final ExpressionEvaluator types = new ExpressionEvaluator(table, executor.getFunctionRegistry(),
             executor.getCatalog(), executor);
         int aggregates = 0;

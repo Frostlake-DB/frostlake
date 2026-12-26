@@ -90,8 +90,13 @@ public final class ScriptedRequest {
     /** Whether the statement running computes the rows it stores without holding the data. */
     private boolean publishesBeside;
 
-    private ScriptedRequest(final ScriptedLocks locks) {
+    /** How deep the request is in statements that run alone before it runs any: 1 for a run (see {@link #beginRun}). */
+    private final int aloneFrom;
+
+    private ScriptedRequest(final ScriptedLocks locks, final int aloneFrom) {
         this.locks = locks;
+        this.aloneFrom = aloneFrom;
+        this.aloneDepth = aloneFrom;
     }
 
     /**
@@ -100,7 +105,43 @@ public final class ScriptedRequest {
      * @param locks its holds on the engine; it reads to begin with
      */
     public static void begin(final ScriptedLocks locks) {
-        REQUESTS.set(new ScriptedRequest(locks));
+        REQUESTS.set(new ScriptedRequest(locks, 0));
+    }
+
+    /**
+     * A task's run or an alert's evaluation begins on this thread, which holds the engine alone for all of it: its
+     * statements are told apart as a block's are, each its own for the write-ahead log, and take nothing.
+     *
+     * @return the request the run began in, for {@link #endRun}, or null
+     */
+    public static ScriptedRequest beginRun() {
+        final ScriptedRequest displaced = REQUESTS.get();
+        REQUESTS.set(new ScriptedRequest(new HeldForRun(), 1));
+        return displaced;
+    }
+
+    /**
+     * Whether the calling thread runs a task's run or an alert's evaluation, whose statements need nothing of the
+     * engine.
+     *
+     * @return true inside such a run
+     */
+    public static boolean runs() {
+        final ScriptedRequest request = REQUESTS.get();
+        return request != null && request.aloneFrom > 0;
+    }
+
+    /**
+     * The run {@link #beginRun} began has ended.
+     *
+     * @param displaced what {@link #beginRun} answered
+     */
+    public static void endRun(final ScriptedRequest displaced) {
+        if (displaced == null) {
+            REQUESTS.remove();
+        } else {
+            REQUESTS.set(displaced);
+        }
     }
 
     /** The request running on this thread has ended; its front end lets go of whatever it holds. */
@@ -135,7 +176,7 @@ public final class ScriptedRequest {
      */
     public static boolean carrying() {
         final ScriptedRequest request = REQUESTS.get();
-        return request != null && request.leafDepth == 0 && request.aloneDepth == 0;
+        return request != null && request.leafDepth == 0 && request.aloneDepth == request.aloneFrom;
     }
 
     /**

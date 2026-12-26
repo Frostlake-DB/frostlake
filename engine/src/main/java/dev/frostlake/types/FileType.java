@@ -35,6 +35,7 @@ package dev.frostlake.types;
  * names no file, while a metadata object is validated structurally but not resolved.
  */
 public class FileType extends DataType {
+    private static final long serialVersionUID = -1648308587745859435L;
 
     public static final FileType FILE = new FileType();
 

@@ -17,6 +17,7 @@
 package dev.frostlake.http.streaming;
 
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.persistence.WriteAheadLog;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -129,7 +130,7 @@ public class StreamingReplayTest extends StreamingEndpointTestBase {
         stopServer();
         // The log holds each load as its short statement, and still holds it once the server has stopped: the
         // restart has no saved state to start from, and runs the statements again.
-        final String log = new String(Files.readAllBytes(work.resolve("data").resolve("wal.log")),
+        final String log = new String(Files.readAllBytes(WriteAheadLog.fileOf(work.resolve("data").resolve("wal.log"))),
             StandardCharsets.ISO_8859_1);
         assertTrue(log.contains("INSERT INTO \"SDB\".\"PUBLIC\".\"RD\" (\"ID\", \"NAME\", \"V\", \"AT\") SELECT"),
             "the loads of the default pipe are logged");

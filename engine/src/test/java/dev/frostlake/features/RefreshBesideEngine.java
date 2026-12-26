@@ -22,6 +22,7 @@ import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableRefreshRecord;
 import dev.frostlake.metastore.model.RefreshTrigger;
 import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.persistence.WriteAheadLog;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Assertions;
@@ -146,7 +147,7 @@ public final class RefreshBesideEngine {
         again.putAll(properties);
         final Path copy = keepLogIn(again, log.resolveSibling(log.getFileName() + "-restarted"));
         try {
-            Files.copy(log.resolve("wal.log"), copy.resolve("wal.log"));
+            Files.copy(WriteAheadLog.fileOf(log.resolve("wal.log")), copy.resolve("wal.log"));
         } catch (final IOException uncopied) {
             throw new UncheckedIOException(uncopied);
         }

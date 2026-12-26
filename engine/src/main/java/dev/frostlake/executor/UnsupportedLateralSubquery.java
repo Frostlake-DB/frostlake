@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.parser.FrostlakeParser;
@@ -80,7 +81,8 @@ final class UnsupportedLateralSubquery {
         final boolean fromlessUnderOn = outerJoinWithOn(joinCtx) && fromless(query) && (leftRows != 1 || readOutside);
         final BoundColumnPins constants = pins == null || aggregates(query, functions) ? null : pins;
         if (limited || readsTableFunctionOver(query, names, constants) || fromlessUnderOn) {
-            return new RuntimeException(SqlCompilationError.of("Unsupported subquery type cannot be evaluated"));
+            return new UnsupportedSubqueryException(
+                SqlCompilationError.of("Unsupported subquery type cannot be evaluated"));
         }
         return null;
     }

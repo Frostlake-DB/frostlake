@@ -22,6 +22,20 @@ expressions. Frostlake records and reports exactly that. Nothing in the executor
 no plan changes, no lookup structure, no measurable speed difference — so the rule above is intact.
 Anything that would change how a query executes is out of scope.
 
+## Which rows a plan's statistics are of
+
+An account's planner settles conditions, reads aggregates and tags columns by what a table's rows hold - a column's
+least and greatest value, whether it holds a NULL, how many rows there are - before it reads one, and decides by them
+which correlated subqueries it can evaluate. Frostlake draws the same facts from the rows the relation reads:
+
+- a table read AT or BEFORE a point: the rows it held there; inside a transaction: the rows the transaction sees;
+- a dynamic table: the rows of its last refresh, for its row count and what its filters prove. Its columns carry no
+  interval, so `SYSTEM$TYPEOF` tags them by their declared width;
+- a column a masking policy answers for, attached or given by a tag, and a table, a view or a dynamic table behind a row
+  access policy: nothing. Its tags are its declared widths, and a correlated subquery that only its values would have
+  made answerable is refused. Only whether the rows the reader is handed hold a NULL is told, which costs a NOT IN
+  in a select list one more read of the relation.
+
 ## CLUSTER BY — chunk statistics a filter skips by; statistics, not an index
 
 A clustering key does two things in execution: a scan filtered on it skips the chunks of rows that cannot match,
@@ -254,6 +268,10 @@ the interpreter shares between calls: the built-in names, the environment, the w
 context, `sys.path`, `sys.meta_path`, `sys.path_hooks`, the importer cache, the recursion limit, its own modules
 and classes, and the members a routine replaced or deleted on the standard-library modules imported by then.
 
+On GraalPy the working directory a routine's `os.chdir` moves is its own thread's, its Python threads' and its child
+processes', and the JVM's stays. That takes Linux and leave to call `unshare`, which a container's default seccomp profile
+withholds: without them the whole JVM moves until the statement ends. A CPython worker moves its own process.
+
 Some state is not put back, and the routines of a later statement given that interpreter see it, whichever engine
 runs them:
 
@@ -290,7 +308,7 @@ refresh and usage history functions, and rows of `SHOW REPLICATION ACCOUNTS`. A 
 account no peer is known for is declared and never refreshed, unless `replication.unknownAccounts=refuse` refuses
 it.
 
-## Resource monitors, shares, failover and replication groups, connections and external tables — declared, never acted on
+## Resource monitors, shares, listings, failover and replication groups, connections and external tables — declared, never acted on
 
 `CREATE | ALTER | DROP RESOURCE MONITOR`, `CREATE | ALTER | DROP | DESCRIBE SHARE`, `CREATE | ALTER | DROP FAILOVER
 GROUP`, `CREATE | ALTER | DROP REPLICATION GROUP`, `CREATE | ALTER | DROP CONNECTION` (and `COMMENT ON CONNECTION`),
@@ -302,8 +320,12 @@ EXTERNAL TABLES` list what was declared. Nothing stands behind them:
 
 - a **resource monitor** keeps its quota, frequency, start and end, notified users and triggers; no credit is
   metered, so `used_credits` stays `0.00` and no trigger ever notifies or suspends;
-- a **share** keeps its comment and the accounts it was given; no account reads through it and `DESCRIBE SHARE`
-  answers no object;
+- a **share** keeps its comment, its tags, the accounts it was given and the privileges granted to it, which
+  `SHOW GRANTS TO SHARE` and `DESCRIBE SHARE` list; no account reads through it. `CREATE DATABASE … FROM SHARE`
+  declares the read-only database of another account's share, which holds nothing;
+- an **external listing** keeps its manifest, a draft beside the published one, its share and its state. One that
+  targets accounts is published and unpublished as told; one of the marketplace stays a draft, as nobody reviews it.
+  Organization listings, application packages, a manifest on a stage, versions and grants on a listing are not read;
 - a **failover group** keeps its object types, allowed databases, shares, integration types and accounts and its
   schedule; nothing is replicated, refreshed or failed over, and `REFRESH`, `PRIMARY`, `SUSPEND` and `RESUME` change
   nothing. A **replication group** is kept the same way, with the type REPLICATION; the two kinds share the
@@ -312,7 +334,8 @@ EXTERNAL TABLES` list what was declared. Nothing stands behind them:
   was enabled to; no client is redirected, and `PRIMARY` only makes the connection its own primary;
 - an **external table** is a table of `VALUE` and its declared columns over an external stage, with its location
   and file format kept for the listing. **No file is read through it**: a query over it answers no rows, and a
-  refresh finds nothing.
+  refresh finds nothing. Its FILE_FORMAT list, partition columns and COPY GRANTS are judged as an account judges
+  them.
 
 A snapshot keeps these objects as they were declared, and a write-ahead log replays the statements that made
 them. The statements follow Snowflake's documentation; an account's answers for them were
@@ -358,10 +381,22 @@ in the engine's own words.
   refused as an unsupported feature rather than answered with no rows. `ALTER ICEBERG TABLE … REFRESH` is taken and changes
   nothing.
 
+## Semantic views — defined, listed and queried through SEMANTIC_VIEW( … )
+
+A semantic view is created, altered, described, granted and queried: `SELECT * FROM SEMANTIC_VIEW(v DIMENSIONS …
+METRICS … WHERE …)`. A metric's table is joined, `LEFT OUTER`, to the tables of the asked dimensions from foreign key
+to referenced key, so a metric is asked by dimensions of its own table or of one it references, directly or through
+others. Metrics of several tables are aggregated apart and put together by the dimensions, a value only one of them has
+kept with NULL for the other. How an account joins them and words its refusals was not measured.
+
+Not read: a plain `SELECT … FROM v` with `AGG(…)`, window function metrics, subqueries inside the clause, `SHOW
+SEMANTIC DIMENSIONS FOR METRIC`, and two tables related in more than one way. The functions a query's own expressions
+call are resolved in the view's schema, with its owner's rights, as the view's are.
+
 ## Object kinds that are listed but not modelled — the listing answers its columns and no rows
 
 A client that walks an account's metadata issues SHOW commands for kinds Frostlake has no object of:
-applications and application packages, indexes, snapshots, Git repositories, semantic views, DBT projects,
+applications and application packages, indexes, snapshots, Git repositories, DBT projects,
 external and data metric functions, replication accounts, and delegated authorizations. None of these can be
 created here, and none is planned for its own sake: they are account
 administration, sharing, replication and ingestion surfaces with nothing behind them in an in-memory engine.
@@ -402,7 +437,8 @@ many they answer, so `query.correlatedSubqueries` in `frostlake.properties` choo
 | | `restricted` (default) | `any` |
 |---|---|---|
 | a value's subquery that aggregates the rows its filter picks, `(SELECT f.w)`, EXISTS, IN, ANY, ALL | answered | answered |
-| a value's subquery with no aggregate, or with GROUP BY, LIMIT, DISTINCT or UNION ALL; an aggregate whose argument reads the outer row; EXISTS with LIMIT | `Unsupported subquery type cannot be evaluated at line L, position P` | computed for each outer row; a second row is `SUBQUERY EXECUTION ERROR: Produced more than one row` |
+| a value's subquery with no aggregate, or with GROUP BY, LIMIT, DISTINCT or UNION ALL; an aggregate whose argument reads the outer row; EXISTS with LIMIT; an EXISTS or IN testing an outer value for NULL, as a value, in a JOIN's ON or in a SET | `Unsupported subquery type cannot be evaluated at line L, position P` | computed for each outer row; a second row is `SUBQUERY EXECUTION ERROR: Produced more than one row` |
+| a subquery inside a LATERAL query that reads the row to the lateral's left itself | `Unsupported subquery type cannot be evaluated` | computed for each row |
 | LEFT or FULL JOIN LATERAL of a subquery, no ON | drops the rows to its left the subquery answers none for | keeps them, null-extended |
 
 SQL written for accounts in general should run under `restricted`; what it answers, `any` answers alike, but for the

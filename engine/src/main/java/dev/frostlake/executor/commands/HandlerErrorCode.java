@@ -459,6 +459,9 @@ final class HandlerErrorCode {
         if (message.startsWith("A 'FOR UPDATE' clause is not compatible with ")) {
             return new HandlerErrorCode(391466, "0A000");
         }
+        if (message.contains(" file format can produce one and only one column of type variant, object, or array.")) {
+            return new HandlerErrorCode(2019, "0A000");
+        }
         if (message.contains("'ON COMMIT' can only be used with temporary object")) {
             return new HandlerErrorCode(1071, "0A000");
         }
@@ -676,12 +679,13 @@ final class HandlerErrorCode {
     /**
      * The families a geospatial input or operation is refused with (live-verified, P0000 where no state is named):
      * an input that is no GeoJSON, (E)WKT or (E)WKB 100256, a BINARY that is no well-formed WKB 100254, a value WKB
-     * cannot write 100253, a GEOGRAPHY coordinate outside the longitude or latitude range 100205, a GEOMETRY
-     * coordinate that is no number 100395, a GeoJSON shape whose coordinates do not hold its type the codes
+     * cannot write 100253, one WKT cannot write 100252, a GEOGRAPHY coordinate outside the longitude or latitude
+     * range 100205, a GEOMETRY coordinate that is no number 100395, a GeoJSON shape whose coordinates do not hold its type the codes
      * {@link #geoJsonShapeRefusal} names, a GeometryCollection given to ST_CONTAINS / ST_WITHIN / ST_COVERS /
-     * ST_COVEREDBY 100249, a GEOMETRY whose points differ in their number of coordinates 100383, two GEOMETRY
-     * operands of different SRIDs 100388, a geospatial GROUP BY, ORDER BY or PARTITION BY key 92102, 92103 or
-     * 92104 / 42804, and a function that does not take a geospatial argument 2016 / 22000.
+     * ST_COVEREDBY 100249, a GEOMETRY whose points differ in their number of coordinates or that is not valid 100383,
+     * a GEOGRAPHY that is not valid 100217, two GEOMETRY operands of different SRIDs 100388, a geospatial GROUP BY,
+     * ORDER BY or PARTITION BY key 92102, 92103 or 92104 / 42804, and a function that does not take an argument of
+     * its type, geospatial or any other (a TIME_SLICE's TIMESTAMP_TZ, a MAX's OBJECT), 2016 / 22000.
      *
      * @param message the refusal's sentence
      * @return the pair, or null for a sentence of none of these families
@@ -697,6 +701,9 @@ final class HandlerErrorCode {
         if (message.startsWith("Error converting GeoJSON to WKB: ")) {
             return new HandlerErrorCode(100253, "P0000");
         }
+        if (message.startsWith("Error converting GeoJSON to WKT: ")) {
+            return new HandlerErrorCode(100252, "P0000");
+        }
         if (message.startsWith("GeoJSON::") && message.contains(": Invalid Lng/Lat pair: '")) {
             return new HandlerErrorCode(100205, "P0000");
         }
@@ -710,6 +717,9 @@ final class HandlerErrorCode {
         if (message.startsWith("Operation '")
                 && message.endsWith("' is not supported for GeometryCollection and FeatureCollection.")) {
             return new HandlerErrorCode(100249, "P0000");
+        }
+        if (message.startsWith("Geography validation failed: ")) {
+            return new HandlerErrorCode(100217, "P0000");
         }
         if (message.startsWith("Geometry validation failed: ")) {
             return new HandlerErrorCode(100383, "P0000");
@@ -729,9 +739,8 @@ final class HandlerErrorCode {
                 return new HandlerErrorCode(92104, "42804");
             }
         }
-        if (message.startsWith(SqlCompilationError.PREFIX)
-                && (message.endsWith(" does not support GEOGRAPHY argument type")
-                || message.endsWith(" does not support GEOMETRY argument type"))) {
+        if (message.startsWith(SqlCompilationError.PREFIX) && message.contains("Function ")
+                && message.contains(" does not support ") && message.endsWith(" argument type")) {
             return new HandlerErrorCode(2016, "22000");
         }
         return null;
@@ -741,14 +750,14 @@ final class HandlerErrorCode {
      * The families a materialized view's definition is refused with (live-verified): more than one table 2212, a
      * source no table is read through 2213, a view read 2214, a window function 2216, a subquery 2219, a function
      * that is not deterministic 2220, a DISTINCT aggregate 2221, HAVING 2222, a LIMIT 2223, a GROUP BY key the select
-     * list leaves out 2225, QUALIFY 2253, time travel 2274 and GROUP BY ALL 2282, all 42601; a join or a set
-     * operation other than UNION 2235, ORDER BY 2239, an aggregate the view cannot keep 2242 and a grouping set
-     * 2247, all 0A000; and COPY GRANTS with nothing replaced 2008 / 55000. Beside them, the families of tag-based
-     * masking (live-verified, all 23001): a tag given a second policy of one type 391837, one statement setting two
-     * policies of one type 391841, a column the tags give two policies 391842 and a tag carrying a policy that is
-     * dropped 391846; a policy that is attached somewhere and is dropped or replaced 3531. And the families of a
-     * policy attachment (live-verified): a column whose type is not a masking policy's 3530 or not a row access
-     * policy's 3554, a policy given another number of columns than it takes 3556 and a second row access policy
+     * list leaves out 2225, QUALIFY 2253, an aggregation under an UNPIVOT 2254 / XX000, time travel 2274 and GROUP BY
+     * ALL 2282, all 42601; a join or a set operation other than UNION 2235, ORDER BY 2239, an aggregate the view cannot
+     * keep 2242 and a grouping set 2247, all 0A000; and COPY GRANTS with nothing replaced 2008 / 55000. Beside them,
+     * the families of tag-based masking (live-verified, all 23001): a tag given a second policy of one type 391837, one
+     * statement setting two policies of one type 391841, a column the tags give two policies 391842 and a tag carrying
+     * a policy that is dropped 391846; a policy that is attached somewhere and is dropped or replaced 3531. And the
+     * families of a policy attachment (live-verified): a column whose type is not a masking policy's 3530 or not a row
+     * access policy's 3554, a policy given another number of columns than it takes 3556 and a second row access policy
      * on one object 391821, all 42601, and a row access policy on a column it cannot read 3557 / 0A000. A tag given
      * two values in one clause is 391889 / 23001, an external table's column of no expression 91064 / 42601 and its
      * location on an internal stage 91080 / 55000.
@@ -779,6 +788,15 @@ final class HandlerErrorCode {
                 && message.endsWith(" as the location for an external table.")) {
             return new HandlerErrorCode(91080, "55000");
         }
+        if (message.contains("SQL compilation error:\nInvalid object type: '")) {
+            return new HandlerErrorCode(2030, "42601");
+        }
+        if (message.endsWith(" is not supported in an external table partition column expression.")) {
+            return new HandlerErrorCode(91310, "22023");
+        }
+        if (message.endsWith("External table with user-specified partitions must contain partition columns.")) {
+            return new HandlerErrorCode(91301, "42601");
+        }
         if (message.contains("Row access policy cannot be attached to a ")) {
             return new HandlerErrorCode(3557, "0A000");
         }
@@ -799,6 +817,9 @@ final class HandlerErrorCode {
         }
         if (message.contains(" cannot be dropped/replaced as it is associated with one or more entities.")) {
             return new HandlerErrorCode(3531, "23001");
+        }
+        if (message.contains("SQL compilation error:\nBind variable ") && message.endsWith(" not set.")) {
+            return new HandlerErrorCode(2049, "42601");
         }
         if (message.contains("' cannot be used as a column name for materialized views.")) {
             return new HandlerErrorCode(2283, "42601");
@@ -836,6 +857,9 @@ final class HandlerErrorCode {
         }
         if (message.contains("distinct aggregate '")) {
             return new HandlerErrorCode(2221, "42601");
+        }
+        if (message.contains("Aggregation/Distinct inside an unpivot.")) {
+            return new HandlerErrorCode(2254, "XX000");
         }
         return null;
     }
@@ -1363,6 +1387,9 @@ final class HandlerErrorCode {
         if (message.contains("Failed to cast variant value ")) {
             return new HandlerErrorCode(100071, "22000");
         }
+        if (message.equals("DecFloat not supported")) {
+            return new HandlerErrorCode(100320, "P0000");
+        }
         if (message.contains("The following string is not a legal hex-encoded value")) {
             return new HandlerErrorCode(100115, "22000");
         }
@@ -1526,6 +1553,9 @@ final class HandlerErrorCode {
         if (message.contains(" is not valid for file format type ")) {
             return new HandlerErrorCode(2135, "42601");
         }
+        if (message.contains("Lateral View cannot be on the left side of join")) {
+            return new HandlerErrorCode(1072, "42601");
+        }
         // Cumulative, Sliding and a RANGE frame echoed as it was written carry one code (live-verified).
         if (message.contains(" window frame unsupported for function ")) {
             return new HandlerErrorCode(2303, "0A000");
@@ -1556,6 +1586,28 @@ final class HandlerErrorCode {
                 && !message.contains("Unsupported subquery type cannot be evaluated inside ")) {
             return new HandlerErrorCode(2031, "42601");
         }
+        if (message.contains("Window function [")
+                && message.contains("] appears outside of SELECT, QUALIFY, and ORDER BY clauses.")) {
+            return new HandlerErrorCode(2063, "42601");
+        }
+        if (message.contains("Invalid result query ID, found '")) {
+            return new HandlerErrorCode(1095, "22023");
+        }
+        if (message.contains("Dynamic Table '") && message.contains("' is not initialized. Please run a manual refresh")) {
+            return new HandlerErrorCode(2741, "55000");
+        }
+        if (message.contains("Invalid refresh mode '")) {
+            return new HandlerErrorCode(2758, "42601");
+        }
+        if (message.contains("page size \"") && message.contains("\" must be greater than 0 in limit clause")) {
+            return new HandlerErrorCode(90037, "22023");
+        }
+        if (message.contains("The LIMIT value for SHOW commands cannot exceed ")) {
+            return new HandlerErrorCode(90154, "22000");
+        }
+        if (message.contains("Bind variable for object ") && message.endsWith(" not set")) {
+            return new HandlerErrorCode(2129, "42601");
+        }
         if (message.contains("Window function [") && message.contains("] contains a correlation.")) {
             return new HandlerErrorCode(2085, "42601");
         }
@@ -1571,6 +1623,12 @@ final class HandlerErrorCode {
         }
         if (message.contains("Function '") && message.contains("' is not allowed inside lambda expression.")) {
             return new HandlerErrorCode(1156, "42601");
+        }
+        if (message.contains("Use of * as a function argument is only allowed in the SELECT clause.")) {
+            return new HandlerErrorCode(2079, "42601");
+        }
+        if (message.contains("Bad output format model '") && message.contains("' for REAL: ")) {
+            return new HandlerErrorCode(100138, "22007");
         }
         if (message.contains("is not a valid date/time component for function ")) {
             return new HandlerErrorCode(2151, "22023");

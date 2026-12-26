@@ -50,6 +50,7 @@ import dev.frostlake.functions.aggregate.AggregateNumerics;
 import dev.frostlake.functions.aggregate.ApproxPercentileAccumulator;
 import dev.frostlake.functions.aggregate.ApproximateAwareAccumulator;
 import dev.frostlake.functions.aggregate.CoercedNumericArgumentAccumulator;
+import dev.frostlake.functions.aggregate.ConstantArgumentTexts;
 import dev.frostlake.functions.aggregate.ConstantArgumentsAccumulator;
 import dev.frostlake.functions.aggregate.CorrAccumulator;
 import dev.frostlake.functions.aggregate.CovarAccumulator;
@@ -147,6 +148,9 @@ final class WindowFunctionEvaluator {
 
     /** The moment two INTERVAL offsets are measured from, to tell which of them reaches further. */
     private static final LocalDateTime INTERVAL_BASE = LocalDateTime.of(2000, 1, 1, 0, 0);
+
+    /** The bytes the map of one row's window results takes, about, before the results. */
+    private static final int RESULTS_OF_A_ROW = 360;
 
     private final QueryExecutor executor;
 
@@ -589,6 +593,24 @@ final class WindowFunctionEvaluator {
             new Table("DUAL", new ArrayList<TableColumn>(), false), executor.getFunctionRegistry(),
             executor.getCatalog(), executor);
         return evaluator.evaluate(ParseTreeText.getOriginalText(offset), new Row(new ArrayList<Object>()));
+    }
+
+    /**
+     * Refuses at plan time an ARRAY_AGG over the running RANGE frame with more than one ORDER BY key, the frame
+     * written out or the one an ORDER BY implies: {@code ARRAY_AGG(a) OVER (ORDER BY a, b)} is "Window frame 'RANGE
+     * BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW' allows only one ORDER BY expression." with no place in the
+     * statement (live-verified for the implied frame). A ROWS frame takes any number of keys.
+     *
+     * @param call the window call
+     */
+    void rejectRunningCollectionKeys(final FrostlakeParser.FunctionCallExprContext call) {
+        final FrostlakeParser.OverClauseContext over = call.overClause();
+        if (!"ARRAY_AGG".equalsIgnoreCase(call.functionName().getText()) || over.orderByClause() == null
+                || over.orderByClause().orderItem().size() < 2 || !isCumulativeWindow(call)) {
+            return;
+        }
+        throw new RuntimeException(SqlCompilationError.at(0, -1, "Window frame 'RANGE BETWEEN UNBOUNDED PRECEDING"
+            + " AND CURRENT ROW' allows only one ORDER BY expression."));
     }
 
     /**
@@ -1084,6 +1106,7 @@ final class WindowFunctionEvaluator {
                         final Object value = evaluateWindowFunction(windowItemExprs[itemIdx], rows, rowIdx, ctx,
                             table, overCache);
                         rowResults.put(itemIdx, value);
+                        QueryMemory.gather(value, rows.get(rowIdx));
                     }
                 }
             } finally {
@@ -1093,6 +1116,7 @@ final class WindowFunctionEvaluator {
             }
 
             results.put(rowIdx, rowResults);
+            QueryMemory.gatherBytes(RESULTS_OF_A_ROW);
         }
 
         return results;
@@ -1847,7 +1871,7 @@ final class WindowFunctionEvaluator {
             }
 
             final Row projected = new Row(values);
-            resultRows.add(projected);
+            resultRows.add(QueryMemory.charge(projected, originalRow));
 
             // Projection drops columns not in the SELECT list, but ORDER BY may reference a FROM column that
             // is not selected. Precompute those keys now (the FROM columns are still on originalRow), keyed by
@@ -2408,9 +2432,11 @@ final class WindowFunctionEvaluator {
             if (group == null) {
                 group = new ArrayList<>();
                 groups.put(key, group);
+                QueryMemory.gatherKey(key, null);
             }
             group.add(row);
         }
+        QueryMemory.gatherRows(allRows.size());
         if (overClause.orderByClause() != null && !orderReadEliminated(overClause, allRows.size())) {
             for (final Map.Entry<List<Object>, List<Row>> entry : groups.entrySet()) {
                 final List<Row> group = entry.getValue();
@@ -2707,8 +2733,22 @@ final class WindowFunctionEvaluator {
      */
     private CollationSpec[] keyCollations(final List<String> keyTexts, final Table table) {
         // Over a join a qualified key takes the collation of the relation its qualifier names.
-        final Map<String, Table> aliasToTable = executor.currentWindowAliasToTable();
-        final List<Table> allTables = executor.currentWindowAllTables();
+        final CollationSpec[] rules = keyCollations(keyTexts, table, executor.currentWindowAliasToTable(),
+            executor.currentWindowAllTables());
+        final GroupedExpressionValues grouped = state().groupedValues;
+        if (grouped != null && grouped.baseTable() != null) {
+            // A key over grouped rows, an aggregate as MIN(c), takes it from the relations the group reads.
+            final CollationSpec[] overSource =
+                keyCollations(keyTexts, grouped.baseTable(), grouped.aliasToTable(), grouped.allTables());
+            for (int i = 0; i < rules.length; i++) {
+                rules[i] = rules[i] != null ? rules[i] : overSource[i];
+            }
+        }
+        return rules;
+    }
+
+    private CollationSpec[] keyCollations(final List<String> keyTexts, final Table table,
+                                          final Map<String, Table> aliasToTable, final List<Table> allTables) {
         if (!KeyCollations.reachable(keyTexts, table, aliasToTable, allTables)) {
             return new CollationSpec[keyTexts.size()];
         }
@@ -3075,6 +3115,7 @@ final class WindowFunctionEvaluator {
                 vector[i] = VECTOR_MODE_ORDER_KEY.equals(mode)
                     ? extractColumnValue(partition.get(i), argExpr, table)
                     : argumentValue(argExpr, partition.get(i), table);
+                QueryMemory.gather(vector[i], partition.get(i));
             }
             byArg.put(key, vector);
         }
@@ -3774,12 +3815,14 @@ final class WindowFunctionEvaluator {
         // The n is a number written out, or a text that spells one; what else it may be is refused while the
         // statement compiles, and a negative one here (live-verified).
         final Object written = constantArgValue(ParseTreeText.getOriginalText(windowArgs(funcCtx).get(1)));
-        final int n = written == null ? 1 : DecimalText.parse(written.toString().trim())
-            .setScale(0, RoundingMode.HALF_UP).intValue();
-        if (n < 0) {
-            throw new RuntimeException("Invalid parameter value: " + n
+        final BigInteger place = written == null ? BigInteger.ONE : DecimalText.parse(written.toString().trim())
+            .setScale(0, RoundingMode.HALF_UP).toBigInteger();
+        if (place.signum() < 0) {
+            throw new RuntimeException("Invalid parameter value: " + place
                 + ". Reason: Second argument of the function must be a positive integer.");
         }
+        // No frame holds as many rows as an INT counts.
+        final int n = place.min(BigInteger.valueOf(Integer.MAX_VALUE)).intValue();
         final WindowValueCells cells = valueCellsFor(partition, colExpr, table);
         if (cells != null) {
             if (ignoreNulls(funcCtx)) {
@@ -4178,12 +4221,15 @@ final class WindowFunctionEvaluator {
             // A DECFLOAT frame adds in DECFLOAT's terms, its DISTINCT values once (see DecfloatAggregates).
             final List<Object> taken = new ArrayList<>();
             final Set<Object> seen = new HashSet<>();
+            final MemoryMark mark = QueryMemory.beginGathering();
             for (final Object v : values) {
                 if (v != null
-                        && (funcCtx.DISTINCT() == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                        && (funcCtx.DISTINCT() == null
+                            || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                     taken.add(v);
                 }
             }
+            QueryMemory.backTo(mark);
             return "SUM".equals(functionName) ? DecfloatAggregates.sum(taken) : DecfloatAggregates.avg(taken);
         }
         if (funcCtx.DISTINCT() != null && ("SUM".equals(functionName) || "AVG".equals(functionName))) {
@@ -4191,11 +4237,13 @@ final class WindowFunctionEvaluator {
             // 1, 2 and 2 is 1.500 (live-verified), SUM(DISTINCT) a running sum of the distinct values.
             final Set<Object> seen = new HashSet<>();
             final List<Object> distinctValues = new ArrayList<>();
+            final MemoryMark mark = QueryMemory.beginGathering();
             for (final Object v : values) {
-                if (v != null && seen.add(ValueComparisons.normalizeValueForDistinct(v))) {
+                if (v != null && QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v)) {
                     distinctValues.add(v);
                 }
             }
+            QueryMemory.backTo(mark);
             final boolean keepsDouble = isStaticallyVariantArgumentMemo(colExpr, table);
             return "SUM".equals(functionName) ? AggregateNumerics.runningSum(distinctValues, keepsDouble)
                 : AggregateNumerics.nonCumulativeWindowAvg(distinctValues,
@@ -4221,8 +4269,8 @@ final class WindowFunctionEvaluator {
                 return movingFrameValue(funcCtx, partition, table, position, colExpr, vector,
                     WindowFunctionHelper.avg(framePartials(funcCtx, values, partition, from, to, table),
                         avgKeepsDouble, !isCumulativeWindow(funcCtx), isRowWiseFrame(funcCtx)));
-            case "MIN": return WindowFunctionHelper.min(values);
-            case "MAX": return WindowFunctionHelper.max(values);
+            case "MIN": return WindowFunctionHelper.min(values, argumentCollation(funcCtx, colExpr, table));
+            case "MAX": return WindowFunctionHelper.max(values, argumentCollation(funcCtx, colExpr, table));
             default:    return null;
         }
     }
@@ -4248,7 +4296,8 @@ final class WindowFunctionEvaluator {
             if (values == null) {
                 summary = NOT_SUMMARIZED;
             } else if (extreme) {
-                summary = new FrameExtremes(values, "MAX".equals(functionName));
+                summary = new FrameExtremes(values, "MAX".equals(functionName),
+                    argumentCollation(funcCtx, colExpr, table));
             } else {
                 final ExactFrameSums sums = ExactFrameSums.of(values);
                 summary = sums != null ? sums : NOT_SUMMARIZED;
@@ -4877,43 +4926,14 @@ final class WindowFunctionEvaluator {
             // A qualified or filtered star is a column list, and COUNT over a list counts the frame
             // rows in which EVERY column is non-NULL (live-verified: COUNT(t.*) OVER () is 1 over
             // (1, 2, 3), (4, NULL, 6), (NULL, NULL, NULL) where COUNT(*) OVER () is 3).
-            final List<String> columns = expandWindowStar(star, table);
-            long count = 0;
-            for (int i = from; i <= to; i++) {
-                boolean anyNull = false;
-                for (final String column : columns) {
-                    if (VariantJsonNulls.asAggregateInput("COUNT",
-                            extractColumnValue(partition.get(i), column, table)) == null) {
-                        anyNull = true;
-                        break;
-                    }
-                }
-                if (!anyNull) {
-                    count++;
-                }
-            }
-            return count;
+            return countWindowTuples(funcCtx, partition, from, to, table, expandWindowStar(star, table));
         }
         final List<String> listed = windowArgTexts(funcCtx, table);
         if (listed.size() > 1) {
             // COUNT over a LIST counts the frame rows in which every value is present, a star beside
             // other arguments spliced in as its columns (live: COUNT(a, t.*) OVER () is 1 over (1, 2, 3),
             // (4, NULL, 6), (NULL, NULL, NULL)).
-            long count = 0;
-            for (int i = from; i <= to; i++) {
-                boolean anyNull = false;
-                for (final String column : listed) {
-                    if (VariantJsonNulls.asAggregateInput("COUNT",
-                            extractColumnValue(partition.get(i), column, table)) == null) {
-                        anyNull = true;
-                        break;
-                    }
-                }
-                if (!anyNull) {
-                    count++;
-                }
-            }
-            return count;
+            return countWindowTuples(funcCtx, partition, from, to, table, listed);
         }
         final String argExpr = ParseTreeText.getOriginalText(args.get(0));
         final Object[] vector = frameArgVector(partition, argExpr, table, VECTOR_MODE_ORDER_KEY);
@@ -4948,16 +4968,76 @@ final class WindowFunctionEvaluator {
             return known;
         }
         final Set<Object> seen = funcCtx.DISTINCT() != null ? new HashSet<>() : null;
+        final CollationSpec rules = seen != null ? argumentCollation(funcCtx, argExpr, table) : null;
         long count = 0;
+        final MemoryMark mark = QueryMemory.beginGathering();
         for (int i = from; i <= to; i++) {
             final Object raw = vector != null ? vector[i] : extractColumnValue(partition.get(i), argExpr, table);
             final Object counted = VariantJsonNulls.asAggregateInput("COUNT", raw);
-            if (counted != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(counted)))) {
+            if (counted == null) {
+                continue;
+            }
+            if (seen == null) {
+                count++;
+            } else if (QueryMemory.addKey(seen,
+                    CollatedKey.of(ValueComparisons.normalizeValueForDistinct(counted), rules), counted)) {
+                QueryMemory.gather(counted, partition.get(i));
                 count++;
             }
         }
+        QueryMemory.backTo(mark);
         answers.put(bounds, Long.valueOf(count));
         return count;
+    }
+
+    /**
+     * How many frame rows hold a value in every one of a COUNT's arguments; under DISTINCT how many different
+     * combinations of them, as the grouped call counts them. Rows whose frames coincide share one count.
+     */
+    private Object countWindowTuples(final FrostlakeParser.FunctionCallExprContext funcCtx, final List<Row> partition,
+                                     final int from, final int to, final Table table, final List<String> arguments) {
+        final Map<Long, Object> answers = frameAnswersFor(partition, funcCtx);
+        final Long bounds = frameKey(from, to);
+        final Object known = answers.get(bounds);
+        if (known != null) {
+            return known;
+        }
+        final CollationSpec[] rules = funcCtx.DISTINCT() != null ? argumentCollations(funcCtx, arguments, table) : null;
+        final Set<Object> seen = rules != null ? new HashSet<>() : null;
+        long count = 0;
+        final MemoryMark mark = QueryMemory.beginGathering();
+        for (int i = from; i <= to; i++) {
+            final List<Object> tuple = new ArrayList<>(arguments.size());
+            for (final String argument : arguments) {
+                final Object value = VariantJsonNulls.asAggregateInput("COUNT",
+                    extractColumnValue(partition.get(i), argument, table));
+                if (value == null) {
+                    break;
+                }
+                tuple.add(rules == null ? value
+                    : CollatedKey.of(ValueComparisons.normalizeValueForDistinct(value), rules[tuple.size()]));
+            }
+            if (tuple.size() == arguments.size() && (seen == null || QueryMemory.addKey(seen, tuple, null))) {
+                count++;
+            }
+        }
+        QueryMemory.backTo(mark);
+        answers.put(bounds, Long.valueOf(count));
+        return count;
+    }
+
+    /** The collation each argument of a window aggregate compares under, resolved once for a call and relation. */
+    private CollationSpec[] argumentCollations(final FrostlakeParser.FunctionCallExprContext funcCtx,
+                                               final List<String> arguments, final Table table) {
+        final CollationSpec[] known = rememberedKeyCollations(funcCtx, table);
+        return known != null ? known : rememberKeyCollations(funcCtx, table, keyCollations(arguments, table));
+    }
+
+    /** The collation a window aggregate's one argument compares under, or null for none. */
+    private CollationSpec argumentCollation(final FrostlakeParser.FunctionCallExprContext funcCtx,
+                                            final String argument, final Table table) {
+        return argument == null ? null
+            : argumentCollations(funcCtx, Collections.singletonList(argument), table)[0];
     }
 
     /** A window call's argument texts, a star beside other arguments spliced in place as its columns. */
@@ -4983,6 +5063,18 @@ final class WindowFunctionEvaluator {
     private Object computeGenericWindowAggregate(final AggregateFunction aggFunc,
                                                  final FrostlakeParser.FunctionCallExprContext funcCtx,
                                                  final List<Row> frame, final Table table) {
+        // What the accumulator collects of the frame is let go with it.
+        final MemoryMark mark = QueryMemory.beginGathering();
+        try {
+            return aggregateOfFrame(aggFunc, funcCtx, frame, table);
+        } finally {
+            QueryMemory.backTo(mark);
+        }
+    }
+
+    private Object aggregateOfFrame(final AggregateFunction aggFunc,
+                                    final FrostlakeParser.FunctionCallExprContext funcCtx,
+                                    final List<Row> frame, final Table table) {
         final List<FrostlakeParser.BooleanExprContext> args = windowArgs(funcCtx);
         final String secondExpr = args.size() > 1 ? ParseTreeText.getOriginalText(args.get(1)) : null;
         final AggregateFunction.Accumulator acc = aggFunc.createAccumulator();
@@ -4995,7 +5087,7 @@ final class WindowFunctionEvaluator {
             && (acc instanceof PercentileContAccumulator || acc instanceof PercentileDiscAccumulator);
         if (orderedPercentile) {
             final double fraction = args.isEmpty() ? 0.5d
-                : DecimalText.parse(ParseTreeText.getOriginalText(args.get(0)).trim()).doubleValue();
+                : ConstantArgumentTexts.fraction(ParseTreeText.getOriginalText(args.get(0)));
             if (acc instanceof PercentileContAccumulator) {
                 ((PercentileContAccumulator) acc).setPercentile(fraction);
             } else {
@@ -5056,7 +5148,7 @@ final class WindowFunctionEvaluator {
         if (secondExpr != null && acc instanceof ListAggAccumulator) {
             ((ListAggAccumulator) acc).setDelimiter(String.valueOf(constantArgValue(secondExpr)));
         } else if (secondExpr != null && acc instanceof ApproxPercentileAccumulator) {
-            ((ApproxPercentileAccumulator) acc).setPercentile(DecimalText.parse(secondExpr.trim()).doubleValue());
+            ((ApproxPercentileAccumulator) acc).setPercentile(ConstantArgumentTexts.fraction(secondExpr));
         }
         if (acc instanceof MultiArgumentAccumulator) {
             // The tuple-fed seam, as on the grouped path: an accumulator that wants every argument gets
@@ -5081,6 +5173,21 @@ final class WindowFunctionEvaluator {
             ((MaxByMinByAccumulator) acc).setLimit(
                 MaxByCountRule.count(ParseTreeText.getOriginalText(args.get(2))));
         }
+        final CollationSpec distinctRules = funcCtx.DISTINCT() != null && !pairFed
+            ? argumentCollation(funcCtx, argExpr, table) : null;
+        if (distinctRules != null) {
+            // Values that differ only below the collation are one, the smallest of them by raw text, as in the grouped
+            // call.
+            final List<Object> values = new ArrayList<>(fed.size());
+            for (final Row r : fed) {
+                values.add(VariantJsonNulls.asAggregateInput(aggFunc.getName(),
+                    extractColumnValue(r, argExpr, table)));
+            }
+            for (final Object folded : GroupByAggregateEvaluator.collatedDistinctValues(values, distinctRules)) {
+                acc.accumulate(folded);
+            }
+            return acc.getResult();
+        }
         final Set<Object> seen = funcCtx.DISTINCT() != null && !counted ? new HashSet<>() : null;
         final Set<Object> seenPairs = funcCtx.DISTINCT() != null && counted ? new HashSet<>() : null;
         for (final Row r : fed) {
@@ -5090,13 +5197,21 @@ final class WindowFunctionEvaluator {
             // null). Without this a windowed COUNT(v:b) counted rows a grouped COUNT(v:b) skipped.
             final Object v = argExpr == null ? null
                 : VariantJsonNulls.asAggregateInput(aggFunc.getName(), extractColumnValue(r, argExpr, table));
-            if (seen != null && v != null && !seen.add(ValueComparisons.normalizeValueForDistinct(v))) {
+            if (seen != null && !pairFed && v != null
+                    && !QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v)) {
                 continue;
             }
             if (pairFed) {
                 final Object second = extractColumnValue(r, secondExpr, table);
+                if (seen != null && !QueryMemory.addKey(seen, Arrays.asList(
+                        ValueComparisons.normalizeValueForDistinct(v),
+                        ValueComparisons.normalizeValueForDistinct(second)), null)) {
+                    // DISTINCT drops a repeated pair, not a repeated first argument, as in the grouped call.
+                    continue;
+                }
                 if (acc instanceof MaxByMinByAccumulator) {
-                    if (seenPairs != null && !seenPairs.add(MaxByCountRule.distinctPair(v, second))) {
+                    if (seenPairs != null
+                            && !QueryMemory.addKey(seenPairs, MaxByCountRule.distinctPair(v, second), null)) {
                         continue;
                     }
                     ((MaxByMinByAccumulator) acc).accumulate(v, second);
@@ -5119,6 +5234,7 @@ final class WindowFunctionEvaluator {
                 }
             } else {
                 acc.accumulate(v);
+                QueryMemory.gather(v, r);
             }
         }
         return acc.getResult();

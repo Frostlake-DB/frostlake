@@ -26,6 +26,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.TextStyle;
 import java.time.temporal.TemporalAccessor;
+import java.time.temporal.TemporalAdjusters;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -58,7 +59,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   <li>FF reads any number of fraction digits and keeps the first nine — FF3 is a display width,
  *       not a parse width; a point before it may be left out with the fraction ('10:00:00' under
  *       HH24:MI:SS.FF), where a colon may not;</li>
- *   <li>a day name under DY is read and ignored ('Mon 2020-01-15' is a Wednesday);</li>
+ *   <li>a day name under DY is read and ignored beside a day ('Mon 2020-01-15' is a Wednesday); where no day is
+ *       read it is the first such weekday of the month ('Tue 202001' under DYYYYYMM is 0202-01-05);</li>
  *   <li>TZH / TZHTZM / TZH:TZM read a signed offset or Z; TZD reads a standard-time abbreviation;</li>
  *   <li>a space in the model is optional in the input except at the very end, where it is required,
  *       and where leaving it out would split a run of digits ('1000' is no HH24 MI); inside the input it
@@ -67,10 +69,10 @@ import java.util.concurrent.ConcurrentHashMap;
  *       ask for is skipped before a numeric element - the two-digit year, month, day, hour, minute,
  *       second and an offset, a four-digit year by its own rules (spaces only, and with an element after it
  *       counting the space in its four places: '15 2020' under DDYYYY is 2020-01-15, '01 202001' under
- *       MMYYYYDD 0202-01-01), not UUUU or FF - and nowhere else ('10:00 5' is 10:00:05 under HH24:MISS,
- *       '2020 -01' is no YYYY-MM); a two-digit element after such whitespace reads one digit first and takes
- *       the second only when the rest needs it ('2020 115' under YYYYMMDD is January 15th), unless the element
- *       after it reads the same field;</li>
+ *       MMYYYYDD 0202-01-01, '01 20 20' and '0120 20' 0020-01-20), not UUUU or FF - and nowhere else ('10:00 5' is
+ *       10:00:05 under HH24:MISS, '2020 -01' is no YYYY-MM); a two-digit element after such whitespace
+ *       reads one digit first and takes the second only when the rest needs it ('2020 115' under YYYYMMDD is
+ *       January 15th), unless the element after it reads the same field;</li>
  *   <li>a repeated element keeps the last value.</li>
  * </ul>
  */
@@ -88,6 +90,7 @@ public final class SnowflakeDateParser {
     private static final String NANO = "NANO";
     private static final String MERIDIEM = "MERIDIEM";
     private static final String OFFSET = "OFFSET";
+    private static final String WEEKDAY = "WEEKDAY";
 
     // The natural width first, then shorter, then longer: '20201-01-15' is year 20201 only after the
     // four-, three-, two- and one-digit readings have failed against the separator. A year that
@@ -199,7 +202,7 @@ public final class SnowflakeDateParser {
             case "D":
                 // A last D after a DD may read nothing: '202013' under YYYYDDD is January 13th.
                 return parseNumber(DAY, TWO_DIGIT_WIDTHS, 1, 31, index, pos)
-                    || index == pieces.size() - 1 && "DD".equals(pieces.get(index - 1).element())
+                    || index > 0 && index == pieces.size() - 1 && "DD".equals(pieces.get(index - 1).element())
                     && parseFrom(index + 1, pos);
             case "HH24":
             case "H24":
@@ -366,7 +369,7 @@ public final class SnowflakeDateParser {
             for (final DayOfWeek day : DayOfWeek.values()) {
                 final String name = day.getDisplayName(style, Locale.US);
                 if (input.regionMatches(true, pos, name, 0, name.length())
-                        && parseFrom(index + 1, pos + name.length())) {
+                        && tryField(WEEKDAY, day.getValue(), index, pos + name.length())) {
                     return true;
                 }
             }
@@ -474,7 +477,7 @@ public final class SnowflakeDateParser {
     /**
      * The YYYY element. Input spaces before it - spaces only, not tabs or line breaks, and not in an input whose
      * own trailing whitespace was taken off - are skipped after a separator of the model or after an element other
-     * than a year, MO, or a month or day that itself skipped whitespace and read two digits ('15 2020' is
+     * than a year, a MO of two digits, or a month or day that itself skipped whitespace and read two digits ('15 2020' is
      * 2020-01-15 under DDYYYY, '10 2020' 10:00 under HH24YYYY, where '01 15 2020' under MMDDYYYY and '15\t2020'
      * under DDYYYY are refused). With a separator or the end after it, the year is then read as anywhere else.
      * With an element after it, the year is the three digits after a single space - the space counts in its four
@@ -484,7 +487,12 @@ public final class SnowflakeDateParser {
     private boolean parseFourDigitYear(final int index, final int at) {
         final boolean followed = elementFollows(index);
         final int[] widths = followed ? ADJACENT_YEAR_WIDTHS : YEAR_WIDTHS;
-        if (at >= input.length() || input.charAt(at) != ' ' || !yearSkipsSpaces(index, followed)) {
+        if (followed && index > 0 && pieces.get(index - 1).isElement() && digitRun(at) == 2
+                && at + 2 < input.length() && input.charAt(at + 2) == ' ') {
+            // A year of two digits ends at the space after them: '0120 20' under MMYYYYDD is 0020-01-20.
+            return tryField(YEAR, Integer.parseInt(input.substring(at, at + 2)), index, at + 2);
+        }
+        if (at >= input.length() || input.charAt(at) != ' ' || !yearSkipsSpaces(index, followed, at)) {
             return parseNumber(YEAR, widths, 0, 999_999_999, index, at);
         }
         int pos = at;
@@ -497,16 +505,18 @@ public final class SnowflakeDateParser {
         if (!followed) {
             return parseNumber(YEAR, widths, 0, 999_999_999, index, pos);
         }
-        if (pos != at + 1 || digitRun(pos) < 3) {
+        final int digits = Math.min(digitRun(pos), 3);
+        // Two digits and the space after them fill the four places as well: '01 20 20' under MMYYYYDD is 0020-01-20.
+        if (pos != at + 1 || digits < 2 || digits == 2 && (pos + 2 >= input.length() || input.charAt(pos + 2) != ' ')) {
             return false;
         }
         windowed[index] = true;
-        final boolean read = tryField(YEAR, Integer.parseInt(input.substring(pos, pos + 3)), index, pos + 3);
+        final boolean read = tryField(YEAR, Integer.parseInt(input.substring(pos, pos + digits)), index, pos + 3);
         windowed[index] = false;
         return read;
     }
 
-    private boolean yearSkipsSpaces(final int index, final boolean followed) {
+    private boolean yearSkipsSpaces(final int index, final boolean followed, final int at) {
         if (trimmed || index == 0) {
             return false;
         }
@@ -515,8 +525,9 @@ public final class SnowflakeDateParser {
             return true;
         }
         final String element = previous.element();
-        return !widened[index - 1] && !YEAR.equals(numericField(element)) && !"MO".equals(element)
-            && !(followed && "DY".equals(element));
+        return !widened[index - 1] && !YEAR.equals(numericField(element))
+            // A MO that read one digit lets the year skip the space: '1 2020' reads under MOYYYY, '01 2020' does not.
+            && (!"MO".equals(element) || !followed && (at < 2 || !Character.isDigit(input.charAt(at - 2))));
     }
 
     /**
@@ -584,11 +595,21 @@ public final class SnowflakeDateParser {
         return at - pos;
     }
 
+    /** The day read; without one, the first of the month, or its first weekday of the name read. */
+    private int dayOf(final int year, final int month) {
+        final Integer day = fields.get(DAY);
+        final Integer weekday = fields.get(WEEKDAY);
+        if (day != null || weekday == null) {
+            return day != null ? day.intValue() : 1;
+        }
+        return LocalDate.of(year, month, 1).with(TemporalAdjusters.nextOrSame(DayOfWeek.of(weekday.intValue())))
+            .getDayOfMonth();
+    }
+
     /** Resolves the fields read so far, refusing a value no calendar day or clock can hold. */
     private boolean assemble() {
         final int year = fields.getOrDefault(YEAR, 1970);
         final int month = fields.getOrDefault(MONTH, 1);
-        final int day = fields.getOrDefault(DAY, 1);
         final boolean twelveHour = !fields.containsKey(HOUR) && fields.containsKey(HOUR12);
         int hour = twelveHour ? fields.get(HOUR12) : fields.getOrDefault(HOUR, 0);
         final Integer meridiem = fields.get(MERIDIEM);
@@ -598,7 +619,7 @@ public final class SnowflakeDateParser {
             hour = 0;
         }
         try {
-            final LocalDateTime wall = LocalDateTime.of(LocalDate.of(year, month, day),
+            final LocalDateTime wall = LocalDateTime.of(LocalDate.of(year, month, dayOf(year, month)),
                 LocalTime.of(hour, fields.getOrDefault(MINUTE, 0), fields.getOrDefault(SECOND, 0),
                     fields.getOrDefault(NANO, 0)));
             final Integer offset = fields.get(OFFSET);

@@ -20,7 +20,6 @@ package dev.frostlake.persistence;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 
 /**
@@ -57,7 +56,7 @@ final class WalValues {
      * @throws IOException when the bytes do not read back as a value
      */
     static Object valueOf(final byte[] bytes) throws IOException {
-        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes))) {
+        try (SavedObjectStream in = new SavedObjectStream(new ByteArrayInputStream(bytes))) {
             return in.readObject();
         } catch (final ClassNotFoundException unknown) {
             throw new IOException("unknown class in a write-ahead log value: " + unknown.getMessage(), unknown);

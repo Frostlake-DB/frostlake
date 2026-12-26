@@ -40,7 +40,10 @@ public class SplitPart extends TextArgumentFunction {
         final String str = SharedFunctionHelpers.textOf(args.get(0));
         final String delim = args.get(1) == null ? "" : SharedFunctionHelpers.textOf(args.get(1));
         final int part = partNumber(args.get(2));
-        if (delim.isEmpty()) return part == 1 ? str : "";
+        if (delim.isEmpty()) {
+            // An empty separator leaves the text whole: its one part, counted from either end (live-verified).
+            return part == 1 || part == -1 ? str : "";
+        }
         final String[] parts = str.split(Pattern.quote(delim), -1);
         final int idx = part > 0 ? part - 1 : parts.length + part;
         if (idx < 0 || idx >= parts.length) return "";

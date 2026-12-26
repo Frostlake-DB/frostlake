@@ -131,4 +131,25 @@ public class EncryptFoldedDrawTest extends MeasuredCellsTestSupport {
                 + "function [ENCRYPT()], expected 2, got 0"},
         });
     }
+
+    @Test
+    public void aConstantDrawAmongARelationsRows() {
+        engine.execute("CREATE OR REPLACE TABLE enc_in (id INT)");
+        engine.execute("INSERT INTO enc_in VALUES (1), (2), (3)");
+        engine.execute("CREATE OR REPLACE TABLE enc_none (id INT)");
+        assertCells(new String[][] {
+            {"SELECT ENCRYPT('msg', 'key') IN (SELECT ENCRYPT('msg', 'key') FROM enc_in)",
+                "true"},
+            {"SELECT ENCRYPT('msg', 'key') NOT IN (SELECT ENCRYPT('msg', 'key') FROM enc_in)",
+                "false"},
+            {"SELECT ENCRYPT('msg', 'key') IN (SELECT ENCRYPT('msg', 'key') FROM enc_in WHERE id = 1)",
+                "true"},
+            {"SELECT ENCRYPT('msg', 'key') IN (SELECT ENCRYPT('msg', 'key') FROM enc_in WHERE id = 9)",
+                "false", ENGINE_ONLY},
+            {"SELECT ENCRYPT('msg', 'k2') IN (SELECT ENCRYPT('msg', 'key') FROM enc_in)",
+                "false", ENGINE_ONLY},
+            {"SELECT ENCRYPT('msg', 'key') IN (SELECT ENCRYPT('msg', 'key') FROM enc_none)",
+                "false", ENGINE_ONLY},
+        });
+    }
 }

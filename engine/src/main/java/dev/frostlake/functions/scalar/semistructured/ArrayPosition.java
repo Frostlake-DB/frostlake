@@ -21,9 +21,6 @@ import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.types.IntegerResultWidths;
-import dev.frostlake.values.DecfloatTextNode;
-import dev.frostlake.values.UuidTextNode;
-import dev.frostlake.values.VariantValue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
@@ -45,11 +42,8 @@ public class ArrayPosition extends BuiltInFunction {
         final JsonNode target = ArrayFunctionHelper.toElementNode(ArrayFunctionHelper.MAPPER, value);
         for (int i = 0; i < arr.size(); i++) {
             final JsonNode el = arr.get(i);
+            // Members compare as VARIANTs do, their kinds first: the number 5 is not the string "5".
             if (ArrayFunctionHelper.nodesEqual(el, target)) return (long) i;
-            // A VARIANT needle compares by its node alone, so a JSON null never matches the string "null".
-            if (value != null && !(value instanceof VariantValue) && el.isTextual() && UuidTextNode.holds(el) == UuidTextNode.holds(target)
-                    && !DecfloatTextNode.holds(el) && !DecfloatTextNode.holds(target)
-                    && el.asText().equals(value.toString())) return (long) i;
         }
         return null;
     }

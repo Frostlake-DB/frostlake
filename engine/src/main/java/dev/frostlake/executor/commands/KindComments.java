@@ -145,6 +145,10 @@ final class KindComments {
     void refuseUnmodelled(final FrostlakeParser.UnmodelledCommentKindContext kind, final String[] parts,
                           final String comment, final FrostlakeParser.UnmodelledAlterActionContext action,
                           final boolean ifExists) {
+        if (action != null && UnmodelledKindWords.is(kind.model, "LISTING")) {
+            new ListingCommandHandler(catalog, queryExecutor).change(parts, comment, action, ifExists);
+            return;
+        }
         if (namesClass(kind)) {
             final String[] classParts = classParts(kind);
             if (!BuiltInClass.isBuiltIn(classParts, catalog)) {
@@ -203,6 +207,11 @@ final class KindComments {
     private boolean semanticView(final Schema owner, final String name, final String comment,
                                  final FrostlakeParser.UnmodelledAlterActionContext action) {
         final RelationKind holder = owner.relationKindOf(name);
+        if (holder == RelationKind.TABLE && action != null && action.tagSet() != null) {
+            // A table of the name takes the tags (live-verified).
+            new AlteredTags(queryExecutor, visitor).set(owner.tableExact(name), action.tagSet());
+            return true;
+        }
         if (holder != null && holder != RelationKind.SEMANTIC_VIEW) {
             // A relation of another kind holds the name, which IF EXISTS does not forgive (live-verified).
             throw new RuntimeException(SqlCompilationError.objectOfOtherType(holder.spelling(), "SEMANTIC_VIEW"));

@@ -60,7 +60,7 @@ public class ExternalTableStatementsTest extends MeasuredCellsTestSupport {
             listed("SHOW EXTERNAL TABLES"));
         assertEquals("VALUE|VARIANT|COLUMN|Y|null|N|N|null|null|The value of this row|null|null|null ;; C1|VARCHAR"
             + "(16777216)|VIRTUAL|Y|null|N|N|null|CAST(GET(VALUE, 'c1') AS VARCHAR)|null|null|null|null ;; D|DATE"
-            + "|VIRTUAL|Y|null|N|N|null|TO_DATE(METADATA$FILENAME)|null|null|null|null",
+            + "|PARTITION|Y|null|N|N|null|CAST(METADATA$FILENAME AS DATE)|null|null|null|null",
             answer("DESCRIBE EXTERNAL TABLE et_a"));
         assertEquals("", answer("SELECT * FROM et_a"));
         assertEquals("0", answer("SELECT COUNT(c1) FROM et_a"));

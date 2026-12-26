@@ -15,6 +15,8 @@
  */
 package dev.frostlake.executor;
 
+import java.math.BigInteger;
+
 /**
  * A TRANSIENT object keeps at most ONE day of history, and asking for more is refused.
  *
@@ -43,7 +45,8 @@ public final class TransientRetentionLimit {
      * sentence, on a database and a schema alike (live-verified).
      */
     public static void requireWithinAccountLimit(final String rawValue) {
-        if (rawValue != null && rawValue.matches("[0-9]+") && Long.parseLong(rawValue) > 90L) {
+        if (rawValue != null && rawValue.matches("[0-9]+")
+                && new BigInteger(rawValue).compareTo(BigInteger.valueOf(90L)) > 0) {
             throw new RuntimeException(SqlCompilationError.of(
                 "Exceeds maximum allowable retention time (90 day(s))."));
         }

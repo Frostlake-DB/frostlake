@@ -35,6 +35,7 @@ import dev.frostlake.executor.ScalarBodyRowItems;
 import dev.frostlake.executor.SelectItemAccessors;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.executor.StatementCanceledException;
 import dev.frostlake.executor.StoredColumnValues;
 import dev.frostlake.executor.SubqueryAhead;
 import dev.frostlake.executor.SubqueryCompilation;
@@ -97,6 +98,8 @@ final class SubqueryEvaluator {
     private Map<String, TableColumn> carriers;
     /** The subqueries whose correlation this evaluator has judged supported, keyed by use and text. */
     private final Set<String> judgedCorrelations = new HashSet<>();
+    /** The EXISTS bodies whose read select items were judged (see {@link #refuseReadItemOpening}). */
+    private final Set<String> readItemsJudged = new HashSet<>();
     /** Each subquery copy's memo key, spelled once for its node (see memoKey). */
     private final Map<SubqueryExpression, String> memoKeys = new IdentityHashMap<SubqueryExpression, String>();
     /** The most keys {@link #memoKeys} holds before it starts afresh: a copy made anew for each row has no end. */
@@ -117,6 +120,10 @@ final class SubqueryEvaluator {
     private final Map<String, SubqueryExpression> statisticsBodies = new HashMap<>();
     /** Each subquery's columns as the statistics tell their NULLs (see {@link #heldColumns}), null where unread. */
     private final Map<String, List<ResultSetColumn>> heldShapes = new HashMap<>();
+    /** Each value's subquery as it runs for a row whose key is NULL (see {@link #joinedBody}), by key. */
+    private final Map<String, SubqueryExpression> joinedBodies = new HashMap<>();
+    /** The outer sides of the equalities of each subquery {@link #joinedBody} writes otherwise, by key. */
+    private final Map<String, List<Expression>> joinedKeys = new HashMap<>();
     /** Whether each correlated subquery reads the outer row only in conditions the statistics settle. */
     private final Map<String, Boolean> settledCorrelations = new HashMap<>();
     /** Each subquery's places that are one value on every row (see {@link QueryExecutor#placeIsConstant}). */
@@ -167,6 +174,9 @@ final class SubqueryEvaluator {
         }
 
         final SubqueryExpression body = countedBody(expr, null);
+        if (expr.isExistence()) {
+            refuseReadItemOpening(expr);
+        }
         if (requireSupportedCorrelation(expr, body, false, false, false, null, expr.getPosition())) {
             return false;
         }
@@ -216,7 +226,9 @@ final class SubqueryEvaluator {
 
     /**
      * An EXISTS's value as it stands: a positive EXISTS that found no row and folds into its filter over the one row of
-     * its relation (see {@link CorrelatedSubqueryRule#existsConditionText}) is NULL where that filter is NULL.
+     * its relation (see {@link CorrelatedSubqueryRule#existsConditionText}) is NULL where that filter is NULL. One
+     * reading a column of a DML statement's source is FALSE: {@code UPDATE t SET b = EXISTS (SELECT 1 FROM i WHERE i.k
+     * = s.q) FROM (SELECT NULL::INT AS q) s} writes FALSE, where the target's own NULL key writes NULL (live-verified).
      */
     private Object keptNull(final SubqueryExpression expr, final boolean found) {
         if (found || expr.isNegatedExistence()) {
@@ -235,7 +247,7 @@ final class SubqueryEvaluator {
                 }
                 final CorrelatedSubqueryRule rule =
                     new CorrelatedSubqueryRule(queryExecutor, outerNames, visitor.scopeRelations());
-                text = rule.existsConditionText(parsed);
+                text = readsDmlSource(rule, parsed) ? null : rule.existsConditionText(parsed);
                 rows = text == null ? null : rule.existsRowsText(parsed);
             }
             conditionTexts.put(key, text);
@@ -256,6 +268,21 @@ final class SubqueryEvaluator {
         }
         final Row row = results.get(0).getRows().get(0);
         return !row.getValues().isEmpty() && row.getValues().get(0) == null ? null : Boolean.FALSE;
+    }
+
+    /** Whether a subquery reads a column of a source of the UPDATE or MERGE it stands in. */
+    private boolean readsDmlSource(final CorrelatedSubqueryRule rule,
+                                   final FrostlakeParser.SelectStatementContext parsed) {
+        final DmlTargetScope target = visitor.dmlTarget();
+        if (target == null) {
+            return false;
+        }
+        for (final FrostlakeParser.QualifiedNameExprContext name : rule.enclosingReferences(parsed)) {
+            if (target.readsSource(ParseTreeText.qualifiedNameParts(name.qualifiedName()))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -320,7 +347,7 @@ final class SubqueryEvaluator {
                 outerNames.add(name.toUpperCase(Locale.ROOT));
             }
             final String text = new CorrelatedSubqueryRule(queryExecutor, outerNames, visitor.scopeRelations())
-                .countedBodyText(parsed);
+                .countedBodyText(parsed, names == null);
             if (text != null) {
                 body = new SubqueryExpression(text);
                 body.setPosition(expr.getPosition());
@@ -447,12 +474,68 @@ final class SubqueryEvaluator {
         }
     }
 
-    /** {@link #evaluateScalarSubquery} with its body's select list named. */
-    private Object scalarSubqueryOf(final SubqueryExpression expr) {
+    /**
+     * A value's subquery as it runs: one an equality joins to the outer rows with its ARRAY_AGG, LISTAGG or OBJECT_AGG
+     * NULL over no row (see {@link CorrelatedSubqueryRule#joinedAggregatesText}), any other as written.
+     */
+    private SubqueryExpression joinedBody(final SubqueryExpression expr) {
+        final String key = memoKey(expr);
+        SubqueryExpression body = joinedBodies.get(key);
+        if (body != null) {
+            return body != expr && keyIsNull(key) ? body : expr;
+        }
+        body = expr;
+        final QueryExecutor queryExecutor = visitor.getQueryExecutor();
+        final FrostlakeParser.SelectStatementContext parsed = queryExecutor.subqueryStatement(expr.getSubquery());
+        if (parsed != null) {
+            final Set<String> outerNames = new HashSet<>();
+            for (final String name : buildLateralContext().keySet()) {
+                outerNames.add(name.toUpperCase(Locale.ROOT));
+            }
+            final CorrelatedSubqueryRule rule = new CorrelatedSubqueryRule(queryExecutor, outerNames);
+            final String text = rule.joinedAggregatesText(parsed);
+            if (text != null) {
+                final List<Expression> keys = new ArrayList<>();
+                for (final String outer : rule.equalityCorrelation(parsed).getOuterKeys()) {
+                    keys.add(ExpressionEvaluator.parse(outer));
+                }
+                joinedKeys.put(key, keys);
+                body = new SubqueryExpression(text);
+                body.setPosition(expr.getPosition());
+                body.setQueryPosition(expr.getQueryPosition());
+            }
+        }
+        joinedBodies.put(key, body);
+        return body != expr && keyIsNull(key) ? body : expr;
+    }
 
-        if (requireSupportedCorrelation(expr, true, false, false, null)) {
+    /** Whether a side of the equalities a subquery is joined by is NULL in the outer row. */
+    private boolean keyIsNull(final String key) {
+        final List<Expression> keys = joinedKeys.get(key);
+        if (keys == null) {
+            return false;
+        }
+        for (final Expression outer : keys) {
+            final Object value;
+            try {
+                value = DeferredFault.read(outer.accept(visitor));
+            } catch (final RuntimeException unread) {
+                return false;
+            }
+            if (value == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** {@link #evaluateScalarSubquery} with its body's select list named. */
+    private Object scalarSubqueryOf(final SubqueryExpression written) {
+
+        if (requireSupportedCorrelation(written, true, false, false, null)) {
             return null;
         }
+        final SubqueryExpression expr = joinedBody(written);
         // An aggregate over an equality correlation reads its value by the outer row's key from values computed once
         // for every key; a row no key equals runs the subquery once, and its value is the one every such row reads.
         final PreparedKeyedValues keyed = keyedValuesOf(expr);
@@ -511,7 +594,7 @@ final class SubqueryEvaluator {
                 return null;
             }
             final ExpressionCollation[] collations = keyCollations(computed, correlation.keyCount());
-            keys = PreparedKeySet.build(collatedRows(computed.getRows(), collations), correlation.keyCount());
+            keys = PreparedKeySet.build(keyRows(key, correlation, computed, collations), correlation.keyCount());
             memo.recordKeySet(keysQuery, keys);
             memo.recordKeyCollations(keysQuery, collations);
         }
@@ -569,7 +652,7 @@ final class SubqueryEvaluator {
                 return null;
             }
             final ExpressionCollation[] collations = keyCollations(computed, keys);
-            rows = PreparedKeyedRows.build(collatedRows(computed.getRows(), collations), keys, computed.getColumns());
+            rows = PreparedKeyedRows.build(keyRows(key, correlation, computed, collations), keys, computed.getColumns());
             memo.recordKeyedRows(rowsQuery, rows);
             memo.recordKeyCollations(rowsQuery, collations);
         }
@@ -649,15 +732,19 @@ final class SubqueryEvaluator {
      * table of fewer rows than the inner relation keeps the inner rows to the keys it holds, and one of more rows
      * reads every inner row; for equal sizes an aggregate and an EXISTS in the WHERE read every row, any other
      * subquery the rows of the held keys. A select item of a query whose WHERE does not filter the key, and an outer
-     * key read through a derived relation, run for each row. An IN's members, read where no residual stands beside
-     * the equalities, are never bounded by the WHERE of the query whose select item holds the IN: they follow the
-     * sizes.
+     * key read through a derived relation, run for each row. The WHERE of the query whose select item holds the
+     * subquery never bounds an IN's members read where no residual stands beside the equalities, nor a NOT IN beside
+     * a residual: they follow the sizes, as an aggregate beside a residual does inside an aggregate's argument.
+     * An aggregate beside a residual is bounded: {@code SELECT id, (SELECT MAX(10 / b.z) FROM b WHERE b.k = a.id AND
+     * b.j > a.v) FROM a WHERE id IN (1, 2)} meets no zero of another key (live-verified).
      *
      * @param aggregate whether the subquery is a scalar aggregate
      * @param members   whether the rows are an IN's members under equalities alone
+     * @param negatedMember whether the subquery is a NOT IN's
      */
     private String residualReach(final EqualityCorrelation correlation, final String key,
-                                 final SubqueryExpression expr, final boolean aggregate, final boolean members) {
+                                 final SubqueryExpression expr, final boolean aggregate, final boolean members,
+                                 final boolean negatedMember) {
         final Expression where = OuterFilters.current();
         if (where != null) {
             final List<Expression> conjuncts = new ArrayList<>();
@@ -674,11 +761,12 @@ final class SubqueryEvaluator {
             }
             return bySize(correlation, key, !aggregate && !(beside instanceof UnaryOperationExpression));
         }
+        final boolean residualAggregate = aggregate && correlation.getResidual() != null;
         final List<Expression> selected = OuterFilters.selectList();
         if (selected == null) {
-            return null;
+            return residualAggregate && OuterFilters.aggregating() ? bySize(correlation, key, false) : null;
         }
-        if (selected.get(0) != null && !members) {
+        if (selected.get(0) != null && !members && !negatedMember) {
             final List<Expression> conjuncts = new ArrayList<>();
             filterConjuncts(selected.get(0), conjuncts);
             return keyFilters(conjuncts, correlation, key);
@@ -831,10 +919,10 @@ final class SubqueryEvaluator {
     }
 
     /**
-     * Whether some conjunct of a residual copy's residual holds for no row of the subquery's relations beside any row
-     * of the outer table, whatever their keys: the account then reads no inner row for the subquery, and meets no
-     * fault in its columns (live-verified). False where it is not settled: the copy has no residual, its outer key is
-     * not traced to a stored table, or no conjunct's pairs are read cleanly.
+     * Whether some conjunct of a residual copy's residual, or one equality of several, holds for no row of the
+     * subquery's relations beside any row of the outer table, whatever the other conjuncts: the account then reads no
+     * inner row for the subquery, and meets no fault in its columns (live-verified). False where it is not settled: a
+     * copy of one equality alone, an outer key not traced to a stored table, or no conjunct's pairs read cleanly.
      *
      * @param key the copy's residual key, or that key followed by {@link #MEMBERS}
      */
@@ -851,16 +939,17 @@ final class SubqueryEvaluator {
     /** {@link #residualNeverHolds}, judged. */
     private boolean residualPairsMissing(final String key) {
         final EqualityCorrelation correlation = equalityCorrelations.get(key);
-        if (correlation == null || correlation.getResidual() == null) {
+        if (correlation == null || correlation.getResidual() == null && correlation.keyCount() < 2) {
             return false;
+        }
+        if (correlation.keyCount() > 1 && someEqualityNeverHolds(correlation, key)) {
+            return true;
         }
         final String[] held = heldKeyColumn(correlation, key);
         if (held == null) {
             return false;
         }
-        final String alias = ((ColumnReferenceExpression) outerKeys.get(key).get(0)).getTableName();
-        final String outerRelation = alias == null ? held[0]
-            : held[0] + " AS " + SqlIdentifiers.spellCanonicalEscaped(alias);
+        final String outerRelation = outerRelationOf(held, outerKeys.get(key).get(0));
         for (final String conjunct : correlation.residualConjuncts()) {
             try {
                 final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
@@ -883,17 +972,64 @@ final class SubqueryEvaluator {
         return false;
     }
 
+    /** A traced outer key's stored table (see {@link #heldKeyColumn}) under the name the key reads it by. */
+    private static String outerRelationOf(final String[] held, final Expression outerKey) {
+        final String alias = ((ColumnReferenceExpression) outerKey).getTableName();
+        return alias == null ? held[0] : held[0] + " AS " + SqlIdentifiers.spellCanonicalEscaped(alias);
+    }
+
+    /** A column an expression reads where every column of it is read by one and the same name, or null. */
+    private static ColumnReferenceExpression onlyRelationColumn(final Expression expression) {
+        final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
+        expression.accept(names);
+        ColumnReferenceExpression first = null;
+        for (final ColumnReferenceExpression name : names.references()) {
+            if (first != null && (name.getTableName() == null ? first.getTableName() != null
+                    : !name.getTableName().equalsIgnoreCase(first.getTableName()))) {
+                return null;
+            }
+            first = first == null ? name : first;
+        }
+        return first;
+    }
+
+    /** Whether one equality of several has no pair of an inner row and an outer one that it holds for. */
+    private boolean someEqualityNeverHolds(final EqualityCorrelation correlation, final String key) {
+        final List<Expression> outer = outerKeys.get(key);
+        for (int i = 0; outer != null && i < correlation.keyCount(); i++) {
+            // The outer side may compute its key, a.v + 100, over the columns of one stored table.
+            final ColumnReferenceExpression column = onlyRelationColumn(outer.get(i));
+            final String[] held = column == null ? null : heldColumn(column);
+            if (held == null) {
+                continue;
+            }
+            try {
+                final List<ResultSet> pairs = executeSubquery(correlation.keyPairQuery(i,
+                    outerRelationOf(held, column)));
+                if (!pairs.isEmpty() && pairs.get(0) != null && pairs.get(0).getRows().isEmpty()) {
+                    return true;
+                }
+            } catch (final RuntimeException unread) {
+                // An equality whose pairs are not read cleanly settles nothing.
+            }
+        }
+        return false;
+    }
+
     /** {@link #residualReach}, judged once for a copy. */
     private String reachOf(final EqualityCorrelation correlation, final String key, final SubqueryExpression expr,
                            final boolean aggregate) {
-        return reachOf(correlation, key, expr, aggregate, false);
+        return reachOf(correlation, key, expr, aggregate, false, false);
     }
 
-    /** As above, for an IN's members under equalities alone where {@code members} is set. */
+    /**
+     * As above, for an IN's members under equalities alone where {@code members} is set, and for a NOT IN beside a
+     * residual where {@code negatedMember} is.
+     */
     private String reachOf(final EqualityCorrelation correlation, final String key, final SubqueryExpression expr,
-                           final boolean aggregate, final boolean members) {
+                           final boolean aggregate, final boolean members, final boolean negatedMember) {
         if (!reaches.containsKey(key)) {
-            reaches.put(key, residualReach(correlation, key, expr, aggregate, members));
+            reaches.put(key, residualReach(correlation, key, expr, aggregate, members, negatedMember));
         }
         return reaches.get(key);
     }
@@ -1123,7 +1259,7 @@ final class SubqueryEvaluator {
                 return null;
             }
             final ExpressionCollation[] collations = keyCollations(computed, correlation.keyCount());
-            values = PreparedKeyedValues.build(collatedRows(computed.getRows(), collations), correlation.keyCount());
+            values = PreparedKeyedValues.build(keyRows(key, correlation, computed, collations), correlation.keyCount());
             memo.recordKeyedValues(groupedQuery, values);
             memo.recordKeyCollations(groupedQuery, collations);
         }
@@ -1243,6 +1379,51 @@ final class SubqueryEvaluator {
     }
 
     /**
+     * The rows of a once-for-all query, their keys as a probe finds them: under their columns' collations (see
+     * {@link #collatedRows}), and a text key beside an outer number as the number its digits spell, which is what
+     * {@code =} compares it as. The latter only where every row of the subquery's relations, one its other conjuncts
+     * drop as well, spells its key in plain digits: any other text may be a refusal, and which row meets it is the
+     * subquery's own to say.
+     */
+    private List<Row> keyRows(final String key, final EqualityCorrelation correlation, final ResultSet computed,
+                              final ExpressionCollation[] collations) {
+        final List<Row> rows = collatedRows(computed.getRows(), collations);
+        final List<Expression> outer = outerKeys.get(key);
+        final boolean[] spelled = new boolean[collations.length];
+        boolean any = false;
+        for (int i = 0; outer != null && i < collations.length; i++) {
+            spelled[i] = collations[i].toRules() == null
+                && SpelledNumberKeys.isText(computed.getColumns().get(i).getDataType())
+                && SpelledNumberKeys.isNumber(typeOf(outer.get(i)));
+            any |= spelled[i];
+        }
+        if (!any) {
+            return rows;
+        }
+        final List<ResultSet> every;
+        try {
+            every = executeSubquery(correlation.everyKeyQuery());
+        } catch (final RuntimeException unread) {
+            if (StatementCanceledException.endsStatement(unread)) {
+                throw unread;
+            }
+            return rows;
+        }
+        return every.isEmpty() || every.get(0) == null
+            || !SpelledNumberKeys.allSpelled(every.get(0).getRows(), spelled) ? rows
+            : SpelledNumberKeys.read(rows, spelled);
+    }
+
+    /** An outer key's static type, or null where it is not known. */
+    private DataType typeOf(final Expression outer) {
+        try {
+            return visitor.inferStaticType(outer);
+        } catch (final RuntimeException unknown) {
+            return null;
+        }
+    }
+
+    /**
      * The rows of a once-for-all query with each text key replaced by its form under its column's collation, so equal
      * keys under the collation hash alike ({@code 'A'} and {@code 'a'} under {@code 'en-ci'}); the rows as they are
      * where no key column carries a collation.
@@ -1297,9 +1478,23 @@ final class SubqueryEvaluator {
                 return null;
             }
             final CollationSpec rules = collations[i].toRules();
-            probe.add(rules == null ? values.get(i) : collatedForm(values.get(i), rules));
+            probe.add(rules != null ? collatedForm(values.get(i), rules)
+                : probeForm(values.get(i), outer.get(i), memo.cachedResult(query), i));
         }
         return holdsNull(probe) || comparesAsHeld(values, collations, memo.cachedResult(query)) ? probe : null;
+    }
+
+    /** An outer key beside a key column: a text beside a number as the number its digits spell, if they do. */
+    private Object probeForm(final Object value, final Expression outer, final List<ResultSet> computed,
+                             final int column) {
+        if (!(value instanceof String) || computed == null || computed.isEmpty()
+                || column >= computed.get(0).getColumns().size()
+                || !SpelledNumberKeys.isNumber(computed.get(0).getColumns().get(column).getDataType())
+                || !SpelledNumberKeys.isText(typeOf(outer))) {
+            return value;
+        }
+        final Object number = SpelledNumberKeys.numberOf((String) value);
+        return number == null ? value : number;
     }
 
     /**
@@ -1376,7 +1571,8 @@ final class SubqueryEvaluator {
      * member's fault in a row of a held key refuses the statement, whichever outer rows the query keeps, and one in a
      * row of a key the table does not hold is never met (live-verified). A key traced is one stored column of the
      * outer row, read directly or passed through a derived relation; any other key leaves every inner row. A table a
-     * row access policy guards, and a key column a masking or a projection policy reads, are not read for it.
+     * row access policy guards, one read AT or BEFORE a point, whose keys now are not the ones the outer rows hold,
+     * and a key column a masking or a projection policy reads, are not read for it.
      */
     private String heldKeysConjunct(final EqualityCorrelation correlation, final String key) {
         final String[] held = heldKeyColumn(correlation, key);
@@ -1390,11 +1586,13 @@ final class SubqueryEvaluator {
      */
     private String[] heldKeyColumn(final EqualityCorrelation correlation, final String key) {
         final List<Expression> outer = outerKeys.get(key);
-        if (correlation.keyCount() != 1 || outer == null || outer.size() != 1
-                || !(outer.get(0) instanceof ColumnReferenceExpression)) {
-            return null;
-        }
-        final ColumnReferenceExpression reference = (ColumnReferenceExpression) outer.get(0);
+        return correlation.keyCount() != 1 || outer == null || outer.size() != 1
+            || !(outer.get(0) instanceof ColumnReferenceExpression) ? null
+            : heldColumn((ColumnReferenceExpression) outer.get(0));
+    }
+
+    /** As above, for one column of the outer row. */
+    private String[] heldColumn(final ColumnReferenceExpression reference) {
         try {
             final Table owner = scopeRelationCarrying(reference.getTableName(), reference.getColumnName());
             if (owner == null) {
@@ -1411,8 +1609,9 @@ final class SubqueryEvaluator {
                 column = lineage.storedColumn();
             }
             final String table = stored.getQualifiedName();
-            if (table == null || column == null || stored.hasRowAccessPolicy()) {
-                // A table a row access policy guards is read through it, which may run this very membership again.
+            if (table == null || column == null || stored.hasRowAccessPolicy() || stored.getVersion() != null) {
+                // A table a row access policy guards is read through it, which may run this very membership again;
+                // one read AT or BEFORE a point holds other keys there than it holds now.
                 return null;
             }
             final TableColumn keyColumn = stored.columnAt(stored.getColumnIndex(column));
@@ -1590,6 +1789,10 @@ final class SubqueryEvaluator {
                 }
                 return set.hasNull() ? null : not;
             }
+            final Boolean converted = correlated ? null : heldAsNumber(value, subject, set, resultSet);
+            if (converted != null) {
+                return converted ? Boolean.valueOf(!not) : set.hasNull() ? null : Boolean.valueOf(not);
+            }
         }
 
         // Correlated, or a probe the index cannot settle: each member compared as value = member compares them.
@@ -1623,6 +1826,27 @@ final class SubqueryEvaluator {
             return !not;
         }
         return anyNull && !twoValued && !(nullsPassed && !anyValue) ? null : not;
+    }
+
+    /**
+     * Whether a number is among texts, or a text among numbers, which the comparison reads as numbers: looked up by
+     * the numbers the texts spell where each is written in plain digits. Null for any other text, which the comparison
+     * may refuse, and for a subject or members of another type: a VARIANT compares otherwise.
+     */
+    private Boolean heldAsNumber(final Object value, final Expression subject, final PreparedInSet set,
+                                 final ResultSet members) {
+        if (subject == null || !(value instanceof Number || value instanceof String)) {
+            return null;
+        }
+        final DataType memberType = members.getColumns().get(0).getDataType();
+        if (value instanceof Number) {
+            final PreparedInSet numbers = SpelledNumberKeys.isText(memberType) ? set.spelledNumbers() : null;
+            return numbers != null && numbers.answers(value) && SpelledNumberKeys.isNumber(typeOf(subject))
+                ? Boolean.valueOf(numbers.contains(value)) : null;
+        }
+        final Object number = SpelledNumberKeys.isNumber(memberType) ? SpelledNumberKeys.numberOf((String) value) : null;
+        return number != null && set.answers(number) && SpelledNumberKeys.isText(typeOf(subject))
+            ? Boolean.valueOf(set.contains(number)) : null;
     }
 
     /** Whether a query's column is a VARIANT. */
@@ -1686,7 +1910,7 @@ final class SubqueryEvaluator {
         if (!correlation.answersARowPerKeptRow() || correlation.getMemberItem() == null) {
             return NOT_KEYED;
         }
-        final String reach = reachOf(correlation, key, expr, false, true);
+        final String reach = reachOf(correlation, key, expr, false, true, false);
         final String membersQuery = correlation.membersQuery(reach == null ? heldKeysConjunct(correlation, key)
             : reach.isEmpty() ? null : reach);
         PreparedKeyedMembers members = memo.cachedKeyedMembers(membersQuery);
@@ -1697,7 +1921,7 @@ final class SubqueryEvaluator {
                 return NOT_KEYED;
             }
             final ExpressionCollation[] collations = keyCollations(computed, correlation.keyCount());
-            members = PreparedKeyedMembers.build(collatedRows(computed.getRows(), collations), correlation.keyCount(),
+            members = PreparedKeyedMembers.build(keyRows(key, correlation, computed, collations), correlation.keyCount(),
                 columnCollation(computed, correlation.keyCount()), answersVariants(computed, correlation.keyCount()));
             memo.recordKeyedMembers(membersQuery, members);
             memo.recordKeyCollations(membersQuery, collations);
@@ -1783,7 +2007,7 @@ final class SubqueryEvaluator {
             computedOnce(key + MEMBERS, correlation.membersQuery(besideKeyFilter(expr, correlation, key)), keys + 1,
                 keys, true);
         }
-        final String reach = reachOf(correlation, key, expr, false);
+        final String reach = reachOf(correlation, key, expr, false, false, not);
         if (reach == null) {
             return runsPerRow(key, memo);
         }
@@ -1799,7 +2023,7 @@ final class SubqueryEvaluator {
             }
             memo.recordComputedOnceVerdict(key, true);
             final ExpressionCollation[] collations = keyCollations(computed, keys);
-            rows = PreparedKeyedRows.build(collatedRows(computed.getRows(), collations), keys, computed.getColumns());
+            rows = PreparedKeyedRows.build(keyRows(key, correlation, computed, collations), keys, computed.getColumns());
             memo.recordKeyedRows(rowsQuery, rows);
             memo.recordKeyCollations(rowsQuery, collations);
         }
@@ -1946,7 +2170,7 @@ final class SubqueryEvaluator {
             }
             memo.recordComputedOnceVerdict(key, true);
             final ExpressionCollation[] collations = keyCollations(computed, keys);
-            rows = PreparedKeyedRows.build(collatedRows(computed.getRows(), collations), keys, computed.getColumns());
+            rows = PreparedKeyedRows.build(keyRows(key, correlation, computed, collations), keys, computed.getColumns());
             memo.recordKeyedRows(rowsQuery, rows);
             memo.recordKeyCollations(rowsQuery, collations);
         }
@@ -2135,8 +2359,10 @@ final class SubqueryEvaluator {
      * reads nothing of the outer row once the conditions the statistics settle are folded, by the statistics of the
      * tables it reads: a column whose rows hold no NULL, though declared nullable, and a number computed from such
      * columns. A NULL its WHERE or an inner join leaves out still counts, one a DELETE or an UPDATE removed does not.
-     * A column of one value, {@code SELECT 5 FROM t} or a column of a VALUES clause of one row,
-     * is compared as that value alone.
+     * A column of one value, {@code SELECT 5 FROM t}, {@code SELECT 'z'} or a column of a VALUES clause of one row,
+     * is compared as that value alone. A set operation is judged by its rule over its branches: two branches of
+     * constants answer no NULL, one constant twice included, and a UNION of a nullable column with a value that is not
+     * may (see {@link QueryExecutor#setOperationMayAnswerNull}).
      *
      * @param expr     the query
      * @param answered the rows it answered
@@ -2149,8 +2375,18 @@ final class SubqueryEvaluator {
             return false;
         }
         final ResultSetColumn own = answered.getColumns().get(0);
-        if (visitor.getQueryExecutor().readsOneValuesRow(expr.getSubquery())) {
+        final QueryExecutor queryExecutor = visitor.getQueryExecutor();
+        if (queryExecutor.readsOneValuesRow(expr.getSubquery())) {
             return false;   // a VALUES clause of one row: its column is one value
+        }
+        if (!readsOuterRow(expr)) {
+            final FrostlakeParser.SelectStatementContext parsed = queryExecutor.subqueryStatement(expr.getSubquery());
+            if (SelectItemAccessors.readsNoRelation(parsed)) {
+                return false;   // a select of no relation: one value, a text as a number
+            }
+            if (parsed != null && parsed.selectOperand().size() > 1) {
+                return !queryExecutor.setOperationMayAnswerNull(parsed);
+            }
         }
         if (columnAnswersNoNull(own, answered.getRowCount())) {
             return true;
@@ -2818,6 +3054,9 @@ final class SubqueryEvaluator {
         if (parsed != null && scalar && opensWithOuterAggregate(queryExecutor, parsed)) {
             throw unsupported(true, place);
         }
+        if (parsed != null && scalar) {
+            refuseDerivedItemOpening(queryExecutor, run, parsed);
+        }
         if (parsed != null && !(scalar && visitor.isCorrelationsPlanned()) && !outerHoldsOneRowAtMost(queryExecutor)) {
             final Set<String> outerNames = new HashSet<>();
             for (final String name : buildLateralContext().keySet()) {
@@ -2904,9 +3143,7 @@ final class SubqueryEvaluator {
         final Token nested = NestedSubqueryRefusalPlace.of(judged, query, rule);
         if (nested != null) {
             final SourcePosition at = RunningSubqueryText.place(nested);
-            return new UnsupportedSubqueryException(SqlCompilationError.of(
-                "Unsupported subquery type cannot be evaluated"
-                    + (at == null ? "" : " at line " + at.getLine() + ", position " + at.getCharPositionInLine())));
+            return UnsupportedSubqueryException.at(at);
         }
         if (NestedSubqueryRefusalPlace.standsInWhere(judged)
                 && NestedSubqueryRefusalPlace.unplacedAtDepthTwo(judged, query, rule)) {
@@ -2946,8 +3183,7 @@ final class SubqueryEvaluator {
             return UnsupportedSubqueryException.inside(called);
         }
         final SourcePosition at = ExpressionSource.resolve(place);
-        return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be evaluated"
-            + (at == null ? "" : " at line " + at.getLine() + ", position " + at.getCharPositionInLine())));
+        return UnsupportedSubqueryException.at(at);
     }
 
     /** An expression written back as text the rule can read, or null where it cannot be printed. */
@@ -3132,6 +3368,139 @@ final class SubqueryEvaluator {
     }
 
     /**
+     * Refuses an EXISTS whose body reads the value of a select item holding a scalar subquery that opens with the
+     * outer query's aggregate, whatever the tables hold: at the EXISTS where the body is DISTINCT, groups by the item
+     * or aggregates it, and at the subquery where a HAVING names the item or a set operation removes duplicates. An
+     * item no row reads spares it (all live-verified).
+     */
+    private void refuseReadItemOpening(final SubqueryExpression expr) {
+        final String key = memoKey(expr);
+        if (!readItemsJudged.add(key) || UnreadExistsSubqueries.waives(expr.getSubquery())) {
+            return;
+        }
+        final QueryExecutor queryExecutor = visitor.getQueryExecutor();
+        final FrostlakeParser.SelectStatementContext parsed = queryExecutor.subqueryStatement(expr.getSubquery());
+        final CorrelatedSubqueryRule rule = parsed == null ? null : catalogRowRule(queryExecutor);
+        if (rule == null) {
+            return;
+        }
+        final Set<String> unread = unreadItemSubqueries(expr);
+        final List<FrostlakeParser.SelectClauseContext> arms = rule.armsOf(parsed);
+        for (final FrostlakeParser.SelectClauseContext arm : arms) {
+            if (arm.FROM() == null || arm.selectList() == null) {
+                continue;
+            }
+            for (final FrostlakeParser.SelectItemContext item : arm.selectList().selectItem()) {
+                final FrostlakeParser.SelectStatementContext opening =
+                    itemOpening(queryExecutor, rule, arm, item, unread);
+                if (opening != null) {
+                    readItemsJudged.remove(key);
+                    throw arms.size() > 1 || CorrelatedSubqueryRule.namedByHaving(arm, item)
+                        ? unsupportedInside(expr, opening) : unsupported(false, expr.getPosition());
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses a scalar subquery reading one derived table without FROM whose item is a subquery opening with the outer
+     * query's aggregate, at that subquery: {@code (SELECT x FROM (SELECT (SELECT MAX(o.i) FROM g) AS x))}
+     * (live-verified).
+     */
+    private void refuseDerivedItemOpening(final QueryExecutor queryExecutor, final SubqueryExpression run,
+                                          final FrostlakeParser.SelectStatementContext parsed) {
+        final FrostlakeParser.SelectClauseContext clause = CorrelatedSubqueryRule.mainClause(parsed);
+        final FrostlakeParser.TableExpressionContext from = clause == null ? null : clause.tableExpression();
+        if (from == null || !from.joinClause().isEmpty() || from.tableReference().size() != 1
+                || from.tableReference(0).tableSource() == null
+                || from.tableReference(0).tableSource().selectStatement() == null) {
+            return;
+        }
+        final FrostlakeParser.SelectClauseContext derived =
+            CorrelatedSubqueryRule.mainClause(from.tableReference(0).tableSource().selectStatement());
+        if (derived == null || derived.FROM() != null || derived.selectList() == null) {
+            return;
+        }
+        final CorrelatedSubqueryRule rule = catalogRowRule(queryExecutor);
+        if (rule == null) {
+            return;
+        }
+        for (final FrostlakeParser.SelectItemContext item : derived.selectList().selectItem()) {
+            final FrostlakeParser.SelectStatementContext opening =
+                itemOpening(queryExecutor, rule, derived, item, Collections.<String>emptySet());
+            if (opening != null) {
+                throw unsupportedInside(run, opening);
+            }
+        }
+    }
+
+    /** The rule over this scope's row where every relation it is drawn from is a catalog table, or null. */
+    private CorrelatedSubqueryRule catalogRowRule(final QueryExecutor queryExecutor) {
+        final List<Table> relations = new ArrayList<>();
+        if (visitor.getMultiTableAllTables() != null && !visitor.getMultiTableAllTables().isEmpty()) {
+            relations.addAll(visitor.getMultiTableAllTables());
+        } else if (visitor.getTable() != null) {
+            relations.add(visitor.getTable());
+        }
+        if (relations.isEmpty()) {
+            return null;
+        }
+        for (final Table relation : relations) {
+            if (!relation.isCatalogResident()) {
+                return null;
+            }
+        }
+        final Set<String> outerNames = new HashSet<>();
+        for (final String name : buildLateralContext().keySet()) {
+            outerNames.add(name.toUpperCase(Locale.ROOT));
+        }
+        return new CorrelatedSubqueryRule(queryExecutor, outerNames, visitor.scopeRelations());
+    }
+
+    /**
+     * The scalar subquery a select item evaluates whatever its row holds that opens with the outer query's aggregate
+     * (see {@link CorrelatedSubqueryRule#opensWithOuterAggregate}), or null.
+     *
+     * @param unread the texts of the subqueries whose value no row reads
+     */
+    private static FrostlakeParser.SelectStatementContext itemOpening(final QueryExecutor queryExecutor,
+            final CorrelatedSubqueryRule rule, final FrostlakeParser.SelectClauseContext arm,
+            final FrostlakeParser.SelectItemContext item, final Set<String> unread) {
+        final ParserRuleContext value = SelectItemAccessors.getItemExpression(item);
+        final Set<String> evaluated = new HashSet<>();
+        if (value != null) {
+            final UnguardedSubqueryWalk walk = new UnguardedSubqueryWalk(null, null, true, false);
+            try {
+                ExpressionEvaluator.parse(ParseTreeText.getOriginalText(value)).accept(walk);
+            } catch (final RuntimeException unparsed) {
+                return null;   // left to the evaluation, which reports it
+            }
+            for (final SubqueryExpression nested : walk.subqueries()) {
+                if (!nested.isExistence() && !unread.contains(nested.getSubquery())) {
+                    evaluated.add(nested.getSubquery());
+                }
+            }
+        }
+        for (final FrostlakeParser.SelectStatementContext nested : rule.scalarSubqueriesOf(value)) {
+            if (evaluated.contains(ParseTreeText.getOriginalText(nested))
+                    && rule.opensWithOuterAggregate(Collections.singletonList(arm), nested)) {
+                return nested;
+            }
+        }
+        return null;
+    }
+
+    /** The refusal of {@link #unsupported} placed at a query nested in a subquery's own text. */
+    private UnsupportedSubqueryException unsupportedInside(final SubqueryExpression expr,
+                                                           final FrostlakeParser.SelectStatementContext nested) {
+        final SourcePosition body = ExpressionSource.resolve(expr.getQueryPosition());
+        final int line = nested.getStart().getLine();
+        final int column = nested.getStart().getCharPositionInLine();
+        return UnsupportedSubqueryException.at(body == null ? null : new SourcePosition(body.getLine() + line - 1,
+            line == 1 ? body.getCharPositionInLine() + column : column));
+    }
+
+    /**
      * What settles a condition of {@code clause}'s select items from the statistics of the one catalog table it reads,
      * or null where only a constant does: it reads anything else, its table holds no row, or its WHERE keeps no row
      * (see {@link UnguardedSubqueryWalk}). Over g holding 7 and 8, {@code (SELECT CASE WHEN g.v > 100 THEN (SELECT
@@ -3151,13 +3520,7 @@ final class SubqueryEvaluator {
         if (source == null || source.tableQualifiedName() == null) {
             return null;
         }
-        final Table table;
-        try {
-            table = queryExecutor.getCatalog().resolveTable(
-                SqlIdentifiers.canonicalText(source.tableQualifiedName().getText()));
-        } catch (final RuntimeException notATable) {
-            return null;
-        }
+        final Table table = queryExecutor.statisticsTable(source);
         if (table == null || !table.isCatalogResident()) {
             return null;
         }
@@ -3342,7 +3705,7 @@ final class SubqueryEvaluator {
             if (!relation.isCatalogResident()) {
                 continue;
             }
-            final long rows = queryExecutor.storedRowCount(relation.getQualifiedName());
+            final long rows = queryExecutor.storedRowCount(relation);
             if (rows < 0 || rows > 1) {
                 return false;
             }

@@ -53,6 +53,7 @@ import java.util.Map;
  *   SELECT (@st) + 1                'SELECT' 1, '@st' 9, ')' 17
  *   SELECT (@st || 'x')             'SELECT' 1, '@st' 9, ')' 19
  *   SELECT 1 FROM t WHERE (@st)     'SELECT' 1, '@st' 24
+ *   … WHERE a = (@st) AND a = (@st)  'SELECT' 1, '@st' 28, '@st' 42, ')' 46
  * </pre>
  */
 final class SqlUdfStageQueryLines {
@@ -102,14 +103,45 @@ final class SqlUdfStageQueryLines {
         if (named < 0) {
             return lines.toString();
         }
-        final Token token = tokens.get(named);
-        final FrostlakeParser.StageReferenceExprContext stage = stages.get(Integer.valueOf(token.getTokenIndex()));
+        Token token = tokens.get(named);
+        FrostlakeParser.StageReferenceExprContext stage = stages.get(Integer.valueOf(token.getTokenIndex()));
         lines.append('\n').append(sentence(token, stage == null ? token.getText() : unbrokenText(stage, body)));
         if (stage != null && !standsWhole(tokens, named, stageEnd(tokens, stage))) {
+            for (int next = nextOperand(tokens, named, stages); next >= 0; next = nextOperand(tokens, named, stages)) {
+                named = next;
+                token = tokens.get(named);
+                stage = stages.get(Integer.valueOf(token.getTokenIndex()));
+                lines.append('\n').append(sentence(token, unbrokenText(stage, body)));
+            }
             final Token close = refusedClose(tokens, named, stageEnd(tokens, stage));
             lines.append('\n').append(close == null ? frameEnd(body) : sentence(close, close.getText()));
         }
         return lines.toString();
+    }
+
+    /**
+     * The next stage the reading meets after the bracketed one at {@code named}: the first in a bracket of its own of
+     * the predicates an AND or an OR joins to the one it stands in, or -1.
+     */
+    private static int nextOperand(final List<Token> tokens, final int named,
+                                   final Map<Integer, FrostlakeParser.StageReferenceExprContext> stages) {
+        final int open = enclosingOpen(tokens, named);
+        final int close = open < 0 ? -1 : matchingClose(tokens, open);
+        if (close < 0 || close + 1 >= tokens.size()) {
+            return -1;
+        }
+        final int joined = tokens.get(close + 1).getType();
+        if (joined != FrostlakeLexer.AND && joined != FrostlakeLexer.OR) {
+            return -1;
+        }
+        final int around = enclosingOpen(tokens, open);
+        for (int i = close + 2; i < tokens.size(); i++) {
+            if (stages.containsKey(Integer.valueOf(tokens.get(i).getTokenIndex()))) {
+                final int bracket = enclosingOpen(tokens, i);
+                return bracket == i - 1 && enclosingOpen(tokens, bracket) == around ? i : -1;
+            }
+        }
+        return -1;
     }
 
     /**

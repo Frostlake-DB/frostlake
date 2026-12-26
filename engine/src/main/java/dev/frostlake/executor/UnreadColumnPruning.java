@@ -19,13 +19,17 @@ package dev.frostlake.executor;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
 import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.CastExpression;
+import dev.frostlake.executor.expressions.ConstantProductFold;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.UnaryOperationExpression;
 import dev.frostlake.executor.expressions.UnaryOperator;
 import dev.frostlake.functions.FunctionRegistry;
+import dev.frostlake.metastore.model.Table;
+import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.KeyContexts;
+import dev.frostlake.values.ValueRange;
 
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
@@ -34,6 +38,7 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -57,8 +62,8 @@ import java.util.WeakHashMap;
  * read a column without naming it prunes nothing: a star other than COUNT(*), a positional $n, a NATURAL
  * join, PIVOT or UNPIVOT, IDENTIFIER().
  *
- * <p>The body is pruned only where a blank cannot change which rows it produces: no DISTINCT, no
- * hierarchical query, no aggregate without GROUP BY, no GROUP BY ALL, no ordinal GROUP BY or ORDER BY key,
+ * <p>The body is pruned only where a blank cannot change which rows it produces: under a DISTINCT only an item
+ * holding one constant in every arm, which tells no two rows apart (live-verified), no hierarchical query, no aggregate without GROUP BY, no GROUP BY ALL, no ordinal GROUP BY or ORDER BY key,
  * and nothing but UNION ALL between its arms. An item the body names elsewhere is kept, unless only other
  * pruned items name it, and so is an item holding a window call in an arm with a QUALIFY.
  */
@@ -92,6 +97,10 @@ final class UnreadColumnPruning {
     private static final Map<ParseTree, Set<String>> READ_WHOLE = new WeakHashMap<ParseTree, Set<String>>();
     private static final Map<ParseTree, Set<String>> READ_BESIDE = new WeakHashMap<ParseTree, Set<String>>();
     private static final Map<ParseTree, Set<String>> READ_OUTSIDE_ORDER = new WeakHashMap<ParseTree, Set<String>>();
+    private static final Map<ParseTree, Set<String>> READ_OUTSIDE_FILTERS = new WeakHashMap<ParseTree, Set<String>>();
+
+    /** The digits a number written out holds at most. */
+    private static final int LITERAL_DIGITS = 38;
 
     private UnreadColumnPruning() {
     }
@@ -154,9 +163,11 @@ final class UnreadColumnPruning {
     }
 
     /**
-     * {@link #namesRead(ParserRuleContext, ParseTree)} with the statement's own ORDER BY keys left out as well: a
-     * column read only there and holding a constant orders nothing, and live drops such a key before it prunes, so
-     * {@code SELECT y FROM (SELECT <constant> AS x, 1 AS y) ORDER BY x} never computes x (live-verified).
+     * {@link #namesRead(ParserRuleContext, ParseTree)} with the statement's own ORDER BY keys that are a column alone
+     * left out as well: a column read only there and holding a constant orders nothing, and live drops such a key
+     * before it prunes, so {@code SELECT y FROM (SELECT <constant> AS x, 1 AS y) ORDER BY x} never computes x
+     * (live-verified). A key computed from the column orders by its value, and so does the column alone where an
+     * outer join answers NULL for it on some rows.
      *
      * @param reference where the statement names the relation
      * @param exclude   the body to leave out
@@ -174,16 +185,117 @@ final class UnreadColumnPruning {
         final Set<String> names = new HashSet<String>();
         final Set<ParseTree> skipped = new HashSet<ParseTree>();
         skipped.add(exclude);
-        statementOrderKeys(root, skipped);
+        if (!joinsOuter(root)) {
+            statementOrderKeys(root, skipped);
+        }
         return keep(READ_OUTSIDE_ORDER, exclude, collect(root, names, skipped) ? names : null);
     }
 
-    /** Adds every query's own ORDER BY clause under {@code node}; a window's or WITHIN GROUP's is not one. */
+    /**
+     * {@link #namesReadOutsideOrder} with the WHERE conjuncts left out as well that test a column for NULL or compare
+     * it with a number written out: live folds such a test of a constant before it reads the column, so {@code SELECT
+     * y FROM (SELECT <constant> AS x, 1 AS y) WHERE x > 0} never computes x (live-verified).
+     *
+     * @param reference where the statement names the relation
+     * @param exclude   the body to leave out
+     * @return the names read elsewhere, or null when the statement can read a column unnamed
+     */
+    static Set<String> namesReadOutsideFilters(final ParserRuleContext reference, final ParseTree exclude) {
+        ParseTree root = reference;
+        while (root.getParent() != null) {
+            root = root.getParent();
+        }
+        final Set<String> known = kept(READ_OUTSIDE_FILTERS, exclude);
+        if (known != null) {
+            return known == UNNAMED ? null : known;
+        }
+        final Set<String> names = new HashSet<String>();
+        final Set<ParseTree> skipped = new HashSet<ParseTree>();
+        skipped.add(exclude);
+        if (!joinsOuter(root)) {
+            statementOrderKeys(root, skipped);
+        }
+        constantTests(root, skipped);
+        return keep(READ_OUTSIDE_FILTERS, exclude, collect(root, names, skipped) ? names : null);
+    }
+
+    /** Adds every WHERE conjunct under {@code node} that tests a column for NULL or compares it with a number. */
+    private static void constantTests(final ParseTree node, final Set<ParseTree> found) {
+        if (node instanceof FrostlakeParser.WhereClauseContext) {
+            constantTestsOf(((FrostlakeParser.WhereClauseContext) node).booleanExpr(), found);
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            constantTests(node.getChild(i), found);
+        }
+    }
+
+    private static void constantTestsOf(final ParseTree condition, final Set<ParseTree> found) {
+        if (condition instanceof FrostlakeParser.AndExprContext) {
+            constantTestsOf(((FrostlakeParser.AndExprContext) condition).booleanExpr(0), found);
+            constantTestsOf(((FrostlakeParser.AndExprContext) condition).booleanExpr(1), found);
+            return;
+        }
+        final FrostlakeParser.ExpressionContext test = condition instanceof FrostlakeParser.ValueExprContext
+            ? ((FrostlakeParser.ValueExprContext) condition).expression() : null;
+        if (test instanceof FrostlakeParser.IsNullExprContext
+                && ((FrostlakeParser.IsNullExprContext) test).expression() instanceof FrostlakeParser.QualifiedNameExprContext) {
+            found.add(condition);
+        } else if (test instanceof FrostlakeParser.ComparisonExprContext) {
+            final FrostlakeParser.ExpressionContext left = ((FrostlakeParser.ComparisonExprContext) test).expression(0);
+            final FrostlakeParser.ExpressionContext right = ((FrostlakeParser.ComparisonExprContext) test).expression(1);
+            if (left instanceof FrostlakeParser.QualifiedNameExprContext && isNumber(right)
+                    || right instanceof FrostlakeParser.QualifiedNameExprContext && isNumber(left)) {
+                found.add(condition);
+            }
+        }
+    }
+
+    /** Whether an operand is a number written out. */
+    private static boolean isNumber(final FrostlakeParser.ExpressionContext operand) {
+        return operand instanceof FrostlakeParser.LiteralExprContext
+            && (operand.getStart().getType() == FrostlakeParser.INTEGER_LITERAL
+                || operand.getStart().getType() == FrostlakeParser.FLOAT_LITERAL);
+    }
+
+    /** Whether a join under {@code node} extends rows with NULLs. */
+    private static boolean joinsOuter(final ParseTree node) {
+        if (node instanceof FrostlakeParser.OuterJoinColumnExprContext) {
+            return true;
+        }
+        if (node instanceof FrostlakeParser.JoinClauseContext) {
+            final FrostlakeParser.JoinClauseContext join = (FrostlakeParser.JoinClauseContext) node;
+            final FrostlakeParser.JoinTypeContext type = join.joinType();
+            if (join.ASOF() != null
+                    || type != null && (type.LEFT() != null || type.RIGHT() != null || type.FULL() != null)) {
+                return true;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (joinsOuter(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Adds every key of a query's own ORDER BY under {@code node} that is a column alone; a window's or WITHIN
+     * GROUP's is not one.
+     */
     private static void statementOrderKeys(final ParseTree node, final Set<ParseTree> found) {
         if (node instanceof FrostlakeParser.OrderByClauseContext
                 && node.getParent() instanceof FrostlakeParser.SelectStatementContext) {
-            found.add(node);
-            return;
+            for (final FrostlakeParser.OrderItemContext key
+                    : ((FrostlakeParser.OrderByClauseContext) node).orderItem()) {
+                ParseTree value = key.booleanExpr();
+                while (value != null && !(value instanceof FrostlakeParser.QualifiedNameExprContext)
+                        && value.getChildCount() == 1) {
+                    value = value.getChild(0);
+                }
+                if (value instanceof FrostlakeParser.QualifiedNameExprContext) {
+                    found.add(key);
+                }
+            }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             statementOrderKeys(node.getChild(i), found);
@@ -200,7 +312,7 @@ final class UnreadColumnPruning {
      */
     static String pruned(final String text, final FrostlakeParser.SelectStatementContext body,
                          final List<String> names, final Set<String> read, final FunctionRegistry functions) {
-        return pruned(text, body, names, read, null, functions);
+        return pruned(text, body, names, read, null, null, functions);
     }
 
     /**
@@ -208,10 +320,13 @@ final class UnreadColumnPruning {
      * BY key (see {@link #namesReadOutsideOrder}).
      *
      * @param readOutsideOrder what the reader reads outside its ORDER BY keys, or null to keep every key
+     * @param readOutsideFilters what it reads outside its tests of a column against a constant too (see {@link
+     *     #namesReadOutsideFilters}), or null to compute the columns tested; one holding a constant is written as
+     *     the number it holds
      */
     static String pruned(final String text, final FrostlakeParser.SelectStatementContext body,
                          final List<String> names, final Set<String> read, final Set<String> readOutsideOrder,
-                         final FunctionRegistry functions) {
+                         final Set<String> readOutsideFilters, final FunctionRegistry functions) {
         if (!prunable(body, functions)) {
             return null;
         }
@@ -219,15 +334,26 @@ final class UnreadColumnPruning {
         final List<FrostlakeParser.SelectItemContext> heads = arms.get(0).selectClause().selectList().selectItem();
         final List<Integer> unread = new ArrayList<Integer>();
         final List<String> unreadNames = new ArrayList<String>();
+        final Map<String, String> tested = new HashMap<String, String>();
+        final boolean distinct = holdsDistinctArm(arms);
         for (int i = 0; i < heads.size(); i++) {
             final String name = names != null ? (i < names.size() ? names.get(i) : null) : nameOf(heads.get(i));
-            if (name != null && (!read.contains(name.toUpperCase(Locale.ROOT))
-                    || readOutsideOrder != null && !readOutsideOrder.contains(name.toUpperCase(Locale.ROOT))
-                        && constantInEveryArm(arms, i))
+            if (name == null) {
+                continue;
+            }
+            final String column = name.toUpperCase(Locale.ROOT);
+            final String number = readOutsideFilters != null && !readOutsideFilters.contains(column)
+                && readOutsideOrder != null && readOutsideOrder.contains(column) && constantInEveryArm(arms, i)
+                ? numberHeld(itemAt(arms.get(0), i), functions) : null;
+            if ((number != null || !read.contains(column) && (!distinct || constantInEveryArm(arms, i))
+                    || readOutsideOrder != null && !readOutsideOrder.contains(column) && constantInEveryArm(arms, i))
                     && expressionInEveryArm(arms, i)
                     && !windowForQualify(arms, i)) {
                 unread.add(i);
                 unreadNames.add(name);
+                if (number != null) {
+                    tested.put(name, number);
+                }
             }
         }
         // An unread item the body names elsewhere stays, unless only items pruned too name it.
@@ -258,7 +384,8 @@ final class UnreadColumnPruning {
         for (int k = 0; k < unread.size(); k++) {
             for (final FrostlakeParser.SelectOperandContext arm : arms) {
                 items.add(itemAt(arm, unread.get(k)));
-                replacements.add("NULL AS " + quoted(unreadNames.get(k)));
+                final String number = tested.get(unreadNames.get(k));
+                replacements.add((number == null ? "NULL" : number) + " AS " + quoted(unreadNames.get(k)));
             }
         }
         // Blank from the last item back, so every earlier offset stays valid.
@@ -366,6 +493,13 @@ final class UnreadColumnPruning {
                 || node instanceof FrostlakeParser.ObjectStarItemContext) {
             return false;
         }
+        if (node instanceof FrostlakeParser.TableReferenceContext
+                && ((FrostlakeParser.TableReferenceContext) node).identifierList() != null
+                && ((FrostlakeParser.TableReferenceContext) node).tableSource().tableQualifiedName() != null) {
+            // FROM v s (x, y): the statement names the view's or the common table expression's columns by names of its
+            // own, which say nothing of the names they have there.
+            return false;
+        }
         for (int i = 0; i < node.getChildCount(); i++) {
             final ParseTree child = node.getChild(i);
             if (!definesName(node, child) && !collect(child, names, skipped)) {
@@ -444,7 +578,7 @@ final class UnreadColumnPruning {
         }
         for (final FrostlakeParser.SelectOperandContext arm : body.selectOperand()) {
             final FrostlakeParser.SelectClauseContext clause = arm.selectClause();
-            if (clause == null || clause.DISTINCT() != null || clause.connectByClause() != null) {
+            if (clause == null || clause.connectByClause() != null) {
                 return false;
             }
             final FrostlakeParser.GroupByClauseContext groupBy = clause.groupByClause();
@@ -503,6 +637,36 @@ final class UnreadColumnPruning {
         return tokens.size() == 1 && tokens.get(0).getSymbol().getType() == FrostlakeParser.INTEGER_LITERAL;
     }
 
+    private static boolean holdsDistinctArm(final List<FrostlakeParser.SelectOperandContext> arms) {
+        for (final FrostlakeParser.SelectOperandContext arm : arms) {
+            if (arm.selectClause().DISTINCT() != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The number a computed constant holds, written out, or null where it is a literal already, holds none, or is
+     * longer written out than as it stands.
+     */
+    private static String numberHeld(final ParserRuleContext item, final FunctionRegistry functions) {
+        final ParserRuleContext value = ((FrostlakeParser.ExprItemContext) item).booleanExpr();
+        final String written = ParseTreeText.getOriginalText(value);
+        final Expression constant = ExpressionEvaluator.parse(written);
+        if (constant instanceof LiteralExpression) {
+            return null;
+        }
+        final ValueRange held = new ExpressionEvaluator(new Table("DUMMY", new ArrayList<TableColumn>(), false),
+            functions, null, null).inferStaticRange(constant);
+        if (!ConstantProductFold.pins(held) || held.getMin().signum() < 0
+                || held.getMin().precision() - Math.min(0, held.getMin().scale()) > LITERAL_DIGITS) {
+            return null;
+        }
+        final String number = held.getMin().toPlainString();
+        return number.length() > written.length() ? null : number;
+    }
+
     private static boolean expressionInEveryArm(final List<FrostlakeParser.SelectOperandContext> arms, final int index) {
         for (final FrostlakeParser.SelectOperandContext arm : arms) {
             final List<FrostlakeParser.SelectItemContext> items = arm.selectClause().selectList().selectItem();
@@ -539,16 +703,21 @@ final class UnreadColumnPruning {
         return false;
     }
 
-    /** Whether the item at {@code index} is a constant of literals in every arm. */
+    /** Whether the item at {@code index} is one constant of literals, written alike in every arm. */
     private static boolean constantInEveryArm(final List<FrostlakeParser.SelectOperandContext> arms, final int index) {
+        String first = null;
         for (final FrostlakeParser.SelectOperandContext arm : arms) {
             final ParserRuleContext item = itemAt(arm, index);
             if (!(item instanceof FrostlakeParser.ExprItemContext)) {
                 return false;
             }
             try {
-                if (!literalTree(ExpressionEvaluator.parse(
-                        ParseTreeText.getOriginalText(((FrostlakeParser.ExprItemContext) item).booleanExpr())))) {
+                final String written =
+                    ParseTreeText.getOriginalText(((FrostlakeParser.ExprItemContext) item).booleanExpr());
+                if (first == null) {
+                    first = written;
+                }
+                if (!written.equals(first) || !literalTree(ExpressionEvaluator.parse(written))) {
                     return false;
                 }
             } catch (final RuntimeException unreadable) {
@@ -586,7 +755,7 @@ final class UnreadColumnPruning {
     }
 
     /** The column a select item names: its alias, or a bare column reference's own name; null otherwise. */
-    private static String nameOf(final FrostlakeParser.SelectItemContext item) {
+    static String nameOf(final FrostlakeParser.SelectItemContext item) {
         if (!(item instanceof FrostlakeParser.ExprItemContext)) {
             return null;
         }

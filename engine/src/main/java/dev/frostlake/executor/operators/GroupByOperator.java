@@ -17,12 +17,14 @@
 package dev.frostlake.executor.operators;
 
 import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.MemoryMark;
 import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.executor.expressions.AggregateOuterRow;
 import dev.frostlake.executor.expressions.CollatedKey;
 import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.executor.expressions.Expression;
+import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
 import dev.frostlake.executor.expressions.SortKeyRole;
 import dev.frostlake.executor.expressions.VolatileCalls;
@@ -30,6 +32,10 @@ import dev.frostlake.storage.Row;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -49,6 +55,8 @@ import java.util.Map;
  */
 public class GroupByOperator implements Operator {
     private static final Logger logger = LoggerFactory.getLogger(GroupByOperator.class);
+    /** The bytes the list of a group's rows takes, about, before the rows. */
+    private static final int ROWS_OF_A_GROUP = 80;
 
     private final List<String> groupByExpressions;
     private final List<String> selectExpressions;
@@ -267,6 +275,7 @@ public class GroupByOperator implements Operator {
     public List<Row> execute(final List<Row> input, final OperatorContext context) {
         // The aggregates' arguments read the row around this query too (see AggregateOuterRow).
         final Map<String, Object> displacedOuter = AggregateOuterRow.begin(outerBindings);
+        final Object[] displacedFilters = OuterFilters.beginAggregates();
         try {
             if (implicitGrouping) {
                 return executeImplicitGrouping(input);
@@ -274,6 +283,7 @@ public class GroupByOperator implements Operator {
             rejectFileGroupKeys(context);
             return executeExplicitGrouping(input);
         } finally {
+            OuterFilters.endSelectList(displacedFilters);
             AggregateOuterRow.end(displacedOuter);
         }
     }
@@ -343,7 +353,7 @@ public class GroupByOperator implements Operator {
         if (groupRowsSink != null) {
             groupRowsSink.add(read);
         }
-        return List.of(new Row(resultValues));
+        return List.of(QueryMemory.charge(new Row(resultValues), read.isEmpty() ? null : read.get(0)));
     }
 
     /**
@@ -371,6 +381,7 @@ public class GroupByOperator implements Operator {
         // grouping read, not by the row's place in its group (see RowOrdinal.beginScan).
         final Map<Row, Long> positions = itemsReadRowPlace() ? new IdentityHashMap<Row, Long>() : null;
 
+        QueryMemory.gatherRows(input.size());
         for (int rowIndex = 0; rowIndex < input.size(); rowIndex++) {
             final Row row = input.get(rowIndex);
             if (positions != null && !positions.containsKey(row)) {
@@ -389,6 +400,9 @@ public class GroupByOperator implements Operator {
             if (bucket == null) {
                 bucket = new ArrayList<>();
                 groups.put(groupKey, bucket);
+                if (QueryMemory.isLimited()) {
+                    gatherGroup(groupKey, row);
+                }
                 if (keepsFormedBy) {
                     formedBy.put(groupKey, computed);
                 }
@@ -401,6 +415,15 @@ public class GroupByOperator implements Operator {
             return groupedRows(input, parsedGroupBy, groups, formedBy, volatileKeys);
         } finally {
             RowOrdinal.endScan(displacedScan);
+        }
+    }
+
+    /** Counts a group just formed: its key, the values of it the row does not hold, and the list of its rows. */
+    private static void gatherGroup(final List<Object> key, final Row row) {
+        QueryMemory.gatherKey(key, null);
+        QueryMemory.gatherBytes(ROWS_OF_A_GROUP);
+        for (final Object value : key) {
+            QueryMemory.gather(value, row);
         }
     }
 
@@ -445,7 +468,7 @@ public class GroupByOperator implements Operator {
         final List<Row> result = new ArrayList<>();
 
         for (final Map.Entry<List<Object>, List<Row>> entry : groups.entrySet()) {
-            final List<Row> groupRows = entry.getValue();
+            final List<Row> groupRows = withLeastOffsetFirst(entry.getKey(), entry.getValue(), parsedGroupBy);
             final List<Object> resultValues = new ArrayList<>();
 
             beginGroupAliases();
@@ -466,7 +489,7 @@ public class GroupByOperator implements Operator {
                 publishGroupAlias(i, value);
             }
 
-            result.add(QueryMemory.charged(new Row(resultValues)));
+            result.add(QueryMemory.charge(new Row(resultValues), groupRows.isEmpty() ? null : groupRows.get(0)));
             if (groupRowsSink != null) {
                 groupRowsSink.add(groupRows);
             }
@@ -482,7 +505,7 @@ public class GroupByOperator implements Operator {
                 remainderValues.add(value);
                 publishGroupAlias(i, value);
             }
-            result.add(QueryMemory.charged(new Row(remainderValues)));
+            result.add(QueryMemory.charge(new Row(remainderValues), null));
             if (groupRowsSink != null) {
                 groupRowsSink.add(read);
             }
@@ -582,6 +605,49 @@ public class GroupByOperator implements Operator {
         return -1;
     }
 
+    /** The offset from UTC a TIMESTAMP_TZ value carries, or null for any other value. */
+    private static ZoneOffset offsetOf(final Object value) {
+        return value instanceof OffsetDateTime ? ((OffsetDateTime) value).getOffset()
+            : value instanceof ZonedDateTime ? ((ZonedDateTime) value).getOffset() : null;
+    }
+
+    /**
+     * A group's rows, the one its items read a TIMESTAMP_TZ key from first: equal instants written at several offsets
+     * are one group, which reports the value at the smallest offset whichever row came first. Over {@code 2024-01-04
+     * 10:00 +01:00} and {@code 2024-01-04 09:00 Z} the group is {@code 09:00 Z} in either order (live-verified).
+     *
+     * @param key           the group's key, an instant for a TIMESTAMP_TZ
+     * @param groupRows     the group's rows as they came
+     * @param parsedGroupBy the key's expressions
+     * @return the rows as they came where they are written at one offset, or a list opening with the row reported
+     */
+    private List<Row> withLeastOffsetFirst(final List<Object> key, final List<Row> groupRows,
+                                           final List<Expression> parsedGroupBy) {
+        if (groupRows.size() < 2) {
+            return groupRows;
+        }
+        for (int k = 0; k < key.size() && k < parsedGroupBy.size(); k++) {
+            if (!(key.get(k) instanceof Instant)) {
+                continue;
+            }
+            int least = 0;
+            ZoneOffset smallest = null;
+            for (int i = 0; i < groupRows.size(); i++) {
+                final ZoneOffset offset = offsetOf(columnEvaluator.evaluate(parsedGroupBy.get(k), groupRows.get(i)));
+                if (offset != null && (smallest == null || offset.getTotalSeconds() < smallest.getTotalSeconds())) {
+                    least = i;
+                    smallest = offset;
+                }
+            }
+            if (least > 0) {
+                final List<Row> reordered = new ArrayList<>(groupRows);
+                reordered.add(0, reordered.remove(least));
+                return reordered;
+            }
+        }
+        return groupRows;
+    }
+
     /** The value a collated group reports: the smallest of its key's values by raw text. */
     private Object reportedKeyValue(final List<Row> groupRows, final Expression key) {
         Object reported = null;
@@ -605,7 +671,16 @@ public class GroupByOperator implements Operator {
         // cell in a query that answered. The one shape that legitimately yields NULL here, a
         // super-group subtotal's item over a dimension that row aggregates away, is now a NULL that
         // is PUBLISHED for it (see presetNullAliases) rather than a failure that was swallowed.
-        return aggregateEvaluator.evaluate(index, groupRows);
+        // What the item gathered of its group is let go with it; its value stays.
+        final MemoryMark mark = QueryMemory.beginGathering();
+        final Object value;
+        try {
+            value = aggregateEvaluator.evaluate(index, groupRows);
+        } finally {
+            QueryMemory.backTo(mark);
+        }
+        QueryMemory.chargeAggregate(value, groupRows);
+        return value;
     }
 
     /**

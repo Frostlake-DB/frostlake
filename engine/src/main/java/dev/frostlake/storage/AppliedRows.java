@@ -50,16 +50,17 @@ public final class AppliedRows {
     }
 
     /**
-     * Replaces a row.
+     * Replaces rows.
      *
-     * @param index the row's position
-     * @param row   its new image
+     * @param indices their positions, each once
+     * @param images  their new images, index-aligned
      */
-    public void update(final int index, final Row row) {
-        final Row before = table.getRow(index);
-        replacedAt.add(Integer.valueOf(index));
-        replaced.add(before);
-        table.update(index, row);
+    public void updateAll(final List<Integer> indices, final List<Row> images) {
+        for (final Integer index : indices) {
+            replacedAt.add(index);
+            replaced.add(table.getRow(index.intValue()));
+        }
+        table.updateAll(indices, images);
     }
 
     /**
@@ -83,12 +84,12 @@ public final class AppliedRows {
     }
 
     /**
-     * Adds a row whose keys the commit has judged (see {@link TableStorage#requireApplicable}).
+     * Adds rows whose keys the commit has judged (see {@link TableStorage#requireApplicable}).
      *
-     * @param row the row
+     * @param rows the rows
      */
-    public void append(final Row row) {
-        table.append(row);
+    public void appendAll(final List<Row> rows) {
+        table.appendAll(rows);
     }
 
     /** Takes everything back: the table holds the rows it held, each where it stood and under its identity. */

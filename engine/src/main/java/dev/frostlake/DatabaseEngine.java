@@ -22,13 +22,18 @@ import dev.frostlake.executor.ApartRecording;
 import dev.frostlake.executor.CallDepth;
 import dev.frostlake.executor.DynamicTableLogSink;
 import dev.frostlake.executor.DynamicTableRefreshReplay;
+import dev.frostlake.executor.HeapGuard;
 import dev.frostlake.executor.InheritedSessionParameters;
 import dev.frostlake.executor.LoneRefreshRequest;
 import dev.frostlake.executor.OwnSessionStatementSink;
+import dev.frostlake.executor.ParallelDmlRequest;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.QueryResultCache;
+import dev.frostlake.executor.ReadsLog;
+import dev.frostlake.executor.RecordedReads;
 import dev.frostlake.executor.ReplayedRefresh;
 import dev.frostlake.executor.SqlCompilationError;
+import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.executor.StatementBoundaries;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StatementNesting;
@@ -43,11 +48,15 @@ import dev.frostlake.metastore.BuiltInObjects;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CounterDraw;
 import dev.frostlake.metastore.LoggedStatementText;
+import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.SecretLiteralMask;
 import dev.frostlake.metastore.StatementAnswers;
 import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.metastore.TemporaryObjects;
+import dev.frostlake.metastore.model.Alert;
+import dev.frostlake.metastore.model.AlertExecution;
+import dev.frostlake.metastore.model.AlertState;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.metastore.model.RefreshTrigger;
@@ -55,16 +64,26 @@ import dev.frostlake.metastore.model.RefreshTriggers;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.Table;
+import dev.frostlake.metastore.model.Task;
+import dev.frostlake.metastore.model.TaskExecution;
+import dev.frostlake.metastore.model.TaskState;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.parser.SqlSyntaxException;
 import dev.frostlake.persistence.AppliedRefresh;
 import dev.frostlake.persistence.AutoSaveGuard;
 import dev.frostlake.persistence.CatalogSnapshot;
 import dev.frostlake.persistence.CheckpointDebt;
+import dev.frostlake.persistence.CheckpointFiles;
+import dev.frostlake.persistence.CheckpointRule;
+import dev.frostlake.persistence.CheckpointStore;
 import dev.frostlake.persistence.CounterMark;
+import dev.frostlake.persistence.DataDirectory;
+import dev.frostlake.persistence.DataDirectoryException;
 import dev.frostlake.persistence.DatabaseCopy;
 import dev.frostlake.persistence.InterruptHold;
+import dev.frostlake.persistence.LaterLogException;
 import dev.frostlake.persistence.LoggedRefreshRecord;
+import dev.frostlake.persistence.LoggedRun;
 import dev.frostlake.persistence.MemoryTableDataStore;
 import dev.frostlake.persistence.PersistenceManager;
 import dev.frostlake.persistence.PurgedFileHold;
@@ -74,6 +93,8 @@ import dev.frostlake.persistence.RefreshRowsFiles;
 import dev.frostlake.persistence.ReplicaRefreshFiles;
 import dev.frostlake.persistence.ReplicaRefreshListener;
 import dev.frostlake.persistence.ReplicaRefreshOutcome;
+import dev.frostlake.persistence.RestoredData;
+import dev.frostlake.persistence.RunSnapshots;
 import dev.frostlake.persistence.WalRecord;
 import dev.frostlake.persistence.WalRecordType;
 import dev.frostlake.persistence.WalReplayFailure;
@@ -95,6 +116,8 @@ import dev.frostlake.stream.StreamManager;
 import dev.frostlake.system.SystemViews;
 import dev.frostlake.task.TaskExecutor;
 import dev.frostlake.task.TaskScheduler;
+import dev.frostlake.transaction.AppendedRecord;
+import dev.frostlake.transaction.DataHeldOutcome;
 import dev.frostlake.transaction.EngineLockRelease;
 import dev.frostlake.transaction.OptimisticWrite;
 import dev.frostlake.transaction.ScriptedRequest;
@@ -119,6 +142,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -137,6 +161,9 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public class DatabaseEngine {
 
+    /** What a logged statement's context names the task it ran in the body of, and its graph run's configuration, by. */
+    private static final String IN_TASK = "#task";
+    private static final String IN_TASK_CONFIG = "#task-config";
     /** How long a shutdown lets the statements still running go on before it cancels them. */
     private static final long SHUTDOWN_GRACE_MILLIS = 3_000L;
     /** How long it waits for the canceled ones. */
@@ -144,9 +171,17 @@ public class DatabaseEngine {
 
     private static final Logger logger = LoggerFactory.getLogger(DatabaseEngine.class);
 
-    /** The refusal of a statement that writes while applied work is missing from the write-ahead log. */
+    /** The refusal of a statement while applied work is missing from the write-ahead log. */
     private static final String LOG_BEHIND_REFUSAL = "The write-ahead log could not record work already applied, and"
-        + " no checkpoint could be written since; no statement that writes runs until one is";
+        + " no checkpoint could be written since; no statement runs until one is, but for a COMMIT or a ROLLBACK";
+    /** The refusal of a COMMIT then. */
+    private static final String COMMIT_BEHIND_REFUSAL = "Failed to commit transaction: the write-ahead log does not hold"
+        + " work applied before it, which a restart would lose from under it; the transaction was rolled back";
+    /** What the failure of work that is applied and not logged ends with. */
+    private static final String STANDS_UNLOGGED = "; its work is applied and not on the disk: a restart loses it unless a"
+        + " checkpoint is written before";
+    /** How many times as long as a checkpoint that failed took no read tries the next. */
+    private static final long BEHIND_READS_WAIT = 10L;
 
     /** The refusal of a statement that reaches the engine once it has shut down. */
     public static final String SHUT_DOWN_REFUSAL = "The engine has shut down: the statement was not run";
@@ -222,6 +257,22 @@ public class DatabaseEngine {
     private final AtomicLong walAppends = new AtomicLong();
     private long checkpointSeq = 0;       // monotonic sequence for naming checkpoint snapshot directories
 
+    /** When a checkpoint pays, where durability.checkpointInterval leaves it to the engine. */
+    private final CheckpointRule checkpointRule = new CheckpointRule();
+    /** See {@link #checkpoints()}. */
+    private CheckpointStore checkpointStore;
+    /** The directory the engine keeps its data in, held until it shuts down; null where none is named. */
+    private DataDirectory dataDirectory;
+    /** The write-ahead log's directory, locked against a second process, where no data directory is named; or null. */
+    private DataDirectory logDirectory;
+    /** What the engine found there as it started; null without a data directory. */
+    private RestoredData restoredData;
+    /** The checkpoint the recovery restored, or null; and how many records the log held after it. */
+    private String recoveredCheckpoint;
+    private int recoveredRecords;
+    /** Whether the log is still to be copied aside before a checkpoint cuts what recovery could not re-apply. */
+    private boolean failedLogUnkept;
+
     /** Where a load's purge keeps its files until a checkpoint holds the load; null without a write-ahead log. */
     private PurgedFileHold purgedFileHold;
 
@@ -238,6 +289,7 @@ public class DatabaseEngine {
         logger.info("Initializing Frostlake SQL Engine");
 
         this.started = StatementClock.instant();
+        DataDirectory.configure(config);
         this.config = config;
         // Hand every discovered language runtime this engine's configuration (e.g. python.runtime, python.venv). A
         // runtime keeps what the configuration chooses for this engine, found by the engine each statement runs for
@@ -512,14 +564,16 @@ public class DatabaseEngine {
                 if (leavesUnlogged) {
                     unloggedWork.incrementAndGet();
                 }
+                final RunLogging logging = leavesUnlogged ? beginRunLogging() : null;
                 ownSessionDepth.set(Integer.valueOf(ownSessionDepth.get().intValue() + 1));
                 try {
                     queryExecutor.runInOwnSession(run, parameters, owner);
                 } finally {
                     ownSessionDepth.set(Integer.valueOf(ownSessionDepth.get().intValue() - 1));
                     try {
+                        final boolean keptByLog = logging != null && endRunLogging(logging);
                         if (ownSessionDepth.get().intValue() == 0) {
-                            runCompleted();
+                            runCompleted(keptByLog);
                         }
                     } finally {
                         if (leavesUnlogged) {
@@ -527,6 +581,46 @@ public class DatabaseEngine {
                         }
                     }
                 }
+            }
+
+            @Override
+            public void taskRan(final String key, final Task task, final TaskExecution run, final boolean suspended) {
+                if (!logsWhatRunsLeave()) {
+                    return;
+                }
+                final LoggedRun left = new LoggedRun();
+                final String[] parts = QualifiedName.parse(key).parts();
+                left.database = parts[0];
+                left.schema = parts[1];
+                left.name = parts[2];
+                left.started = task.getState() == TaskState.STARTED;
+                left.run = run == null ? null : RunSnapshots.of(run);
+                left.returnValue = task.getLastReturnValue();
+                left.failedGraphRuns = task.getFailureCount();
+                left.lastRunSuspended = suspended;
+                logRun(left);
+            }
+
+            @Override
+            public void alertEvaluated(final String database, final String schema, final Alert alert,
+                                       final AlertExecution execution) {
+                if (!logsWhatRunsLeave()) {
+                    return;
+                }
+                final LoggedRun left = new LoggedRun();
+                left.ofAlert = true;
+                left.database = database;
+                left.schema = schema;
+                left.name = alert.getName();
+                left.started = alert.getState() == AlertState.STARTED;
+                left.evaluation = RunSnapshots.of(execution);
+                left.wasAutoSuspended = alert.getWasAutoSuspended();
+                logRun(left);
+            }
+
+            @Override
+            public boolean ranAlready() {
+                return queryExecutor.replaysRunsLoggedApart();
             }
         };
 
@@ -547,6 +641,7 @@ public class DatabaseEngine {
             }
         });
         queryExecutor.setDynamicTableLogSink(refreshLogSink());
+        queryExecutor.recordedReads().setLog(readsLog());
         transactionManager.setStreamManager(streamManager);
         queryExecutor.setTaskScheduler(taskScheduler);
         functionRegistry.setTaskScheduler(taskScheduler);
@@ -556,6 +651,35 @@ public class DatabaseEngine {
         initializeSystemObjects();
         // The objects the engine makes for itself are all created at its start.
         BuiltInObjects.stamp(catalog, started);
+        this.dataDirectory = DataDirectory.open(config);
+        this.logDirectory = DataDirectory.guardLog(config);
+        boolean running = false;
+        try {
+            startOnItsData();
+            running = true;
+        } finally {
+            if (!running) {
+                // Refused: the directory and the log are another start's.
+                closeLogs();
+                letGoOfTheDirectory();
+            }
+        }
+        logger.info("Frostlake SQL Engine initialized successfully");
+    }
+
+    /** Lets the data directory go, once nothing of this engine writes into it. */
+    private void letGoOfTheDirectory() {
+        if (dataDirectory != null) {
+            dataDirectory.close();
+        }
+        if (logDirectory != null) {
+            logDirectory.close();
+        }
+    }
+
+    /** Restores what a former run of the engine kept, and starts what runs by itself. */
+    private void startOnItsData() {
+        final long start = System.nanoTime();
         queryExecutor.prepareStageRoot();
         initializePersistence();
 
@@ -580,6 +704,15 @@ public class DatabaseEngine {
                 refreshFiles().keepOnly(namedRefreshFiles);
             }
             namedRefreshFiles.clear();
+            if (!unreadableCheckpoints.isEmpty() && dataDirectory != null
+                    && !config.isSet(EngineConfig.PROP_DURABILITY_WAL_REPLAY_STRICT)) {
+                // Everything before the checkpoint is in its snapshot alone: a server that went on would serve a nearly
+                // empty engine under the data's name.
+                throw new DataDirectoryException("The data directory " + dataDirectory.path() + " cannot be restored: "
+                    + walReplayFailures.get(0).getMessage() + ". Nothing was changed. Bring the directory back from a"
+                    + " copy, or start with " + EngineConfig.PROP_DURABILITY_WAL_REPLAY_STRICT
+                    + "=false to go on without what the checkpoint held.");
+            }
             if (!walReplayFailures.isEmpty() && config.isWalReplayStrict()) {
                 // Nothing has started yet but the log, which recovery only read: closing it leaves the log
                 // exactly as it was, so a later start (strict or not) finds the same records.
@@ -589,7 +722,13 @@ public class DatabaseEngine {
                     + EngineConfig.PROP_DURABILITY_WAL_REPLAY_STRICT + " is true; the first: "
                     + walReplayFailures.get(0));
             }
+            convertLog();
             openPointLog();
+            wal.noteBeside(besideLogBytes());
+            dropUnfinishedCheckpoints();
+            for (final WalReplayFailure failure : walReplayFailures) {
+                failedLogUnkept |= failure.getRecordIndex() >= 0;
+            }
         }
         // A temporary object ends with the session that created it, and none of the sessions whose state a snapshot
         // restored or the log replayed exists any more: whatever they created TEMPORARY is gone.
@@ -598,6 +737,9 @@ public class DatabaseEngine {
         if (restoredPurgedFiles > 0) {
             // The replay loaded files a purge had taken off their stages, which the hold keeps only until a checkpoint
             // holds those loads.
+            checkpoint();
+        } else if (checkpointIntervalReached() && config.isWalCheckpointAuto() && walReplayFailures.isEmpty()) {
+            // The start just paid for a long log, as one after a crash does: the next need not, and no statement waits.
             checkpoint();
         }
 
@@ -615,7 +757,53 @@ public class DatabaseEngine {
             // The other engines of this process find the account for database replication from here on.
             ReplicationPeers.register(this);
         }
-        logger.info("Frostlake SQL Engine initialized successfully");
+        if (dataDirectory != null) {
+            dataDirectory.started();
+            restoredData = whatWasRestored((System.nanoTime() - start) / 1_000_000L);
+            logger.info(restoredData.summary());
+            if (restoredData.warning() != null) {
+                logger.error(restoredData.warning());
+            }
+        }
+    }
+
+    /**
+     * Moves a former version's log into this version's form, now that nothing refuses the start: one that is refused
+     * leaves the log to the version that wrote it.
+     */
+    private void convertLog() {
+        try {
+            wal.convert();
+        } catch (final IOException notWritten) {
+            throw new IllegalStateException("Cannot write the write-ahead log at " + config.getWalFile() + ": "
+                + notWritten.getMessage(), notWritten);
+        }
+    }
+
+    /** What the engine holds as it starts on its data directory. */
+    private RestoredData whatWasRestored(final long millis) {
+        int tables = 0;
+        long rows = 0;
+        for (final Database database : catalog.getAllDatabases()) {
+            for (final Schema schema : database.getAllSchemas()) {
+                for (final Table table : schema.getTables()) {
+                    tables++;
+                    rows += storageEngine.storedRowCount(
+                        QualifiedName.key(database.getName(), schema.getName(), table.getName()), false);
+                }
+            }
+        }
+        return new RestoredData(dataDirectory.path().toString(), recoveredCheckpoint, recoveredRecords, tables, rows,
+            millis, getWalReplayFailures());
+    }
+
+    /**
+     * What the engine found in its data directory as it started.
+     *
+     * @return what was restored, or null for an engine without a data directory
+     */
+    public RestoredData getRestoredData() {
+        return restoredData;
     }
 
     /**
@@ -639,22 +827,24 @@ public class DatabaseEngine {
     private void wireWalSink() {
         transactionManager.setWalSink(new WalSink() {
             @Override
-            public void appendTransaction(final List<String> statements,
-                                          final List<Instant> instants,
-                                          final List<WalStatementContext> contexts) {
-                appendTransactionToWal(statements, instants, contexts);
-            }
-
-            @Override
-            public void appendedNotApplied() {
-                checkpointOwed.set(true);
+            public AppendedRecord appendTransaction(final List<String> statements,
+                                                    final List<Instant> instants,
+                                                    final List<WalStatementContext> contexts) {
+                synchronized (walAppends) {
+                    // What the transaction read may be work the log does not hold.
+                    if (logBehind.get()) {
+                        throw new RuntimeException(COMMIT_BEHIND_REFUSAL);
+                    }
+                    return appendTransactionToWal(statements, instants, contexts);
+                }
             }
         });
     }
 
-    private void appendTransactionToWal(final List<String> statements,
-                                        final List<Instant> instants,
-                                        final List<WalStatementContext> contexts) {
+    private AppendedRecord appendTransactionToWal(final List<String> statements,
+                                                  final List<Instant> instants,
+                                                  final List<WalStatementContext> contexts) {
+        final AppendedRecord record;
         try {
             synchronized (walAppends) {
                 // Each statement keeps how many records came between it and this one, which places it on replay.
@@ -664,9 +854,15 @@ public class DatabaseEngine {
                         placed.add(context == null ? null : context.loggedAfter(walAppends.get()));
                     }
                 }
-                wal.appendTransaction(statements, instants, placed);
+                final long beside = publishReads(placed);
+                record = appendedAt(wal.appendTransaction(statements, instants, placed), wal.rewrites());
+                wal.noteBeside(beside);
                 walAppends.incrementAndGet();
             }
+        } catch (final IOException | RuntimeException e) {
+            throw new RuntimeException("WAL append failed: " + e.getMessage(), e);
+        }
+        try {
             // A statement the log holds is one a restart's replay runs again, which a later statement's point may be
             // mapped through (see QueryExecutor.statementSequence).
             if (contexts != null) {
@@ -678,10 +874,29 @@ public class DatabaseEngine {
                     }
                 }
             }
-            txnsSinceCheckpoint.incrementAndGet();
-        } catch (final Exception e) {
-            throw new RuntimeException("WAL append failed: " + e.getMessage(), e);
+        } catch (final RuntimeException notMarked) {
+            // The log holds the record; only a time-travel point named by the statement's ID is lost to a restart.
+            logger.error("A logged statement could not be marked as one", notMarked);
         }
+        txnsSinceCheckpoint.incrementAndGet();
+        return record;
+    }
+
+    /** The record appended at a place in the log, as its transaction takes it back. */
+    private AppendedRecord appendedAt(final long start, final long rewrites) {
+        return new AppendedRecord() {
+            @Override
+            public void takeBack() {
+                try {
+                    wal.takeBack(start, rewrites);
+                } catch (final IOException stands) {
+                    // A checkpoint's marker leaves the record behind as well; until one of the two succeeds the log
+                    // takes nothing more.
+                    checkpointOwed.set(true);
+                    throw new RuntimeException(stands.getMessage(), stands);
+                }
+            }
+        };
     }
 
     /**
@@ -735,6 +950,9 @@ public class DatabaseEngine {
                 restoreCheckpoint(fromCheckpoint);
                 start = lastCheckpoint + 1;
             }
+            recoveredCheckpoint = fromCheckpoint;
+            recoveredRecords = records.size() - start;
+            final long replayStart = checkpointRule.threadWork();
 
             // Each session of the log replays as a session of its own, so a SET, an ALTER SESSION, a USE or a USE ROLE
             // one session made is in force for that session's later statements and for no other session's; a
@@ -760,10 +978,12 @@ public class DatabaseEngine {
                             for (int i = from; i < records.size(); i++) {
                                 // A refresh of a secondary database has its place among the transactions' records: a
                                 // statement of a transaction that was open across it replays on its own side of it.
-                                // So has a refresh of a dynamic table.
+                                // So has a refresh of a dynamic table, and what a task's run left.
                                 if (records.get(i).getType() == WalRecordType.TRANSACTION
                                         || records.get(i).getType() == WalRecordType.REPLICA_REFRESH
-                                        || records.get(i).getType() == WalRecordType.DYNAMIC_TABLE_REFRESH) {
+                                        || records.get(i).getType() == WalRecordType.DYNAMIC_TABLE_REFRESH
+                                        || records.get(i).getType() == WalRecordType.RUN
+                                        || records.get(i).getType() == WalRecordType.TAKEN_BACK) {
                                     transactions.add(records.get(i));
                                     logIndexes.add(Integer.valueOf(i));
                                     marks.add(new ArrayList<CounterMark>());
@@ -780,6 +1000,7 @@ public class DatabaseEngine {
                     }
                 });
             } finally {
+                checkpointRule.worked(checkpointRule.threadWork() - replayStart);
                 for (final Long session : replaySessions) {
                     queryExecutor.getQueryHistoryTracker().forgetSession(session.longValue());
                 }
@@ -797,6 +1018,8 @@ public class DatabaseEngine {
             }
         } catch (final StoredSecretKeyException withoutKey) {
             throw withoutKey;
+        } catch (final LaterLogException later) {
+            throw new IllegalStateException("Cannot open the write-ahead log: " + later.getMessage(), later);
         } catch (final Exception e) {
             logger.error("Write-ahead log replay failed", e);
             walReplayFailures.add(new WalReplayFailure(-1, null, String.valueOf(e.getMessage())));
@@ -864,8 +1087,15 @@ public class DatabaseEngine {
                 }
             }
             final WalRecord rec = transactions.get(k);
+            if (rec.getType() == WalRecordType.TAKEN_BACK) {
+                continue;
+            }
             if (rec.getType() == WalRecordType.REPLICA_REFRESH) {
                 applyReplicaRefresh(rec);
+                continue;
+            }
+            if (rec.getType() == WalRecordType.RUN) {
+                applyRun(rec.getRun(), logIndexes.get(k).intValue());
                 continue;
             }
             if (rec.getType() == WalRecordType.DYNAMIC_TABLE_REFRESH) {
@@ -1090,6 +1320,9 @@ public class DatabaseEngine {
      * answered with name what it answers now (see {@code QueryResultCache.alias}).
      */
     private void replayStatement(final String sql, final WalStatementContext context) {
+        if (context != null) {
+            namedRefreshFiles.addAll(RecordedReads.filesOf(context.getAnswers()));
+        }
         StatementDraws.beginReplay(context == null ? Collections.<CounterDraw>emptyList() : context.getDraws());
         StatementResults.beginReplay(context == null ? Collections.<RecordedResult>emptyList() : context.getResults());
         StatementAnswers.beginReplay(context == null
@@ -1100,9 +1333,16 @@ public class DatabaseEngine {
         // The log holds each transaction's statements together, so a replayed one commits when its record says:
         // an ALTER SESSION SET AUTOCOMMIT it replays reaches this statement only.
         transactionManager.beginSessionAutoCommit(true);
+        final List<String> inTask = context == null ? null : context.getAnswers().get(IN_TASK);
+        if (inTask != null) {
+            taskScheduler.enterReplayedTask(inTask.get(0), context.getAnswers().get(IN_TASK_CONFIG).get(0));
+        }
         try {
             execute(sql);
         } finally {
+            if (inTask != null) {
+                taskScheduler.leaveReplayedTask();
+            }
             transactionManager.clearSessionAutoCommit();
             queryExecutor.replayRunsLoggedApart(false);
             StatementDraws.endReplay();
@@ -1181,10 +1421,9 @@ public class DatabaseEngine {
     private void restoreCheckpoint(final String checkpointRef) {
         try {
             final Path dir = checkpointDir().resolve(checkpointRef);
-            if (!Files.isRegularFile(dir.resolve("catalog.dat"))) {
-                throw new IOException("its catalog file " + dir.resolve("catalog.dat") + " is missing");
-            }
-            persistenceManager.restoreFrom(dir, catalog, storageEngine);
+            persistenceManager.restoreCheckpoint(checkpoints(), dir, checkpointSequence(checkpointRef), catalog,
+                storageEngine);
+            checkpointRule.checkpointed(sizeOf(dir));
             logger.info("Restored WAL checkpoint snapshot {}", checkpointRef);
         } catch (final StoredSecretKeyException withoutKey) {
             throw withoutKey;
@@ -1257,6 +1496,12 @@ public class DatabaseEngine {
     /** Set once the calling thread's statement logged a refresh as what it published: the log needs no statement. */
     private final ThreadLocal<Boolean> refreshLogged = new ThreadLocal<Boolean>();
 
+    /** Set while the calling thread's task run or alert evaluation logs its own statements. */
+    private final ThreadLocal<RunLogging> runLogging = new ThreadLocal<RunLogging>();
+
+    /** Set once a run the calling thread's statement started has logged itself. */
+    private final ThreadLocal<Boolean> runsLogged = new ThreadLocal<Boolean>();
+
     /** How many runs and statements have applied work that waits for a checkpoint to keep it. */
     private final AtomicInteger unloggedWork = new AtomicInteger();
 
@@ -1277,9 +1522,30 @@ public class DatabaseEngine {
     /**
      * Whether work is applied that the write-ahead log does not hold: a statement that ran outside any transaction
      * applies before it is logged, and its append failed. A restart would come back without that work, so no statement
-     * that writes runs until a checkpoint, which holds all that is applied, has been written.
+     * runs until a checkpoint, which holds all that is applied, has been written, and no transaction commits.
      */
     private final AtomicBoolean logBehind = new AtomicBoolean();
+
+    /** From when on, by the clock of {@link System#nanoTime}, a read tries a checkpoint while the log is behind. */
+    private volatile long behindReadsTry;
+
+    /**
+     * The log did not take work that is applied. Called holding {@link #walAppends}, so that no record appended by
+     * another session after the failure rests on that work.
+     */
+    private void fallBehind() {
+        if (logBehind.compareAndSet(false, true)) {
+            behindReadsTry = System.nanoTime();
+        }
+        checkpointOwed.set(true);
+    }
+
+    /** Refuses a record of applied work that would follow work the log does not hold. */
+    private void requireLogWhole() throws IOException {
+        if (logBehind.get()) {
+            throw new IOException("the log does not hold work applied before it");
+        }
+    }
 
     /**
      * The transactions a statement that owes a checkpoint ran in, which the checkpoint waits for: their own writes are
@@ -1296,6 +1562,10 @@ public class DatabaseEngine {
      * write-ahead log keeps in a record of its own (see {@link #logRunApart}).
      */
     private final ThreadLocal<Boolean> runsLoggedApart = new ThreadLocal<Boolean>();
+    /** Where the thread's processor time stood when its outermost statement began, on an engine with a log. */
+    private final ThreadLocal<Long> statementWorkStart = new ThreadLocal<Long>();
+    /** Set once the thread's outermost statement has given the log, or its transaction's record, something to keep. */
+    private final ThreadLocal<Boolean> statementLogged = new ThreadLocal<Boolean>();
 
     /**
      * A task's, an alert's or a pipe's run is over. The run executed its statements below the layer that writes
@@ -1315,15 +1585,24 @@ public class DatabaseEngine {
     }
 
     private void scheduledStatementEnded() {
-        if (statementDepth.get().intValue() == 0) {
+        final RunLogging logging = runLogging.get();
+        if (statementDepth.get().intValue() == 0 || logging != null && logging.ownThread) {
             UdfRuntimes.statementEnded();
             queryExecutor.releaseThreadCaches();
             streamManager.endImmediateStatement(storageEngine, lastingTransaction());
         }
     }
 
-    private void runCompleted() {
+    private void runCompleted(final boolean keptByLog) {
         if (wal == null || replaying) {
+            return;
+        }
+        if (keptByLog) {
+            if (statementDepth.get().intValue() == 0) {
+                // On the scheduler's thread, where no statement's end looks.
+                maybeAutoCheckpoint();
+                payOwedCheckpoint();
+            }
             return;
         }
         if (statementDepth.get().intValue() > 0) {
@@ -1335,6 +1614,7 @@ public class DatabaseEngine {
             refreshesAsPublished.remove();
             markUnloggedDraws(StatementDraws.endRecording(), false);
             CheckpointDebt.settle();
+            logRebinds();
             if (CheckpointDebt.settleUnlogged()) {
                 checkpointOwed.set(true);
             }
@@ -1344,6 +1624,135 @@ public class DatabaseEngine {
         }
         checkpointOwed.set(true);
         payOwedCheckpoint();
+    }
+
+    /**
+     * A task's run or an alert's evaluation begins on this thread. Where the engine keeps a log, each statement of it
+     * that the log keeps goes there in a record of its own as it commits, as a procedure's do, so that a restart runs
+     * those statements again and not the task.
+     *
+     * @return what {@link #endRunLogging} puts back, or null where the run's statements are not logged so
+     */
+    private RunLogging beginRunLogging() {
+        if (wal == null || replaying || logBehind.get() || runsLent()) {
+            return null;
+        }
+        final RunLogging logging = new RunLogging();
+        logging.ownThread = statementDepth.get().intValue() == 0;
+        if (!logging.ownThread && (walStatementStart.get() == null || !StatementResults.isRecording())) {
+            return null;
+        }
+        logging.owed = CheckpointDebt.settle();
+        logging.owedUnlogged = CheckpointDebt.settleUnlogged();
+        if (logging.ownThread) {
+            // As if a statement carried the run: what a handler of it sends is no statement of its own to the log.
+            statementDepth.set(Integer.valueOf(1));
+            beginWalStatement();
+        } else {
+            logging.draws = StatementDraws.beginApart();
+            logging.results = StatementResults.beginApart();
+            logging.answers = StatementAnswers.beginApart();
+        }
+        logging.request = ScriptedRequest.beginRun();
+        runLogging.set(logging);
+        return logging;
+    }
+
+    /**
+     * The run {@link #beginRunLogging} was called for has ended.
+     *
+     * @return whether the log holds all it did: false where a statement of it owes a checkpoint
+     */
+    private boolean endRunLogging(final RunLogging logging) {
+        runLogging.remove();
+        ScriptedRequest.endRun(logging.request);
+        CheckpointDebt.settle();
+        logRebinds();
+        final boolean owes = CheckpointDebt.settleUnlogged();
+        if (logging.owed) {
+            CheckpointDebt.owe();
+        }
+        if (logging.owedUnlogged) {
+            CheckpointDebt.oweUnlogged();
+        }
+        if (logging.ownThread) {
+            endWalStatement();
+            statementDepth.set(Integer.valueOf(0));
+            return !owes;
+        }
+        // The statement around the run is logged without the run, or not at all.
+        runsLogged.set(Boolean.TRUE);
+        runsLoggedApart.set(Boolean.TRUE);
+        final List<CounterDraw> drawn = StatementDraws.endApart(logging.draws);
+        StatementResults.endApart(logging.results);
+        queryExecutor.recordedReads().discard(StatementAnswers.endApart(logging.answers));
+        markUnloggedDraws(drawn, false);
+        // A block or a CALL the log keeps as one record comes after the run in the log, with what it committed before
+        // the run too: a checkpoint keeps what the run read of that.
+        return !owes && (logging.request != null || queryExecutor.runsTaskOrAlert(outermostStatement.get()));
+    }
+
+    /**
+     * Whether what a run leaves in its task's or its alert's history goes to the log: where its statements do, and
+     * where no statement carries it whose replay would run it again.
+     */
+    private boolean logsWhatRunsLeave() {
+        if (wal == null || replaying || runsLent()) {
+            return false;
+        }
+        return ownSessionDepth.get().intValue() > 0 ? runLogging.get() != null
+            : statementDepth.get().intValue() == 0 || Boolean.TRUE.equals(runsLogged.get());
+    }
+
+    /** Logs what a run left. A log that does not take it leaves the engine behind it (see {@link #logBehind}). */
+    private void logRun(final LoggedRun left) {
+        try {
+            synchronized (walAppends) {
+                try {
+                    requireLogWhole();
+                    wal.appendRun(left.toBytes());
+                } catch (final IOException | RuntimeException notLogged) {
+                    fallBehind();
+                    throw notLogged;
+                }
+                walAppends.incrementAndGet();
+            }
+            txnsSinceCheckpoint.incrementAndGet();
+        } catch (final IOException | RuntimeException notLogged) {
+            logger.error("WAL append of a run of {}.{}.{} failed", left.database, left.schema, left.name, notLogged);
+        }
+    }
+
+    /** Puts what a logged run left in place, during the replay: its statements have replayed for themselves. */
+    private void applyRun(final byte[] logged, final int logIndex) {
+        String named = "a task's run";
+        try {
+            final LoggedRun left = LoggedRun.of(logged);
+            named = (left.ofAlert ? "EXECUTE ALERT " : "EXECUTE TASK ")
+                + QualifiedName.key(left.database, left.schema, left.name);
+            final Schema schema = replayedSchema(left.database, left.schema);
+            if (left.ofAlert) {
+                final Alert alert = schema.getAlertExact(left.name);
+                alert.recordExecution(RunSnapshots.read(left.evaluation));
+                alert.setState(left.started ? AlertState.STARTED : AlertState.SUSPENDED);
+                alert.setWasAutoSuspended(left.wasAutoSuspended);
+                return;
+            }
+            final Task task = schema.getTaskExact(left.name);
+            if (left.run != null) {
+                task.recordExecution(RunSnapshots.read(left.run));
+            }
+            final List<TaskExecution> runs = task.getExecutionHistory();
+            if (left.lastRunSuspended && !runs.isEmpty()) {
+                runs.get(runs.size() - 1).suspending(true);
+            }
+            task.setLastReturnValue(left.returnValue);
+            task.restoreFailedGraphRuns(left.failedGraphRuns);
+            task.setState(left.started ? TaskState.STARTED : TaskState.SUSPENDED);
+        } catch (final IOException | RuntimeException failed) {
+            logger.error("WAL replay could not put back what {} left", named, failed);
+            walReplayFailures.add(new WalReplayFailure(logIndex, named, String.valueOf(failed.getMessage())));
+        }
     }
 
     /** The calling thread's statement owes a checkpoint once it ends. */
@@ -1423,26 +1832,94 @@ public class DatabaseEngine {
             markUnloggedDraws(StatementDraws.endRecording(), false);
             StatementDraws.beginRecording();
             synchronized (walAppends) {
-                final String ref = rows == null ? null : refreshFiles().publish(rows);
-                wal.appendDynamicTableRefresh(new LoggedRefreshRecord((int) (walAppends.get() - lookedAt), refresh,
-                    ref));
+                try {
+                    requireLogWhole();
+                    final long beside = rows == null ? 0L : Files.size(rows);
+                    final String ref = rows == null ? null : refreshFiles().publish(rows);
+                    wal.appendDynamicTableRefresh(new LoggedRefreshRecord((int) (walAppends.get() - lookedAt), refresh,
+                        ref));
+                    wal.noteBeside(beside);
+                } catch (final IOException | RuntimeException notLogged) {
+                    fallBehind();
+                    throw notLogged;
+                }
                 walAppends.incrementAndGet();
             }
             txnsSinceCheckpoint.incrementAndGet();
         } catch (final IOException | RuntimeException notLogged) {
-            logBehind.set(true);
-            checkpointOwed.set(true);
+            synchronized (walAppends) {
+                fallBehind();
+            }
             if (!transactionManager.isLastingTransaction()) {
                 checkpoint();
             }
             if (logBehind.get()) {
-                throw new RuntimeException("WAL append failed: " + notLogged.getMessage(), notLogged);
+                throw new RuntimeException("WAL append failed: " + notLogged.getMessage() + STANDS_UNLOGGED, notLogged);
             }
         }
         refreshLogged.set(Boolean.TRUE);
     }
 
-    /** Where the rows of larger refreshes of dynamic tables lie beside the write-ahead log. */
+    /** How the reads of a statement go to the log with it (see {@link RecordedReads}). */
+    private ReadsLog readsLog() {
+        return new ReadsLog() {
+            @Override
+            public boolean logsStatement() {
+                final String outermost = outermostStatement.get();
+                return wal != null && !replaying && walStatementStart.get() != null && !ScriptedRequest.active()
+                    && outermost != null && isLoggableStatement(outermost);
+            }
+
+            @Override
+            public RefreshRowsFiles files() {
+                return refreshFiles();
+            }
+
+            @Override
+            public List<CounterMark> marksOf(final List<CounterDraw> draws) {
+                final List<CounterMark> marks = marksOfDraws(draws);
+                return marks == null ? Collections.<CounterMark>emptyList() : marks;
+            }
+
+            @Override
+            public void advance(final List<CounterMark> marks) {
+                applyCounterMarks(marks);
+            }
+        };
+    }
+
+    /** Lets the files go that hold what a statement read, once the transaction that holds the statement rolls back. */
+    private void letReadsGoOnRollback(final WalStatementContext context) {
+        if (context == null || RecordedReads.filesOf(context.getAnswers()).isEmpty()) {
+            return;
+        }
+        transactionManager.getCurrentTransaction().onOutcome(new DataHeldOutcome() {
+            @Override
+            public void committed() {
+                // The record names them.
+            }
+
+            @Override
+            public void rolledBack() {
+                queryExecutor.recordedReads().discard(context.getAnswers());
+            }
+        });
+    }
+
+    /** Gives the files that hold what a transaction's statements read their names, which its record is to hold. */
+    private long publishReads(final List<WalStatementContext> contexts) throws IOException {
+        long beside = 0L;
+        for (final WalStatementContext context : contexts) {
+            if (context != null) {
+                for (final String ref : RecordedReads.filesOf(context.getAnswers())) {
+                    beside += refreshFiles().publishNamed(ref);
+                }
+            }
+        }
+        return beside;
+    }
+
+    /** Where the rows of larger refreshes of dynamic tables, and longer reads of statements, lie beside the log. */
     private RefreshRowsFiles refreshFiles() {
         return new RefreshRowsFiles(walDataDir().resolve("wal-refreshes"));
     }
@@ -1464,6 +1941,19 @@ public class DatabaseEngine {
         if (wal == null || replaying || logged && !transactionManager.isLastingTransaction()) {
             return;
         }
+        final List<CounterMark> marks = marksOfDraws(drawn);
+        if (marks == null) {
+            return;
+        }
+        try {
+            wal.appendCounters(marks);
+        } catch (final IOException e) {
+            throw new RuntimeException("WAL append failed: " + e.getMessage(), e);
+        }
+    }
+
+    /** Where the counters some draws came from stand, or null where they came from none. */
+    private List<CounterMark> marksOfDraws(final List<CounterDraw> drawn) {
         final Set<String> sequences = new HashSet<String>();
         final Set<String> identities = new HashSet<String>();
         for (final CounterDraw draw : drawn) {
@@ -1474,14 +1964,7 @@ public class DatabaseEngine {
                 identities.add(counter.substring(Table.IDENTITY_COUNTER_PREFIX.length()));
             }
         }
-        if (sequences.isEmpty() && identities.isEmpty()) {
-            return;
-        }
-        try {
-            wal.appendCounters(counterMarks(sequences, identities));
-        } catch (final IOException e) {
-            throw new RuntimeException("WAL append failed: " + e.getMessage(), e);
-        }
+        return sequences.isEmpty() && identities.isEmpty() ? null : counterMarks(sequences, identities);
     }
 
     /**
@@ -1613,6 +2096,7 @@ public class DatabaseEngine {
             return;
         }
         refreshLogged.remove();
+        runsLogged.remove();
         walStatementStart.set(new WalStatementContext(lifetime + ":" + sessionContext.getSessionNumber(),
             sessionContext.getCurrentUser(), sessionContext.getCurrentRole(),
             new ArrayList<String>(sessionContext.getActiveRoles()), catalog.heldDatabaseName(),
@@ -1623,16 +2107,37 @@ public class DatabaseEngine {
             .withVariablePrecisions(sessionContext.getVariablePrecisions()));
         StatementDraws.beginRecording();
         StatementResults.beginRecording();
+        // What a failed statement of the same request read goes with it.
+        queryExecutor.recordedReads().discard(StatementAnswers.endRecording());
+        RecordedReads.forgetScans();
         StatementAnswers.beginRecording();
         runsLoggedApart.remove();
+        statementLogged.remove();
+        statementWorkStart.set(Long.valueOf(checkpointRule.threadWork()));
+    }
+
+    /**
+     * Counts what the thread's outermost statement has worked since it was counted last, where the log holds it: a
+     * replay does that work again.
+     */
+    private void countStatementWork() {
+        final Long workStart = statementWorkStart.get();
+        if (workStart != null && Boolean.TRUE.equals(statementLogged.get())) {
+            final long now = checkpointRule.threadWork();
+            checkpointRule.worked(now - workStart.longValue());
+            statementWorkStart.set(Long.valueOf(now));
+        }
     }
 
     /** Lets go of what {@link #beginWalStatement} noted, once the outermost statement is over. */
     private void endWalStatement() {
+        countStatementWork();
+        statementWorkStart.remove();
+        statementLogged.remove();
         walStatementStart.remove();
         markUnloggedDraws(StatementDraws.endRecording(), false);
         StatementResults.endRecording(false);
-        StatementAnswers.endRecording();
+        queryExecutor.recordedReads().discard(StatementAnswers.endRecording());
         runsLoggedApart.remove();
     }
 
@@ -1647,6 +2152,11 @@ public class DatabaseEngine {
      * @return whether it was logged
      */
     private boolean logRunApart(final String statementText, final ApartRecording recorded) {
+        if (Boolean.TRUE.equals(runsLogged.get()) && queryExecutor.runsTaskOrAlert(statementText)) {
+            // The run has logged itself, and the statement did nothing besides.
+            runsLogged.remove();
+            return true;
+        }
         if (wal == null || replaying || walStatementStart.get() == null || !isLoggableStatement(statementText)) {
             return false;
         }
@@ -1662,6 +2172,7 @@ public class DatabaseEngine {
         appendApplied(Collections.singletonList(statementText),
             Collections.singletonList(recorded.getStarted()), Collections.singletonList(context));
         runsLoggedApart.set(Boolean.TRUE);
+        statementLogged.set(Boolean.TRUE);
         return true;
     }
 
@@ -1689,18 +2200,31 @@ public class DatabaseEngine {
             catalog.heldDatabaseName(), catalog.heldSchemaName(), queryExecutor.getResultCache().getLastQueryId(),
             recorded.getDraws(), sessionContext.getAllSessionVariables(), sessionContext.getAllSessionParameters(),
             Collections.<String>emptySet(), Collections.<String>emptySet(), recorded.getResults(),
-            recorded.getAnswers(), false, walAppends.get(), 0)
+            answersInTask(recorded.getAnswers()), false, walAppends.get(), 0)
             .withDecfloatVariables(sessionContext.getDecfloatVariableNames())
             .withVariablePrecisions(sessionContext.getVariablePrecisions());
         if (transactionManager.hasActiveTransaction()) {
             transactionManager.getCurrentTransaction()
-                .logStatementForWal(statementText, queryExecutor.currentStatementInstant(), context);
+                .logStatementForWal(statementText, recorded.getStarted(), context);
+            letReadsGoOnRollback(context);
         } else {
             appendApplied(Collections.singletonList(statementText),
-                Collections.singletonList(queryExecutor.currentStatementInstant()),
-                Collections.singletonList(context));
+                Collections.singletonList(recorded.getStarted()), Collections.singletonList(context));
         }
+        statementLogged.set(Boolean.TRUE);
         return true;
+    }
+
+    /** What a statement's identities answered, with the task whose body it ran in, which a replay runs it inside of. */
+    private static Map<String, List<String>> answersInTask(final Map<String, List<String>> answers) {
+        final String task = TaskScheduler.currentTaskKey();
+        if (task == null) {
+            return answers;
+        }
+        final Map<String, List<String>> inTask = new LinkedHashMap<String, List<String>>(answers);
+        inTask.put(IN_TASK, Collections.singletonList(task));
+        inTask.put(IN_TASK_CONFIG, Collections.singletonList(TaskScheduler.currentGraphConfig()));
+        return inTask;
     }
 
     private void recordStatementForWal(final String sql) {
@@ -1718,7 +2242,12 @@ public class DatabaseEngine {
         // A request that ran its statements beside other sessions' requests logged each where it ran.
         // One that refreshed dynamic tables may have logged what each refresh published.
         final boolean logged = wal != null && !replaying && isLoggableStatement(sql) && !ScriptedRequest.active()
-            && !Boolean.TRUE.equals(refreshLogged.get());
+            && !Boolean.TRUE.equals(refreshLogged.get())
+            && !(Boolean.TRUE.equals(runsLogged.get()) && queryExecutor.runsTaskOrAlert(sql));
+        runsLogged.remove();
+        if (logged) {
+            statementLogged.set(Boolean.TRUE);
+        }
         final List<CounterDraw> drawn =
             started != null ? StatementDraws.endRecording() : Collections.<CounterDraw>emptyList();
         // The rows the statement read by RESULT_SCAN go with its record, so the replay reads them again whatever its
@@ -1735,6 +2264,7 @@ public class DatabaseEngine {
             walStatementStart.remove();
         }
         if (!logged) {
+            queryExecutor.recordedReads().discard(answered);
             if (started != null) {
                 keepUnloggedPoint();
             }
@@ -1752,6 +2282,7 @@ public class DatabaseEngine {
             for (int i = 0; i < statements.size(); i++) {
                 transactionManager.getCurrentTransaction()
                     .logStatementForWal(statements.get(i), instants.get(i), contexts.get(i));
+                letReadsGoOnRollback(contexts.get(i));
             }
         } else {
             try {
@@ -1775,27 +2306,33 @@ public class DatabaseEngine {
      */
     private void appendApplied(final List<String> statements, final List<Instant> instants,
                                final List<WalStatementContext> contexts) {
-        try {
-            appendTransactionToWal(statements, instants, contexts);
-        } catch (final RuntimeException notLogged) {
-            logBehind.set(true);
-            checkpointOwed.set(true);
-            throw notLogged;
+        synchronized (walAppends) {
+            try {
+                requireLogWhole();
+                appendTransactionToWal(statements, instants, contexts);
+            } catch (final IOException | RuntimeException notLogged) {
+                fallBehind();
+                throw new RuntimeException(notLogged.getMessage() + STANDS_UNLOGGED, notLogged);
+            }
         }
     }
 
     /**
-     * Refuses a statement that writes while applied work is missing from the write-ahead log (see {@link #logBehind}),
-     * once a checkpoint tried first could not be written: what it changed would rest on work a restart does not bring
-     * back. A read, COMMIT and ROLLBACK still run, so a session's open transaction can end and let the checkpoint in.
+     * Refuses a statement while applied work is missing from the write-ahead log (see {@link #logBehind}), once a
+     * checkpoint tried first could not be written: what it changed would rest on work a restart does not bring back,
+     * and what it read could be that work. A ROLLBACK still runs, and so does a COMMIT, which rolls a transaction that
+     * wrote back and says so: a session's open transaction ends, and lets the checkpoint in.
      */
-    private void refuseWritesWhileLogBehind(final String sql) {
+    private void refuseWhileLogBehind(final String sql) {
         if (!logBehind.get() || wal == null || replaying || statementDepth.get().intValue() != 0
-                || !isLoggableStatement(sql)) {
+                || ParallelDmlRequest.endsTransaction(sql)) {
             return;
         }
-        if (!transactionManager.isLastingTransaction()) {
+        final long now = System.nanoTime();
+        if (!transactionManager.isLastingTransaction() && (now - behindReadsTry >= 0L || isLoggableStatement(sql))) {
             checkpoint();
+            // Each read would otherwise begin a checkpoint of all the data on a disk that has no room for one.
+            behindReadsTry = System.nanoTime() + BEHIND_READS_WAIT * (System.nanoTime() - now);
         }
         if (logBehind.get()) {
             throw new RuntimeException(LOG_BEHIND_REFUSAL);
@@ -1869,8 +2406,14 @@ public class DatabaseEngine {
         }
     }
 
-    /** Whether as many transactions were logged since the last checkpoint as the configured interval holds. */
+    /**
+     * Whether as many transactions were logged since the last checkpoint as the configured interval holds, or, where the
+     * interval is the engine's to choose, the log has outgrown the last checkpoint (see {@link CheckpointRule}).
+     */
     private boolean checkpointIntervalReached() {
+        if (config.isWalCheckpointAuto()) {
+            return wal != null && checkpointRule.due(wal.bytesSinceCheckpoint());
+        }
         final int interval = config.getWalCheckpointInterval();
         return interval > 0 && txnsSinceCheckpoint.get() >= interval;
     }
@@ -1940,7 +2483,17 @@ public class DatabaseEngine {
 
     /** {@link #checkpoint}'s work, holding the engine. */
     private void checkpointAlone() {
-        if (transactionManager.isLastingTransaction() || transactionManager.holdsLoggedStatements()) {
+        checkpointAlone(false);
+    }
+
+    /**
+     * {@link #checkpointAlone()}, or the one a shutdown writes.
+     *
+     * @param last whether nothing is logged after it: a transaction another session left open then ends uncommitted,
+     *             and holds no checkpoint off
+     */
+    private void checkpointAlone(final boolean last) {
+        if (transactionManager.isLastingTransaction() || !last && transactionManager.holdsLoggedStatements()) {
             // Another session's open transaction counts too: its statements replay after the checkpoint, over what
             // the snapshot holds of the commits made since they ran.
             logger.warn("Skipping WAL checkpoint while a transaction is open");
@@ -1950,21 +2503,34 @@ public class DatabaseEngine {
         final boolean owed = checkpointOwed.getAndSet(false);
         // The snapshot is written through file channels, which a thread whose interrupt flag is set cannot use.
         final boolean interrupted = InterruptHold.take();
+        Path unfinished = null;
+        boolean marked = false;
         try {
             checkpointSeq++;
             // A file a purge takes off its stage from now on may postdate the snapshot.
             purgedFileHold.setGeneration(checkpointSeq);
             final String ref = "cp-" + checkpointSeq;
             final Path dir = checkpointDir().resolve(ref);
+            unfinished = dir;
             // The points kept beside the log so far go into the snapshot, which keeps every point the history has.
             final long pointsKept = pointLog == null ? 0L : pointLog.mark();
-            persistenceManager.checkpointTo(dir, catalog, storageEngine);   // 1. durable snapshot
+            // 1. durable snapshot, whose rows are only those no checkpoint before it wrote
+            persistenceManager.writeCheckpoint(checkpoints(), ref, checkpointSeq, catalog, storageEngine);
+            if (failedLogUnkept) {
+                logger.warn("The write-ahead log holds transactions recovery could not re-apply; it is kept as it was"
+                    + " in {}", wal.keepCopy());
+                failedLogUnkept = false;
+            }
+            marked = true;
             wal.appendCheckpoint(ref);                                       // 2. marker + fsync = pivot
+            unfinished = null;
+            checkpoints().committed();
             wal.truncateToCheckpoint(ref);                                   // 3. bound the log
             if (pointLog != null) {
                 pointLog.dropBefore(pointsKept);
             }
             deleteSupersededCheckpoints(ref);
+            dropRowsNoCheckpointNames();
             // The snapshot holds what every refresh of a secondary database before it applied.
             replicaFiles().dropApplied();
             // So it does what every refresh of a dynamic table before it left.
@@ -1972,6 +2538,7 @@ public class DatabaseEngine {
             // The snapshot holds the loads whose files a purge took before it.
             purgedFileHold.release(checkpointSeq);
             txnsSinceCheckpoint.set(0);
+            checkpointRule.checkpointed(sizeOf(dir));
             logBehind.set(false);
             logger.info("WAL checkpoint {} written; log truncated", ref);
         } catch (final Exception e) {
@@ -1979,7 +2546,21 @@ public class DatabaseEngine {
                 checkpointOwed.set(true);
             }
             logger.error("WAL checkpoint failed", e);
+            checkpointRule.failed(wal.bytesSinceCheckpoint());
+            if (unfinished != null && marked && wal.holdsFailed()) {
+                // The marker that names it may stand in the log: a restart then starts from it.
+                logger.warn("The checkpoint {} is kept: the log could not be corrected", unfinished);
+                checkpoints().abandon(true);
+            } else if (unfinished != null) {
+                // No marker names it, and on a disk that filled up it holds what the log needs to grow.
+                CheckpointFiles.deleteCheckpoint(unfinished);
+                checkpoints().abandon(false);
+            }
         } finally {
+            if (statementWorkStart.get() != null) {
+                // No replay writes the checkpoint again: its work is not the work of the statement that ended with it.
+                statementWorkStart.set(Long.valueOf(checkpointRule.threadWork()));
+            }
             InterruptHold.giveBack(interrupted);
         }
     }
@@ -1990,6 +2571,7 @@ public class DatabaseEngine {
         if (wal == null || replaying) {
             return;
         }
+        countStatementWork();
         // Held while any session's transaction has logged statements, and tried again after the next statement.
         if (checkpointIntervalReached() && !transactionManager.isLastingTransaction()
                 && !transactionManager.holdsLoggedStatements()) {
@@ -2068,6 +2650,24 @@ public class DatabaseEngine {
         return statement == null ? null : statement.getLoggedAs();
     }
 
+    /** The checkpoints beside the log, which know the rows the last one wrote. */
+    private CheckpointStore checkpoints() {
+        if (checkpointStore == null) {
+            checkpointStore = persistenceManager.checkpoints(checkpointDir());
+        }
+        return checkpointStore;
+    }
+
+    /**
+     * Deletes the files of rows the last checkpoint does not name. While one recovery could not read is kept, or the
+     * log may name one that failed, what those name is not told, and every file stays.
+     */
+    private void dropRowsNoCheckpointNames() {
+        if (unreadableCheckpoints.isEmpty() && !wal.holdsFailed()) {
+            checkpoints().dropUnnamed();
+        }
+    }
+
     /** Directory holding checkpoint snapshots, beside the WAL file. */
     private Path checkpointDir() {
         return walDataDir().resolve("wal-checkpoints");
@@ -2105,6 +2705,54 @@ public class DatabaseEngine {
         return max;
     }
 
+    /**
+     * Deletes the snapshots a former run began and did not end - it was killed meanwhile - which nothing reads: a
+     * snapshot's state is written last, so one without it was never whole. So it does the rows such a one wrote.
+     */
+    private void dropUnfinishedCheckpoints() {
+        final Path dir = checkpointDir();
+        if (!Files.isDirectory(dir)) {
+            return;
+        }
+        boolean others = false;
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "cp-*")) {
+            for (final Path p : stream) {
+                others |= CheckpointFiles.isWhole(p) && !p.getFileName().toString().equals(recoveredCheckpoint);
+                if (Files.isDirectory(p) && !CheckpointFiles.isWhole(p)
+                        && !unreadableCheckpoints.contains(p.getFileName().toString())) {
+                    CheckpointFiles.deleteCheckpoint(p);
+                }
+            }
+        } catch (final IOException e) {
+            logger.warn("Could not clean up unfinished WAL checkpoints in {}", dir, e);
+            others = true;
+        }
+        if (!others) {
+            dropRowsNoCheckpointNames();
+        }
+    }
+
+    /** The bytes of the files beside the log that hold the refreshes its records name. */
+    private long besideLogBytes() {
+        return sizeOf(walDataDir().resolve("wal-refreshes")) + sizeOf(walDataDir().resolve("wal-replicas"));
+    }
+
+    /** The bytes of the files under a directory; what cannot be read counts for nothing. */
+    private static long sizeOf(final Path directory) {
+        if (!Files.isDirectory(directory)) {
+            return 0L;
+        }
+        long bytes = 0L;
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+            for (final Path entry : entries) {
+                bytes += Files.isDirectory(entry) ? sizeOf(entry) : Files.size(entry);
+            }
+        } catch (final IOException unreadable) {
+            logger.debug("Could not size {}", directory, unreadable);
+        }
+        return bytes;
+    }
+
     private void deleteSupersededCheckpoints(final String keepRef) {
         final Path dir = checkpointDir();
         if (!Files.isDirectory(dir)) {
@@ -2114,26 +2762,11 @@ public class DatabaseEngine {
             for (final Path p : stream) {
                 final String ref = p.getFileName().toString();
                 if (!ref.equals(keepRef) && !unreadableCheckpoints.contains(ref)) {
-                    deleteRecursively(p);
+                    CheckpointFiles.deleteCheckpoint(p);
                 }
             }
         } catch (final IOException e) {
             logger.warn("Could not clean up superseded WAL checkpoints in {}", dir, e);
-        }
-    }
-
-    private void deleteRecursively(final Path p) {
-        try {
-            if (Files.isDirectory(p)) {
-                try (DirectoryStream<Path> children = Files.newDirectoryStream(p)) {
-                    for (final Path child : children) {
-                        deleteRecursively(child);
-                    }
-                }
-            }
-            Files.deleteIfExists(p);
-        } catch (final IOException e) {
-            logger.warn("Could not delete {}", p, e);
         }
     }
 
@@ -2423,7 +3056,7 @@ public class DatabaseEngine {
         if (stopped) {
             throw new IllegalStateException(SHUT_DOWN_REFUSAL);
         }
-        refuseWritesWhileLogBehind(sql);
+        refuseWhileLogBehind(sql);
         sessionContext.setCurrentStatement(sql);
         if (logger.isDebugEnabled()) {
             logger.debug("Executing SQL: {}", SecretLiteralMask.of(sql));
@@ -2455,9 +3088,11 @@ public class DatabaseEngine {
             // A debt an earlier statement on this thread left unsettled is not this one's.
             CheckpointDebt.settle();
             CheckpointDebt.settleUnlogged();
+            CheckpointDebt.takeRebound();
             outermostStatement.set(sql);
         }
         final EngineConfig displacedEngine = RunningEngine.enter(config);
+        final Boolean displacedConversions = VariantJsonFormat.beginConversions();
         final StatementBoundaries boundaries = new StatementBoundaries() {
             @Override
             public void begin() {
@@ -2630,6 +3265,7 @@ public class DatabaseEngine {
             throw escaped;
         } finally {
             RunningEngine.leave(displacedEngine);
+            VariantJsonFormat.endConversions(displacedConversions);
             queryExecutor.restoreStatementBoundaries(displacedBoundaries);
             statementDepth.set(Integer.valueOf(statementDepth.get().intValue() - 1));
             if (statementDepth.get().intValue() == 0) {
@@ -2642,6 +3278,7 @@ public class DatabaseEngine {
                 checkpointAfterRun();
                 UdfRuntimes.statementEnded();
                 queryExecutor.releaseThreadCaches();
+                HeapGuard.letGo();
             }
         }
     }
@@ -2691,12 +3328,41 @@ public class DatabaseEngine {
      * it or not, and whether it succeeded or failed.
      */
     private void oweCheckpointForUnreplayableReads(final String sql) {
+        logRebinds();
         final boolean unlogged = CheckpointDebt.settleUnlogged();
         // A refresh logged as what it published is not run again, whatever its query read.
         final boolean replaysStatement = !Boolean.TRUE.equals(refreshLogged.get());
-        if (CheckpointDebt.settle() && replaysStatement && wal != null && !replaying && isLoggableStatement(sql)
+        // Of a request whose statements are logged where they ran, each that read such a thing owes for itself.
+        if (CheckpointDebt.settle() && replaysStatement && !ScriptedRequest.active() && wal != null && !replaying && isLoggableStatement(sql)
                 || unlogged && wal != null && !replaying) {
             oweAtStatementEnd();
+        }
+    }
+
+    /**
+     * Gives the log the re-binds the thread's statement made of view streams, whichever transaction it ran in: a
+     * re-bind stands though that rolls back. The checkpoint such a statement owes waits for every transaction open now,
+     * and a process that ends before it would come back with the stream bound as it was, without the changes captured
+     * since. Each is a record of its own that asks SYSTEM$STREAM_HAS_DATA, which re-binds the stream again on replay
+     * and changes nothing else.
+     */
+    private void logRebinds() {
+        final List<String> rebound = CheckpointDebt.takeRebound();
+        if (wal == null || replaying) {
+            return;
+        }
+        for (final String stream : rebound) {
+            try {
+                synchronized (walAppends) {
+                    requireLogWhole();
+                    appendTransactionToWal(Collections.singletonList("SELECT SYSTEM$STREAM_HAS_DATA("
+                        + SqlStringLiterals.encode(stream) + ")"), Collections.singletonList(StatementClock.instant()),
+                        Collections.<WalStatementContext>singletonList(null));
+                }
+            } catch (final IOException | RuntimeException notLogged) {
+                // The checkpoint the statement owes keeps the re-bind all the same.
+                logger.error("The re-bind of stream {} could not be logged", stream, notLogged);
+            }
         }
     }
 
@@ -3018,7 +3684,7 @@ public class DatabaseEngine {
     }
 
     /** Whether the engine is replaying its write-ahead log. */
-    boolean replays() {
+    public boolean replays() {
         return replaying;
     }
 
@@ -3038,7 +3704,10 @@ public class DatabaseEngine {
         // Counted among the transactions' records: a statement of an open transaction keeps how many records came
         // between it and its commit, and replays on the side of the refresh it first ran on.
         synchronized (walAppends) {
+            requireLogWhole();
+            final long beside = Files.size(walDataDir().resolve("wal-replicas").resolve(ref));
             wal.appendReplicaRefresh(database, ref);
+            wal.noteBeside(beside);
             walAppends.incrementAndGet();
         }
         txnsSinceCheckpoint.incrementAndGet();
@@ -3084,6 +3753,7 @@ public class DatabaseEngine {
         for (final String key : own.stringPropertyNames()) {
             settings.setProperty(key, own.getProperty(key));
         }
+        settings.setProperty(EngineConfig.PROP_DATA_DIRECTORY, "");
         settings.setProperty(EngineConfig.PROP_PERSISTENCE_ENABLED, "false");
         settings.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "false");
         // A clone carries this engine's identity and does not answer for the account in its place.
@@ -3366,6 +4036,17 @@ public class DatabaseEngine {
      * returns once that has.
      */
     public void shutdown() {
+        try {
+            shutDown();
+        } finally {
+            if (stopped) {
+                letGoOfTheDirectory();
+            }
+        }
+    }
+
+    /** {@link #shutdown}, but for the data directory, which is let go once the logs are closed. */
+    private void shutDown() {
         if (stopped) {
             // The log is closed and the last save written: neither is done a second time.
             return;
@@ -3426,6 +4107,11 @@ public class DatabaseEngine {
         if (wal != null) {
             // A checkpoint still owed is written now, while the log is open, unless a transaction holds it off.
             payOwedCheckpoint();
+            if (config.isWalCheckpointAuto() && (owesACheckpoint()
+                    // Not over a log that holds what recovery could not re-apply: a later start may.
+                    || walReplayFailures.isEmpty() && checkpointRule.paysAtShutdown(wal.bytesSinceCheckpoint()))) {
+                checkpointAlone(true);
+            }
         }
         closeLogs();
 
@@ -3444,6 +4130,13 @@ public class DatabaseEngine {
 
         // An engine whose data ends with it deletes its own stage root: its stages' files and those it set aside.
         queryExecutor.releaseSetAsideStages();
+    }
+
+    /** Whether work the log does not hold still waits for a checkpoint, held off by a transaction left open. */
+    private boolean owesACheckpoint() {
+        synchronized (owingTransactions) {
+            return checkpointOwed.get() || !owingTransactions.isEmpty();
+        }
     }
 
     private void closeLogs() {

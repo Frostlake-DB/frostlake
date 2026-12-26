@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.values.TextOrder;
+
 /**
  * A sorting, grouping or DISTINCT key that carries the collation it compares under. Wrapping the key
  * value — never the row's value — lets one comparator serve every key site: two texts equal under the
@@ -77,7 +79,7 @@ public final class CollatedKey implements Comparable<CollatedKey> {
         if (second == null || !(first instanceof String) || !(second instanceof String)) {
             return first;
         }
-        return ((String) second).compareTo((String) first) < 0 ? second : first;
+        return TextOrder.compare((String) second, (String) first) < 0 ? second : first;
     }
 
     /**

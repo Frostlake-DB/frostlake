@@ -59,6 +59,8 @@ public class StageSnapshot implements Serializable {
     public String writtenUrl;
     /** USE_PRIVATELINK_ENDPOINT; false in an older file. */
     public boolean privateLink;
+    /** The AWS_KEY_ID of its CREDENTIALS; absent in older snapshots, read as none. */
+    public String awsKeyId;
     public Instant directoryRefreshed;
     public HashMap<String, String> fileFormatOptions;
     public HashMap<String, String> copyOptions;

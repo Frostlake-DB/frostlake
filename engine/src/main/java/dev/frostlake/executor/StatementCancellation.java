@@ -15,6 +15,7 @@
  */
 package dev.frostlake.executor;
 
+import dev.frostlake.config.EngineConfig;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionSettings;
@@ -27,10 +28,11 @@ import java.util.Set;
 /**
  * What can end a running statement before its answer: its session's STATEMENT_TIMEOUT_IN_SECONDS, a driver's query
  * timeout, a cancel — the driver's {@code Statement.cancel()} or SYSTEM$CANCEL_QUERY — from another thread, and
- * another session's SYSTEM$ABORT_SESSION of its session (see {@link SessionSettings#isAborted()}). One
- * is pinned per outermost statement, as the statement's clock is, and the engine's long-running points call
- * {@link #check()}: the operator pipeline between stages, a join's rows, SYSTEM$WAIT, GENERATOR, a block's loops and
- * each statement a block runs. A timeout of zero is the longest, seven days (live-verified).
+ * another session's SYSTEM$ABORT_SESSION of its session (see {@link SessionSettings#isAborted()}), and a heap nearly
+ * full of what it holds (see {@link HeapGuard}). One is pinned per outermost statement, as the statement's clock is,
+ * and the engine's long-running points call {@link #check()}: the operator pipeline between stages, a join's rows,
+ * SYSTEM$WAIT, GENERATOR, a block's loops and each statement a block runs. A timeout of zero is the longest, seven
+ * days.
  *
  * <p>Setting the flag takes no lock, so a cancel never waits behind the statement it cancels.
  */
@@ -76,6 +78,14 @@ public final class StatementCancellation {
     private volatile String warehouse;
     /** The settings of the session the statement runs in, or null for a statement of none. */
     private volatile SessionSettings session;
+    /** What a {@link HeapGuard} stopped the statement for - see {@link #stopForMemory} - or null. */
+    private volatile long[] memoryStop;
+    /** How many pieces of work that run to their end are open (see {@link #beginWhole}); the statement's thread's. */
+    private volatile int wholes;
+    /** The statement this one runs inside of on the same thread, another engine's, or null. */
+    private StatementCancellation around;
+    /** What a {@link HeapGuard} watches the statement by, or null. */
+    private GuardedStatement guarded;
 
     /**
      * A token for one statement.
@@ -146,8 +156,81 @@ public final class StatementCancellation {
         token.started = System.nanoTime();
         token.sessionSeconds = sessionTimeoutSeconds > 0 ? sessionTimeoutSeconds : LONGEST_SECONDS;
         token.session = session;
+        token.around = displaced;
         PINNED.set(token);
         return displaced;
+    }
+
+    /**
+     * Has the statement just pinned watched as the heap fills (see {@link HeapGuard}).
+     *
+     * @param config the engine's configuration
+     */
+    static void guard(final EngineConfig config) {
+        final StatementCancellation token = PINNED.get();
+        token.guarded = HeapGuard.began(token, config, token.session);
+    }
+
+    /**
+     * Begins a piece of work of the pinned statement that a nearly full heap does not stop half-way, a commit; it ends
+     * with {@link #endWhole}.
+     *
+     * @return the statement, or null when none is pinned
+     */
+    public static StatementCancellation beginWhole() {
+        final StatementCancellation token = PINNED.get();
+        if (token != null) {
+            token.wholes = token.wholes + 1;
+        }
+        return token;
+    }
+
+    /**
+     * Ends what {@link #beginWhole} began.
+     *
+     * @param token what it answered
+     */
+    public static void endWhole(final StatementCancellation token) {
+        if (token != null) {
+            token.wholes = token.wholes - 1;
+        }
+    }
+
+    /** Whether the heap's guard may stop the statement now: it is not stopped yet, nor in work that runs to its end. */
+    boolean mayStopForMemory() {
+        return memoryStop == null && !canceled && wholes == 0;
+    }
+
+    /**
+     * Stops the statement for the memory it holds, from any thread. The sentence it is refused with is put together
+     * as it ends: a heap this full may have no room for it now.
+     *
+     * @param percent how many percent of the heap are in use
+     * @param maxMb   the megabytes the heap may hold
+     * @param heldMb  about how many of them the statement holds
+     */
+    void stopForMemory(final long percent, final long maxMb, final long heldMb) {
+        memoryStop = new long[] {percent, maxMb, heldMb};
+    }
+
+    /** Whether the heap's guard stopped the statement. */
+    boolean isStoppedForMemory() {
+        return memoryStop != null;
+    }
+
+    /** The query ID the statement runs under, or null. */
+    String ownQueryId() {
+        return queryId;
+    }
+
+    /** What the statement, or one it runs inside of, was stopped with for its memory, where it may end now. */
+    private long[] memoryStop() {
+        for (StatementCancellation token = this; token != null; token = token.around) {
+            if (token.memoryStop != null && wholes == 0) {
+                return token.memoryStop;
+            }
+        }
+        return null;
     }
 
     /**
@@ -157,6 +240,10 @@ public final class StatementCancellation {
      */
     static void end(final StatementCancellation displaced) {
         final StatementCancellation token = PINNED.get();
+        if (token != null) {
+            HeapGuard.ended(token.guarded);
+            token.guarded = null;
+        }
         if (token != null && token.queryId != null) {
             synchronized (RUNNING) {
                 RUNNING.remove(token.queryId);
@@ -366,7 +453,7 @@ public final class StatementCancellation {
      * @return whether it is over
      */
     public boolean isOver() {
-        if (canceled || session != null && session.isAborted()) {
+        if (canceled || session != null && session.isAborted() || memoryStop() != null) {
             return true;
         }
         final long elapsed = System.nanoTime() - started;
@@ -377,11 +464,12 @@ public final class StatementCancellation {
     /**
      * {@link #check()} once in every thousand or so calls: what a loop over rows calls for each, at the cost of a
      * count. Each thread counts its own calls, so the row loops of statements that run beside each other write
-     * nothing in common, and a statement is checked after that many rows of its own however many others run.
+     * nothing in common, and a statement is checked after that many rows of its own however many others run. While a
+     * statement stopped for its memory is still to end every call checks: a thousand rows may hold what is left.
      */
     public static void tick() {
         final int[] ticks = TICKS.get();
-        if ((++ticks[0] & TICK_MASK) == 0) {
+        if ((++ticks[0] & TICK_MASK) == 0 || HeapGuard.isStopping()) {
             check();
         }
     }
@@ -397,6 +485,10 @@ public final class StatementCancellation {
         }
         if (token.canceled || token.session != null && token.session.isAborted()) {
             throw StatementCanceledException.canceled();
+        }
+        final long[] memoryStop = token.memoryStop();
+        if (memoryStop != null) {
+            throw StatementCanceledException.stoppedForMemory(memoryStop[0], memoryStop[1], memoryStop[2]);
         }
         final long elapsed = System.nanoTime() - token.started;
         if (token.driverSeconds > 0 && elapsed >= token.driverSeconds * NANOS_PER_SECOND) {

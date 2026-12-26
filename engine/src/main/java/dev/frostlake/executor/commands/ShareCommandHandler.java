@@ -23,27 +23,35 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.AccountObjectRegistry;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.GrantNames;
 import dev.frostlake.metastore.QualifiedName;
+import dev.frostlake.metastore.TagAssignments;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.Share;
+import dev.frostlake.metastore.model.Tag;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.StringType;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * CREATE, ALTER, DROP and DESCRIBE of outbound shares and their rows in SHOW SHARES. A share keeps its comment and
- * the accounts it was given; no other account reads through it, and nothing is granted to it, so DESCRIBE answers
- * its columns and no rows.
+ * CREATE, ALTER, DROP and DESCRIBE of outbound shares and their rows in SHOW SHARES. A share keeps its comment, the
+ * accounts it was given and what is granted to it (see {@link ShareGrants}); no other account reads through it.
  */
 public final class ShareCommandHandler {
 
     private static final String KIND = "SHARE";
+    /** How many of a share's accounts SHOW SHARES names. */
+    private static final int LISTED_ACCOUNTS = 3;
 
     private final Catalog catalog;
     private final AccountIdentity identity;
@@ -77,7 +85,22 @@ public final class ShareCommandHandler {
                 throw missing(name);
             }
             AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
-            alter(standing, ctx.shareAction());
+            if (ctx.shareAction().tagSet() != null || ctx.shareAction().tagUnset() != null) {
+                changeTags(standing, ctx.shareAction(), queryExecutor);
+            } else {
+                alter(standing, ctx.shareAction());
+            }
+            return StatusResults.of(StatusResults.EXECUTED);
+        }
+        final boolean alters = ctx.or_alter() != null;
+        if (alters && (ctx.if_not_exists() != null || ctx.booleanValue() != null)) {
+            throw new RuntimeException(SqlCompilationError.of(ctx.if_not_exists() != null
+                ? "options IF NOT EXISTS and OR ALTER are incompatible."
+                : "CREATE OR ALTER SHARE sets no property but COMMENT."));
+        }
+        if (alters && standing != null) {
+            AccountPrivileges.requireOwnership(queryExecutor, KIND, standing);
+            standing.setComment(CommentClauses.text(ctx.commentClause()));
             return StatusResults.of(StatusResults.EXECUTED);
         }
         if (ctx.if_not_exists() != null && ctx.or_replace() != null) {
@@ -97,8 +120,27 @@ public final class ShareCommandHandler {
         final Share share = new Share(name);
         share.setOwner(catalog.currentRoleForOwner());
         share.setComment(CommentClauses.text(ctx.commentClause()));
+        share.setSecureObjectsOnly(ctx.booleanValue() == null || ctx.booleanValue().TRUE() != null);
         registry().put(share);
         return StatusResults.created("Share", name);
+    }
+
+    private void changeTags(final Share share, final FrostlakeParser.ShareActionContext action,
+                            final QueryExecutor queryExecutor) {
+        if (action.tagUnset() != null) {
+            for (final FrostlakeParser.QualifiedNameContext name : action.tagUnset().qualifiedName()) {
+                TagAssignments.unset(share, catalog.getTagExact(QualifiedName.join(
+                    ParseTreeText.qualifiedNameParts(name))));
+            }
+            return;
+        }
+        for (final FrostlakeParser.TagAssignContext assign : action.tagSet().tagAssign()) {
+            final Tag tag = catalog.getTagExact(QualifiedName.join(
+                ParseTreeText.qualifiedNameParts(assign.qualifiedName())));
+            final String value = TagValues.text(assign.qualifiedName(), assign.tagValue(), queryExecutor);
+            TagValues.requireAllowed(tag, value);
+            TagAssignments.set(share, tag, value);
+        }
     }
 
     private static void alter(final Share share, final FrostlakeParser.ShareActionContext action) {
@@ -153,31 +195,75 @@ public final class ShareCommandHandler {
 
     /**
      * The rows of SHOW SHARES for the shares created here, by name: each OUTBOUND, owned by this account, with no
-     * database until one is granted to it, and the accounts it reaches joined by commas.
+     * database until one is granted to it, the accounts it reaches joined by commas - the first three, and how many
+     * there are when there are more - and whether it takes secure objects alone.
      */
     List<Row> rows() {
         final List<Row> rows = new ArrayList<>();
         for (final Share share : registry().all()) {
             rows.add(new Row(Arrays.asList((Object) ShowResultHelpers.createdOn(share.getCreatedTime()), "OUTBOUND",
-                identity.getOrganization() + "." + identity.getAccountName(), share.getName(), "",
-                String.join(", ", share.getAccounts()), share.getOwner(), ShowResultHelpers.text(share.getComment()),
-                "", "")));
+                identity.getOrganization() + "." + identity.getAccountName(), share.getName(),
+                ShowResultHelpers.text(sharedDatabase(share)), listed(share.getAccounts()), share.getOwner(),
+                ShowResultHelpers.text(share.getComment()), "", String.valueOf(share.isSecureObjectsOnly()))));
         }
         return rows;
     }
 
     /**
-     * DESCRIBE SHARE of a share created here: the kind, the name and the moment of each object granted to it - none.
+     * DESCRIBE SHARE of a share created here: the kind, the name and the moment of each object granted to it, its
+     * database first, then the schemas and what they hold, by name. A database granted for its references alone is no
+     * object of the share.
      *
      * @param name the share's canonical name
-     * @return the columns and no rows, or null when no such share was created here
+     * @return the rows, or null when no such share was created here
      */
     ResultSet describe(final String name) {
-        if (registry().find(name) == null) {
+        final Share share = registry().find(name);
+        if (share == null) {
             return null;
         }
+        final List<Row> rows = new ArrayList<>();
+        for (final Map.Entry<String, Set<Privilege>> held : share.getGrantee().getAllPrivileges().entrySet()) {
+            final int split = held.getKey().indexOf(':');
+            final String kind = held.getKey().substring(0, split);
+            final String object = held.getKey().substring(split + 1);
+            Instant shared = null;
+            for (final Privilege privilege : held.getValue()) {
+                final Instant granted = share.getGrantee().getPrivilegeGrantTime(kind, object, privilege);
+                if (privilege != Privilege.REFERENCE_USAGE && (shared == null || granted.isBefore(shared))) {
+                    shared = granted;
+                }
+            }
+            if (shared != null && GrantNames.present(catalog, kind, object)) {
+                rows.add(new Row(Arrays.<Object>asList(kind, GrantNames.spelled(kind, object),
+                    ShowResultHelpers.createdOn(shared))));
+            }
+        }
+        rows.sort(new Comparator<Row>() {
+            @Override
+            public int compare(final Row left, final Row right) {
+                final int byKind = Integer.compare(rank(left), rank(right));
+                return byKind != 0 ? byKind
+                    : String.valueOf(left.getValue(1)).compareTo(String.valueOf(right.getValue(1)));
+            }
+        });
         return new ResultSet(Arrays.asList(new ResultSetColumn("kind", StringType.VARCHAR),
             new ResultSetColumn("name", StringType.VARCHAR),
-            new ResultSetColumn("shared_on", ShowResultHelpers.CREATED_ON)), new ArrayList<Row>());
+            new ResultSetColumn("shared_on", ShowResultHelpers.CREATED_ON)), rows);
+    }
+
+    private static int rank(final Row row) {
+        return "DATABASE".equals(row.getValue(0)) ? 0 : "SCHEMA".equals(row.getValue(0)) ? 1 : 2;
+    }
+
+    /** The database a share shares, while it is there. */
+    private String sharedDatabase(final Share share) {
+        final String shared = share.getSharedDatabase();
+        return shared != null && catalog.hasDatabaseExact(shared) ? shared : null;
+    }
+
+    private static String listed(final List<String> accounts) {
+        return accounts.size() <= LISTED_ACCOUNTS ? String.join(",", accounts)
+            : String.join(",", accounts.subList(0, LISTED_ACCOUNTS)) + ",... (" + accounts.size() + " TOTAL)";
     }
 }

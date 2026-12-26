@@ -62,4 +62,27 @@ public class DmlCorrelatedSubqueryPlanRestrictedTest extends MeasuredCellsTestSu
         assertAnswer(unsupportedAt(40),
             "EXPLAIN UPDATE t2 SET y = 1 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
     }
+
+    private static String unsupported(final int line, final int position) {
+        return "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line " + line
+            + ", position " + position;
+    }
+
+    /** How a statement is broken into lines decides nothing of the judgement, and only the refusal's place. */
+    @Test
+    public void aStatementOfSeveralLinesIsJudgedAlike() {
+        prepare();
+        final String member = "WHERE id IN (SELECT MAX(v) + t0.id FROM u55 WHERE FALSE)";
+        assertEngineAnswer(unsupported(2, 13), "DELETE FROM t0\n" + member);
+        assertEngineAnswer(unsupported(4, 13), "DELETE\nFROM\nt0\n" + member);
+        assertEngineAnswer(unsupported(2, 8), "DELETE FROM t0 WHERE\n id IN (SELECT MAX(v) + t0.id FROM u55 WHERE "
+            + "FALSE)");
+        assertEngineAnswer(unsupported(3, 13), "UPDATE t0\r\nSET y = 1\r\n" + member);
+        assertEngineAnswer(unsupported(2, 13), "DELETE FROM test_db.test_schema.t0\n" + member);
+        assertEngineAnswer(unsupported(4, 13), "DELETE FROM\ntest_db.\ntest_schema.t0\n" + member);
+        assertEngineAnswer(unsupported(2, 12), "DELETE FROM t2\nWHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
+        assertEngineAnswer("0", "DELETE FROM t1\nWHERE id = (SELECT v FROM u55 WHERE u55.id = t1.id)");
+        assertEngineAnswer("REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 2 at position 0 : "
+            + unsupported(2, 13).substring("REFUSED ".length()), "BEGIN\nDELETE FROM t0\n" + member + ";\nEND");
+    }
 }

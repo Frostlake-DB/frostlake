@@ -71,6 +71,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Static type inference over the expression AST: the SQL type an expression is KNOWN to produce, or
@@ -139,6 +140,15 @@ final class TypeInferencer {
     private static final NumericType UNTYPED_NULL_AGGREGATED = new NumericType("NUMBER", 18, 0);
 
     private static final Object UNDETERMINED = new Object();
+
+    /** How many type texts are remembered: a cast's is read for each row whose expression is made anew. */
+    private static final int MOST_NAMED_TYPES = 1024;
+
+    /** The types that cast targets name whatever the session's settings, by their text. */
+    private static final Map<String, DataType> NAMED_TYPES = new ConcurrentHashMap<String, DataType>();
+
+    /** The numbers that cast targets name with their parameters, by their text. */
+    private static final Map<String, NumericType> SIZED_NUMBERS = new ConcurrentHashMap<String, NumericType>();
 
     /**
      * Whether a node's static type is the same each time it is asked for: true outside a lambda's body, whose
@@ -2542,6 +2552,28 @@ final class TypeInferencer {
      */
     private static final NumericType IMPLIED_VARCHAR_NUMERIC = new NumericType("NUMBER", 18, 5);
 
+    /** What a DIV call folded to NULL declares. */
+    private static final NumericType FOLDED_DIV = new NumericType("NUMBER", 2, 0);
+
+    /**
+     * DIV is answered only where it folds to NULL, which is a NUMBER(2,0), a DECFLOAT beside a DECFLOAT argument, or a
+     * FLOAT beside a text or a FLOAT one: {@code SYSTEM$TYPEOF(DIV(NULL, 1.5))} is NUMBER(2,0), {@code DIV(NULL, 'a')}
+     * a FLOAT (live-verified).
+     */
+    private DataType foldedDivType(final List<Expression> args) {
+        DataType folded = FOLDED_DIV;
+        for (final Expression arg : args) {
+            final DataType type = infer(arg);
+            if (NumericType.isDecfloat(type)) {
+                return NumericType.DECFLOAT;
+            }
+            if (type instanceof StringType || NumericType.isApproximate(type)) {
+                folded = NumericType.DOUBLE;
+            }
+        }
+        return folded;
+    }
+
     /**
      * MOD, DIV0 and DIV0NULL declare exactly what the operator they stand for declares — MOD the type
      * of {@code a % b}, DIV0 and DIV0NULL the type of {@code a / b}: {@code SYSTEM$TYPEOF(MOD(n10_2, 7))}
@@ -2554,6 +2586,9 @@ final class TypeInferencer {
      * @return the operator's type, or null for another function or an untyped operand
      */
     private DataType divisionFamilyResultType(final String funcName, final List<Expression> args) {
+        if (funcName.equals("DIV") && args.size() >= 2) {
+            return foldedDivType(args);
+        }
         final boolean remainder = funcName.equals("MOD");
         if (!remainder && !funcName.equals("DIV0") && !funcName.equals("DIV0NULL")) {
             return null;
@@ -3809,6 +3844,10 @@ final class TypeInferencer {
         if (targetType == null) {
             return null;
         }
+        final NumericType known = SIZED_NUMBERS.get(targetType);
+        if (known != null) {
+            return known;
+        }
         final int open = targetType.indexOf('(');
         final int close = targetType.lastIndexOf(')');
         if (open <= 0 || close < open) {
@@ -3823,7 +3862,11 @@ final class TypeInferencer {
         try {
             final int precision = Integer.parseInt(parameters[0].trim());
             final int scale = parameters.length > 1 ? Integer.parseInt(parameters[1].trim()) : 0;
-            return new NumericType("NUMBER", precision, scale);
+            final NumericType type = new NumericType("NUMBER", precision, scale);
+            if (SIZED_NUMBERS.size() < MOST_NAMED_TYPES) {
+                SIZED_NUMBERS.put(targetType, type);
+            }
+            return type;
         } catch (final NumberFormatException notParameters) {
             return null;
         }
@@ -3954,7 +3997,21 @@ final class TypeInferencer {
     }
 
     static DataType typeForName(final String targetType) {
+        final DataType known = NAMED_TYPES.get(targetType);
+        if (known != null) {
+            return known;
+        }
         final String base = baseTypeName(targetType);
+        final DataType type = typeForName(targetType, base);
+        // The bare word TIMESTAMP is the type the session maps it to.
+        if (!"TIMESTAMP".equals(base) && NAMED_TYPES.size() < MOST_NAMED_TYPES && (type instanceof NumericType
+                || type instanceof StringType || type instanceof DateTimeType || type instanceof BooleanType)) {
+            NAMED_TYPES.put(targetType, type);
+        }
+        return type;
+    }
+
+    private static DataType typeForName(final String targetType, final String base) {
         final int parameter = firstParameter(targetType);
         switch (base) {
             case "CHAR": case "CHARACTER": case "NCHAR":

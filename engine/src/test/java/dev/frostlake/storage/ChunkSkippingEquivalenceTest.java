@@ -58,7 +58,7 @@ public class ChunkSkippingEquivalenceTest {
         "c.$2::DATE", "c.$2::TIMESTAMP_NTZ", "c.$2::BOOLEAN", "PARSE_JSON(c.$2)"};
     /** The values a key takes, as the texts rows are written from. */
     private static final String[][] STORED = {
-        {"", "A", "a", "aa", "ab", "b", "B", "k1", "k10", "k2", "Z", "10", "9"},
+        {"", "A", "a", "aa", "ab", "b", "B", "k1", "k10", "k2", "Z", "10", "9", "\uFF71", "\uD83D\uDE00"},
         {"", "A", "a", "aa", "ab", "b", "B", "k1", "k10", "k2", "Z", "10", "9"},
         {"-5", "0", "1", "2", "3", "10", "99", "100", "1000000"},
         {"-1.50", "0.00", "0.01", "1.00", "1.10", "2.50", "99.99"},
@@ -69,7 +69,8 @@ public class ChunkSkippingEquivalenceTest {
         {"1", "2.5", "\"a\"", "\"b\"", "true", "{\"x\":1}", "[1,2]", "10"}};
     /** The literals a filter compares a key with: stored values, values between and beside them, other kinds. */
     private static final String[][] LITERALS = {
-        {"''", "'A'", "'a'", "'aa'", "'b'", "'k1'", "'k10'", "'Z'", "'zz'", "'10'", "'0'", "5", "NULL"},
+        {"''", "'A'", "'a'", "'aa'", "'b'", "'k1'", "'k10'", "'Z'", "'zz'", "'10'", "'0'", "5", "NULL",
+            "'\uFF71'", "'\uD83D\uDE00'"},
         {"''", "'A'", "'a'", "'AA'", "'b'", "'K1'", "'k10'", "'z'", "'zz'", "'10'", "NULL"},
         {"-5", "0", "1", "2", "4", "10", "100", "1000000", "2000000", "1.5", "'3'", "'x'", "NULL"},
         {"-1.50", "0", "0.01", "1", "1.10", "2.5", "99.99", "100", "'1.1'", "NULL"},

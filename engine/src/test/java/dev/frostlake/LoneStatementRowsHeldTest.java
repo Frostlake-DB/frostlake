@@ -35,8 +35,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A DML statement an autocommit session sends for itself applies the changes it computed holding the rows of the
- * tables it changes, and of the streams that record them, and no more of the data
+ * A DML statement a session sends for itself applies the changes it computed - or, in an open transaction, settles
+ * what its transaction holds - and a COMMIT or a ROLLBACK sent for itself ends its transaction, holding the rows of
+ * the tables changed, and of the streams that record them, and no more of the data
  * ({@code concurrency.parallelWrites}): a query another session is in the middle of, holding the data still while
  * it reads another table, does not keep it waiting - while one that reads its table does. The query is held in
  * the middle by a function it calls, and holds the data because it reads a stream as well.
@@ -149,6 +150,84 @@ public class LoneStatementRowsHeldTest {
         assertNull(failed.get(), String.valueOf(failed.get()));
         assertEquals(6L, answer.get());
         assertEquals(133L, number(writer, "SELECT SUM(k) FROM other_t"));
+    }
+
+    @Test
+    public void theStatementsOfAnOpenTransactionAndItsEndHoldTheirTablesRows() throws InterruptedException {
+        // The transactions begin before the query does: a BEGIN takes the engine alone.
+        final SessionContext second = engine.createSession();
+        engine.execute("USE d.PUBLIC", second);
+        say("BEGIN");
+        assertTrue(engine.execute("BEGIN", second).isSuccess());
+        final AtomicReference<Throwable> failed = new AtomicReference<Throwable>();
+        final AtomicLong answer = new AtomicLong();
+        final Thread query = held("SELECT SUM(hold(k)) + (SELECT COUNT(*) FROM tracked_s) FROM read_t", answer,
+            failed);
+        assertTrue(reached.await(PATIENCE_SECONDS, TimeUnit.SECONDS), "the query is in the middle");
+
+        final long takes = EngineDataLock.rowTakes();
+        final long unnamed = EngineDataLock.unnamedReads();
+        // Each of these took all of the data alone, and waited for the query to end.
+        say("INSERT INTO other_t VALUES (1), (2)");
+        say("UPDATE other_t SET k = k + 10");
+        final SessionContext looking = engine.createSession();
+        engine.execute("USE d.PUBLIC", looking);
+        assertEquals(0L, number(looking, "SELECT COUNT(*) FROM other_t"), "nothing of it is committed");
+        say("COMMIT");
+        assertEquals(23L, number(looking, "SELECT SUM(k) FROM other_t"));
+        assertTrue(engine.execute("DELETE FROM other_t WHERE k = 11", second).isSuccess());
+        assertTrue(engine.execute("ROLLBACK", second).isSuccess());
+        assertEquals(23L, number(looking, "SELECT SUM(k) FROM other_t"));
+        assertTrue(query.isAlive(), "the query is still in the middle");
+        assertEquals(takes + 5, EngineDataLock.rowTakes(),
+            "three statements, a COMMIT and a ROLLBACK, each holding the table's rows");
+        assertEquals(unnamed, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
+
+        release.countDown();
+        query.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));
+        assertNull(failed.get(), String.valueOf(failed.get()));
+        assertEquals(6L, answer.get());
+    }
+
+    @Test
+    public void theEndOfATransactionWaitsForAQueryThatHoldsTheDataOverItsTable() throws InterruptedException {
+        say("BEGIN");
+        say("INSERT INTO read_t VALUES (100)");
+        final AtomicReference<Throwable> failed = new AtomicReference<Throwable>();
+        final AtomicLong answer = new AtomicLong();
+        final Thread query = held("SELECT SUM(hold(k)) + (SELECT COUNT(*) FROM tracked_s) FROM read_t", answer,
+            failed);
+        assertTrue(reached.await(PATIENCE_SECONDS, TimeUnit.SECONDS), "the query is in the middle");
+
+        final Thread commit = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    say("COMMIT");
+                } catch (final Throwable e) {
+                    failed.set(e);
+                }
+            }
+        });
+        commit.start();
+        final TableStorage read = engine.getEngine().getStorageEngine().getTableStorage("D.PUBLIC.READ_T");
+        final long patience = System.nanoTime() + TimeUnit.SECONDS.toNanos(PATIENCE_SECONDS);
+        while (!read.rowsLock().hasQueuedThreads() && System.nanoTime() < patience) {
+            Thread.sleep(5);
+        }
+        assertTrue(read.rowsLock().hasQueuedThreads(), "the COMMIT waits for the rows the query reads");
+        // A statement that arrives while it waits, and writes another table, waits for neither.
+        final SessionContext later = engine.createSession();
+        engine.execute("USE d.PUBLIC", later);
+        assertTrue(engine.execute("INSERT INTO other_t VALUES (7)", later).isSuccess());
+        assertTrue(query.isAlive(), "the query is still in the middle");
+
+        release.countDown();
+        query.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));
+        commit.join(TimeUnit.SECONDS.toMillis(PATIENCE_SECONDS));
+        assertNull(failed.get(), String.valueOf(failed.get()));
+        assertEquals(6L, answer.get(), "the query read the table as it stood: the row was not committed");
+        assertEquals(4L, number(writer, "SELECT COUNT(*) FROM read_t"));
     }
 
     @Test

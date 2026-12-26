@@ -16,9 +16,11 @@
 
 package dev.frostlake.executor;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.Stack;
@@ -59,6 +61,18 @@ public class ScopeManager {
     /** Live variable map — for raw record-field / session-variable / result-set access. */
     public Map<String, Object> variables() {
         return variables;
+    }
+
+    /**
+     * The variables of every open scope, the running one's first.
+     *
+     * @return the maps themselves
+     */
+    List<Map<String, Object>> openScopes() {
+        final List<Map<String, Object>> scopes = new ArrayList<>(scopeStack.size() + 1);
+        scopes.add(variables);
+        scopes.addAll(scopeStack);
+        return scopes;
     }
 
     public void enterScope() {

@@ -399,7 +399,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertMerge("1",
             "MERGE INTO mdt USING (SELECT 2) src (sid) ON mdt.id = src.sid WHEN MATCHED THEN UPDATE SET s = "
                 + "(SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
-        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
+        assertEngineMerge("2",
             "MERGE INTO mdt USING (SELECT sid, 2 FROM mds2) src (o, sid) ON mdt.id = src.sid WHEN MATCHED "
                 + "THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.sid)");
         assertEngineMerge("2",
@@ -421,7 +421,7 @@ public class MergeDerivedSourcePinsTest extends MeasuredCellsTestSupport {
         assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT sid x, 2 y FROM mds2) src (o, sid) ON mdt.id = src.sid WHEN MATCHED"
                 + " THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.o)");
-        assertEngineMerge("2",
+        assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",
             "MERGE INTO mdt USING (SELECT 2 sid, sid o FROM mds2) src (o, sid) ON mdt.id = src.sid WHEN "
                 + "MATCHED THEN UPDATE SET s = (SELECT label FROM mdlk WHERE mdlk.k = src.o)");
         assertEngineMerge("REFUSED Duplicate row detected during DML action | Row Values: [2, \"b\"]",

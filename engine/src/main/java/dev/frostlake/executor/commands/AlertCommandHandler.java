@@ -23,6 +23,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.executor.WarehouseReference;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
 import dev.frostlake.metastore.FutureGrants;
@@ -214,7 +215,8 @@ public final class AlertCommandHandler {
             } else if (property.RUNBOOK() != null) {
                 alert.setRunbook(SqlStringLiterals.decode(property.STRING_LITERAL().getText()));
             } else {
-                alert.setSuspendAfterNumFailures(Integer.valueOf(property.INTEGER_LITERAL().getText()));
+                alert.setSuspendAfterNumFailures(WrittenInteger.ofParameter(property.INTEGER_LITERAL().getText(),
+                    "SUSPEND_ALERT_AFTER_NUM_FAILURES"));
             }
         }
     }

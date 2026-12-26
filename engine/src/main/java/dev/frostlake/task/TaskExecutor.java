@@ -17,7 +17,11 @@
 package dev.frostlake.task;
 
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.metastore.model.Alert;
+import dev.frostlake.metastore.model.AlertExecution;
 import dev.frostlake.metastore.model.NewDataWatch;
+import dev.frostlake.metastore.model.Task;
+import dev.frostlake.metastore.model.TaskExecution;
 import dev.frostlake.storage.ResultSet;
 import java.util.List;
 import java.util.Map;
@@ -156,6 +160,40 @@ public interface TaskExecutor {
      */
     default void runLooking(final Runnable look) {
         look.run();
+    }
+
+    /**
+     * A task's run is in its history, or a root's count of failed graph runs has changed: told once the task holds it,
+     * for what keeps it across a restart. This default keeps nothing.
+     *
+     * @param key       the scheduler key the catalog holds the task under
+     * @param task      the task
+     * @param run       the run, or null where only the task's state changed
+     * @param suspended whether the task's last run is the one that suspended it
+     */
+    default void taskRan(final String key, final Task task, final TaskExecution run, final boolean suspended) {
+    }
+
+    /**
+     * {@link #taskRan} for an alert's evaluation.
+     *
+     * @param database  the alert's database
+     * @param schema    its schema
+     * @param alert     the alert
+     * @param execution the evaluation
+     */
+    default void alertEvaluated(final String database, final String schema, final Alert alert,
+                                final AlertExecution execution) {
+    }
+
+    /**
+     * Whether the calling thread replays a statement whose runs the write-ahead log has replayed already: it starts
+     * none. This default never does.
+     *
+     * @return true during such a replay
+     */
+    default boolean ranAlready() {
+        return false;
     }
 
     /**

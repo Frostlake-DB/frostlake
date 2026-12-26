@@ -632,12 +632,13 @@ public final class GrantNames {
         }
     }
 
-    /** Every account role and every database role: everything that holds privileges besides users. */
+    /** Every account role, database role and share: everything that holds privileges besides users. */
     private static List<Role> roles(final Catalog catalog) {
         final List<Role> roles = new ArrayList<>(catalog.getAllRoles());
         for (final Database database : catalog.getAllDatabases()) {
             roles.addAll(database.getDatabaseRoles());
         }
+        roles.addAll(catalog.shareGrantees());
         return roles;
     }
 

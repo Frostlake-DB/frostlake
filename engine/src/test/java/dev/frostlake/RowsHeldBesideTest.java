@@ -172,13 +172,14 @@ public class RowsHeldBesideTest {
 
     @Test
     public void aStreamIsConsumedHoldingItAndTheTableWritten() {
+        final long unnamed = EngineDataLock.unnamedReads();
         engine.execute("BEGIN INSERT INTO tracked VALUES (1), (2), (3); END", writer);
         final long takes = EngineDataLock.rowTakes();
         engine.execute("BEGIN INSERT INTO other_t SELECT k FROM tracked_s; END", writer);
         assertEquals(takes + 1, EngineDataLock.rowTakes(), "the stream and the table written, not all of the data");
         assertEquals(0L, number(writer, "SELECT COUNT(*) FROM tracked_s"), "the stream moved on");
         assertEquals(3L, number(writer, "SELECT COUNT(*) FROM other_t"));
-        assertEquals(0L, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
+        assertEquals(unnamed, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
     }
 
     @Test

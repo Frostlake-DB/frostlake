@@ -91,8 +91,7 @@ final class ValuesSubqueryShapes {
             }
         }
         try {
-            return executor.statisticsRowsFor(executor.getFullyQualifiedTableName(
-                ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName()))).size() == 1;
+            return executor.storedRowCount(executor.statisticsTable(reference.tableSource())) == 1;
         } catch (final RuntimeException noRows) {
             return false;
         }
@@ -129,13 +128,7 @@ final class ValuesSubqueryShapes {
                 || reference.tableSource().timeTravelClause() != null) {
             return null;
         }
-        final Table table;
-        try {
-            table = executor.getCatalog().resolveTableAsWritten(
-                ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName()), "Object");
-        } catch (final RuntimeException notATable) {
-            return null;
-        }
+        final Table table = executor.statisticsTable(reference.tableSource());
         return table != null && table.isCatalogResident() ? reference : null;
     }
 }

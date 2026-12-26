@@ -305,6 +305,93 @@ public class PythonSnowparkShimTest extends BaseDatabaseTest {
         assertEquals(449L, ((Number) rs.getRows().get(0).getValue(2)).longValue());
     }
 
+    /** The handler drops the table itself, right before the statement another session's DROP would come ahead of. */
+    private void overwriteBesideADrop(final String name, final String statement, final int rows) {
+        engine.execute("CREATE OR REPLACE PROCEDURE " + name + """
+            ()
+            RETURNS STRING
+            LANGUAGE PYTHON
+            RUNTIME_VERSION='3.11'
+            PACKAGES=('snowflake-snowpark-python')
+            HANDLER='main'
+            AS $$
+            def main(session):
+                send = session._execute
+                dropped = []
+                def meanwhile(sql):
+                    if not dropped and sql.startswith('%s'):
+                        dropped.append(sql)
+                        send('DROP TABLE shim_scratch')
+                    send(sql)
+                session._execute = meanwhile
+                df = session.create_dataframe([(i,) for i in range(%d)], schema=['id'])
+                df.write.mode('overwrite').save_as_table('shim_scratch')
+                seen = session.table('shim_scratch').collect()
+                return '%%d %%d' %% (len(dropped), sum(r['ID'] for r in seen))
+            $$""".formatted(statement, rows));
+    }
+
+    @Test
+    public void anOverwriteOutlivesADropOfItsTableByAnotherSession() {
+        engine.execute("CREATE TABLE shim_scratch (id INT)");
+        overwriteBesideADrop("shim_dropped_first", "INSERT OVERWRITE", 3);
+        assertEquals("1 3", callString("shim_dropped_first()"));
+        // Dropped between two of the statements that carry a long frame, it is written whole again.
+        overwriteBesideADrop("shim_dropped_later", "INSERT INTO", 450);
+        assertEquals("1 101025", callString("shim_dropped_later()"));
+    }
+
+    @Test
+    public void anOverwriteThatFailsOverAStandingTableIsRefusedOnce() {
+        engine.execute("CREATE TABLE shim_narrow (other INT)");
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_narrow_overwrite()
+            RETURNS STRING
+            LANGUAGE PYTHON
+            RUNTIME_VERSION='3.11'
+            PACKAGES=('snowflake-snowpark-python')
+            HANDLER='main'
+            AS $$
+            def main(session):
+                sent = []
+                send = session._execute
+                def counted(sql):
+                    sent.append(sql)
+                    send(sql)
+                session._execute = counted
+                try:
+                    session.create_dataframe([(1,)], schema=['id']).write.mode('overwrite').save_as_table('shim_narrow')
+                except Exception as refused:
+                    return '%d %s' % (len(sent), "invalid identifier 'ID'" in str(refused))
+                return 'stored'
+            $$""");
+        assertEquals("1 True", callString("shim_narrow_overwrite()"));
+    }
+
+    @Test
+    public void aFrameOverATableDroppedSinceIsRefusedWhenItIsRead() {
+        // A frame of a table reads it when its rows are asked for: a run that drops the scratch table it shares with
+        // another run fails that run's next read, as it does on an account.
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_dropped_scratch()
+            RETURNS STRING
+            LANGUAGE PYTHON
+            RUNTIME_VERSION='3.11'
+            PACKAGES=('snowflake-snowpark-python')
+            HANDLER='main'
+            AS $$
+            def main(session):
+                session.create_dataframe([(1,)], schema=['id']).write.mode('overwrite').save_as_table('shim_shared')
+                kept = session.table('shim_shared')
+                session.sql('DROP TABLE IF EXISTS shim_shared').collect()
+                try:
+                    return str(len(kept.collect()))
+                except Exception as refused:
+                    return str('does not exist or not authorized' in str(refused))
+            $$""");
+        assertEquals("True", callString("shim_dropped_scratch()"));
+    }
+
     @Test
     public void schemaAndFilterAndLimit() {
         engine.execute("CREATE TABLE shim_meta (id NUMBER, label VARCHAR, flag BOOLEAN)");

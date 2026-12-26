@@ -569,14 +569,25 @@ public final class SemanticViewCommandHandler {
      * @return null
      */
     public Object rename(final FrostlakeParser.AlterStatementContext ctx) {
-        final String[] parts = ParseTreeText.qualifiedNameParts(ctx.qualifiedName());
-        final SemanticView view = ctx.if_exists() != null ? find(parts) : require(parts);
+        return rename(ParseTreeText.qualifiedNameParts(ctx.qualifiedName()),
+            queryExecutor.resolveObjectNameParts(ctx.objectName()), ctx.if_exists() != null);
+    }
+
+    /**
+     * Renames the semantic view {@code parts} names, whatever way its name is written.
+     *
+     * @param parts    the view's name, its canonical parts
+     * @param target   the new name, its canonical parts
+     * @param ifExists whether a view that is not there is passed over
+     * @return null
+     */
+    Object rename(final String[] parts, final String[] target, final boolean ifExists) {
+        final SemanticView view = ifExists ? find(parts) : require(parts);
         if (view == null) {
             return null;
         }
         final Schema from = catalog.requireOwningSchema(QualifiedName.of(parts));
         requireOwnership(view, from);
-        final String[] target = queryExecutor.resolveObjectNameParts(ctx.objectName());
         final Schema to = target.length > 1 ? catalog.requireOwningSchema(QualifiedName.of(target)) : from;
         final String newName = target[target.length - 1];
         queryExecutor.refuseHiddenName("SEMANTIC_VIEW", to, target, false, null);

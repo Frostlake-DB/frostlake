@@ -23,6 +23,7 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ReturnColumnTypes;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlStringLiterals;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.expressions.BinaryLiteralText;
 import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.executor.expressions.Expression;
@@ -756,8 +757,9 @@ public class ColumnDefinitionParser implements CommandHandler {
                 if (props != null) {
                     if (props.identityPair() != null) {
                         // (start, step) paren form
-                        identityStart = parseSignedInteger(props.identityPair().signedInteger(0));
-                        identityIncrement = parseSignedInteger(props.identityPair().signedInteger(1));
+                        identityStart = parseSignedInteger(props.identityPair().signedInteger(0), "SEQUENCE_START");
+                        identityIncrement = parseSignedInteger(props.identityPair().signedInteger(1),
+                                "SEQUENCE_INCREMENT");
                     }
                     // An option written twice is refused where the second one stands (live-verified). The sequence
                     // behind the column hands its numbers out in order, or not.
@@ -769,10 +771,11 @@ public class ColumnDefinitionParser implements CommandHandler {
                     for (final FrostlakeParser.IdentityWordOptionContext opt : props.identityWordOption()) {
                         if (opt.START() != null) {
                             requireOnce(sequenceOptions, "SEQUENCE_START");
-                            identityStart = parseSignedInteger(opt.signedInteger());
+                            identityStart = parseSignedInteger(opt.signedInteger(), "SEQUENCE_START");
                         } else if (opt.INCREMENT() != null) {
                             requireOnce(sequenceOptions, "SEQUENCE_INCREMENT");
-                            identityIncrement = parseSignedInteger(opt.signedInteger());
+                            identityIncrement = parseSignedInteger(opt.signedInteger(),
+                                "SEQUENCE_INCREMENT");
                         } else {
                             requireOnce(sequenceOptions, "SEQUENCE_ORDER");
                             identityOrdered = opt.ORDER() != null;
@@ -2080,9 +2083,9 @@ public class ColumnDefinitionParser implements CommandHandler {
         }
     }
 
-    private static long parseSignedInteger(final FrostlakeParser.SignedIntegerContext ctx) {
-        final long value = Long.parseLong(ctx.INTEGER_LITERAL().getText());
-        return ctx.MINUS() != null ? -value : value;
+    private static long parseSignedInteger(final FrostlakeParser.SignedIntegerContext ctx, final String property) {
+        return WrittenInteger.longOfProperty((ctx.MINUS() != null ? "-" : "") + ctx.INTEGER_LITERAL().getText(),
+            property);
     }
 
 

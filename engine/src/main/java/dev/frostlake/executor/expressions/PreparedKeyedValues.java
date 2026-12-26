@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.Row;
 
 import java.util.Arrays;
@@ -48,6 +49,7 @@ public final class PreparedKeyedValues {
      * @return the values by key
      */
     public static PreparedKeyedValues build(final List<Row> rows, final int width) {
+        QueryMemory.keepEntries(rows.size());
         final PreparedKeyedValues keyed = new PreparedKeyedValues(width);
         for (final Row row : rows) {
             final List<Object> key = PreparedKeySet.keyOf(row, width);

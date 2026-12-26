@@ -158,6 +158,20 @@ public class CaseStatementTest extends BaseDatabaseTest {
         }
     }
 
+    /** The statement compares its texts without a collation, where the CASE expression compares under it. */
+    @Test
+    public void aCollationDecidesNoWhen() {
+        assertEquals("else", branch("x INT", "COLLATE('a', 'en-ci')", "'A'"));
+        assertEquals("when", branch("x INT", "COLLATE('a', 'en-ci')", "'a'"));
+        assertEquals("when", String.valueOf(engine.executeQuery("BEGIN RETURN CASE COLLATE('a', 'en-ci') WHEN 'A' THEN "
+            + "'when' ELSE 'else' END; END").getRows().get(0).getValue(0)));
+        if (!isLiveSnowflake()) {
+            assertEquals("else", branch("x VARCHAR DEFAULT 'a'", "x COLLATE 'en-ci'", "'A'"));
+            assertEquals("else", branch("x VARCHAR DEFAULT 'a'", "x", "COLLATE('A', 'en-ci')"));
+            assertEquals("else", branch("x VARCHAR DEFAULT 'a'", "x COLLATE 'en-ci'", "'A' COLLATE 'fr'"));
+        }
+    }
+
     @Test
     public void nullMatchesNoWhen() {
         assertEquals("else", branch("x INT DEFAULT NULL", "x", "1"));

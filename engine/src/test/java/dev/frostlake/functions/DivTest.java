@@ -285,4 +285,40 @@ public class DivTest extends MeasuredCellsTestSupport {
                 "1"},
         });
     }
+
+    @Test
+    public void anOperandThatIsNullWhateverTheRow() {
+        assertCells(new String[][] {
+            {"SELECT DIV(CASE WHEN TRUE THEN NULL END, 2)", "null"},
+            {"SELECT DIV((SELECT NULL), 2)", "null"},
+            {"SELECT DIV(CASE WHEN TRUE THEN NULL ELSE 1 END, 2)", "REFUSED Unsupported feature 'DIV'."},
+            {"SELECT SYSTEM$TYPEOF(DIV(NULL, 1::FLOAT)), SYSTEM$TYPEOF(DIV(NULL, 1::DECFLOAT))",
+                "FLOAT[DOUBLE]|DECFLOAT(38)[DECFLOAT18]"},
+        });
+    }
+
+    @Test
+    public void aFoldedCallDeclaresItsOwnType() {
+        assertCells(new String[][] {
+            {"SELECT SYSTEM$TYPEOF(DIV(NULL, 3)), SYSTEM$TYPEOF(DIV(NULL, 'a'))",
+                "NUMBER(2,0)[SB1]|FLOAT[DOUBLE]"},
+            {"SELECT SYSTEM$TYPEOF(DIV(NULL, 100)), SYSTEM$TYPEOF(DIV(NULL, 1.5)), "
+                + "SYSTEM$TYPEOF(DIV(NULL, NULL)), SYSTEM$TYPEOF(DIV(3, NULL))",
+                "NUMBER(2,0)[SB1]|NUMBER(2,0)[SB1]|NUMBER(2,0)[SB1]|NUMBER(2,0)[SB1]"},
+            {"SELECT DIV(IFF(TRUE, NULL, NULL), 2)",
+                "null"},
+        });
+    }
+
+    @Test
+    public void aBooleanArgumentIsRefusedByItsType() {
+        assertCells(new String[][] {
+            {"SELECT DIV(NULL = 1, 2)",
+                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types "
+                + "for function 'DIV': (BOOLEAN, NUMBER(1,0))"},
+            {"SELECT DIV(TRUE, NULL)",
+                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types "
+                + "for function 'DIV': (BOOLEAN, NULL)"},
+        });
+    }
 }

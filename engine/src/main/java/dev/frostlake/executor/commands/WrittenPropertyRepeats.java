@@ -74,6 +74,26 @@ public final class WrittenPropertyRepeats {
     }
 
     /**
+     * Refuses an ALTER SCHEMA … SET that writes a property twice in the same spelling; any other statement passes:
+     * {@code ALTER SCHEMA s SET COMMENT = 'a' COMMENT = 'b'} is {@code duplicate property 'COMMENT';}, on a branch of
+     * a block that never runs too (live-verified).
+     *
+     * @param ctx an ALTER statement
+     */
+    static void requireAltered(final FrostlakeParser.AlterStatementContext ctx) {
+        if (ctx.schemaAction() == null || ctx.schemaAction().SET() == null) {
+            return;
+        }
+        final List<String> names = new ArrayList<String>();
+        for (final FrostlakeParser.TableSetPropertyContext property : ctx.schemaAction().tableSetProperty()) {
+            if (property.propertyName() != null) {
+                names.add(property.propertyName().getText());
+            }
+        }
+        rejectRepeat(names);
+    }
+
+    /**
      * Refuses the CREATE a statement holds when it writes a property twice, ahead of the session variables its
      * properties name: a repeat is refused even where a variable it names is not set (live-verified).
      *

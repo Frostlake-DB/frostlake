@@ -340,7 +340,11 @@ public class InterruptedThreadPersistenceTest {
             first.execute("CREATE TABLE d.PUBLIC.o (i INT)", loader);
             first.execute("CREATE STAGE d.PUBLIC.st", loader);
             final Path rows = Files.createDirectories(dir.resolve("input")).resolve("rows.csv");
-            Files.write(rows, "1\n2\n3\n".getBytes(StandardCharsets.UTF_8));
+            // Too long for a record, and the directory that would hold the rows beside the log cannot be made: the
+            // log takes the load without them, and its replay reads the purged file.
+            final String text = "1\n2\n3\n" + "0\n".repeat(20000);
+            Files.write(rows, text.getBytes(StandardCharsets.UTF_8));
+            Files.write(data.resolve("wal-refreshes"), new byte[0]);
             first.execute("PUT 'file://" + rows + "' @d.PUBLIC.st AUTO_COMPRESS = FALSE", loader);
             // Another session's open transaction holds the checkpoint off that would let go of the purged file.
             first.execute("BEGIN", other);
@@ -358,7 +362,7 @@ public class InterruptedThreadPersistenceTest {
             final List<String> held = entries(generation);
             assertEquals(2, held.size(), "the purged file and the place it came from: " + held);
             assertTrue(held.get(0).endsWith(".data") && held.get(1).endsWith(".origin"), String.valueOf(held));
-            assertEquals("1\n2\n3\n",
+            assertEquals(text,
                 new String(Files.readAllBytes(generation.resolve(held.get(0))), StandardCharsets.UTF_8));
             assertTrue(Files.size(generation.resolve(held.get(1))) > 0L, "the place is written whole");
             // An interrupted thread's recovery puts the file back for the replayed load, which purges it again.

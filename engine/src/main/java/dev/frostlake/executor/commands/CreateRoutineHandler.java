@@ -22,6 +22,7 @@ import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.udf.HostLockdown;
 import dev.frostlake.executor.udf.JavaPackages;
 import dev.frostlake.executor.udf.JavaScriptIdentifiers;
@@ -410,7 +411,7 @@ public class CreateRoutineHandler implements CommandHandler {
                     endpoint = opt.identifier() != null ? SqlIdentifiers.canonical(opt.identifier())
                         : ddl.extractStringLiteral(opt.STRING_LITERAL());
                 } else if (opt.MAX_BATCH_ROWS() != null) {
-                    maxBatchRows = Long.valueOf(opt.INTEGER_LITERAL().getText());
+                    maxBatchRows = WrittenInteger.longOfParameter(opt.INTEGER_LITERAL().getText(), "MAX_BATCH_ROWS");
                 }
             }
             ServiceFunctions.requireComplete(service, endpoint, body);

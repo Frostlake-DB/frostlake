@@ -170,7 +170,7 @@ final class SecondaryDatabaseWrites {
             return;
         }
         for (final Database database : catalog.readAllDatabases()) {
-            if (database.getReplicaOf() == null) {
+            if (!database.isFilledElsewhere()) {
                 continue;
             }
             for (final Schema schema : database.getAllSchemas()) {
@@ -226,7 +226,7 @@ final class SecondaryDatabaseWrites {
             return;
         }
         for (final Database database : catalog.readAllDatabases()) {
-            if (database.getReplicaOf() == null) {
+            if (!database.isFilledElsewhere()) {
                 continue;
             }
             for (final Schema schema : database.getAllSchemas()) {
@@ -422,6 +422,6 @@ final class SecondaryDatabaseWrites {
 
     private static boolean isSecondary(final String databaseName, final Catalog catalog) {
         return databaseName != null && catalog.hasDatabaseExact(databaseName)
-            && catalog.databaseExact(databaseName).getReplicaOf() != null;
+            && catalog.databaseExact(databaseName).isFilledElsewhere();
     }
 }

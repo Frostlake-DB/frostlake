@@ -85,13 +85,13 @@ public final class TagMaskingPolicies {
      * @param catalog      the catalog
      * @param databaseName the database holding the table
      * @param schemaName   the schema holding the table
-     * @param table        the table holding the column
+     * @param table        the table, the view or the dynamic table holding the column, with the tags it carries
      * @param column       the column
      * @return per policy, its name in full and the tag's database, schema and name, in the order the column, the
      *         table, the schema and the database give them
      */
     public static List<String[]> sources(final Catalog catalog, final String databaseName, final String schemaName,
-                                         final Table table, final TableColumn column) {
+                                         final Taggable table, final TableColumn column) {
         final Map<String, String[]> found = new LinkedHashMap<>();
         if (table == null || column == null || databaseName == null || schemaName == null) {
             return new ArrayList<>(found.values());
@@ -141,9 +141,31 @@ public final class TagMaskingPolicies {
      * @return the refusal
      */
     public static RuntimeException conflict(final Table table, final TableColumn column) {
-        return new RuntimeException("SQL execution error: Column " + table.getQualifiedName() + "."
-            + column.getName() + " is mapped to multiple masking policies by tags."
-            + "Please contact your local administrator to fix the issue.");
+        return new RuntimeException(conflict(table.getQualifiedName() + "." + column.getName()));
+    }
+
+    /**
+     * {@link #conflict(Table, TableColumn)} of a column named in full.
+     *
+     * @param column the column's name in full
+     * @return the refusal's text
+     */
+    public static String conflict(final String column) {
+        return "SQL execution error: Column " + column + " is mapped to multiple masking policies by tags."
+            + "Please contact your local administrator to fix the issue.";
+    }
+
+    /**
+     * The refusal of a read of a column whose tag gives it a conditional policy that reads a column its table does not
+     * have (documented).
+     *
+     * @param column the column's name in full
+     * @return the refusal's text
+     */
+    public static String argumentMissing(final String column) {
+        return "SQL execution error: Column " + column + " is mapped to a masking policy where the table doesn't have a"
+            + " column for a secondary argument name of the policy.Please contact your local administrator to fix the"
+            + " issue.";
     }
 
     private static void collect(final Catalog catalog, final List<TagAssignment> assignments,

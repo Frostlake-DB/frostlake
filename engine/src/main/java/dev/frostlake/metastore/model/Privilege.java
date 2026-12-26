@@ -36,6 +36,8 @@ public enum Privilege {
     CREATE_FAILOVER_GROUP,
     CREATE_REPLICATION_GROUP,
     CREATE_SHARE,
+    // What a share is granted on a database its secure views read beside its own.
+    REFERENCE_USAGE,
     APPLY_FEATURE_POLICY,
     APPLY_MAINTENANCE_POLICY,
     APPLY_MULTI_PARTY_APPROVAL_POLICY,
@@ -68,6 +70,7 @@ public enum Privilege {
     EXECUTE_ALERT,
     EXECUTE_MANAGED_ALERT,
     IMPORT_SHARE,
+    IMPORT_LISTING,
     MANAGE_GRANTS,
     // Attaches tables to an interactive warehouse and detaches them (documented).
     MANAGE_ATTACHED_TABLES,

@@ -20,6 +20,7 @@ import dev.frostlake.executor.NumericConversionException;
 import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.HexDoubleText;
+import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
 
 import tools.jackson.databind.JsonNode;
@@ -79,6 +80,10 @@ public final class VariantNumbers {
         }
         if (node.isBoolean()) {
             return node.booleanValue() ? BigDecimal.ONE : BigDecimal.ZERO;
+        }
+        if (node.isObject() || node.isArray()) {
+            throw new NumericConversionException("Failed to cast variant value " + VariantJsonText.castEchoOf(variant)
+                + " to " + target);
         }
         throw refusal(node, target);
     }

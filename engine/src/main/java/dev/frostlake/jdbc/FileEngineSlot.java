@@ -20,7 +20,7 @@ import dev.frostlake.DatabaseEngine;
 
 /**
  * The place of one {@code jdbc:frostlake:file:} data directory among the directories this JVM has open: the engine
- * behind it with the lock it holds on the directory and the hook that shuts it down at exit.
+ * behind it, which holds the directory, and the hook that shuts it down at exit.
  *
  * <p>Its monitor is what a connection and a close of the directory exclude each other by. The engine is opened
  * holding it, so connections asked for meanwhile wait for that one engine while other directories open and close
@@ -33,7 +33,6 @@ final class FileEngineSlot {
     /** The engine, once opened; guarded by this place's monitor. */
     private DatabaseEngine engine;
     private Thread shutdownHook;
-    private DataDirectoryLock directoryLock;
 
     /** Whether the place is used up; guarded by this place's monitor. */
     private boolean closed;
@@ -48,20 +47,14 @@ final class FileEngineSlot {
         return shutdownHook;
     }
 
-    /** The lock held on the directory while the engine is open. */
-    DataDirectoryLock directoryLock() {
-        return directoryLock;
-    }
-
     /** Whether the engine was closed or could not be opened. */
     boolean isClosed() {
         return closed;
     }
 
-    /** The directory is open: its engine, the lock held on it and the hook registered for it. */
-    void opened(final DatabaseEngine opened, final DataDirectoryLock lock, final Thread hook) {
+    /** The directory is open: its engine, which holds it, and the hook registered for it. */
+    void opened(final DatabaseEngine opened, final Thread hook) {
         this.engine = opened;
-        this.directoryLock = lock;
         this.shutdownHook = hook;
     }
 

@@ -1040,6 +1040,12 @@ public final class AggregateNumerics {
         }
         final BigDecimal whole = number.setScale(0, RoundingMode.HALF_UP);
         if (whole.precision() > COERCED_WHOLE_DIGITS) {
+            if (v instanceof VariantValue && ((VariantValue) v).node().isTextual()) {
+                // A text a VARIANT holds is past the digits as the VARIANT cast it is: `Failed to cast variant value
+                // "9300000000" to FIXED` (live-verified).
+                throw new NumericConversionException(
+                    "Failed to cast variant value " + ((VariantValue) v).node().toString() + " to FIXED");
+            }
             throw new NumericConversionException("Numeric value '" + shown + "' is out of range");
         }
         return whole;

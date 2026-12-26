@@ -17,6 +17,7 @@
 package dev.frostlake.http.streaming;
 
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.persistence.WriteAheadLog;
 
 import org.junit.jupiter.api.Test;
 
@@ -140,7 +141,7 @@ public class StreamingPlacedLoadReplayTest extends StreamingEndpointTestBase {
         assertEquals(Arrays.asList("2500|3126250|row 1|WRITER|WRITER"), manyBefore);
 
         stopServer();
-        final String log = new String(Files.readAllBytes(work.resolve("data").resolve("wal.log")),
+        final String log = new String(Files.readAllBytes(WriteAheadLog.fileOf(work.resolve("data").resolve("wal.log"))),
             StandardCharsets.ISO_8859_1);
         assertTrue(log.contains("INSERT INTO TARGET (ID, NAME) SELECT"), "the pipe's load is logged as it names its"
             + " target");

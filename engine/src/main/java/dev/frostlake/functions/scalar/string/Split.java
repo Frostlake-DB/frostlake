@@ -16,6 +16,8 @@
 
 package dev.frostlake.functions.scalar.string;
 
+import dev.frostlake.executor.QueryMemory;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.functions.CollationMatching;
 import dev.frostlake.functions.SemiStructuredRejection;
@@ -28,7 +30,6 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
  * SPLIT(string, delimiter) — splits {@code string} on the literal {@code delimiter} into an ARRAY of
@@ -52,7 +53,9 @@ public class Split extends TextArgumentFunction {
         if (delim.isEmpty()) {
             array.add(str);
         } else {
-            for (final String part : str.split(Pattern.quote(delim), -1)) {
+            QueryMemory.requireRoomForParts(str, delim);
+            for (final String part : SharedFunctionHelpers.splitAt(str, delim)) {
+                StatementCancellation.tick();
                 array.add(part);
             }
         }

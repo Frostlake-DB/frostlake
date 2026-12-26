@@ -126,11 +126,19 @@ final class NamespaceProperties {
         } else if (property.COMMENT() != null) {
             // COMMENT = NULL, which sets none.
             commentCleared = true;
+        } else if (property.DATA_RETENTION_TIME_IN_DAYS() != null) {
+            // DATA_RETENTION_TIME_IN_DAYS = NULL, which sets none; a later one takes an earlier one's value away.
+            retention = null;
         } else if (property.tagList() != null) {
             tags.add(property.tagList());
         } else if (property.optionKey() != null) {
             final String raw = property.optionKey().getText();
             final String key = ParameterRegistry.canonical(raw);
+            if (property.NULL() != null && ("DATA_RETENTION_TIME_IN_DAYS".equals(key)
+                    || "DEFAULT_DDL_COLLATION".equals(key))) {
+                // Left unset (live-verified on a schema).
+                return;
+            }
             // A schema's COMMENT of no text is a value the parameter does not take: COMMENT=TRUE (live-verified).
             if ("DATA_RETENTION_TIME_IN_DAYS".equals(key) || "SCHEMA".equals(kind) && COMMENT.equals(key)) {
                 throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
@@ -141,6 +149,10 @@ final class NamespaceProperties {
                 : ParameterRegistry.isDatabaseParameter(key) || ContainerParameterCatalog.isDatabaseParameter(key);
             if (!known && !createOnly(key, kind)) {
                 throw ParameterRegistry.invalidProperty(ParameterRegistry.spell(raw), kind);
+            }
+            if (property.NULL() != null) {
+                throw new RuntimeException(SqlCompilationError.invalidValueForParameter(property.NULL().getText(),
+                    key));
             }
             ParameterLevels.refuseClassificationProfile(key, property.copyOptionValue());
             parameters.put(key, render(property.copyOptionValue()));

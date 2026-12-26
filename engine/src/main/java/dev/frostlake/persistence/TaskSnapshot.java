@@ -81,4 +81,10 @@ public class TaskSnapshot implements Serializable {
     public LocalDateTime createdAt;
     // The instant the object was created. Null on snapshots written before it was kept.
     public Instant createdOn;
+
+    /** What the task's last run gave its successors to read; null when it set nothing or the snapshot predates it. */
+    public String lastReturnValue;
+
+    /** How many graph runs of the task failed in a row; 0 in a snapshot taken before that was kept. */
+    public int failedGraphRuns;
 }

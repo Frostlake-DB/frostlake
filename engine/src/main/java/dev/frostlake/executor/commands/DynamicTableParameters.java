@@ -18,6 +18,7 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlStringLiterals;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.parser.FrostlakeParser;
 
@@ -95,7 +96,7 @@ final class DynamicTableParameters {
             if (!number || setting.MINUS() != null) {
                 throw invalidValue(written, name);
             }
-            dt.setMaxDataExtensionDays(Integer.parseInt(setting.INTEGER_LITERAL().getText()));
+            dt.setMaxDataExtensionDays(WrittenInteger.ofParameter(written, name));
             return;
         }
         if (BOOLEANS.contains(name)) {

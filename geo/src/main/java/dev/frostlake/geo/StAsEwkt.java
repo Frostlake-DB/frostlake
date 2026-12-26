@@ -33,7 +33,11 @@ public class StAsEwkt extends BuiltInFunction {
     @Override
     public Object evaluate(final List<Object> args) {
         final GeoValue geo = GeoShapes.asGeo(args.get(0));
-        return geo == null ? null : "SRID=" + geo.getSrid() + ";" + GeoShapes.toWkt(geo.node());
+        if (geo == null) {
+            return null;
+        }
+        GeoDimensionCheck.checkWritten(geo.node(), "WKT");
+        return "SRID=" + geo.getSrid() + ";" + GeoShapes.toWkt(geo.node());
     }
 
     @Override

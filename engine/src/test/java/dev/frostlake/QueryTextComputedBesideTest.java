@@ -102,12 +102,13 @@ public class QueryTextComputedBesideTest {
 
     @Test
     public void aTextHeldByAVariableIsComputedHoldingTheRowsOfTheTableWritten() {
+        final long unnamed = EngineDataLock.unnamedReads();
         final long takes = EngineDataLock.rowTakes();
         engine.execute("DECLARE q VARCHAR DEFAULT 'SELECT k FROM read_t WHERE k > 1'; "
             + "BEGIN INSERT INTO other_t SELECT k FROM TABLE(TO_QUERY(:q)); END", writer);
         assertEquals(takes + 1, EngineDataLock.rowTakes(), "the table's rows, not all of the data");
         assertEquals(2L, number("SELECT COUNT(*) FROM other_t"));
-        assertEquals(0L, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
+        assertEquals(unnamed, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
     }
 
     @Test

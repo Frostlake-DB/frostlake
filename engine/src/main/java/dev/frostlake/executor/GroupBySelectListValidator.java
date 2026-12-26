@@ -1027,7 +1027,7 @@ final class GroupBySelectListValidator {
         if (aliasToTable != null) {
             for (final Map.Entry<String, Table> entry : aliasToTable.entrySet()) {
                 if (entry.getKey() != null && entry.getValue() != null && entry.getValue().hasColumn(column)) {
-                    return entry.getKey().toUpperCase(Locale.ROOT);
+                    return "values".equals(entry.getKey()) ? "\"values\"" : entry.getKey().toUpperCase(Locale.ROOT);
                 }
             }
         }

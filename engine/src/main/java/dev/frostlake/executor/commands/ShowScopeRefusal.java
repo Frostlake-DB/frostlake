@@ -25,6 +25,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.parser.ClassNameWords;
+import dev.frostlake.parser.EndOfInput;
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
 import org.antlr.v4.runtime.ParserRuleContext;
@@ -73,7 +74,8 @@ final class ShowScopeRefusal {
     private static final Set<ShowListing> ACCOUNT_IDENTIFIED = EnumSet.of(ShowListing.ROLES, ShowListing.USERS,
         ShowListing.WAREHOUSES, ShowListing.DATABASES, ShowListing.REPLICATION_DATABASES,
         ShowListing.REPLICATION_GROUPS, ShowListing.FAILOVER_GROUPS, ShowListing.RESOURCE_MONITORS,
-        ShowListing.SHARES, ShowListing.CONNECTIONS, ShowListing.APPLICATIONS, ShowListing.APPLICATION_PACKAGES);
+        ShowListing.SHARES, ShowListing.CONNECTIONS, ShowListing.APPLICATIONS, ShowListing.APPLICATION_PACKAGES,
+        ShowListing.COMPUTE_POOLS, ShowListing.MANAGED_ACCOUNTS);
 
     private ShowScopeRefusal() {
     }
@@ -93,6 +95,13 @@ final class ShowScopeRefusal {
             return;
         }
         if (ctx.ACCOUNT() != null) {
+            if ((listing == ShowListing.COMPUTE_POOLS || listing == ShowListing.MANAGED_ACCOUNTS)
+                    && isWord(name, "ACCOUNT") && ctx.getStop() == name.getStop()) {
+                // A second ACCOUNT is no name there: the statement ends where one is due (live-verified).
+                final String text = ctx.getStart().getInputStream().toString();
+                throw new RuntimeException(SqlCompilationError.of("syntax error line " + EndOfInput.line(text)
+                    + " at position " + EndOfInput.position(text) + " unexpected '<EOF>'."));
+            }
             if (listing.isAccountLevel()) {
                 return;
             }
@@ -156,7 +165,7 @@ final class ShowScopeRefusal {
     /**
      * Refuse an account's identifier of three parts or more: an account is at most two, so the listings of the
      * account's own things — roles, users, warehouses, databases, resource monitors, shares, connections,
-     * applications and their packages, and the replication listings — refuse {@code IN a.b.c} as an account
+     * applications and their packages, compute pools, managed accounts, and the replication listings — refuse {@code IN a.b.c} as an account
      * identifier with too many qualifiers. The name is read when the statement runs, after everything its shape
      * decides: a {@code LIMIT 0} written after it is refused first (live-verified).
      *

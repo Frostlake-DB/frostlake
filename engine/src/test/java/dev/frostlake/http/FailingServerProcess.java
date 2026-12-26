@@ -85,7 +85,7 @@ public final class FailingServerProcess {
      * is named after the port (see ListenerThreads), and that thread runs from the server's start until the request
      * the test sends once it knows the port.
      */
-    private static int standalonePort() {
+    static int standalonePort() {
         for (final Thread thread : Thread.getAllStackTraces().keySet()) {
             final ThreadGroup group = thread.getThreadGroup();
             if (group != null && group.getName().startsWith(LISTENERS)) {
@@ -96,7 +96,7 @@ public final class FailingServerProcess {
     }
 
     /** Writes the port where the test reads it; the file appears with the port in it, so a reader never sees half. */
-    private static void tell(final int port) throws IOException {
+    static void tell(final int port) throws IOException {
         final Path written = Paths.get(PORT_FILE + ".part");
         Files.write(written, String.valueOf(port).getBytes(StandardCharsets.UTF_8));
         Files.move(written, Paths.get(PORT_FILE), StandardCopyOption.ATOMIC_MOVE);

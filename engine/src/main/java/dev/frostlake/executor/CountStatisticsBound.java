@@ -339,6 +339,9 @@ final class CountStatisticsBound {
         if (index < 0) {
             return null;
         }
+        if (sourceRows == null && !executor.tellsOfColumn(table, table.columnsView().get(index).getName())) {
+            return null;
+        }
         int nulls = 0;
         for (final Row row : tableRows()) {
             if (valueAt(row, index) == null) {
@@ -472,7 +475,7 @@ final class CountStatisticsBound {
      */
     private List<Object> boundsOf(final int index) {
         final List<Object> bounds = sourceRows != null ? TableStorage.boundsOf(sourceRows, index)
-            : executor.columnBounds(table.getQualifiedName(), index);
+            : executor.columnBounds(table, table.columnsView().get(index).getName());
         return bounds.isEmpty() ? null : bounds;
     }
 
@@ -559,7 +562,7 @@ final class CountStatisticsBound {
     private List<Row> tableRows() {
         if (tableRows == null) {
             tableRows = sourceRows != null ? sourceRows
-                : executor.statisticsRowsFor(table.getQualifiedName());
+                : executor.statisticsRowsFor(table);
         }
         return tableRows;
     }

@@ -47,6 +47,9 @@ import java.util.Set;
  */
 final class QualifiedQuantifiedSubqueries {
 
+    /** Set while the subqueries of a query whose WHERE folds to FALSE compile, whose own blocks it spares. */
+    private static final ThreadLocal<Boolean> SPARED = new ThreadLocal<Boolean>();
+
     private final CorrelatedSubqueryRule rule;
 
     /**
@@ -126,7 +129,7 @@ final class QualifiedQuantifiedSubqueries {
         }
         values.addAll(keys);
         for (final ParserRuleContext node : values) {
-            if (!(valuesAnswered && answeredAsValue(node)) && refusedOver(node)) {
+            if (!(valuesAnswered && answeredAsValue(node) && !conditionOfAnAggregate(node)) && refusedOver(node)) {
                 return node;
             }
         }
@@ -136,6 +139,30 @@ final class QualifiedQuantifiedSubqueries {
             }
         }
         return null;
+    }
+
+    /**
+     * Enters the compilation of a query's subqueries: under a WHERE that folds to FALSE, none of their blocks is
+     * refused, {@code SELECT (SELECT COUNT(*) FROM nn WHERE nn.k IN (SELECT k FROM nn QUALIFY …)) FROM p WHERE 1 = 0}
+     * answers no row where the same query without the WHERE is refused (live-verified).
+     *
+     * @param where the query's WHERE, or null
+     * @return what to put back with {@link #endCompiling}
+     */
+    static Boolean beginCompiling(final QueryExecutor executor, final FrostlakeParser.WhereClauseContext where) {
+        final Boolean previous = SPARED.get();
+        if (where != null && ViewExpansionJudgement.foldsFalse(executor, where.booleanExpr())) {
+            SPARED.set(Boolean.TRUE);
+        }
+        return previous;
+    }
+
+    static void endCompiling(final Boolean previous) {
+        if (previous == null) {
+            SPARED.remove();
+        } else {
+            SPARED.set(previous);
+        }
     }
 
     /**
@@ -159,7 +186,8 @@ final class QualifiedQuantifiedSubqueries {
     static RuntimeException blockRefusal(final QueryExecutor executor, final FrostlakeParser.SelectClauseContext clause,
                                          final FrostlakeParser.SelectStatementContext statement,
                                          final boolean subquery, final Set<String> enclosingNames) {
-        if (clause.tableExpression() == null || !clause.tableExpression().joinClause().isEmpty()) {
+        if (clause.tableExpression() == null || !clause.tableExpression().joinClause().isEmpty()
+                || subquery && SPARED.get() != null) {
             return null;
         }
         final QualifiedQuantifiedSubqueries judged =
@@ -196,7 +224,7 @@ final class QualifiedQuantifiedSubqueries {
                     || reference.matchRecognizeClause() != null || reference.sampleClause() != null) {
                 return false;
             }
-            final long rows = rule.storedRowsOf(source.tableQualifiedName());
+            final long rows = rule.storedRowsOf(source);
             more |= rows < 0 || rows > 1;
         }
         return more;
@@ -268,7 +296,7 @@ final class QualifiedQuantifiedSubqueries {
     /** Whether a place of a ROW reads bare a column of the select's relations some stored row of which is NULL. */
     private static boolean placeHoldsNull(final FrostlakeParser.TupleInSubqueryExprContext row,
                                           final Map<String, Table> relations, final StoredColumnValues stored) {
-        for (final FrostlakeParser.ExpressionContext place : row.expressionList().expression()) {
+        for (final FrostlakeParser.ExpressionContext place : row.rowElements().expression()) {
             if (!(place instanceof FrostlakeParser.QualifiedNameExprContext)) {
                 continue;
             }
@@ -360,6 +388,30 @@ final class QualifiedQuantifiedSubqueries {
             && rule.readsNoOuterName(query) && !rule.provesNoRow(query);
     }
 
+    /**
+     * Whether a membership is a condition an aggregate counts by: COUNT_IF's argument, or one inside an IFF within an
+     * aggregate call. {@code COUNT_IF(k IN (…))} and {@code SUM(IFF(k IN (…), 1, 0))} are refused, where {@code MAX(k
+     * IN (…))} is answered (live-verified).
+     */
+    private boolean conditionOfAnAggregate(final ParserRuleContext node) {
+        boolean chosenBy = false;
+        for (ParseTree at = node.getParent(); at != null; at = at.getParent()) {
+            if (at instanceof FrostlakeParser.SelectItemContext
+                    || at instanceof FrostlakeParser.SelectStatementContext) {
+                return false;
+            }
+            if (!(at instanceof FrostlakeParser.FunctionCallExprContext)) {
+                continue;
+            }
+            final String name = ((FrostlakeParser.FunctionCallExprContext) at).functionName().getText();
+            if ("COUNT_IF".equalsIgnoreCase(name) || chosenBy && rule.isAggregateCall(at)) {
+                return true;
+            }
+            chosenBy |= "IFF".equalsIgnoreCase(name);
+        }
+        return false;
+    }
+
     /** Whether a node standing as a value is answered: a positive IN or {@code = ANY} of one value. */
     private static boolean answeredAsValue(final ParserRuleContext node) {
         if (node instanceof FrostlakeParser.InSubqueryExprContext) {
@@ -395,7 +447,7 @@ final class QualifiedQuantifiedSubqueries {
             return ((FrostlakeParser.InSubqueryExprContext) node).expression();
         }
         if (node instanceof FrostlakeParser.TupleInSubqueryExprContext) {
-            return ((FrostlakeParser.TupleInSubqueryExprContext) node).expressionList();
+            return ((FrostlakeParser.TupleInSubqueryExprContext) node).rowElements();
         }
         return ((FrostlakeParser.QuantifiedComparisonExprContext) node).expression(0);
     }

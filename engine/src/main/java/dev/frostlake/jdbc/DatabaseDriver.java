@@ -19,6 +19,7 @@ package dev.frostlake.jdbc;
 import dev.frostlake.BuildInfo;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.persistence.DataDirectory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,8 +27,6 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
@@ -379,54 +378,32 @@ public class DatabaseDriver implements Driver {
     }
 
     /**
-     * Create the engine behind a data directory: take the directory lock, pin persistence to the directory
-     * (WAL by default, snapshot-only when {@code snapshotOnly}), and register a JVM shutdown hook so an
+     * Create the engine behind a data directory, configured as every data directory is (see {@link DataDirectory}:
+     * WAL by default, snapshot-only when {@code snapshotOnly}), and register a JVM shutdown hook so an
      * abandoned engine still persists its final state and releases the lock at exit. Callers hold the
      * place's monitor.
      */
     private static void openFileEngine(final FileEngineSlot slot, final String canonicalDir,
                                        final boolean snapshotOnly, final String venv, final Properties identity)
             throws IOException {
-        final Path dir = Path.of(canonicalDir);
-        Files.createDirectories(dir);
-        final DataDirectoryLock directoryLock = DataDirectoryLock.acquire(dir);
-
         final Properties overrides = new Properties();
         overrides.putAll(identity);
-        overrides.setProperty(EngineConfig.PROP_PERSISTENCE_DIRECTORY, canonicalDir);
-        overrides.setProperty(EngineConfig.PROP_DURABILITY_WAL_FILE, canonicalDir + File.separator + "wal.log");
+        overrides.putAll(DataDirectory.settings(canonicalDir, snapshotOnly));
         if (venv != null && !venv.isEmpty()) {
             overrides.setProperty(EngineConfig.PROP_PYTHON_VENV, venv);
         }
-        if (snapshotOnly) {
-            overrides.setProperty(EngineConfig.PROP_PERSISTENCE_ENABLED, "true");
-            overrides.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "false");
-        } else {
-            // WAL mode: the log is the authoritative restore path (snapshot persistence stays off — the
-            // engine ignores it under WAL anyway). Periodic checkpoints bound the log and recovery time.
-            overrides.setProperty(EngineConfig.PROP_PERSISTENCE_ENABLED, "false");
-            overrides.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true");
-            overrides.setProperty(EngineConfig.PROP_DURABILITY_CHECKPOINT_INTERVAL, "500");
-        }
-
-        final DatabaseEngine engine;
-        try {
-            engine = new DatabaseEngine(new EngineConfig(overrides));
-        } catch (final RuntimeException e) {
-            directoryLock.release();
-            throw e;
-        }
+        // The engine takes the directory's lock as it starts and lets it go as it shuts down, or where it cannot start.
+        final DatabaseEngine engine = new DatabaseEngine(new EngineConfig(overrides));
 
         final DatabaseEngine opened = engine;
         final Thread hook = new Thread(new Runnable() {
             @Override
             public void run() {
                 opened.shutdown();
-                directoryLock.release();
             }
         }, "frostlake-file-engine-shutdown");
         Runtime.getRuntime().addShutdownHook(hook);
-        slot.opened(engine, directoryLock, hook);
+        slot.opened(engine, hook);
     }
 
     /**
@@ -458,11 +435,7 @@ public class DatabaseDriver implements Driver {
                 engine.shutdown();
             } finally {
                 // Whatever the shutdown met, the directory is free and its next connection opens it anew.
-                try {
-                    slot.directoryLock().release();
-                } finally {
-                    forget(key, slot);
-                }
+                forget(key, slot);
             }
             return engine;
         }

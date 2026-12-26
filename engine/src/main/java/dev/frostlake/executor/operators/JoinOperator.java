@@ -53,6 +53,8 @@ import java.util.Set;
  */
 public class JoinOperator implements Operator {
     private static final Logger logger = LoggerFactory.getLogger(JoinOperator.class);
+    /** What a key of the index takes, about: its entry and the list of its rows' positions. */
+    private static final int KEY_BYTES = 120;
 
     private final Table leftTable;
     private final Table rightTable;
@@ -297,7 +299,7 @@ public class JoinOperator implements Operator {
             StatementCancellation.check();
             for (final Row rightRow : rightRows) {
                 final Row combinedRow = combineRows(leftRow, rightRow);
-                resultRows.add(QueryMemory.charged(combinedRow));
+                resultRows.add(QueryMemory.chargeShared(combinedRow));
             }
         }
 
@@ -329,7 +331,7 @@ public class JoinOperator implements Operator {
                 final boolean matches = evaluateCondition(leftRow, rightRow);
 
                 if (matches) {
-                    resultRows.add(QueryMemory.charged(combineRows(leftRow, rightRow)));
+                    resultRows.add(QueryMemory.chargeShared(combineRows(leftRow, rightRow)));
                     leftMatchFound = true;
                     matchedRightRows.add(rightIdx);
                 }
@@ -337,7 +339,7 @@ public class JoinOperator implements Operator {
 
             // Handle LEFT JOIN or FULL JOIN - include left row even if no match
             if (!leftMatchFound && (joinType == JoinType.LEFT || joinType == JoinType.FULL)) {
-                resultRows.add(QueryMemory.charged(combineRowsWithNullRight(leftRow)));
+                resultRows.add(QueryMemory.chargeShared(combineRowsWithNullRight(leftRow)));
             }
         }
 
@@ -345,7 +347,7 @@ public class JoinOperator implements Operator {
         if (joinType == JoinType.RIGHT || joinType == JoinType.FULL) {
             for (int rightIdx = 0; rightIdx < rightRows.size(); rightIdx++) {
                 if (!matchedRightRows.contains(rightIdx)) {
-                    resultRows.add(QueryMemory.charged(combineRowsWithNullLeft(rightRows.get(rightIdx))));
+                    resultRows.add(QueryMemory.chargeShared(combineRowsWithNullLeft(rightRows.get(rightIdx))));
                 }
             }
         }
@@ -384,19 +386,19 @@ public class JoinOperator implements Operator {
             for (final int idx : candidates.get(l)) {
                 final Row rightRow = rightRows.get(idx);
                 if (matchesBeyondKeys(leftRow, rightRow)) {
-                    resultRows.add(QueryMemory.charged(combineRows(leftRow, rightRow)));
+                    resultRows.add(QueryMemory.chargeShared(combineRows(leftRow, rightRow)));
                     leftMatchFound = true;
                     matchedRight[idx] = true;
                 }
             }
             if (!leftMatchFound && (joinType == JoinType.LEFT || joinType == JoinType.FULL)) {
-                resultRows.add(QueryMemory.charged(combineRowsWithNullRight(leftRow)));
+                resultRows.add(QueryMemory.chargeShared(combineRowsWithNullRight(leftRow)));
             }
         }
         if (joinType == JoinType.RIGHT || joinType == JoinType.FULL) {
             for (int rightIdx = 0; rightIdx < rightRows.size(); rightIdx++) {
                 if (!matchedRight[rightIdx]) {
-                    resultRows.add(QueryMemory.charged(combineRowsWithNullLeft(rightRows.get(rightIdx))));
+                    resultRows.add(QueryMemory.chargeShared(combineRowsWithNullLeft(rightRows.get(rightIdx))));
                 }
             }
         }
@@ -426,10 +428,15 @@ public class JoinOperator implements Operator {
             }
             return executeConditionalJoin(leftRows);
         }
-        final List<List<Object>> rightVariantKeys = variantKeysOf(rightKeys);
+        // A one-row relation with no FROM folds into an inner join's condition, whose = then judges two VARIANTs
+        // alone; an outer join keeps its keys (live-verified).
+        final boolean folded = joinType != JoinType.LEFT && joinType != JoinType.RIGHT && joinType != JoinType.FULL
+            && (leftTable.getFromlessItems() != null || rightTable.getFromlessItems() != null);
+        final List<List<Object>> rightVariantKeys = folded ? null : variantKeysOf(rightKeys);
         final List<List<Object>> leftVariantKeys = rightVariantKeys == null ? null : variantKeysOf(leftKeys);
         normalizeKeys(rightKeys, rightKeyReadings);
         normalizeKeys(leftKeys, leftKeyReadings);
+        QueryMemory.gatherBytes((long) KEY_BYTES / 2 * (leftKeys.size() + rightKeys.size()));
         final Map<List<Object>, List<Integer>> rightIndex = indexed(rightKeys);
 
         final List<Row> resultRows = new ArrayList<>();
@@ -448,21 +455,21 @@ public class JoinOperator implements Operator {
                     final Row rightRow = rightRows.get(idx);
                     if ((leftVariantKeys == null || variantKeysAgree(leftVariantKeys.get(l), rightVariantKeys.get(idx)))
                             && matchesBeyondKeys(leftRow, rightRow)) {
-                        resultRows.add(QueryMemory.charged(combineRows(leftRow, rightRow)));
+                        resultRows.add(QueryMemory.chargeShared(combineRows(leftRow, rightRow)));
                         leftMatchFound = true;
                         matchedRight[idx] = true;
                     }
                 }
             }
             if (!leftMatchFound && (joinType == JoinType.LEFT || joinType == JoinType.FULL)) {
-                resultRows.add(QueryMemory.charged(combineRowsWithNullRight(leftRow)));
+                resultRows.add(QueryMemory.chargeShared(combineRowsWithNullRight(leftRow)));
             }
         }
 
         if (joinType == JoinType.RIGHT || joinType == JoinType.FULL) {
             for (int rightIdx = 0; rightIdx < rightRows.size(); rightIdx++) {
                 if (!matchedRight[rightIdx]) {
-                    resultRows.add(QueryMemory.charged(combineRowsWithNullLeft(rightRows.get(rightIdx))));
+                    resultRows.add(QueryMemory.chargeShared(combineRowsWithNullLeft(rightRows.get(rightIdx))));
                 }
             }
         }
@@ -492,6 +499,7 @@ public class JoinOperator implements Operator {
         }
         normalizeKeys(rightKeys, rightKeyReadings);
         normalizeKeys(leftKeys, leftKeyReadings);
+        QueryMemory.gatherBytes((long) KEY_BYTES / 2 * (leftKeys.size() + rightKeys.size()));
         final Map<List<Object>, List<Integer>> rightIndex = indexed(rightKeys);
         final List<List<Integer>> candidates = new ArrayList<>(leftRows.size());
         for (final List<Object> key : leftKeys) {
@@ -508,6 +516,7 @@ public class JoinOperator implements Operator {
             if (bucket == null) {
                 bucket = new ArrayList<>();
                 index.put(keys.get(r), bucket);
+                QueryMemory.gatherBytes(KEY_BYTES);
             }
             bucket.add(r);
         }
@@ -540,8 +549,9 @@ public class JoinOperator implements Operator {
     /**
      * Whether every computed key position holds values of one kind on both sides, so the buckets part no pair the
      * condition would keep: numbers beside numbers, texts beside texts, dates and timestamps beside each other, and
-     * so on. A text beside a number, or a VARIANT beside anything else, is converted by the comparison and is left
-     * to it, as is a value of a kind the buckets do not know.
+     * so on. Texts beside numbers do too where every text is written in plain digits, and are read here as the
+     * numbers they spell; any other text beside a number, or a VARIANT beside anything else, is converted by the
+     * comparison and is left to it, as is a value of a kind the buckets do not know.
      */
     private boolean computedKeysCompareAlike(final List<List<Object>> leftKeys, final List<List<Object>> rightKeys) {
         if (leftKeyReaders == null && rightKeyReaders == null) {
@@ -553,14 +563,16 @@ public class JoinOperator implements Operator {
             if (!computed) {
                 continue;
             }
-            int kind = KIND_NONE;
-            for (final List<Object> key : leftKeys) {
-                kind = joinKind(kind, key.get(i));
+            final int leftKind = kindAt(leftKeys, i);
+            final int rightKind = kindAt(rightKeys, i);
+            if (leftKind == KIND_MIXED || rightKind == KIND_MIXED) {
+                return false;
             }
-            for (final List<Object> key : rightKeys) {
-                kind = joinKind(kind, key.get(i));
+            if (leftKind == rightKind || leftKind == KIND_NONE || rightKind == KIND_NONE) {
+                continue;
             }
-            if (kind == KIND_MIXED) {
+            if (!(leftKind == KIND_TEXT && rightKind == KIND_NUMBER && readAsNumbers(leftKeys, i)
+                    || leftKind == KIND_NUMBER && rightKind == KIND_TEXT && readAsNumbers(rightKeys, i))) {
                 return false;
             }
         }
@@ -650,6 +662,31 @@ public class JoinOperator implements Operator {
                 }
             }
         }
+    }
+
+    /** The one kind of value a key position holds over the rows of one side, NULLs aside. */
+    private static int kindAt(final List<List<Object>> keys, final int position) {
+        int kind = KIND_NONE;
+        for (final List<Object> key : keys) {
+            kind = joinKind(kind, key.get(position));
+        }
+        return kind;
+    }
+
+    /** Replaces every text at a key position by the number it spells; false, with nothing replaced, where one does not. */
+    private static boolean readAsNumbers(final List<List<Object>> keys, final int position) {
+        final List<Object> numbers = new ArrayList<>(keys.size());
+        for (final List<Object> key : keys) {
+            final Object number = MixedJoinKeys.bucket(JoinKeyReading.TEXT_BESIDE_NUMBER, key.get(position));
+            if (number == MixedJoinKeys.NOT_BUCKETED) {
+                return false;
+            }
+            numbers.add(number);
+        }
+        for (int i = 0; i < numbers.size(); i++) {
+            keys.get(i).set(position, numbers.get(i));
+        }
+        return true;
     }
 
     /** The kind a key position holds so far, given one more of its raw values. */

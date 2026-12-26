@@ -19,6 +19,7 @@ package dev.frostlake.executor;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableRefresh;
 import dev.frostlake.metastore.model.PartitionRuns;
+import dev.frostlake.persistence.SavedObjectStream;
 
 import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
@@ -489,7 +490,7 @@ final class DynamicTableChangeRecord {
         final List<Long> laid = readPartitions(in, DynamicTableRefreshRecorder.heldPartitions(dynamicTable, held),
             from);
         final List<String> ids = readIdentities(in, before, from);
-        final ObjectInputStream rows = new ObjectInputStream(in);
+        final ObjectInputStream rows = new SavedObjectStream(in);
         final List<List<Object>> values = new ArrayList<List<Object>>(count);
         final List<List<Object>> compared = new ArrayList<List<Object>>(count);
         final int[] added = new int[came];

@@ -58,8 +58,9 @@ public final class DmlWriteTarget {
             // row it stops (live-verified).
             return false;
         }
-        if (failure instanceof StatementCanceledException) {
-            // A cancel or a timeout ends the statement; it is no failure of the value being computed.
+        if (StatementCanceledException.endsStatement(failure)) {
+            // A cancel, a timeout or a spent memory budget ends the statement; it is no failure of the value being
+            // computed.
             return false;
         }
         final String message = failure.getMessage();

@@ -118,9 +118,11 @@ A refresh inside a block, a procedure, a task's run, a request of several statem
 the first refresh of `CREATE DYNAMIC TABLE`, run under what their statement holds, as described above; they do
 not wait for a table's turn, and a computation they overtake is discarded.
 
-A query of a dynamic table plans the table's query over the base table's rows as they stand (its columns are typed
-by them), so it reads the base table too: it runs again where the base table is written while it runs, and the
-second run shares the base table's rows, which a statement that writes the base table waits for.
+A query of a dynamic table reads the rows of its last refresh and nothing of the tables beneath it: the table's query
+is planned for its columns alone. A write to a base table therefore does not concern it; it runs again - the second
+time holding the data - where the dynamic table is refreshed while it runs. The exception is a table whose query is
+answered only because of what the base tables hold (a `GENERATOR` bound that counts one, some correlated subqueries),
+or that holds a recursive CTE: planning it reads them.
 
 ## The three ways
 
@@ -240,8 +242,8 @@ whole query instead - and lists every input as changed - where the log cannot sa
 
 - a checkpoint was written after the table's last refresh, or between that refresh's look and its publication: a
   snapshot keeps the table's rows and not what the next refresh follows;
-- work the log did not hold yet was applied when the refresh looked or was published: a task's run whose checkpoint
-  waits for another session's transaction;
+- work the log did not hold yet was applied when the refresh looked or was published: a load of files, say, whose
+  checkpoint waits for another session's transaction;
 - the replay did not store the rows the engine first stored (it tells by the number of rows stored, each input's
   row count and a few of its rows), or could not re-apply something the log holds.
 
@@ -253,13 +255,12 @@ start, its `QUERY_ID` is another. A refresh whose file is gone or unreadable is 
 A process that ends while a refresh computes, or before its record is whole, leaves the table as the refresh before
 left it; what it had written out is removed at the next start.
 
-An engine of a version that does not know these records stops its replay at the first of them, keeps the log as it
-was in a copy beside it and says so (`durability.walReplayStrict=true` refuses to start), as with any record it does
-not know. Write a checkpoint before going back to such a version.
+An engine of a version that does not know these records refuses to open the log and changes nothing
+(`docs/persistence.md`, "The log's files").
 
 The log grows by what refreshes change until a checkpoint is written: the schedule's refreshes no longer write one
-each, so set `durability.checkpointInterval` on an engine that runs for long. A refresh counts towards it as a
-transaction does.
+each, so set `durability.checkpointInterval` on an engine that runs for long; one on a data directory
+(`docs/persistence.md`) writes checkpoints by itself. A refresh counts towards the interval as a transaction does.
 
 ## A clustering key: the rows grouped for the reads on the key
 

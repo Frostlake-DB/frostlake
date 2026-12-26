@@ -22,6 +22,7 @@ import dev.frostlake.task.TaskScheduler;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -257,7 +259,7 @@ public class DynamicTableRefreshLogCrashTest {
         engine.say(REFRESH);
         engine.watch().finish();
         assertEquals(Collections.singletonList("cp-1"),
-            LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+            LoggedRefreshEngines.checkpoints(data));
         final RefreshBesideEngine recovered = engines.recovered(data);
         assertEquals("2 ;; 4", recovered.say(IDS));
         assertEquals(LoggedRefreshEngines.history(engine), LoggedRefreshEngines.history(recovered));
@@ -296,14 +298,20 @@ public class DynamicTableRefreshLogCrashTest {
     public void aRefreshOverWorkTheLogDoesNotHoldYetIsFollowedByTheWholeQuery(final boolean parallelWrites)
             throws Exception {
         final RefreshBesideEngine engine = start(parallelWrites);
-        engine.say("CREATE TASK writes SCHEDULE = '60 MINUTE' AS UPDATE src SET k = 'z' WHERE id = 4");
         engine.say("CREATE TABLE held (n INT)");
-        // While another session's transaction holds statements the log has not, the checkpoint a task's run owes
-        // waits: the log does not hold what the run wrote, and the refresh reads it.
+        // While another session's transaction holds statements the log has not, the checkpoint owed by a block that
+        // failed after one of its statements committed waits: the log, which keeps such a block whole or not at all,
+        // does not hold what it wrote, and the refresh reads it.
         engine.sayOther("BEGIN");
         engine.sayOther("INSERT INTO held VALUES (1)");
-        runTask(engine, "WRITES");
-        assertEquals(Collections.emptyList(), LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+        assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.concurrent().getEngine().execute("BEGIN UPDATE rb_db.public.src SET k = 'z' WHERE id = 4;"
+                    + " SELECT 1/0; END");
+            }
+        });
+        assertEquals(Collections.emptyList(), LoggedRefreshEngines.checkpoints(data));
         engine.say(REFRESH);
         assertEquals("b ;; z ;; a", engine.say("SELECT k FROM latest ORDER BY id = 2, id"));
         final RefreshBesideEngine recovered = engines.recovered(data);
@@ -430,7 +438,8 @@ public class DynamicTableRefreshLogCrashTest {
     public void aRefreshTheLogDoesNotTakeIsRefusedAndNoRestartHasIt(final boolean parallelWrites) throws Exception {
         final RefreshBesideEngine engine = start(parallelWrites);
         breakTheLog(engine.concurrent().getEngine());
-        assertEquals("REFUSED WAL append failed: Stream Closed", engine.say(REFRESH));
+        assertEquals("REFUSED WAL append failed: Stream Closed; its work is applied and not on the disk: a restart loses it"
+            + " unless a checkpoint is written before", engine.say(REFRESH));
         // Nothing is written on top of work a restart does not bring back.
         final String next = engine.say("INSERT INTO src VALUES (9, 'q', 1)");
         assertTrue(next.startsWith("REFUSED The write-ahead log could not record work already applied"), next);
@@ -477,12 +486,12 @@ public class DynamicTableRefreshLogCrashTest {
         engine.say("CREATE DYNAMIC TABLE marks TARGET_LAG = '1 hour' WAREHOUSE = rb_wh REFRESH_MODE = FULL"
             + " AS SELECT id, stamped(id) AS s FROM src");
         engine.concurrent().getEngine().checkpoint();
-        final List<String> checkpoints = LoggedRefreshEngines.files(data.resolve("wal-checkpoints"));
+        final List<String> checkpoints = LoggedRefreshEngines.checkpoints(data);
         engine.say("INSERT INTO src VALUES (5, 'c', 50)");
         engine.say("ALTER DYNAMIC TABLE marks REFRESH");
         engine.say("INSERT INTO src VALUES (6, 'c', 60)");
         LoggedRefreshEngines.sweep(engine);
-        assertEquals(checkpoints, LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+        assertEquals(checkpoints, LoggedRefreshEngines.checkpoints(data));
         final String read = "SELECT id, s FROM marks ORDER BY id";
         assertEquals(engine.say(read), engines.recovered(data).say(read));
     }

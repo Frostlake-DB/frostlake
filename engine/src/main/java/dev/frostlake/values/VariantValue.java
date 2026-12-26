@@ -215,15 +215,21 @@ public final class VariantValue implements Comparable<VariantValue>, Serializabl
     }
 
     /**
-     * About how many bytes of the heap the value takes as it is held: its text and its tree, whichever there are.
-     * Neither is made for the asking.
+     * The text as the value holds it, not made for the asking.
      *
-     * @return the bytes, a tree shared with other values counted in full
+     * @return the text, or null where the value holds its tree alone
      */
-    public long heldBytes() {
-        final String heldText = text;
-        final JsonNode heldTree = node;
-        return 32 + (heldText == null ? 0 : 40 + heldText.length()) + (heldTree == null ? 0 : VariantSize.of(heldTree));
+    public String heldText() {
+        return text;
+    }
+
+    /**
+     * The tree as the value holds it, not read for the asking.
+     *
+     * @return the tree, or null where the value holds its text alone
+     */
+    public JsonNode heldNode() {
+        return node;
     }
 
     /** The parsed tree (parsed on first access; re-parsed after deserialization). */

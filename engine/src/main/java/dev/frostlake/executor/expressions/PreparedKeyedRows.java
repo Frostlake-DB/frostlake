@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 
@@ -53,6 +54,7 @@ public final class PreparedKeyedRows {
      */
     public static PreparedKeyedRows build(final List<Row> computed, final int width,
                                           final List<ResultSetColumn> columns) {
+        QueryMemory.keepEntries(computed.size());
         final PreparedKeyedRows keyed = new PreparedKeyedRows(width,
             new ArrayList<>(columns.subList(width, columns.size())));
         for (final Row row : computed) {

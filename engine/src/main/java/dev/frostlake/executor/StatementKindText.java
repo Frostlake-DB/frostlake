@@ -18,8 +18,10 @@ package dev.frostlake.executor;
 
 import dev.frostlake.executor.commands.ParameterNames;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.parser.UnmodelledKindWords;
 
 import org.antlr.v4.runtime.ParserRuleContext;
+import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
 
@@ -186,6 +188,13 @@ final class StatementKindText {
                     // An ACCOUNT-scoped name is whole on its own, so it never wants a current
                     // database. These kinds used to reach that answer by being spelled `identifier`
                     // and leaving below; they read an objectName now, so they say it here instead.
+                    required = 1;
+                }
+                continue;
+            }
+            if (child instanceof FrostlakeParser.UnmodelledCommentKindContext) {
+                final Token word = ((FrostlakeParser.UnmodelledCommentKindContext) child).model;
+                if (UnmodelledKindWords.is(word, "CONNECTION") || UnmodelledKindWords.is(word, "LISTING")) {
                     required = 1;
                 }
                 continue;

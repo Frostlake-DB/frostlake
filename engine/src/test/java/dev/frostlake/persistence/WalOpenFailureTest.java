@@ -111,7 +111,7 @@ public class WalOpenFailureTest {
         } finally {
             DatabaseDriver.closeFileEngine(dir.toString());
         }
-        assertTrue(Files.isRegularFile(log), "the second connection opened its log");
+        assertTrue(Files.isRegularFile(WriteAheadLog.fileOf(log)), "the second connection opened its log");
     }
 
     private static void deleteRecursively(final File file) {

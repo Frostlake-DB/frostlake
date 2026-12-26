@@ -182,6 +182,28 @@ public final class WalStatementKinds {
     }
 
     /**
+     * Whether a statement runs a task or an alert, EXECUTE TASK or EXECUTE ALERT: the run logs the statements it ran
+     * and what it left (see {@link LoggedRun}), and changes nothing besides.
+     *
+     * @param statement the statement
+     * @return whether it is one of the two
+     */
+    public static boolean runsTaskOrAlert(final FrostlakeParser.StatementContext statement) {
+        return statement != null && statement.taskStatement() != null && statement.taskStatement().DBT() == null;
+    }
+
+    /**
+     * {@link #runsTaskOrAlert(FrostlakeParser.StatementContext)} for a text: whether it is one such statement.
+     *
+     * @param script the text's parse
+     * @return whether it is a single statement that runs a task or an alert
+     */
+    public static boolean runsTaskOrAlert(final FrostlakeParser.SqlScriptContext script) {
+        return script != null && script.flowChain().size() == 1 && script.flowChain().get(0).statement().size() == 1
+            && runsTaskOrAlert(script.flowChain().get(0).statement().get(0));
+    }
+
+    /**
      * {@link #runsInOwnSession(FrostlakeParser.StatementContext)} for a text: whether it is one such statement.
      *
      * @param script the text's parse

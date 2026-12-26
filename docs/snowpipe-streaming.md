@@ -214,7 +214,8 @@ which signs in with a key pair, cannot connect.
 
 ## Channels across a restart
 
-With the write-ahead log (`durability.walEnabled=true`) each channel is kept in `streaming-channels.json` in the
+With a data directory (`--data <dir>`, see `docs/persistence.md`) or the write-ahead log alone
+(`durability.walEnabled=true`) each channel is kept in `streaming-channels.json` in the
 data directory, written as every open, batch and drop ends. A server that starts again finds every channel as it
 was: committed offset token, counts, last error, and the continuation token of its next batch. The file is written
 after the batch's rows are committed; a server killed between the two has the rows and the offset token of the batch

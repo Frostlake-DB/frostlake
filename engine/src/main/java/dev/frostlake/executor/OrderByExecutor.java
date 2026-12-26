@@ -35,6 +35,7 @@ import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
 import dev.frostlake.executor.operators.Operator;
 import dev.frostlake.executor.operators.StageOperator;
 import dev.frostlake.executor.operators.WhereAliasValues;
+import dev.frostlake.metastore.model.MergedKeyPlaces;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeParser;
@@ -64,7 +65,7 @@ import org.antlr.v4.runtime.tree.ParseTree;
  * comparisons come from {@link ValueComparisons}; column/qualified resolution and expression evaluation
  * are delegated back to the owning executor.
  */
-final class OrderByExecutor {
+public final class OrderByExecutor {
 
     private final QueryExecutor executor;
 
@@ -78,7 +79,7 @@ final class OrderByExecutor {
      */
     Operator planOrderBy(final Table table, final FrostlakeParser.SelectStatementContext ctx,
                          final Map<String, Table> aliasToTable, final List<Table> allTables) {
-        return planOrderBy(table, ctx, aliasToTable, allTables, null, false);
+        return planOrderBy(table, ctx, aliasToTable, allTables, null, false, null);
     }
 
     /**
@@ -89,16 +90,18 @@ final class OrderByExecutor {
      *
      * @param aliasValues      the kept values, or null where the items are computed again
      * @param freshAliasValues whether the sort is the first stage to keep them, which starts each run afresh
+     * @param outerRow         the names of the row the query is run for, which a key may read, or null
      */
     Operator planOrderBy(final Table table, final FrostlakeParser.SelectStatementContext ctx,
                          final Map<String, Table> aliasToTable, final List<Table> allTables,
-                         final WhereAliasValues aliasValues, final boolean freshAliasValues) {
+                         final WhereAliasValues aliasValues, final boolean freshAliasValues,
+                         final Map<String, Object> outerRow) {
         if (ctx.orderByClause().ALL() != null) {
             // The only FROM-shaped rows ORDER BY ALL reaches are a bare star's, which are the columns it answers.
             return new StageOperator("ORDER BY[ALL]") {
                 @Override
                 protected List<Row> apply(final List<Row> rows) {
-                    return orderByAfterGroupBy(rows, ctx, null, table, aliasToTable);
+                    return orderByAfterGroupBy(rows, ctx, null, table, aliasToTable, allTables);
                 }
             };
         }
@@ -155,7 +158,7 @@ final class OrderByExecutor {
         for (int i = 0; i < orderColumns.size(); i++) {
             final Set<Integer> read = new LinkedHashSet<>();
             final ParserRuleContext key = KeyContexts.of(ctx.orderByClause().orderItem(i));
-            if (!drawnItems.isEmpty() && presetSlots.get(i).intValue() < 0) {
+            if (!drawnItems.isEmpty() && presetSlots.get(i).intValue() == -1) {
                 final String text = outputNames.expandKeeping(key, drawnItems, read);
                 keysOverItems[i] = read.isEmpty() ? null : text;
             }
@@ -203,7 +206,7 @@ final class OrderByExecutor {
                 final int[] keyKind = new int[keyCount];
                 final int[] keyIndex = new int[keyCount];
                 for (int i = 0; i < keyCount; i++) {
-                    if (presetSlots.get(i).intValue() >= 0) {
+                    if (presetSlots.get(i).intValue() != -1) {
                         keyKind[i] = 2;
                         keyIndex[i] = presetSlots.get(i).intValue();
                     }
@@ -241,7 +244,7 @@ final class OrderByExecutor {
                                 }
                             } else {
                                 value = resolveOrderValuePlanned(row, orderColumns.get(i), table, aliasToTable,
-                                    allTables, keyKind, keyIndex, keyEvaluator, i, keyHoldsSubquery[i]);
+                                    allTables, keyKind, keyIndex, keyEvaluator, i, keyHoldsSubquery[i], outerRow);
                                 if (keptAliases[i] != null) {
                                     aliasValues.remember(row, keptAliases[i], value);
                                 }
@@ -464,7 +467,7 @@ final class OrderByExecutor {
                                             final Map<String, Table> aliasToTable, final List<Table> allTables,
                                             final int[] keyKind, final int[] keyIndex,
                                             final ExpressionEvaluator[] keyEvaluator, final int i,
-                                            final boolean holdsSubquery) {
+                                            final boolean holdsSubquery, final Map<String, Object> outerRow) {
         switch (keyKind[i]) {
             case 1:
                 try {
@@ -473,10 +476,12 @@ final class OrderByExecutor {
                 } catch (final InvalidQualifierException invalidQualifier) {
                     throw invalidQualifier;
                 } catch (final Exception rowSpecificMiss) {
-                    return resolveOrderValue(row, colName, table, aliasToTable, allTables, holdsSubquery);
+                    return resolveOrderValue(row, colName, table, aliasToTable, allTables, holdsSubquery, outerRow);
                 }
             case 2:
-                return row.getValue(keyIndex[i]);
+                return MergedKeyPlaces.isKeySlot(keyIndex[i])
+                    ? table.getMergedKeyPlaces().get(MergedKeyPlaces.keyOf(keyIndex[i])).read(row)
+                    : row.getValue(keyIndex[i]);
             case 3:
                 try {
                     return keyEvaluator[i].evaluate(colName, row);
@@ -495,7 +500,13 @@ final class OrderByExecutor {
             keyKind[i] = 1;
             return value;
         } catch (final InvalidQualifierException invalidQualifier) {
-            throw invalidQualifier;
+            if (outerRow == null) {
+                throw invalidQualifier;
+            }
+            // The qualifier names no relation of the query: it is one of the row the query is run for, or none.
+            keyEvaluator[i] = keyEvaluator(colName, table, aliasToTable, allTables, outerRow);
+            keyKind[i] = 3;
+            return keyEvaluator[i].evaluate(colName, row);
         } catch (final Exception notAQualifiedColumn) {
             final int colIndex = table != null ? ValueComparisons.findWrittenColumnIndex(table, colName) : -1;
             if (colIndex >= 0) {
@@ -504,7 +515,7 @@ final class OrderByExecutor {
                 return row.getValue(colIndex);
             }
             try {
-                final ExpressionEvaluator evaluator = keyEvaluator(colName, table, aliasToTable, allTables);
+                final ExpressionEvaluator evaluator = keyEvaluator(colName, table, aliasToTable, allTables, outerRow);
                 final Object value = evaluator.evaluate(colName, row);
                 keyKind[i] = 3;
                 keyEvaluator[i] = evaluator;
@@ -535,7 +546,7 @@ final class OrderByExecutor {
     }
 
     /** Whether a failure is a name that reached no column of the row. */
-    static boolean reachesNoColumn(final Exception failure) {
+    public static boolean reachesNoColumn(final Exception failure) {
         final String message = failure.getMessage();
         return message == null || message.startsWith("Column not found");
     }
@@ -548,12 +559,20 @@ final class OrderByExecutor {
      * g.id = f.id)}.
      */
     private ExpressionEvaluator keyEvaluator(final String colName, final Table table,
-                                             final Map<String, Table> aliasToTable, final List<Table> allTables) {
+                                             final Map<String, Table> aliasToTable, final List<Table> allTables,
+                                             final Map<String, Object> outerRow) {
         final ExpressionEvaluator evaluator =
             new ExpressionEvaluator(table, executor.getFunctionRegistry(), executor.getCatalog(), executor);
         if (allTables != null && (allTables.size() > 1 && readsPosition(colName)
                 || !allTables.isEmpty() && holdsSubquery(colName))) {
             evaluator.setMultiTableContext(aliasToTable, allTables);
+        }
+        if (outerRow != null) {
+            // A name of the row the query is run for is told from the query's own by its qualifier.
+            if (aliasToTable != null && allTables != null && !allTables.isEmpty()) {
+                evaluator.setMultiTableContext(aliasToTable, allTables);
+            }
+            evaluator.setOuterLateralContext(outerRow);
         }
         return evaluator;
     }
@@ -589,7 +608,7 @@ final class OrderByExecutor {
      */
     private Object resolveOrderValue(final Row row, final String colName, final Table table,
                                      final Map<String, Table> aliasToTable, final List<Table> allTables,
-                                     final boolean holdsSubquery) {
+                                     final boolean holdsSubquery, final Map<String, Object> outerRow) {
         try {
             return executor.getQualifiedColumnValueFromTables(row, allTables, aliasToTable, colName,
                 table != null ? table.getJoinKeyNames() : null);
@@ -606,7 +625,7 @@ final class OrderByExecutor {
                 // arbitrary expression or function (e.g. ORDER BY a+b, ABS(a)) — Snowflake allows any
                 // expression over the in-scope tables as a sort key.
                 try {
-                    return keyEvaluator(colName, table, aliasToTable, allTables).evaluate(colName, row);
+                    return keyEvaluator(colName, table, aliasToTable, allTables, outerRow).evaluate(colName, row);
                 } catch (final UnsupportedSubqueryException unsupported) {
                     throw unsupported;
                 } catch (final Exception e3) {
@@ -824,11 +843,13 @@ final class OrderByExecutor {
      * @param projected    the projected expression per slot, or null when the projection cannot be laid out
      * @param table        the base relation, or null
      * @param aliasToTable its alias map, or null
+     * @param allTables    its joined relations, or null
      * @return one entry per key, null where the key carries no collation
      */
     private CollationSpec[] projectedKeyCollations(final List<FrostlakeParser.OrderItemContext> items,
                                                    final int[] colIndex, final List<String> projected,
-                                                   final Table table, final Map<String, Table> aliasToTable) {
+                                                   final Table table, final Map<String, Table> aliasToTable,
+                                                   final List<Table> allTables) {
         final CollationSpec[] rules = new CollationSpec[items.size()];
         final List<String> keyTexts = new ArrayList<>(items.size());
         for (int k = 0; k < items.size(); k++) {
@@ -838,12 +859,21 @@ final class OrderByExecutor {
                 keyTexts.add(ParseTreeText.getOriginalText(KeyContexts.of(items.get(k))));
             }
         }
-        if (!KeyCollations.reachable(keyTexts, table, aliasToTable, null)) {
+        if (!KeyCollations.reachable(keyTexts, table, aliasToTable, allTables)) {
             return rules;
         }
+        return KeyCollations.resolve(keyTexts, projectionScope(table, aliasToTable, allTables));
+    }
+
+    /** The scope a projected key's names are told in: a qualified one is its own relation's column, over a join too. */
+    private ExpressionEvaluator projectionScope(final Table table, final Map<String, Table> aliasToTable,
+                                                final List<Table> allTables) {
         final ExpressionEvaluator evaluator = new ExpressionEvaluator(table,
             executor.getFunctionRegistry(), executor.getCatalog(), executor);
-        return KeyCollations.resolve(keyTexts, evaluator);
+        if (aliasToTable != null && allTables != null && !allTables.isEmpty()) {
+            evaluator.setMultiTableContext(aliasToTable, allTables);
+        }
+        return evaluator;
     }
 
     /**
@@ -851,9 +881,9 @@ final class OrderByExecutor {
      * item takes the item's expression, any other the key as written (see {@link VariantSortKeys}).
      */
     private boolean[] projectedKeyVariants(final List<FrostlakeParser.OrderItemContext> items, final int[] colIndex,
-                                           final List<String> projected, final Table table) {
-        final ExpressionEvaluator evaluator = new ExpressionEvaluator(table,
-            executor.getFunctionRegistry(), executor.getCatalog(), executor);
+                                           final List<String> projected, final Table table,
+                                           final Map<String, Table> aliasToTable, final List<Table> allTables) {
+        final ExpressionEvaluator evaluator = projectionScope(table, aliasToTable, allTables);
         final boolean[] variants = new boolean[items.size()];
         for (int k = 0; k < variants.length; k++) {
             final String text = colIndex[k] >= 0 && projected != null && colIndex[k] < projected.size()
@@ -917,17 +947,17 @@ final class OrderByExecutor {
      * @param width        how many columns the query answers
      * @param table        the base relation, or null
      * @param aliasToTable its alias map, or null
+     * @param allTables    its joined relations, or null
      * @return one entry per column, null where the column carries no collation
      */
     private CollationSpec[] everyColumnCollations(final List<String> projected, final int width, final Table table,
-                                                  final Map<String, Table> aliasToTable) {
+                                                  final Map<String, Table> aliasToTable,
+                                                  final List<Table> allTables) {
         if (projected == null || projected.size() != width
-                || !KeyCollations.reachable(projected, table, aliasToTable, null)) {
+                || !KeyCollations.reachable(projected, table, aliasToTable, allTables)) {
             return new CollationSpec[width];
         }
-        final ExpressionEvaluator evaluator = new ExpressionEvaluator(table,
-            executor.getFunctionRegistry(), executor.getCatalog(), executor);
-        return KeyCollations.resolve(projected, evaluator);
+        return KeyCollations.resolve(projected, projectionScope(table, aliasToTable, allTables));
     }
 
     /**
@@ -979,7 +1009,7 @@ final class OrderByExecutor {
      */
     List<Row> orderByAfterGroupBy(final List<Row> rows, final FrostlakeParser.SelectStatementContext ctx,
                                   final GroupOrderKeyResolver resolver, final Table table,
-                                  final Map<String, Table> aliasToTable) {
+                                  final Map<String, Table> aliasToTable, final List<Table> allTables) {
         // The first selectClause carries the SELECT-list structure (UNION parts must be compatible).
         final FrostlakeParser.SelectClauseContext firstClause = firstClauseOf(ctx);
         final List<FrostlakeParser.SelectItemContext> selectItems = firstClause.selectList().selectItem();
@@ -1012,7 +1042,7 @@ final class OrderByExecutor {
         if (ctx.orderByClause().ALL() != null) {
             return orderByEveryColumn(rows, ctx.orderByClause(), totalSlots,
                 everyColumnCollations(projectedExpressions(selectItems, table, aliasToTable), totalSlots, table,
-                    aliasToTable));
+                    aliasToTable, allTables));
         }
 
         final List<FrostlakeParser.OrderItemContext> items = ctx.orderByClause().orderItem();
@@ -1040,8 +1070,9 @@ final class OrderByExecutor {
         // A key that carries a collation sorts under it: a matched key takes the collation of the
         // projected expression it reads, an unmatched one that of the key as written.
         final List<String> projected = projectedExpressions(selectItems, table, aliasToTable);
-        final CollationSpec[] keyRules = projectedKeyCollations(items, colIndex, projected, table, aliasToTable);
-        final boolean[] keyVariants = projectedKeyVariants(items, colIndex, projected, table);
+        final CollationSpec[] keyRules = projectedKeyCollations(items, colIndex, projected, table, aliasToTable,
+            allTables);
+        final boolean[] keyVariants = projectedKeyVariants(items, colIndex, projected, table, aliasToTable, allTables);
         final List<Object[]> keys = new ArrayList<>(rows.size());
         for (int r = 0; r < rows.size(); r++) {
             final Object[] rowKeys = new Object[nKeys];
@@ -1236,7 +1267,7 @@ final class OrderByExecutor {
         if (subquery instanceof FrostlakeParser.TupleInSubqueryExprContext || comparedRow != null) {
             final List<String> values = new ArrayList<>();
             for (final FrostlakeParser.ExpressionContext value : comparedRow != null ? comparedRow
-                    : ((FrostlakeParser.TupleInSubqueryExprContext) subquery).expressionList().expression()) {
+                    : ((FrostlakeParser.TupleInSubqueryExprContext) subquery).rowElements().expression()) {
                 final String[] parts = value instanceof FrostlakeParser.QualifiedNameExprContext
                     ? ParseTreeText.qualifiedNameParts(
                         ((FrostlakeParser.QualifiedNameExprContext) value).qualifiedName())

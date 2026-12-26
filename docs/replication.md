@@ -45,7 +45,7 @@ ALTER DATABASE sales REFRESH;
   an account of another process is not known here and holds nothing back.
 - `SHOW REPLICATION DATABASES` lists a database to a role that holds a privilege on it, or MANAGE GRANTS, and with it
   the databases of the other accounts it is linked with.
-- A database made from a share could be no primary; there is none here, as `CREATE DATABASE … FROM SHARE` is not read.
+- A database made from a share (`CREATE DATABASE … FROM SHARE`) is read-only and holds nothing here.
 
 `ENABLE FAILOVER TO ACCOUNTS` and `DISABLE FAILOVER [TO ACCOUNTS …]` are read too, and the accounts kept and listed
 in `failover_allowed_to_accounts`; nothing is ever failed over, and `ALTER DATABASE … PRIMARY` is refused as an

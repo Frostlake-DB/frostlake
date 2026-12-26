@@ -26,6 +26,7 @@ import dev.frostlake.storage.ColumnFactReader;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
+import dev.frostlake.storage.TableRowsState;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.stream.StreamManager;
 
@@ -641,7 +642,7 @@ public class TransactionWriteSet {
     }
 
     /** Whether this transaction deletes a committed row of {@code table} or gives it a new image. */
-    synchronized boolean replacesRows(final String table) {
+    public synchronized boolean replacesRows(final String table) {
         final Map<Long, Row> upd = updates.get(table);
         final Set<Long> del = deletes.get(table);
         return upd != null && !upd.isEmpty() || del != null && !del.isEmpty();
@@ -659,13 +660,17 @@ public class TransactionWriteSet {
     synchronized void changedRows(final String table, final TableStorage base, final List<Row> before,
                                   final List<Row> after) {
         if (replacesRows(table)) {
-            final int count = base.getRowCount();
+            final Map<Long, Row> upd = updates.get(table);
+            final Set<Long> del = deletes.get(table);
+            final TableRowsState committed = base.rowsState();
+            final int count = committed.size();
             for (int i = 0; i < count; i++) {
-                final long id = base.getRowId(i);
-                final Row image = pendingUpdate(table, id);
-                if (image != null || isDeleted(table, id)) {
-                    before.add(base.getRow(i));
-                    after.add(isDeleted(table, id) ? null : image);
+                final Long id = Long.valueOf(committed.id(i));
+                final Row image = upd == null ? null : upd.get(id);
+                final boolean deleted = del != null && del.contains(id);
+                if (image != null || deleted) {
+                    before.add(committed.row(i));
+                    after.add(deleted ? null : image);
                 }
             }
         }
@@ -697,11 +702,24 @@ public class TransactionWriteSet {
 
     /**
      * This transaction's view of {@code table}: committed base rows with this write set's updates applied
-     * and deletes removed, then this write set's inserts appended. {@code base} is read once; callers hold
-     * the engine lock so {@code scan()} and {@code getRowIds()} stay index-aligned.
+     * and deletes removed, then this write set's inserts appended. {@code base} is read once, its rows and their
+     * identities at one moment.
      */
     public synchronized List<Row> overlayRows(final String table, final TableStorage base) {
         return overlay(base, inserts.get(table), updates.get(table), deletes.get(table));
+    }
+
+    /**
+     * The committed rows of {@code table} as this transaction sees them, its inserts left out: its updates applied
+     * and the rows it deleted removed, each row with its identity.
+     *
+     * @param table the table's stored name
+     * @param base  the table's committed rows
+     * @param ids   receives each row's identity, index-aligned
+     * @return the rows
+     */
+    public synchronized List<Row> overlayCommitted(final String table, final TableStorage base, final List<Long> ids) {
+        return overlay(base, updates.get(table), deletes.get(table), ids);
     }
 
     /** Counts a change of the pending rows; see {@link #viewChanges}. */
@@ -775,19 +793,30 @@ public class TransactionWriteSet {
             return untouched;
         }
 
-        // Index iteration under the engine lock — no materialized scan()/getRowIds() copies.
-        final int rowCount = base.getRowCount();
+        final List<Row> result = overlay(base, upd, del, null);
+        if (ins != null) {
+            result.addAll(ins);
+        }
+        return result;
+    }
+
+    /** A table's committed rows under one set of updates and deletes, with their identities where they are asked. */
+    private static List<Row> overlay(final TableStorage base, final Map<Long, Row> upd, final Set<Long> del,
+                                     final List<Long> ids) {
+        // One look at the table for all its rows: asked row by row, each would note the read and take two locks.
+        final TableRowsState committed = base.rowsState();
+        final int rowCount = committed.size();
         final List<Row> result = new ArrayList<>(rowCount);
         for (int i = 0; i < rowCount; i++) {
-            final long id = base.getRowId(i);
+            final Long id = Long.valueOf(committed.id(i));
             if (del != null && del.contains(id)) {
                 continue;
             }
             final Row updated = upd == null ? null : upd.get(id);
-            result.add(updated != null ? updated : base.getRow(i));
-        }
-        if (ins != null) {
-            result.addAll(ins);
+            result.add(updated != null ? updated : committed.row(i));
+            if (ids != null) {
+                ids.add(id);
+            }
         }
         return result;
     }
@@ -876,20 +905,19 @@ public class TransactionWriteSet {
     private void applyTo(final TableStorage base, final String table, final StreamManager streamManager,
                          final long number, final AppliedWriteSet applied) {
         // Resolve stable ids to positions in ONE pass (O(n)) instead of an O(n) scan per changed row,
-        // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2). Built only when there are updates or
-        // deletes to apply (inserts just append). Updates set-in-place, so the map stays valid for the
-        // delete pass; deletes are collected then applied high-to-low so positions don't shift.
+        // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2), and keep those of the changed rows alone.
+        // Built only when there are updates or deletes to apply (inserts just append). Updates set-in-place,
+        // so the map stays valid for the delete pass; deletes are collected then applied high-to-low so
+        // positions don't shift.
         final Map<Long, Row> upd = updates.get(table);
         final Set<Long> del = deletes.get(table);
-        final Map<Long, Integer> idToIndex;
-        if ((upd != null && !upd.isEmpty()) || (del != null && !del.isEmpty())) {
-            final List<Long> ids = base.getRowIds();
-            idToIndex = new HashMap<>(ids.size() * 2);
-            for (int i = 0; i < ids.size(); i++) {
-                idToIndex.put(ids.get(i), i);
+        final Map<Long, Integer> idToIndex = new HashMap<>();
+        final TableRowsState committed = replacesRows(table) ? base.rowsState() : null;
+        for (int i = 0; committed != null && i < committed.size(); i++) {
+            final Long id = Long.valueOf(committed.id(i));
+            if (upd != null && upd.containsKey(id) || del != null && del.contains(id)) {
+                idToIndex.put(id, Integer.valueOf(i));
             }
-        } else {
-            idToIndex = null;
         }
 
         // Which streams (if any) capture this table is constant for the whole apply —
@@ -902,18 +930,23 @@ public class TransactionWriteSet {
         final AppliedRows written = applied.begin(base);
         applied.capturing(capturing);
 
-        // 1. Updates first.
+        // 1. Updates first, written at one stroke.
         if (upd != null) {
+            final List<Integer> positions = new ArrayList<>(upd.size());
+            final List<Row> images = new ArrayList<>(upd.size());
+            final List<Long> ids = new ArrayList<>(upd.size());
             for (final Map.Entry<Long, Row> entry : upd.entrySet()) {
                 final Integer idx = idToIndex.get(entry.getKey());
                 if (idx != null) {
-                    final Row oldRow = captured ? base.getRow(idx).copy() : null;
-                    written.update(idx, entry.getValue());
-                    if (captured) {
-                        streamManager.trackUpdate(capturing, table, oldRow, entry.getValue(),
-                            entry.getKey().longValue());
-                    }
+                    positions.add(idx);
+                    images.add(entry.getValue());
+                    ids.add(entry.getKey());
                 }
+            }
+            written.updateAll(positions, images);
+            for (int i = 0; captured && i < ids.size(); i++) {
+                streamManager.trackUpdate(capturing, table, committed.row(positions.get(i).intValue()).copy(),
+                    images.get(i), ids.get(i).longValue());
             }
         }
 
@@ -944,12 +977,11 @@ public class TransactionWriteSet {
 
         // 3. Inserts appended last.
         final List<Row> ins = inserts.get(table);
-        if (ins != null) {
-            for (final Row row : ins) {
-                written.append(row);
-                if (captured) {
-                    streamManager.trackInsert(capturing, table, row, base.getRowId(base.getRowCount() - 1));
-                }
+        if (ins != null && !ins.isEmpty()) {
+            final int first = base.getRowCount();
+            written.appendAll(ins);
+            for (int i = 0; captured && i < ins.size(); i++) {
+                streamManager.trackInsert(capturing, table, ins.get(i), base.getRowId(first + i));
             }
         }
         if (captured) {

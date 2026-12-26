@@ -23,10 +23,12 @@ import java.util.Set;
 
 /**
  * How a statement sent for itself, which computes its changes holding the engine shared and its data not at all,
- * comes to hold the data alone: all of it, or - for a statement that commits as it ends, on an engine whose
- * statements hold the rows of single tables - the rows of the tables it changes and of the streams that record
- * them, sharing those of the tables it read, as a block's statement does (see {@link EngineDataLock#take}). Another session's statement that applies to another
- * table, and a query that reads another, then run beside it.
+ * comes to hold the data alone: all of it, or - on an engine whose statements hold the rows of single tables - the
+ * rows of the tables it changes and of the streams that record them, sharing those of the tables it read, as a
+ * block's statement does (see {@link EngineDataLock#take}). Another session's statement that applies to another
+ * table, and a query that reads another, then run beside it. So does a statement of an open transaction, which
+ * holds them to settle which tables its transaction holds from then on, and a COMMIT or a ROLLBACK of a
+ * transaction that holds nothing but rows, which holds what the transaction's end writes.
  *
  * <p>A statement that holds rows and goes on to reach more - what it computed is stale and it runs again, it failed
  * and is undone, it must wait for a lock - lets the rows go and takes all of the data. Until it has it, it holds
@@ -36,8 +38,6 @@ import java.util.Set;
 final class EngineComputingGate implements OptimisticWriteGate {
 
     private final EngineDataLock dataLock;
-    /** Whether the statement may hold the rows of single tables: one of a session that commits each statement. */
-    private final boolean byTable;
     /**
      * Whether the statement has come to hold the data alone. It stays so once the request has ended: the gate is
      * what a transaction that outlives the statement is asked by whether it is still being computed (see
@@ -49,16 +49,8 @@ final class EngineComputingGate implements OptimisticWriteGate {
     /** Whether what it holds alone is the rows it named, rather than all of the data. */
     private boolean overRows;
 
-    /**
-     * @param dataLock the engine's data lock
-     * @param byTable  whether the statement applies and commits as it ends, and so may hold the rows of the tables
-     *                 it changes in place of all of the data; false for a statement of an open transaction, which
-     *                 settles what its transaction holds from then on holding all of the data, and for a COMMIT or
-     *                 a ROLLBACK
-     */
-    EngineComputingGate(final EngineDataLock dataLock, final boolean byTable) {
+    EngineComputingGate(final EngineDataLock dataLock) {
         this.dataLock = dataLock;
-        this.byTable = byTable && dataLock.byDatabase();
     }
 
     @Override
@@ -91,7 +83,7 @@ final class EngineComputingGate implements OptimisticWriteGate {
         if (holds) {
             return;
         }
-        if (!byTable) {
+        if (!dataLock.byDatabase()) {
             takeExclusive();
             return;
         }

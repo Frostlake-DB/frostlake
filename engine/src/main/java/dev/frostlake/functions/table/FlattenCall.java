@@ -16,6 +16,8 @@
 
 package dev.frostlake.functions.table;
 
+import dev.frostlake.executor.QueryMemory;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.functions.scalar.ExtractionPath;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.DecimalOriginNode;
@@ -207,6 +209,7 @@ public final class FlattenCall {
             } else {
                 final Set<Map.Entry<String, JsonNode>> fields = element.properties();
                 for (final Map.Entry<String, JsonNode> entry : fields) {
+                    StatementCancellation.tick();
                     final String key = entry.getKey();
                     final JsonNode value = entry.getValue();
                     final boolean emitted = mode == FlattenMode.OBJECT || mode == FlattenMode.BOTH;
@@ -215,12 +218,12 @@ public final class FlattenCall {
 
                     if (emitted) {
                         answered++;
-                        into.add(sequence, key, newPath, null, nodeToValue(value), thisValue);
+                        into.add(sequence, key, newPath, null, member(nodeToValue(value)), thisValue);
                     }
 
                     // Recursive flattening
                     if (walked) {
-                        flattenElement(value, newPath, VariantValue.ofNode(value), into, sequence, true);
+                        flattenElement(value, newPath, (VariantValue) member(VariantValue.ofNode(value)), into, sequence, true);
                     }
                 }
             }
@@ -232,6 +235,7 @@ public final class FlattenCall {
             // behaves like an empty one: 0 rows, or the single OUTER row when outer => TRUE.
             int visible = 0;
             for (final JsonNode candidate : element) {
+                StatementCancellation.tick();
                 if (!VariantUndefined.isUndefined(candidate)) {
                     visible++;
                 }
@@ -243,6 +247,7 @@ public final class FlattenCall {
             } else {
                 final boolean emitted = mode == FlattenMode.ARRAY || mode == FlattenMode.BOTH;
                 for (int i = 0; i < element.size(); i++) {
+                    StatementCancellation.tick();
                     final JsonNode value = element.get(i);
                     if (VariantUndefined.isUndefined(value)) {
                         continue;
@@ -252,16 +257,22 @@ public final class FlattenCall {
 
                     if (emitted) {
                         answered++;
-                        into.add(sequence, null, newPath, Long.valueOf(i), nodeToValue(value), thisValue);
+                        into.add(sequence, null, newPath, Long.valueOf(i), member(nodeToValue(value)), thisValue);
                     }
 
                     // Recursive flattening
                     if (walked) {
-                        flattenElement(value, newPath, VariantValue.ofNode(value), into, sequence, true);
+                        flattenElement(value, newPath, (VariantValue) member(VariantValue.ofNode(value)), into, sequence, true);
                     }
                 }
             }
         }
+    }
+
+    /** A member of the container walked first, which holds it. */
+    private static Object member(final Object value) {
+        QueryMemory.sharedValue(value);
+        return value;
     }
 
     private String memberPath(final String parent, final String key) {

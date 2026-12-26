@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.operators;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.executor.expressions.BinaryOperator;
@@ -155,7 +156,7 @@ public class AsofJoinOperator implements Operator {
                     combined.add(null);
                 }
             }
-            result.add(new Row(combined));
+            result.add(QueryMemory.chargeShared(new Row(combined)));
         }
         return result;
     }

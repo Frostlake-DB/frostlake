@@ -117,9 +117,11 @@ timeTravel.maxRetainedRows=1000000
 # name and a type each) and a DROP TABLE of the session's own temporary table hold the data alone the same way. A
 # query sent on its own reads without holding the data either, so no other session's statement waits for it to apply
 # its changes: it checks, once it has its rows, that no table it read was written meanwhile, and runs again holding
-# the data where one was. A DML statement of an open transaction (BEGIN, or AUTOCOMMIT off) computes beside the others
+# the data where one was. A query of a dynamic table reads the dynamic table alone, not the tables beneath it. A DML
+# statement of an open transaction (BEGIN, or AUTOCOMMIT off) computes beside the others
 # too, and a COMMIT or ROLLBACK of a transaction that holds nothing but rows applies or drops them holding the data
-# alone. A query of an open transaction reads without holding the data as any query does, and so does a block's own
+# alone (the rows of the tables it changed, on an engine that keeps neither a write-ahead log nor a snapshot
+# directory). A query of an open transaction reads without holding the data as any query does, and so does a block's own
 # expression that holds a subquery (an assignment, a condition, a RETURN); a block lets a statement of another session
 # that waits for the data in between any two of its statements. A DML statement that reads a
 # stream over a table computes beside the others as well, and the COMMIT that moves the stream on holds the data
@@ -145,8 +147,14 @@ timeTravel.maxRetainedRows=1000000
 # holding the dynamic table's rows; any other holds all of the data alone (docs/dynamic-tables.md).
 concurrency.parallelWrites=false
 
-# Persistence Configuration
-persistence.enabled=false
+# Data directory: the one setting that keeps the data across restarts (docs/persistence.md). The same as starting the
+# server with --data <dir>, and the same directory jdbc:frostlake:file:<dir> opens. It turns the write-ahead log
+# below on, inside the directory, with checkpoints when they pay, and refuses to start beside a setting that
+# contradicts it. Unset, the data ends with the process:
+# data.directory=./mydir
+
+# Persistence Configuration: the parts, for an engine without a data directory. A setting left out has the value shown.
+# persistence.enabled=false
 # Persisted-data directory (catalog snapshot + per-table data + WAL). Defaults to the SQL_ENGINE_DATA_DIR
 # environment variable when set, otherwise <user-home>/.frostlake_engine/data. Uncomment to pin an explicit
 # location such as the current working directory:
@@ -172,15 +180,18 @@ persistence.saveIntervalSeconds=60
 # NOTE: the WAL and snapshot persistence are alternative restore paths, not additive — while
 # durability.walEnabled=true, persistence.enabled is ignored (WAL checkpoint + replay is authoritative);
 # restoring an autosave snapshot AND replaying the log would double-apply transactions.
-durability.walEnabled=false
-# WAL file location. Defaults to <persisted-data directory>/wal.log (see persistence.directory above).
+# durability.walEnabled=false
+# WAL location, a directory that holds the log. Defaults to <persisted-data directory>/wal.log (see
+# persistence.directory above). A file there is an earlier version's log, which the first start moves into it.
 # An engine that cannot open it refuses to start rather than run on without it. Uncomment to override explicitly:
 # durability.walFile=./data/wal.log
 # Write a checkpoint (full state snapshot + log truncation) after this many committed transactions, bounding
 # the log's growth and speeding recovery. 0 disables automatic checkpointing. A refresh of a dynamic table counts as
 # a transaction: it is logged as the rows it changed (larger changes in wal-refreshes/ beside the log) and writes no
-# checkpoint of its own, so a server whose dynamic tables refresh for days should set an interval.
-durability.checkpointInterval=0
+# checkpoint of its own, so a server whose dynamic tables refresh for days should set an interval. So
+# should one whose tasks run for days: a run is logged by its statements and writes none either.
+# auto writes one when the log has outgrown the last checkpoint, which is what a data directory starts with.
+# durability.checkpointInterval=0
 
 # Scheduler: what refreshes a dynamic table once its target lag has passed, fires the started tasks and evaluates
 # the started alerts.
@@ -270,12 +281,22 @@ stage.file.urlEnabled=false
 # the oldest are let go - each session's latest result always stays. A result is kept with its statement's text,
 # to the length the history keeps one.
 query.result.cache.size=500
-# What the intermediate results of one statement may hold together, in megabytes: the rows its joins, projections,
-# groupings, set operations and generators build, by an estimate of their size. A statement that builds more is
-# refused - a product that would never fit while it still grows - and the other sessions go on. 0, the default,
+# What one statement may hold together beside the tables, in megabytes, by an estimate of its size: the rows its joins,
+# projections, groupings, set operations and table functions build, what an aggregate or a window collects, the large
+# values its expressions make, the new rows of an UPDATE, a MERGE or an INSERT, and the variables, result sets and
+# cursors of a block. A value many rows share counts once, and what is let go no longer counts. A statement that holds
+# more is refused while it still grows, and the other sessions go on. 0, the default,
 # is no limit: every statement's rows then lie in the one heap all sessions share, and one statement can fill it.
 # Size it well under the heap (-Xmx) divided by the statements that run at once.
 # query.memory.limitMb=1024
+# The net under that, on by default: once a full garbage collection leaves query.memory.guardPercent percent of the
+# heap in use, the running statement that holds the most is canceled with a refusal that says so, and the other
+# sessions go on. It stops one statement at a time, none that holds less than a twentieth of the heap - so none where the
+# tables themselves fill it - and does nothing before then. It works with the G1, Parallel and Serial collectors. false
+# turns it off: a full heap then fails whichever statement asks for memory next.
+query.memory.guard=true
+# From 50 to 100.
+query.memory.guardPercent=90
 query.result.cache.cells=2000000
 # What all results kept for RESULT_SCAN may hold together, in megabytes, by an estimate of their size that counts a
 # document by what it holds: past it too the oldest are let go, and RESULT_SCAN of one let go refuses its ID as not

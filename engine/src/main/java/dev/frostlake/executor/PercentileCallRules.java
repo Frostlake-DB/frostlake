@@ -21,6 +21,7 @@ import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.LiteralType;
 import dev.frostlake.executor.expressions.ParsedEchoPrinter;
 import dev.frostlake.functions.FunctionRegistry;
+import dev.frostlake.functions.aggregate.ConstantArgumentTexts;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.parser.FrostlakeParser;
@@ -205,7 +206,7 @@ final class PercentileCallRules {
             // The arity refusal is the ordinary one and already agrees; nothing further to judge.
             return;
         }
-        final String written = ParseTreeText.getOriginalText(args.get(0)).trim();
+        final String written = ConstantArgumentTexts.withoutParentheses(ParseTreeText.getOriginalText(args.get(0)));
         final BigDecimal fraction = constantFraction(written);
         // A fraction of the WRONG TYPE is an argument-type complaint, and that one speaks first:
         // PERCENTILE_CONT(<OBJECT column>) is "Invalid argument types for function 'PERCENTILE_CONT':

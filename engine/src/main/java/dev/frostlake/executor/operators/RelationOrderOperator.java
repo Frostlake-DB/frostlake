@@ -15,6 +15,7 @@
  */
 package dev.frostlake.executor.operators;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.Row;
 
 import java.util.ArrayList;
@@ -49,7 +50,7 @@ public final class RelationOrderOperator extends StageOperator {
             for (final int source : sources) {
                 values.add(row.getValue(source));
             }
-            output.add(Row.of(values));
+            output.add(QueryMemory.chargeShared(Row.of(values)));
         }
         return output;
     }

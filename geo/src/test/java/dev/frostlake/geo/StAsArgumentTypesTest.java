@@ -90,4 +90,25 @@ public class StAsArgumentTypesTest extends MeasuredCellsTestSupport {
                     + "[ST_ASWKT(1, 2)] expected 1, got 2"},
         });
     }
+
+    @Test
+    public void aRelationTakesTwoValuesOfOneKind() {
+        final String text = "'POINT(1 1)'";
+        final String geography = "TO_GEOGRAPHY('POINT(1 1)')";
+        final String geometry = "TO_GEOMETRY('POINT(1 1)')";
+        for (final String name : new String[] {"ST_COVERS", "ST_COVEREDBY", "ST_CONTAINS", "ST_WITHIN",
+            "ST_INTERSECTS", "ST_DISJOINT", "ST_DISTANCE"}) {
+            assertCells(new String[][] {
+                {"SELECT " + name + "(" + text + ", " + text + ")", refused(name, "VARCHAR(10), VARCHAR(10)")},
+                {"SELECT " + name + "(" + geometry + ")", refused(name, "GEOMETRY")},
+                {"SELECT " + name + "(" + geography + ", " + geometry + ")", refused(name, "GEOGRAPHY, GEOMETRY")},
+                {"SELECT " + name + "(" + geography + ", NULL)", "null"},
+            });
+        }
+        assertCells(new String[][] {
+            {"SELECT ST_DWITHIN(" + geometry + ", " + geometry + ", 1)",
+                refused("ST_DWITHIN", "GEOMETRY, GEOMETRY, NUMBER(1,0)")},
+            {"SELECT ST_DWITHIN(" + geography + ", " + geography + ", 1)", "true"},
+        });
+    }
 }

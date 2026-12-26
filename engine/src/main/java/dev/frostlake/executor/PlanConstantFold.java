@@ -464,9 +464,10 @@ final class PlanConstantFold {
     }
 
     /**
-     * A call by name of a user-defined function written in JavaScript, as the plan writes it (live-verified): its name
-     * and its parameters, each with its type, {@code FNJ(X FLOAT, S VARCHAR)}, whatever the arguments. A DOUBLE is
-     * named FLOAT, a text type VARCHAR and a TIMESTAMP TIMESTAMP_NTZ. Only a function of one overload; null for any
+     * A call by name of a user-defined function written in JavaScript, Java or Python, as the plan writes it
+     * (live-verified): its name and its parameters, each with its type, {@code FNJ(X FLOAT, S VARCHAR)}, whatever the
+     * arguments. A DOUBLE is named FLOAT, a whole number NUMBER, a text type VARCHAR and a TIMESTAMP TIMESTAMP_NTZ. A
+     * Java or a Python function names the operator that computes it too. Only a function of one overload; null for any
      * other call.
      *
      * @param executor the executor whose catalog holds the function
@@ -486,6 +487,7 @@ final class PlanConstantFold {
             final List<Function> overloads = overloadsOf(executor, parts);
             if (overloads == null || overloads.size() != 1 || overloads.get(0).isTableFunction()
                     || !"JAVASCRIPT".equalsIgnoreCase(overloads.get(0).getLanguage())
+                    && !handled(overloads.get(0).getLanguage())
                     || overloads.get(0).getParameters().size() != call.getArguments().size()) {
                 return null;
             }
@@ -497,10 +499,15 @@ final class PlanConstantFold {
                 text.append(i > 0 ? ", " : "").append(SqlIdentifiers.spellCanonical(parameters.get(i).getName()))
                     .append(' ').append(externalTypeName(parameters.get(i).getDataType()));
             }
-            return new ExternalFunctionCall(text.append(')').toString(), function.getReturnType());
+            return new ExternalFunctionCall(text.append(')').toString(), function.getReturnType(),
+                handled(function.getLanguage()) ? SqlIdentifiers.spellCanonical(function.getName()) : null);
         } catch (final RuntimeException unresolved) {
             return null;
         }
+    }
+
+    private static boolean handled(final String language) {
+        return "JAVA".equalsIgnoreCase(language) || "PYTHON".equalsIgnoreCase(language);
     }
 
     /** A parameter's type as a plan names it in a JavaScript function's call. */
@@ -520,6 +527,15 @@ final class PlanConstantFold {
                 return "VARCHAR";
             case "TIMESTAMP":
                 return "TIMESTAMP_NTZ";
+            case "INT":
+            case "INTEGER":
+            case "BIGINT":
+            case "SMALLINT":
+            case "TINYINT":
+            case "BYTEINT":
+            case "DECIMAL":
+            case "NUMERIC":
+                return "NUMBER";
             default:
                 return name;
         }

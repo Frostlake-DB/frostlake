@@ -28,7 +28,7 @@ public class MaxAccumulator implements AggregateFunction.Accumulator {
     @SuppressWarnings("unchecked")
     public void accumulate(final Object value) {
         if (value != null && value instanceof Comparable) {
-            if (max == null || ValueComparisons.compareForExtreme(value, max) > 0) {
+            if (max == null || ValueComparisons.compareForRowExtreme(value, max) > 0) {
                 max = (Comparable) value;
             }
         }

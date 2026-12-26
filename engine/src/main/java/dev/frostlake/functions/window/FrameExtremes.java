@@ -15,6 +15,8 @@
  */
 package dev.frostlake.functions.window;
 
+import dev.frostlake.executor.expressions.CollationSpec;
+
 /**
  * The MIN or the MAX of any frame of a sorted window partition, read from a segment tree over the partition's values
  * instead of a walk over every frame row: a whole partition, a running frame and a moving one alike take a
@@ -26,6 +28,7 @@ public final class FrameExtremes {
 
     private final Object[] values;
     private final boolean maximum;
+    private final CollationSpec rules;
     /** The tree's leaves start at {@code width}; each node holds the position of its range's extreme, or -1. */
     private final int width;
     private final int[] tree;
@@ -35,10 +38,12 @@ public final class FrameExtremes {
      *
      * @param values  the values in the partition's order, NULL for a missing one
      * @param maximum true for MAX, false for MIN
+     * @param rules   the collation texts order under, or null for none
      */
-    public FrameExtremes(final Object[] values, final boolean maximum) {
+    public FrameExtremes(final Object[] values, final boolean maximum, final CollationSpec rules) {
         this.values = values.clone();
         this.maximum = maximum;
+        this.rules = rules;
         int leaves = 1;
         while (leaves < Math.max(1, values.length)) {
             leaves <<= 1;
@@ -93,7 +98,7 @@ public final class FrameExtremes {
         if (later < 0) {
             return earlier;
         }
-        final int order = WindowFunctionHelper.compareValues(values[later], values[earlier]);
+        final int order = WindowFunctionHelper.compareValues(values[later], values[earlier], rules);
         return maximum ? (order > 0 ? later : earlier) : (order < 0 ? later : earlier);
     }
 }

@@ -24,6 +24,7 @@ import dev.frostlake.values.DecimalOriginNode;
 import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.ScaledDecimalNode;
 import dev.frostlake.values.SharedObjects;
+import dev.frostlake.values.TextOrder;
 import dev.frostlake.values.TypedScalarNode;
 import dev.frostlake.values.TypedVectorNode;
 import dev.frostlake.values.UuidTextNode;
@@ -323,7 +324,7 @@ public final class ArrayFunctionHelper {
             while (names.hasNext()) {
                 keys.add(names.next());
             }
-            Collections.sort(keys);
+            Collections.sort(keys, TextOrder.BY_CODE_POINT);
             final ObjectNode out = MAPPER.createObjectNode();
             for (final String key : keys) {
                 out.set(key, canonicalize(node.get(key)));

@@ -28,6 +28,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Collections;
@@ -42,8 +44,8 @@ import java.util.Map;
  * driver builds the statement's result rows itself, as it does against the account.
  *
  * <p>A driver that can reach it is given the server's own object store as the location, the driver's {@code S3} stage
- * type (see {@link StageObjectHandler}): the files travel through the server, encrypted as the account has them, and
- * enter and leave the stage whole. Any other driver is given the stage's own directory on this machine, the driver's
+ * type or its {@code GCS} one (see {@link StageClient} and {@link StageObjectHandler}): the files travel through the
+ * server, encrypted over the {@code S3} type as the account has them, and enter and leave the stage whole. Any other driver is given the stage's own directory on this machine, the driver's
  * {@code LOCAL_FS} stage type: a PUT's files are written into the directory the engine stages them in, compressed as
  * the driver compresses them, and a GET's are copied out of it. There the server and the client share one file system,
  * and a statement may meet a file that is still being written.
@@ -76,15 +78,17 @@ final class SnowflakeFileTransfer {
      * @param session   the session the statement runs in
      * @param statement the statement's parse tree
      * @param queryId   the query ID the transfer runs under
-     * @param transfers the server's object store for a driver that moves files through it, or null
-     * @param address   where that driver reaches this server, or null where it cannot reach the object store
+     * @param transfers the server's object store, or null where it has none
+     * @param address   where the driver reaches this server, or null where it cannot reach the object store
+     * @param client    how the driver reaches the files
      * @return the answer's {@code data}
      * @throws IOException where the stage's directory cannot be made
      */
     static ObjectNode describe(final ConcurrentDatabaseEngine engine, final SessionContext session,
                                final FrostlakeParser.StatementContext statement, final String queryId,
-                               final StageTransfers transfers, final String address) throws IOException {
-        final StageTransfers store = address == null ? null : transfers;
+                               final StageTransfers transfers, final String address,
+                               final StageClient client) throws IOException {
+        final StageTransfers store = address == null || client == StageClient.LOCAL ? null : transfers;
         final ObjectNode data = JsonNodeFactory.instance.objectNode();
         data.put("queryId", queryId);
         data.put("threshold", THRESHOLD);
@@ -93,19 +97,22 @@ final class SnowflakeFileTransfer {
         data.put("clientShowEncryptionParameter", true);
         if (statement.getChild(0) instanceof FrostlakeParser.PutStatementContext) {
             data.putNull("encryptionMaterial");
-            put(engine, session, (FrostlakeParser.PutStatementContext) statement.getChild(0), data, store, address);
+            put(engine, session, (FrostlakeParser.PutStatementContext) statement.getChild(0), data,
+                client == StageClient.GCS_DOWNLOADS ? null : store, address, client);
         } else {
             // A download's material is a list, one entry a file where the stage encrypts: none over a local stage
             // (live-verified shape). A driver counts the list, so it is never null.
             data.putArray("encryptionMaterial");
-            get(engine, session, (FrostlakeParser.GetStatementContext) statement.getChild(0), data, store, address);
+            get(engine, session, (FrostlakeParser.GetStatementContext) statement.getChild(0), data, store, address,
+                client);
         }
         return data;
     }
 
     private static void put(final ConcurrentDatabaseEngine engine, final SessionContext session,
                             final FrostlakeParser.PutStatementContext put, final ObjectNode data,
-                            final StageTransfers store, final String address) throws IOException {
+                            final StageTransfers store, final String address, final StageClient client)
+            throws IOException {
         boolean autoCompress = true;
         boolean overwrite = false;
         int parallel = DEFAULT_PARALLEL;
@@ -152,16 +159,17 @@ final class SnowflakeFileTransfer {
             return;
         }
         final StageTransfer transfer = store.open(data.path("queryId").asString(), session, put,
-            asSent[0] ? null : StageCipher.randomKey(), Collections.<String, StageDownload>emptyMap());
+            asSent[0] || client != StageClient.S3 ? null : StageCipher.randomKey(), Collections.<String, StageDownload>emptyMap());
         if (transfer.masterKey() != null) {
             material(data.putObject("encryptionMaterial"), transfer);
         }
-        objectInfo(data, transfer, address);
+        objectInfo(data, transfer, address, client);
     }
 
     private static void get(final ConcurrentDatabaseEngine engine, final SessionContext session,
                             final FrostlakeParser.GetStatementContext get, final ObjectNode data,
-                            final StageTransfers store, final String address) throws IOException {
+                            final StageTransfers store, final String address, final StageClient client)
+            throws IOException {
         final String[] target = new String[1];
         final Path[] root = new Path[1];
         final boolean[] asSent = new boolean[1];
@@ -200,14 +208,21 @@ final class SnowflakeFileTransfer {
             return;
         }
         final StageTransfer transfer = store.open(data.path("queryId").asString(), session, null,
-            asSent[0] ? null : StageCipher.randomKey(), downloads);
+            asSent[0] || client != StageClient.S3 ? null : StageCipher.randomKey(), downloads);
         if (transfer.masterKey() != null) {
             final ArrayNode materials = data.putArray("encryptionMaterial");
             for (int i = 0; i < downloads.size(); i++) {
                 material(materials.addObject(), transfer);
             }
         }
-        objectInfo(data, transfer, address);
+        if (client == StageClient.GCS_DOWNLOADS) {
+            final ArrayNode addresses = data.putArray("presignedUrls");
+            for (final String name : downloads.keySet()) {
+                addresses.add(address + StageObjectHandler.CONTEXT + StageObjectHandler.BUCKET + "/" + transfer.id()
+                    + "/" + URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20").replace("%2F", "/"));
+            }
+        }
+        objectInfo(data, transfer, address, client);
     }
 
     /** The key a transfer's files are encrypted under. */
@@ -223,21 +238,27 @@ final class SnowflakeFileTransfer {
     }
 
     /**
-     * The server's object store as the driver's {@code S3} stage type takes it. The client signs its requests with the
-     * credentials it is given; the server reads no signature, the transfer's identifier admitting the request.
+     * The server's object store as the driver's {@code S3} or {@code GCS} stage type takes it. The client signs its
+     * requests with the credentials it is given; the server reads no signature, the transfer's identifier admitting the
+     * request. Over the {@code GCS} type the files travel as they are.
      */
-    private static void objectInfo(final ObjectNode data, final StageTransfer transfer, final String address) {
+    private static void objectInfo(final ObjectNode data, final StageTransfer transfer, final String address,
+                                   final StageClient client) {
         final ObjectNode stage = data.putObject("stageInfo");
-        stage.put("locationType", "S3");
+        stage.put("locationType", client == StageClient.S3 ? "S3" : "GCS");
         stage.put("location", StageObjectHandler.BUCKET + "/" + transfer.id() + "/");
         stage.put("path", transfer.id() + "/");
         stage.put("region", "us-east-1");
         stage.put("endPoint", address
             + StageObjectHandler.CONTEXT.substring(0, StageObjectHandler.CONTEXT.length() - 1));
         final ObjectNode credentials = stage.putObject("creds");
-        credentials.put("AWS_KEY_ID", "frostlake");
-        credentials.put("AWS_SECRET_KEY", transfer.id());
-        credentials.put("AWS_TOKEN", transfer.id());
+        if (client == StageClient.S3) {
+            credentials.put("AWS_KEY_ID", "frostlake");
+            credentials.put("AWS_SECRET_KEY", transfer.id());
+            credentials.put("AWS_TOKEN", transfer.id());
+        } else {
+            credentials.put("GCS_ACCESS_TOKEN", transfer.id());
+        }
         stage.put("isClientSideEncrypted", transfer.masterKey() != null);
     }
 

@@ -38,6 +38,7 @@ import dev.frostlake.types.VariantType;
 import dev.frostlake.values.BinaryValue;
 import dev.frostlake.values.CodePointText;
 import dev.frostlake.values.DecfloatTextNode;
+import dev.frostlake.values.TextOrder;
 import dev.frostlake.values.VariantUndefined;
 import dev.frostlake.values.VariantValue;
 
@@ -380,7 +381,7 @@ public final class StructuredCast {
             }
             final String held = numberKey(key, target.getKeyType());
             final String earlier = sourceOf.get(held);
-            if (earlier != null && earlier.compareTo(key) > 0) {
+            if (earlier != null && TextOrder.compare(earlier, key) > 0) {
                 continue;
             }
             sourceOf.put(held, key);

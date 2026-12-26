@@ -29,7 +29,11 @@ public class StAsText extends BuiltInFunction {
     @Override
     public Object evaluate(final List<Object> args) {
         final GeoValue geo = GeoShapes.asGeo(args.get(0));
-        return geo == null ? null : GeoShapes.toWkt(geo.node());
+        if (geo == null) {
+            return null;
+        }
+        GeoDimensionCheck.checkWritten(geo.node(), "WKT");
+        return GeoShapes.toWkt(geo.node());
     }
 
     @Override

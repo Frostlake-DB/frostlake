@@ -32,6 +32,7 @@ import dev.frostlake.values.DayTimeInterval;
  * {@code INTERVAL '1 02:03:04.5' DAY TO SECOND(3)} an {@code INTERVAL DAY(9) TO SECOND(3)} (live-verified).
  */
 public final class IntervalDayTimeType extends DataType {
+    private static final long serialVersionUID = 7823114401200147424L;
 
     /** The digits a leading field holds, and the fractional digits a SECOND keeps, when nothing declares them. */
     public static final int DEFAULT_PRECISION = 9;

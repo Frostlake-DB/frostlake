@@ -56,6 +56,9 @@ import java.util.List;
  * many arguments; neither reaches a row.
  */
 public class ToDecfloat extends BuiltInFunction {
+    /** The refusal of a VARIANT's DOUBLE. */
+    public static final String NO_VARIANT_DOUBLE = "DecFloat not supported";
+
     public ToDecfloat() { super("TO_DECFLOAT", NumericType.DECFLOAT); }
 
     @Override
@@ -94,7 +97,7 @@ public class ToDecfloat extends BuiltInFunction {
                 return node.booleanValue() ? BigDecimal.ONE : BigDecimal.ZERO;
             }
             if (node.isDouble() || node.isFloat()) {
-                throw new RuntimeException("DecFloat not supported");
+                throw new RuntimeException(NO_VARIANT_DOUBLE);
             }
             if (node.isNumber()) {
                 return Decfloats.held(node.decimalValue());

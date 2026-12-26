@@ -74,7 +74,7 @@ public class WalCheckpointOncePerIntervalTest {
         final List<String> names = new ArrayList<String>();
         final Path kept = dir.resolve("wal-checkpoints");
         if (Files.isDirectory(kept)) {
-            try (DirectoryStream<Path> listed = Files.newDirectoryStream(kept)) {
+            try (DirectoryStream<Path> listed = Files.newDirectoryStream(kept, "cp-*")) {
                 for (final Path entry : listed) {
                     names.add(entry.getFileName().toString());
                 }

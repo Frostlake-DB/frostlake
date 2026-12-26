@@ -21,8 +21,8 @@ import java.util.HashMap;
 
 /**
  * A resource monitor, a share, a failover or replication group or a connection as a snapshot keeps it: what every
- * object carries, and the kind's own settings by name. A value is a text, a number, a flag, an instant or a list
- * of texts or whole numbers.
+ * object carries, and the kind's own settings by name. A value is a text, a number, a flag, an instant, a list of
+ * texts or whole numbers, or what a share holds, kept as a role's grants are.
  */
 public class AccountObjectSnapshot implements Serializable {
 

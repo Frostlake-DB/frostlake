@@ -31,6 +31,7 @@ import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.ScaledDecimalNode;
 import dev.frostlake.values.ValueRange;
 import dev.frostlake.values.VariantValue;
+import java.lang.ref.WeakReference;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -130,6 +131,30 @@ public class TableStorage implements RowsLocked {
     /** Set once the window dropped a snapshot: the history before the oldest one kept is gone. */
     private volatile boolean historyEvicted;
 
+    /** What the last checkpoint wrote of the table, or null; and the table this one was cloned from. */
+    private volatile WrittenRows writtenRows;
+    private volatile WeakReference<TableStorage> clonedFrom;
+
+    /** Which of the table's rows a checkpoint wrote and where they lie; null where none did. */
+    public WrittenRows writtenRows() {
+        return writtenRows;
+    }
+
+    /**
+     * Notes what a checkpoint wrote, once it is the one a restart begins with.
+     *
+     * @param written the rows and their places
+     */
+    public void setWrittenRows(final WrittenRows written) {
+        writtenRows = written;
+    }
+
+    /** The storage whose rows a clone was filled with, where that is known and still held. */
+    public TableStorage clonedFrom() {
+        final WeakReference<TableStorage> from = clonedFrom;
+        return from == null ? null : from.get();
+    }
+
     /** The snapshots of the table's time-travel window, oldest first: what a snapshot of the engine's state keeps. */
     public List<TableSnapshot> historySnapshots() {
         StatementReadSet.note(this);
@@ -177,8 +202,8 @@ public class TableStorage implements RowsLocked {
             snapshotCopies.clear();
             retainedCopies = 0;
             for (final TableSnapshot snapshot : restored) {
-                snapshotCopies.add(Integer.valueOf(snapshot.rows.size()));
-                retainedCopies += snapshot.rows.size();
+                snapshotCopies.add(Integer.valueOf(snapshot.ownRows()));
+                retainedCopies += snapshot.ownRows();
             }
         }
         SnapshotSequence.advancePast(startSequence);
@@ -435,13 +460,20 @@ public class TableStorage implements RowsLocked {
     }
 
     /**
-     * Adds a row whose keys are judged already (see {@link #requireApplicable}): a COMMIT's, which looks for a key
-     * another row holds before it writes any.
+     * Adds rows whose keys are judged already (see {@link #requireApplicable}): a COMMIT's, which looks for a key
+     * another row holds before it writes any. They are one write of the table.
      *
-     * @param written the row
+     * @param added the rows
      */
-    void append(final Row written) {
-        insertAs(written, -1, false);
+    void appendAll(final List<Row> added) {
+        if (added.isEmpty()) {
+            return;
+        }
+        writing();
+        for (final Row row : added) {
+            store(row, -1, false);
+        }
+        written();
     }
 
     /**
@@ -456,6 +488,18 @@ public class TableStorage implements RowsLocked {
      * @param ids    their identities in the source, index-aligned, or null
      */
     public void insertCloned(final List<Row> copied, final List<Long> ids) {
+        insertCloned(copied, ids, null);
+    }
+
+    /**
+     * {@link #insertCloned(List, List)}, naming the storage the rows are of: a checkpoint finds there where they lie.
+     *
+     * @param copied the rows
+     * @param ids    their identities in the source, index-aligned, or null
+     * @param source the source's storage, or null
+     */
+    public void insertCloned(final List<Row> copied, final List<Long> ids, final TableStorage source) {
+        clonedFrom = source == null ? null : new WeakReference<TableStorage>(source);
         final boolean identified = ids != null && ids.size() == copied.size();
         for (int i = 0; i < copied.size(); i++) {
             final Row copy = copied.get(i);
@@ -527,6 +571,12 @@ public class TableStorage implements RowsLocked {
 
     private void insertAs(final Row written, final long id, final boolean judged) {
         writing();
+        store(written, id, judged);
+        written();
+    }
+
+    /** Puts a row after the others, under a new identity where {@code id} is negative. */
+    private void store(final Row written, final long id, final boolean judged) {
         requireWidth(written);
         final Row row = sharing(inDeclaredCarriers(written));
         indexCurrentKey();
@@ -544,7 +594,6 @@ public class TableStorage implements RowsLocked {
         synchronized (rowIds) {
             trackedIds.addLong(id >= 0 ? id : engine.nextRowId());
         }
-        written();
     }
 
     /** Refuses a row that is not as wide as the table (columnCount avoids the defensive copy getColumns() makes). */
@@ -603,11 +652,12 @@ public class TableStorage implements RowsLocked {
         }
         final List<Row> before = new ArrayList<>();
         final List<Row> after = new ArrayList<>();
+        final TableRowsState committed = rowsState();
         if (updates != null && !updates.isEmpty()) {
-            for (int i = 0; i < getRowCount(); i++) {
-                final Row image = updates.get(Long.valueOf(getRowId(i)));
+            for (int i = 0; i < committed.size(); i++) {
+                final Row image = updates.get(Long.valueOf(committed.id(i)));
                 if (image != null) {
-                    before.add(getRow(i));
+                    before.add(committed.row(i));
                     after.add(image);
                 }
             }
@@ -628,9 +678,9 @@ public class TableStorage implements RowsLocked {
                     }
                 }
             } else if (!taken.isEmpty()) {
-                for (int i = 0; i < getRowCount(); i++) {
-                    if (!isWritten(getRowId(i), updates, deletes)) {
-                        key.requireNotTaken(taken, getRow(i));
+                for (int i = 0; i < committed.size(); i++) {
+                    if (!isWritten(committed.id(i), updates, deletes)) {
+                        key.requireNotTaken(taken, committed.row(i));
                     }
                 }
             }
@@ -651,6 +701,28 @@ public class TableStorage implements RowsLocked {
      */
     public void update(final int rowIndex, final Row written) {
         writing();
+        replace(rowIndex, written);
+        written();
+    }
+
+    /**
+     * Writes the new images of rows, one write of the table. Their keys are judged as {@link #update} says.
+     *
+     * @param indices the rows' positions
+     * @param images  their new images, index-aligned
+     */
+    void updateAll(final List<Integer> indices, final List<Row> images) {
+        if (indices.isEmpty()) {
+            return;
+        }
+        writing();
+        for (int i = 0; i < images.size(); i++) {
+            replace(indices.get(i).intValue(), images.get(i));
+        }
+        written();
+    }
+
+    private void replace(final int rowIndex, final Row written) {
         if (rowIndex < 0 || rowIndex >= rows.size()) {
             throw new RuntimeException("Invalid row index: " + rowIndex);
         }
@@ -668,7 +740,6 @@ public class TableStorage implements RowsLocked {
                 primaryKeyIndex.put(newPk, Integer.valueOf(rowIndex));
             }
         }
-        written();
     }
 
     /**

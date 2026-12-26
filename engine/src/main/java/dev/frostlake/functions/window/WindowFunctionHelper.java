@@ -17,6 +17,7 @@
 package dev.frostlake.functions.window;
 
 import dev.frostlake.executor.ValueComparisons;
+import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.functions.aggregate.AggregateNumerics;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.values.ApproximateText;
@@ -214,17 +215,21 @@ public final class WindowFunctionHelper {
 
     // ── helpers ───────────────────────────────────────────────────────────────
 
-    @SuppressWarnings("unchecked")
-    public static int compareValues(final Object a, final Object b) {
-        if (a == null && b == null) return 0;
-        if (a == null) return -1;
-        if (b == null) return 1;
-        if (a instanceof Number && b instanceof Number) {
-            // Exact numbers compare exactly and a double beside one compares as a double; -0.0 ties
-            // with 0.0 so a frame's MIN or MAX keeps the first seen, as live does.
-            return ValueComparisons.compareForExtreme(a, b);
+    /**
+     * Two values that are not NULL as a frame's MIN and MAX order them, which is as the grouped aggregates do: a text
+     * under its argument's collation, a VARIANT in the VARIANT order, a zoned timestamp by its moment, an interval by
+     * its span, and {@code -0.0} tied with {@code 0.0}, so that the first of the two seen is kept.
+     *
+     * @param a     one value
+     * @param b     the other
+     * @param rules the collation of the argument, or null for none
+     * @return negative, zero (a tie) or positive
+     */
+    public static int compareValues(final Object a, final Object b, final CollationSpec rules) {
+        if (rules != null && a instanceof String && b instanceof String) {
+            return rules.compare((String) a, (String) b);
         }
-        return a.toString().compareTo(b.toString());
+        return ValueComparisons.compareForExtreme(a, b);
     }
 
     public static double toDouble(final Object v) {
@@ -291,19 +296,19 @@ public final class WindowFunctionHelper {
     }
 
     /** MIN over the frame (by {@link #compareValues}), ignoring nulls; preserves the element's type. */
-    public static Object min(final List<Object> values) {
+    public static Object min(final List<Object> values, final CollationSpec rules) {
         Object best = null;
         for (final Object v : values) {
-            if (v != null && (best == null || compareValues(v, best) < 0)) best = v;
+            if (v != null && (best == null || compareValues(v, best, rules) < 0)) best = v;
         }
         return best;
     }
 
     /** MAX over the frame (by {@link #compareValues}), ignoring nulls; preserves the element's type. */
-    public static Object max(final List<Object> values) {
+    public static Object max(final List<Object> values, final CollationSpec rules) {
         Object best = null;
         for (final Object v : values) {
-            if (v != null && (best == null || compareValues(v, best) > 0)) best = v;
+            if (v != null && (best == null || compareValues(v, best, rules) > 0)) best = v;
         }
         return best;
     }

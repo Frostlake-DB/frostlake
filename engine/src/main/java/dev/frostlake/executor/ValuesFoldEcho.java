@@ -17,11 +17,13 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
+import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.CallEcho;
 import dev.frostlake.executor.expressions.CastExpression;
 import dev.frostlake.executor.expressions.ColumnReferenceExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
+import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.ParsedEchoPrinter;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
@@ -36,7 +38,9 @@ import java.util.Locale;
  * {@code 'abc'::NUMBER(10,2)} as {@code TO_NUMBER('abc', 10, 2)}; a text's {@code TO_DATE} is a cast,
  * {@code TO_DATE('x')} as {@code CAST('x' AS DATE)}, and its {@code TO_TIMESTAMP} a cast to the default timestamp,
  * {@code CAST('x' AS TIMESTAMP_NTZ(9))}; and {@code TO_VARCHAR} of a value that is no text is a cast to the widest
- * text, {@code CAST(... AS VARCHAR(134217728))}.
+ * text, {@code CAST(... AS VARCHAR(134217728))}. A text an operation or a call reads as another type is echoed with the
+ * conversion: {@code 1 + 'abc'} as {@code 1 + (CAST(TO_NUMBER('abc', 18, 5) AS NUMBER(18,5)))} and
+ * {@code DATEADD(day, 1, 'x')} as {@code DATE_ADDDAYSTOTIMESTAMP(1, CAST('x' AS TIMESTAMP_NTZ(9)))}.
  */
 final class ValuesFoldEcho implements CallEcho {
 
@@ -85,6 +89,13 @@ final class ValuesFoldEcho implements CallEcho {
     @Override
     public String spellOperand(final BinaryOperationExpression operation, final Expression operand,
                                final ParsedEchoPrinter printer) {
+        // A text an exact number is added to is read as a NUMBER(18,5).
+        final boolean added = operation.getOperator() == BinaryOperator.ADD
+            || operation.getOperator() == BinaryOperator.SUBTRACT;
+        if (added && operand instanceof LiteralExpression && typeOf(operand) instanceof StringType
+                && isExact(typeOf(operand == operation.getLeft() ? operation.getRight() : operation.getLeft()))) {
+            return "(CAST(TO_NUMBER(" + printer.printed(operand) + ", 18, 5) AS NUMBER(18,5)))";
+        }
         return item.spellOperand(operation, operand, printer);
     }
 
@@ -119,7 +130,17 @@ final class ValuesFoldEcho implements CallEcho {
                 return "CAST(" + printer.printed(argument) + " AS VARCHAR(134217728))";
             }
         }
+        if ("DATEADD".equalsIgnoreCase(call.getFunctionName()) && call.getArguments().size() == 3
+                && typeOf(call.getArguments().get(2)) instanceof StringType
+                && "DAY".equalsIgnoreCase(printer.printed(call.getArguments().get(0)))) {
+            return "DATE_ADDDAYSTOTIMESTAMP(" + printer.printed(call.getArguments().get(1)) + ", CAST("
+                + printer.printed(call.getArguments().get(2)) + " AS TIMESTAMP_NTZ(9)))";
+        }
         return item.spell(call, printer);
+    }
+
+    private static boolean isExact(final DataType type) {
+        return type instanceof NumericType && NumericType.isExactNumber(type) && !NumericType.isDecfloat(type);
     }
 
     private DataType typeOf(final Expression expression) {

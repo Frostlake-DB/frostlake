@@ -123,6 +123,7 @@ public class Stage extends SqlObject implements SessionScoped {
         copy.storageIntegration = storageIntegration;
         copy.writtenUrl = writtenUrl;
         copy.privateLink = privateLink;
+        copy.awsKeyId = awsKeyId;
         copy.directoryRefreshed = directoryRefreshed;
         if (url != null) {
             for (final Map.Entry<String, List<Object>> file : directoryRegistry.entrySet()) {
@@ -269,6 +270,8 @@ public class Stage extends SqlObject implements SessionScoped {
     private String writtenUrl;
     private boolean privateLink;
 
+    private String awsKeyId;
+
     /**
      * The location as the statement wrote it, where blanks stood ahead of it: the stage stands on the location
      * without them ({@link #getUrl()}), and SHOW STAGES and DESCRIBE STAGE tell it as written.
@@ -291,6 +294,15 @@ public class Stage extends SqlObject implements SessionScoped {
     /** USE_PRIVATELINK_ENDPOINT: whether the stage reaches its storage through private connectivity. */
     public boolean isPrivateLink() {
         return privateLink;
+    }
+
+    /** The AWS_KEY_ID of the stage's CREDENTIALS, which DESCRIBE STAGE tells; null where they hold none. */
+    public String getAwsKeyId() {
+        return awsKeyId;
+    }
+
+    public void setAwsKeyId(final String awsKeyId) {
+        this.awsKeyId = awsKeyId;
     }
 
     public void setPrivateLink(final boolean privateLink) {

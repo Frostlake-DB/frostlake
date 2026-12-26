@@ -53,8 +53,8 @@ import java.util.Map;
  * item's trees are refused while the statement compiles, whether or not a row reaches the select list, as
  * {@code SELECT (SELECT <product>) WHERE 1 = 0} and {@code SELECT (SELECT <product>) FROM t WHERE 1 = 0} are, and
  * a tree around it folds through it: {@code 1 + (SELECT <product>)} is refused naming the sum, and
- * {@code (SELECT <product>) - (SELECT <product>)} answers 0. Such a subquery in a
- * WHERE, an ORDER BY or an EXISTS is left to the row that computes it (live-verified).
+ * {@code (SELECT <product>) - (SELECT <product>)} answers 0, in a WHERE too. Such a
+ * subquery alone in a WHERE, an ORDER BY or an EXISTS is left to the row that computes it (live-verified).
  */
 final class ConstantArithmeticFold {
 
@@ -72,6 +72,8 @@ final class ConstantArithmeticFold {
     private final Map<Expression, FoldedArithmetic> trees = new LazyIdentityMap<Expression, FoldedArithmetic>();
     /** As {@link #trees}, for a select item's nodes, which fold through its relation-less scalar subqueries. */
     private final Map<Expression, FoldedArithmetic> itemTrees = new LazyIdentityMap<Expression, FoldedArithmetic>();
+    /** The trees folded through a subquery whose type does not hold their value: only a comparison reads them. */
+    private final Map<Expression, FoldedArithmetic> unfitting = new LazyIdentityMap<Expression, FoldedArithmetic>();
     /** The roots read so far whose parent consumes the exact value instead of converting it. */
     private final Map<Expression, Boolean> unconverted = new LazyIdentityMap<Expression, Boolean>();
     /** The comparisons judged so far, by their left operand: what a comparison folds to is the same for every row. */
@@ -116,9 +118,52 @@ final class ConstantArithmeticFold {
             } catch (final RuntimeException unknown) {
                 tree = null;
             }
+            if (tree == null && !selectItem) {
+                tree = throughSubqueries(expr);
+            }
             read.put(expr, tree == null ? ABANDONED : tree);
         }
         return tree == ABANDONED ? null : tree;
+    }
+
+    /**
+     * The tree a node outside the select list folds to through its relation-less scalar subqueries, where its type
+     * holds the value; null where it folds to none, or to one the row that computes it is left to refuse.
+     */
+    private FoldedArithmetic throughSubqueries(final Expression expr) {
+        if (!foldsSubquery(expr)) {
+            return null;
+        }
+        selectItem = true;
+        FoldedArithmetic tree = null;
+        try {
+            tree = compute(expr);
+            if (tree != null) {
+                tree.requireFits();
+            }
+            return tree;
+        } catch (final RuntimeException leftToTheRow) {
+            if (tree != null) {
+                unfitting.put(expr, tree);
+            }
+            return null;
+        } finally {
+            selectItem = false;
+        }
+    }
+
+    /** Whether a tree has a scalar subquery among its operands, and none that reads a column. */
+    private boolean foldsSubquery(final Expression expr) {
+        if (expr instanceof SubqueryExpression) {
+            final Expression item = relationlessItem((SubqueryExpression) expr);
+            return item != null && !readsColumn(item);
+        }
+        if (expr instanceof BinaryOperationExpression) {
+            final BinaryOperationExpression operation = (BinaryOperationExpression) expr;
+            return foldsSubquery(operation.getLeft()) || foldsSubquery(operation.getRight());
+        }
+        return expr instanceof UnaryOperationExpression
+            && foldsSubquery(((UnaryOperationExpression) expr).getOperand());
     }
 
     /** Whether a root's value is converted to its own type, as every root is but those a parent consumes. */
@@ -142,10 +187,20 @@ final class ConstantArithmeticFold {
         if (unconverted.containsKey(left) || judgedComparisons.put(left, Boolean.TRUE) != null) {
             return;
         }
-        if (isConstant(left) && isConstant(right)) {
-            markUnconverted(left);
-            markUnconverted(right);
+        final boolean leftFolds = isConstant(left) || unfitting.containsKey(left);
+        if (leftFolds && (isConstant(right) || unfitting.containsKey(right))) {
+            readExactly(left);
+            readExactly(right);
         }
+    }
+
+    /** A comparison's operand is consumed unconverted, so its tree is read whether or not its type holds the value. */
+    private void readExactly(final Expression operand) {
+        final FoldedArithmetic tree = unfitting.get(operand);
+        if (tree != null) {
+            trees.put(operand, tree);
+        }
+        markUnconverted(operand);
     }
 
     /**

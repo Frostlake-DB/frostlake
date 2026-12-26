@@ -36,6 +36,7 @@ final class JoinedFlattenRows implements FlattenRows {
     /** Whether a row of the call now answered holds a value in each of the function's columns. */
     private final boolean[] holdsValue = new boolean[WIDTH];
     private List<Object> left;
+    private Row leftRow;
 
     /**
      * @param joined where the joined rows go
@@ -47,10 +48,11 @@ final class JoinedFlattenRows implements FlattenRows {
     /**
      * Starts the rows of one left row.
      *
-     * @param leftRow the row the function is called for
+     * @param row the row the function is called for
      */
-    void begin(final Row leftRow) {
-        left = leftRow.getValues();
+    void begin(final Row row) {
+        leftRow = row;
+        left = row.getValues();
         for (int i = 0; i < WIDTH; i++) {
             holdsValue[i] = false;
         }
@@ -73,7 +75,7 @@ final class JoinedFlattenRows implements FlattenRows {
         holdsValue[3] |= index != null;
         holdsValue[4] |= value != null;
         holdsValue[5] |= container != null;
-        joined.add(QueryMemory.charged(new Row(values)));
+        joined.add(QueryMemory.charge(new Row(values), leftRow));
     }
 
     /**

@@ -87,6 +87,30 @@ public final class ChunkedIds extends AbstractList<Long> implements RandomAccess
     }
 
     /**
+     * The identities a list holds, in the chunks of another list wherever both hold the same ones at the same places.
+     *
+     * @param ids    the identities
+     * @param before the list to share with, or null for none
+     * @return the list, which never changes
+     */
+    static ChunkedIds sharing(final List<Long> ids, final ChunkedIds before) {
+        final ChunkedIds held = copyOf(ids);
+        for (int chunk = 0; before != null && chunk < held.chunks.length && chunk < before.chunks.length; chunk++) {
+            final int from = chunk << SHIFT;
+            final int until = Math.min(held.size, from + CHUNK);
+            boolean same = until == Math.min(before.size, from + CHUNK);
+            for (int i = from; same && i < until; i++) {
+                same = held.getLong(i) == before.getLong(i);
+            }
+            if (same) {
+                held.chunks[chunk] = before.chunks[chunk];
+                held.bases[chunk] = before.bases[chunk];
+            }
+        }
+        return held;
+    }
+
+    /**
      * The identity at a position.
      *
      * @param index the position
@@ -125,6 +149,74 @@ public final class ChunkedIds extends AbstractList<Long> implements RandomAccess
             shared++;
         }
         return shared << SHIFT;
+    }
+
+    /**
+     * The identities of given chunks, all full but the last, in the chunks of another list where both hold the same.
+     *
+     * @param held   each chunk's identities
+     * @param before the list to share with, or null for none
+     * @return the list, which never changes
+     */
+    static ChunkedIds ofChunks(final long[][] held, final ChunkedIds before) {
+        final Object[] chunks = new Object[held.length];
+        final long[] bases = new long[held.length];
+        int size = 0;
+        for (int chunk = 0; chunk < held.length; chunk++) {
+            final long[] ids = held[chunk];
+            size += ids.length;
+            boolean same = before != null && chunk < before.chunks.length
+                && Math.min(before.size - (chunk << SHIFT), CHUNK) == ids.length;
+            for (int i = 0; same && i < ids.length; i++) {
+                same = before.getLong((chunk << SHIFT) + i) == ids[i];
+            }
+            if (same) {
+                chunks[chunk] = before.chunks[chunk];
+                bases[chunk] = before.bases[chunk];
+                continue;
+            }
+            final TrackedIds each = new TrackedIds();
+            for (final long id : ids) {
+                each.addLong(id);
+            }
+            chunks[chunk] = each.copyOf(0, ids.length);
+            bases[chunk] = each.base();
+        }
+        return new ChunkedIds(chunks, bases, size);
+    }
+
+    /**
+     * Whether a chunk of this list holds the identities a chunk of another does.
+     *
+     * @param chunk this list's chunk
+     * @param other the other list
+     * @param at    its chunk
+     * @return whether they are the same, one for one
+     */
+    boolean sameIn(final int chunk, final ChunkedIds other, final int at) {
+        final int length = Math.min(size - (chunk << SHIFT), CHUNK);
+        if (length != Math.min(other.size - (at << SHIFT), CHUNK)) {
+            return false;
+        }
+        if (chunks[chunk] == other.chunks[at] && bases[chunk] == other.bases[at]) {
+            return true;
+        }
+        for (int i = 0; i < length; i++) {
+            if (getLong((chunk << SHIFT) + i) != other.getLong((at << SHIFT) + i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether each identity is greater than the one before it. */
+    boolean rise() {
+        for (int i = 1; i < size; i++) {
+            if (getLong(i) <= getLong(i - 1)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether a full chunk of this list is the very chunk another list keeps at its place. */

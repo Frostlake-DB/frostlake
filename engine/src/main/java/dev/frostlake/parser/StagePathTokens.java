@@ -20,6 +20,7 @@ import org.antlr.v4.runtime.CharStream;
 import org.antlr.v4.runtime.IntStream;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
+import org.antlr.v4.runtime.misc.Interval;
 
 /**
  * Where a stage reference's path ends: at the first token not written straight after the one before it. A path is
@@ -69,6 +70,27 @@ public final class StagePathTokens {
                 return true;
             }
         }
+    }
+
+    /**
+     * Whether a word the lexer is reading is part of a stage's name: written straight after an '@', or after one and
+     * the name parts and dots before the word ({@code @st#x}, {@code @db.sc.st&x}).
+     *
+     * @param input the lexer's characters
+     * @param start where the word begins
+     * @return whether an '@' opens what the word stands in
+     */
+    public static boolean namesStage(final CharStream input, final int start) {
+        for (int at = start - 1; at >= 0; at--) {
+            final char c = input.getText(Interval.of(at, at)).charAt(0);
+            if (c == '@') {
+                return true;
+            }
+            if (c != '.' && c != '_' && c != '$' && !(c < 0x80 && Character.isLetterOrDigit(c))) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private static boolean endsStageWord(final int c) {

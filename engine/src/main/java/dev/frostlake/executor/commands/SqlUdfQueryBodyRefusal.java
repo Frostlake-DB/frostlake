@@ -297,7 +297,10 @@ final class SqlUdfQueryBodyRefusal {
     static String describe(final String framed, final List<Token> tokens, final Token offending,
                            final int unclosed) {
         if (tokens.size() > 1 && isQueryKeyword(tokens.get(1))) {
-            return render(queryLines(framed, tokens, 1, tokens.size()));
+            // A body whose first parenthesis opens no query is read on past its first word: SELECT UPPER(a) FROM is
+            // refused at the 'a' as well, SELECT (1) + at the '1' and the frame's ')' (live-verified).
+            return opensPlainGroup(tokens) ? FramedQueryReading.lines(tokens)
+                : render(queryLines(framed, tokens, 1, tokens.size()));
         }
         // A body that opens with a whole parenthesised query reads it as an expression, which no set operator
         // continues: (SELECT 1) UNION SELECT is refused at the UNION, position 12.
@@ -328,6 +331,18 @@ final class SqlUdfQueryBodyRefusal {
             return lines;
         }
         return null;
+    }
+
+    /** Whether the body holds a closed parenthesis pair and no query written in parentheses. */
+    private static boolean opensPlainGroup(final List<Token> tokens) {
+        boolean group = false;
+        for (int i = 2; i + 1 < tokens.size(); i++) {
+            if (opensQuery(tokens, i)) {
+                return false;
+            }
+            group |= tokens.get(i).getType() == FrostlakeLexer.LPAREN && matchingClose(tokens, i) > 0;
+        }
+        return group;
     }
 
     /** One syntax-error line per token, in the frame's positions. */

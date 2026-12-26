@@ -18,6 +18,7 @@ package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.AstPrinterVisitor;
 import dev.frostlake.executor.expressions.DefaultMarkerExpression;
+import dev.frostlake.executor.expressions.DmlTargetScope;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.SourcePosition;
@@ -141,17 +142,17 @@ final class UpdateDeleteExecutor {
             requireDefaultsOfNoColumns(table, assignments);
             // A SQL function the statement calls is expanded into it once its names have resolved.
             CalledRoutineSources.require(ctx, executor);
+            // A correlated subquery the account cannot evaluate is refused before any row is read.
+            DmlCorrelationJudgement.require(executor, table, ctx.objectName(), ctx.identifier(), ctx.whereClause(),
+                ctx.tableReference(), ctx.joinClause());
             if (ctx.tableReference() == null || ctx.tableReference().isEmpty()) {
-                // A correlated subquery the account cannot evaluate is refused before any row is read.
-                DmlCorrelationJudgement.require(executor, table, ctx.objectName(), ctx.identifier(),
-                    ctx.whereClause());
                 // A SET value is no filter: an anti-join there is judged as a select item's is (NullableAntiJoins).
                 DmlCorrelationJudgement.requireAntiJoins(executor, table, ctx.identifier(),
                     ctx.assignmentList().assignment());
-                // An EXISTS of a SET value is judged as a select item's is.
-                DmlCorrelationJudgement.requireSetExistences(executor, table, ctx.objectName(), ctx.identifier(),
-                    ctx.assignmentList().assignment());
             }
+            // A subquery of a SET value is judged as a select item's is.
+            DmlCorrelationJudgement.requireSetSubqueries(executor, table, ctx.objectName(), ctx.identifier(),
+                ctx.assignmentList().assignment(), ctx.whereClause(), ctx.tableReference(), ctx.joinClause());
             // A NOT IN of the WHERE keyed by equalities alone over a query that may answer NULL is refused, whatever
             // else the statement reads (see NullableAntiJoins.refusesKeyedInDml).
             DmlCorrelationJudgement.requireKeyedAntiJoins(executor, table, ctx.identifier(), ctx.whereClause());
@@ -254,11 +255,9 @@ final class UpdateDeleteExecutor {
                 new ArrayList<FrostlakeParser.AssignmentContext>(), ctx.whereClause(), ctx.tableReference(),
                 ctx.joinClause());
             CalledRoutineSources.require(ctx, executor);
-            if (ctx.tableReference() == null || ctx.tableReference().isEmpty()) {
-                // A correlated subquery the account cannot evaluate is refused before any row is read.
-                DmlCorrelationJudgement.require(executor, table, ctx.objectName(), ctx.identifier(),
-                    ctx.whereClause());
-            }
+            // A correlated subquery the account cannot evaluate is refused before any row is read.
+            DmlCorrelationJudgement.require(executor, table, ctx.objectName(), ctx.identifier(), ctx.whereClause(),
+                ctx.tableReference(), ctx.joinClause());
             // As an UPDATE's (see NullableAntiJoins.refusesKeyedInDml).
             DmlCorrelationJudgement.requireKeyedAntiJoins(executor, table, ctx.identifier(), ctx.whereClause());
             if (planning) {
@@ -307,16 +306,17 @@ final class UpdateDeleteExecutor {
      * The WHERE stage over the target's rows. A refusal raised while it filters is positioned at the clause
      * when an origin is given, as the plan-time walk's refusals are.
      */
-    private Operator whereStage(final Table table, final String alias, final String whereExpr,
+    private Operator whereStage(final Table table, final TargetSight sight, final String alias, final String whereExpr,
                                 final Map<String, ResultSet> cteResults, final SourcePosition origin) {
         return new StageOperator("WHERE[" + whereExpr + "]") {
             @Override
             protected List<Row> apply(final List<Row> input) {
                 final SourcePosition displaced = origin == null ? null : ExpressionSource.beginNested(origin);
                 try {
-                    return cteResults != null
-                        ? executor.filterRowsWithCTEs(input, table, alias, whereExpr, cteResults)
-                        : executor.filterRows(input, table, alias, whereExpr);
+                    final List<Row> seen = sight.ofAll(input);
+                    return sight.storedOf(input, cteResults != null
+                        ? executor.filterRowsWithCTEs(seen, table, alias, whereExpr, cteResults)
+                        : executor.filterRows(seen, table, alias, whereExpr));
                 } finally {
                     if (origin != null) {
                         ExpressionSource.end(displaced);
@@ -443,8 +443,9 @@ final class UpdateDeleteExecutor {
         final List<Row> rows = TargetScan.of(executor, table, fullyQualifiedName, null).rows();
         plan.source(rows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
+        final TargetSight sight = new TargetSight(executor, table);
         if (whereExpr != null) {
-            plan.add(whereStage(table, targetAlias, whereExpr, cteResults, whereOrigin));
+            plan.add(whereStage(table, sight, targetAlias, whereExpr, cteResults, whereOrigin));
         }
         final Map<String, Integer> setIndexes = setIndexes(table, assignments);
         final boolean[] jsonColumns = jsonReadColumns(table, targetAlias, assignments, setIndexes);
@@ -470,6 +471,7 @@ final class UpdateDeleteExecutor {
                     final List<Row> oldRows = new ArrayList<>();
                     final List<Row> written = new ArrayList<>();
                     final List<Integer> rowIndexes = new ArrayList<>();
+                    sight.ofAll(matchingRows);
                     for (final Row row : matchingRows) {
                         final Row updatedRow = row.copy();
                         // One evaluator computes every value of the row: values written alike that draw share it.
@@ -488,7 +490,7 @@ final class UpdateDeleteExecutor {
                                 final Object computed = ExpressionEvaluator.parse(valueExpr)
                                         instanceof DefaultMarkerExpression
                                     ? executor.declaredDefaultFor(table, colIndex, fullyQualifiedName)
-                                    : rowValuesEvaluator(rowValues, table, targetAlias).evaluate(valueExpr, row);
+                                    : rowValuesEvaluator(rowValues, table, targetAlias).evaluate(valueExpr, sight.of(row));
                                 newValue = jsonColumns != null && jsonColumns[colIndex]
                                     ? JsonTextWrites.stored(computed, executor.getFunctionRegistry())
                                     : DecfloatWrites.stored(computed, decfloatColumns, colIndex);
@@ -510,7 +512,7 @@ final class UpdateDeleteExecutor {
                         executor.enforceColumnConstraintsForDml(table, updatedRow, false, tableName, null, kept,
                             nullableSources, foldedSources);
                         oldRows.add(row);
-                        written.add(updatedRow);
+                        written.add(QueryMemory.charge(updatedRow, row));
                         rowIndexes.add(rowPositions.take(row));
                     }
                     guards.requireUpdate(table, fullyQualifiedName, rows, oldRows, written);
@@ -563,8 +565,9 @@ final class UpdateDeleteExecutor {
         final List<Row> targetRows = scan.with(pendingInserts);
         plan.source(targetRows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
+        final TargetSight sight = new TargetSight(executor, table);
         if (whereExpr != null) {
-            plan.add(whereStage(table, targetAlias, whereExpr, cteResults, whereOrigin));
+            plan.add(whereStage(table, sight, targetAlias, whereExpr, cteResults, whereOrigin));
         }
         // A pending insert is known by identity, and so is every row's position: two rows of the same values
         // are written each at its own.
@@ -598,13 +601,15 @@ final class UpdateDeleteExecutor {
                     // No row is written until every image is computed, so a column's statistics stand still here.
                     final Map<String, ValueRange[]> outerStatistics = executor.holdColumnStatistics();
                     try {
+                        sight.ofAll(matching);
                         for (final Row row : matching) {
                             final boolean pending = pendingRows.contains(row);
                             final Integer idx = pending ? pendingPositions.take(row) : effectivePositions.take(row);
                             if (idx != null) {
-                                images.add(buildUpdatedRow(row, table, assignments, assignmentOrigins, setIndexes,
+                                images.add(QueryMemory.charge(buildUpdatedRow(row, sight.of(row), table, assignments,
+                                    assignmentOrigins, setIndexes,
                                     jsonColumns, decfloatColumns, nullableSources, foldedSources, writtenName,
-                                    targetAlias));
+                                    targetAlias), row));
                                 pendingAt.add(pending ? idx : null);
                                 idsAt.add(pending ? null : effectiveIds.get(idx.intValue()));
                                 written.add(row);
@@ -641,8 +646,9 @@ final class UpdateDeleteExecutor {
         final List<Row> rows = TargetScan.of(executor, table, fullyQualifiedName, null).rows();
         plan.source(rows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
+        final TargetSight sight = new TargetSight(executor, table);
         if (whereExpr != null) {
-            plan.add(whereStage(table, targetAlias, whereExpr, cteResults, null));
+            plan.add(whereStage(table, sight, targetAlias, whereExpr, cteResults, null));
         }
         final RowPositions deletePositions = new RowPositions(rows);
         plan.add(new StageOperator("DELETE[" + table.getName() + "]") {
@@ -704,8 +710,9 @@ final class UpdateDeleteExecutor {
         final List<Row> targetRows = scan.with(pendingInserts);
         plan.source(targetRows, "TARGET[" + table.getName() + "]");
         guards.police(plan, table);
+        final TargetSight sight = new TargetSight(executor, table);
         if (whereExpr != null) {
-            plan.add(whereStage(table, targetAlias, whereExpr, cteResults, whereOrigin));
+            plan.add(whereStage(table, sight, targetAlias, whereExpr, cteResults, whereOrigin));
         }
         final Set<Row> pendingRows = Collections.newSetFromMap(new IdentityHashMap<Row, Boolean>());
         pendingRows.addAll(pendingInserts);
@@ -855,7 +862,8 @@ final class UpdateDeleteExecutor {
     }
 
     /** Build a copy of {@code source} with the UPDATE assignments applied (never mutates the base row). */
-    private Row buildUpdatedRow(final Row source, final Table table, final Map<String, String> assignments,
+    private Row buildUpdatedRow(final Row source, final Row seen, final Table table,
+                                final Map<String, String> assignments,
                                 final Map<String, SourcePosition> origins,
                                 final Map<String, Integer> setIndexes, final boolean[] jsonColumns,
                                 final DataType[] decfloatColumns, final boolean[] nullableSources,
@@ -878,7 +886,7 @@ final class UpdateDeleteExecutor {
                 final Object computed = ExpressionEvaluator.parse(valueExpr)
                         instanceof DefaultMarkerExpression
                     ? executor.declaredDefaultFor(table, colIndex, homeName(table))
-                    : rowValuesEvaluator(rowValues, table, alias).evaluate(valueExpr, source);
+                    : rowValuesEvaluator(rowValues, table, alias).evaluate(valueExpr, seen);
                 newValue = jsonColumns != null && jsonColumns[colIndex]
                     ? JsonTextWrites.stored(computed, executor.getFunctionRegistry())
                     : DecfloatWrites.stored(computed, decfloatColumns, colIndex);
@@ -931,6 +939,7 @@ final class UpdateDeleteExecutor {
         final int sourceWidth = combined.columnCount() - target.columnCount();
         final ExpressionEvaluator ev = new ExpressionEvaluator(combined, executor.getFunctionRegistry(), executor.getCatalog(), executor);
         ev.setMultiTableContext(aliasToTable, allTables);
+        ev.setDmlTarget(new DmlTargetScope(target, targetAlias));
         final Expression wherePred = whereExpr != null
             ? ev.withNarrowingCastEqualitiesAnswered(ExpressionEvaluator.parse(whereExpr)) : null;
         rejectMistypedJoinedAssignments(target, assignments, assignmentOrigins, ev);
@@ -966,12 +975,13 @@ final class UpdateDeleteExecutor {
         final List<Row> targetRows = new ArrayList<>();
         final Map<Row, Integer> baseIndexOf = new IdentityHashMap<>();
         final Map<Row, Integer> pendingIndexOf = new IdentityHashMap<>();
+        final boolean replaced = writeSet != null && writeSet.replacesRows(targetFqn);
         for (int i = 0; i < baseRows.size(); i++) {
-            final long id = baseIds.get(i);
-            if (executor.isDeferredApply() && writeSet.isDeleted(targetFqn, id)) {
+            final long id = replaced ? baseIds.get(i).longValue() : -1L;
+            if (replaced && writeSet.isDeleted(targetFqn, id)) {
                 continue;
             }
-            final Row pending = executor.isDeferredApply() ? writeSet.pendingUpdate(targetFqn, id) : null;
+            final Row pending = replaced ? writeSet.pendingUpdate(targetFqn, id) : null;
             final Row targetRow = pending != null ? pending : baseRows.get(i);
             targetRows.add(targetRow);
             baseIndexOf.put(targetRow, i);
@@ -985,6 +995,7 @@ final class UpdateDeleteExecutor {
         }
         plan.source(targetRows, "TARGET[" + target.getName() + "]");
         guards.police(plan, target);
+        final TargetSight sight = new TargetSight(executor, target);
         // The match: each target row combined with the FIRST source row that joins it (first match wins), or
         // with NULLs under an Oracle (+); a target row no source joins is dropped.
         final Map<Row, Row> targetOf = new IdentityHashMap<>();
@@ -1007,21 +1018,23 @@ final class UpdateDeleteExecutor {
 
             private void matchEach(final List<Row> input, final List<List<Object>> allCombos,
                                    final KeyBuckets buckets, final List<Row> joined) {
+                sight.ofAll(input);
                 for (final Row targetRow : input) {
+                    final Row seen = sight.of(targetRow);
                     final List<List<Object>> sourceCombos = buckets == null ? allCombos
-                        : buckets.select(allCombos, targetRow.getValues(), keys[0]);
+                        : buckets.select(allCombos, seen.getValues(), keys[0]);
                     final Row combinedRow =
-                        firstJoinedRow(targetRow, sourceCombos, ev, wherePred, outerJoin, sourceWidth);
+                        firstJoinedRow(seen, sourceCombos, ev, wherePred, outerJoin, sourceWidth);
                     if (combinedRow != null) {
                         targetOf.put(combinedRow, targetRow);
-                        joined.add(combinedRow);
+                        joined.add(QueryMemory.chargeShared(combinedRow));
                         // A target row several source rows join is a multi-joined row, counted ONCE however
                         // many joined it: three matches report 1, as two do. Under
                         // ERROR_ON_NONDETERMINISTIC_UPDATE the first such row refuses the statement, before
                         // anything is written.
-                        if (joinedCount(targetRow, sourceCombos, ev, wherePred, 2) > 1) {
+                        if (joinedCount(seen, sourceCombos, ev, wherePred, 2) > 1) {
                             if (refuseMultiJoined) {
-                                throw DuplicateRowRefusal.of(target, targetRow);
+                                throw DuplicateRowRefusal.of(target, seen);
                             }
                             multiJoinedOut[0]++;
                         }
@@ -1037,8 +1050,9 @@ final class UpdateDeleteExecutor {
                 final List<Row> images = new ArrayList<>();
                 final List<Row> changed = new ArrayList<>();
                 for (final Row combinedRow : combinedRows) {
-                    images.add(applySet(targetOf.get(combinedRow), target, combinedRow, ev, setByColumn, setOrigins,
-                        jsonRead, decfloatColumns, kept, nullableSources, writtenName));
+                    images.add(QueryMemory.charge(applySet(targetOf.get(combinedRow), target, combinedRow, ev,
+                        setByColumn, setOrigins, jsonRead, decfloatColumns, kept, nullableSources, writtenName),
+                        combinedRow));
                     changed.add(targetOf.get(combinedRow));
                 }
                 guards.requireUpdate(target, targetFqn, targetRows, changed, images);
@@ -1106,12 +1120,13 @@ final class UpdateDeleteExecutor {
         final List<Row> targetRows = new ArrayList<>();
         final Map<Row, Integer> baseIndexOf = new IdentityHashMap<>();
         final Map<Row, Integer> pendingIndexOf = new IdentityHashMap<>();
+        final boolean replaced = writeSet != null && writeSet.replacesRows(targetFqn);
         for (int i = 0; i < baseRows.size(); i++) {
-            final long id = baseIds.get(i);
-            if (executor.isDeferredApply() && writeSet.isDeleted(targetFqn, id)) {
+            final long id = replaced ? baseIds.get(i).longValue() : -1L;
+            if (replaced && writeSet.isDeleted(targetFqn, id)) {
                 continue;
             }
-            final Row pending = executor.isDeferredApply() ? writeSet.pendingUpdate(targetFqn, id) : null;
+            final Row pending = replaced ? writeSet.pendingUpdate(targetFqn, id) : null;
             final Row targetRow = pending != null ? pending : baseRows.get(i);
             targetRows.add(targetRow);
             baseIndexOf.put(targetRow, i);
@@ -1125,6 +1140,7 @@ final class UpdateDeleteExecutor {
         }
         plan.source(targetRows, "TARGET[" + target.getName() + "]");
         guards.police(plan, target);
+        final TargetSight sight = new TargetSight(executor, target);
         // The match: the target rows at least one source row joins.
         plan.add(new StageOperator("MATCH[" + (whereExpr != null ? whereExpr : "every source row") + "]{"
                 + sources.describe() + "}") {
@@ -1136,9 +1152,11 @@ final class UpdateDeleteExecutor {
                 // A refusal the WHERE raises as a row reaches it is placed where the predicate stands.
                 final SourcePosition displaced = ExpressionSource.beginNested(whereOrigin);
                 try {
+                    sight.ofAll(input);
                     for (final Row targetRow : input) {
-                        if (joinMatches(targetRow, buckets == null ? sourceCombos
-                                : buckets.select(sourceCombos, targetRow.getValues(), keys[0]), ev, wherePred)) {
+                        final Row seen = sight.of(targetRow);
+                        if (joinMatches(seen, buckets == null ? sourceCombos
+                                : buckets.select(sourceCombos, seen.getValues(), keys[0]), ev, wherePred)) {
                             joined.add(targetRow);
                         }
                     }
@@ -1265,32 +1283,58 @@ final class UpdateDeleteExecutor {
         registerSource(first, allTables, aliasToTable, srcAllTables, srcAliasToTable);
         final SelectPlan sourcePlan = new SelectPlan(executor, executor.getFunctionRegistry());
         sourcePlan.sourceStage(first.sourceStage());
-        // Additional comma-separated sources → cross join.
-        for (int i = 1; i < sourceRefs.size(); i++) {
-            final TableData r = executor.executeTableReference(sourceRefs.get(i), null, cteResults);
-            final OperatorContext crossContext = OperatorContext.builder()
-                .table(srcTable)
-                .functionRegistry(executor.getFunctionRegistry()).queryExecutor(executor)
-                .build();
-            sourcePlan.add(new PipelineStage(JoinOperator.cross(srcTable, r.table, r.source), crossContext));
-            srcTable = executor.mergeTableMetadata(srcTable, r.table);
-            registerSource(r, allTables, aliasToTable, srcAllTables, srcAliasToTable);
-        }
-        // Explicit JOINs. Register the right side BEFORE planning the join so its ON condition can resolve.
-        if (joinClauses != null) {
-            for (final FrostlakeParser.JoinClauseContext jc : joinClauses) {
-                // The closest-match join is a SELECT-side operator; an UPDATE/DELETE source list would
-                // silently degrade it to a plain join here, so reject it outright instead.
-                if (jc.ASOF() != null || jc.asofMatchCondition() != null) {
-                    throw new RuntimeException(
-                        "ASOF JOIN is not supported in the FROM clause of an UPDATE or DELETE.");
+        // The comma-separated sources after the first (cross joins) and the explicit joins, in the order they are
+        // written, as a SELECT's FROM clause joins them.
+        final List<ParserRuleContext> steps = QueryExecutor.fromStepsInWrittenOrder(sourceRefs,
+            joinClauses != null ? joinClauses : new ArrayList<FrostlakeParser.JoinClauseContext>(), false);
+        for (int at = 0; at < steps.size(); at++) {
+            if (steps.get(at) instanceof FrostlakeParser.TableReferenceContext) {
+                final FrostlakeParser.TableReferenceContext source =
+                    (FrostlakeParser.TableReferenceContext) steps.get(at);
+                final OperatorContext crossContext = OperatorContext.builder()
+                    .table(srcTable)
+                    .functionRegistry(executor.getFunctionRegistry()).queryExecutor(executor)
+                    .build();
+                final List<FrostlakeParser.JoinClauseContext> ownJoins = executor.joinsBeforeTheComma(steps, at);
+                if (ownJoins != null) {
+                    // A source with a RIGHT or FULL join of its own is joined before the comma pairs it.
+                    final Map<String, Table> groupAliases = new HashMap<>();
+                    final List<Table> groupTables = new ArrayList<>(srcAllTables);
+                    final PlannedJoinGroup group = executor.planJoinGroup(source, ownJoins, groupAliases, groupTables,
+                        new IdentityHashMap<Table, RowsProvider>(), null, null, cteResults, null);
+                    sourcePlan.add(new PipelineStage(JoinOperator.cross(srcTable, group.table, group.rows),
+                        crossContext));
+                    srcTable = executor.besideItem(srcTable, group.table);
+                    final List<Table> added = groupTables.subList(srcAllTables.size(), groupTables.size());
+                    allTables.addAll(added);
+                    srcAllTables.addAll(new ArrayList<>(added));
+                    for (final Map.Entry<String, Table> named : groupAliases.entrySet()) {
+                        aliasToTable.put(named.getKey().toUpperCase(Locale.ROOT), named.getValue());
+                        srcAliasToTable.put(named.getKey().toUpperCase(Locale.ROOT), named.getValue());
+                    }
+                    at += ownJoins.size();
+                    continue;
                 }
-                final TableData r = executor.executeTableReference(jc.tableReference(), null, cteResults);
-                registerSource(r, allTables, aliasToTable, srcAllTables, srcAliasToTable);
-                sourcePlan.add(executor.planJoin(srcTable, r.source, r.table, jc, srcAliasToTable, srcAllTables, null,
-                    null, null));
+                final TableData r = ownColumns(executor.executeTableReference(source, null, cteResults), allTables);
+                sourcePlan.add(new PipelineStage(JoinOperator.cross(srcTable, r.table, r.source), crossContext));
                 srcTable = executor.mergeTableMetadata(srcTable, r.table);
+                registerSource(r, allTables, aliasToTable, srcAllTables, srcAliasToTable);
+                continue;
             }
+            // An explicit join: its right side is registered BEFORE the join is planned, so its ON can resolve.
+            final FrostlakeParser.JoinClauseContext jc = (FrostlakeParser.JoinClauseContext) steps.get(at);
+            // The closest-match join is a SELECT-side operator; an UPDATE/DELETE source list would
+            // silently degrade it to a plain join here, so reject it outright instead.
+            if (jc.ASOF() != null || jc.asofMatchCondition() != null) {
+                throw new RuntimeException(
+                    "ASOF JOIN is not supported in the FROM clause of an UPDATE or DELETE.");
+            }
+            final TableData r = ownColumns(executor.executeTableReference(jc.tableReference(), null, cteResults),
+                allTables);
+            registerSource(r, allTables, aliasToTable, srcAllTables, srcAliasToTable);
+            sourcePlan.add(executor.planJoin(srcTable, r.source, r.table, jc, srcAliasToTable, srcAllTables, null,
+                null, null));
+            srcTable = executor.mergeTableMetadata(srcTable, r.table);
         }
         return new RowsProvider() {
             private List<Row> rows;
@@ -1331,8 +1375,15 @@ final class UpdateDeleteExecutor {
         final List<List<Object>> combos = new ArrayList<>(sourceRows.size());
         for (final Row r : sourceRows) {
             combos.add(new ArrayList<>(r.getValues()));
+            QueryMemory.chargeShared(r);
         }
         return combos;
+    }
+
+    /** A source that is a table met before, given columns of its own so that each alias reads its own side. */
+    private TableData ownColumns(final TableData source, final List<Table> met) {
+        final Table own = executor.distinctJoinTable(source.table, met);
+        return own == source.table ? source : new TableData(own, source.source, source.alias, source.source.describe());
     }
 
     /** Register one source into both the combined alias context (target + sources) and the source-only one. */

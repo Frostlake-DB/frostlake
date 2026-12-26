@@ -167,7 +167,7 @@ final class MergeCompilation {
             for (final FrostlakeParser.MergeClauseContext clause : ctx.mergeClause()) {
                 if (subqueryRefusal == null && clause.assignmentList() != null) {
                     subqueryRefusal = DmlCorrelationJudgement.setExistenceRefusal(executor, target,
-                        ctx.objectName(), aliasWritten, clause.assignmentList().assignment());
+                        ctx.objectName(), aliasWritten, clause.assignmentList().assignment(), null, null);
                 }
             }
         }
@@ -256,13 +256,13 @@ final class MergeCompilation {
                 try {
                     if (owner == source && sourceBody != null) {
                         final String declared = owner.getColumn(column).getName();
-                        return renamed ? pins.pinsRenamedColumn(sourceBody, declared, columnIndex(source, declared))
+                        return renamed ? pins.pinsRenamedColumn(sourceBody, columnIndex(source, declared))
                             : pins.pinsColumn(sourceBody, declared);
                     }
                     if (!owner.isCatalogResident()) {
                         return false;
                     }
-                    final long rows = executor.storedRowCount(owner.getQualifiedName());
+                    final long rows = executor.storedRowCount(owner);
                     final StoredColumnValues values = new StoredColumnValues(executor);
                     final String declared = owner.getColumn(column).getName();
                     return rows >= 0 && rows <= 1 || values.holdsOneValue(owner, declared)
@@ -276,9 +276,7 @@ final class MergeCompilation {
         for (final FrostlakeParser.ScalarSubqueryExprContext subquery : subqueries) {
             if (rule.refusesScalar(subquery.selectStatement())) {
                 final Token at = subquery.selectStatement().getStart();
-                return new UnsupportedSubqueryException(SqlCompilationError.of(
-                    "Unsupported subquery type cannot be evaluated at line " + at.getLine() + ", position "
-                        + at.getCharPositionInLine()));
+                return UnsupportedSubqueryException.at(at.getLine(), at.getCharPositionInLine());
             }
         }
         return null;

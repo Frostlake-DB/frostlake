@@ -15,9 +15,12 @@
  */
 package dev.frostlake.executor;
 
+import dev.frostlake.config.EngineConfig;
+
 /**
- * A statement ended before its answer, by its timeout or by a cancel: SQLSTATE 57014, with the account's vendor code —
- * 630 for the session's STATEMENT_TIMEOUT_IN_SECONDS, 604 for a driver's cancel or query timeout (live-verified).
+ * A statement ended before its answer, by its timeout, by a cancel or for the memory it held: SQLSTATE 57014, with the
+ * account's vendor code — 630 for the session's STATEMENT_TIMEOUT_IN_SECONDS, 604 for a driver's cancel or query
+ * timeout, which a statement stopped as the heap fills takes too.
  */
 public final class StatementCanceledException extends RuntimeException {
 
@@ -34,6 +37,9 @@ public final class StatementCanceledException extends RuntimeException {
 
     /** The sentence a cancel ends a statement with. */
     public static final String CANCELED = "SQL execution canceled";
+
+    /** What the sentence a nearly full heap stops a statement with begins with (see {@link HeapGuard}). */
+    private static final String MEMORY_PREFIX = "SQL execution canceled: the server had ";
 
     private static final String TIMEOUT_PREFIX = "Statement reached its statement or warehouse timeout of ";
 
@@ -52,6 +58,15 @@ public final class StatementCanceledException extends RuntimeException {
     /** A statement a cancel ended. */
     public static StatementCanceledException canceled() {
         return new StatementCanceledException(CANCELED, CANCEL_CODE);
+    }
+
+    /** A statement stopped for the memory it held, with a cancel's code. */
+    static StatementCanceledException stoppedForMemory(final long percent, final long maxMb, final long heldMb) {
+        return new StatementCanceledException(MEMORY_PREFIX + percent + "% of its " + maxMb
+            + " MB of memory in use and this statement held the most, about " + heldMb + " MB. Give the server more"
+            + " memory (-Xmx), or have such a statement refused earlier with "
+            + EngineConfig.PROP_QUERY_MEMORY_LIMIT_MB + "; " + EngineConfig.PROP_QUERY_MEMORY_GUARD + " and "
+            + EngineConfig.PROP_QUERY_MEMORY_GUARD_PERCENT + " govern this stop.", CANCEL_CODE);
     }
 
     /** The vendor code. */
@@ -83,6 +98,6 @@ public final class StatementCanceledException extends RuntimeException {
         if (message.startsWith(TIMEOUT_PREFIX)) {
             return Integer.valueOf(TIMEOUT_CODE);
         }
-        return CANCELED.equals(message) ? Integer.valueOf(CANCEL_CODE) : null;
+        return CANCELED.equals(message) || message.startsWith(MEMORY_PREFIX) ? Integer.valueOf(CANCEL_CODE) : null;
     }
 }

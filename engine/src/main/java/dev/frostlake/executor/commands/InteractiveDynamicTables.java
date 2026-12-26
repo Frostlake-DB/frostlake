@@ -235,6 +235,7 @@ final class InteractiveDynamicTables {
         table.setOwner(grants.owner());
         table.setLastDdlBy(catalog.currentUserForDdl());
         InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+        AttachedContacts.applyFrom(null, ctx.tableTailOption(), catalog);
 
         dynamicTables.initialRefresh(ctx, table, schema, query, Initialize.ON_CREATE);
         attachColumnClauses(ctx, typed, table);

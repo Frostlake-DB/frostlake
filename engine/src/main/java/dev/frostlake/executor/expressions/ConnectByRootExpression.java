@@ -35,10 +35,26 @@ public class ConnectByRootExpression extends ColumnReferenceExpression {
     private final String baseTableName;
     private final String baseColumnName;
 
-    public ConnectByRootExpression(final String baseTableName, final String baseColumnName) {
+    private final ColumnReferenceExpression written;
+
+    /**
+     * The root row's copy of a column.
+     *
+     * @param baseTableName  the column's qualifier, or null
+     * @param baseColumnName the column's name
+     * @param written        the reference as written after {@code CONNECT_BY_ROOT}, its place included
+     */
+    public ConnectByRootExpression(final String baseTableName, final String baseColumnName,
+                                   final ColumnReferenceExpression written) {
         super(ROOT_PREFIX + baseColumnName);
         this.baseTableName = baseTableName;
         this.baseColumnName = baseColumnName;
+        this.written = written;
+    }
+
+    /** The reference as written after {@code CONNECT_BY_ROOT}, whose names the query's relations must carry. */
+    public ColumnReferenceExpression writtenReference() {
+        return written;
     }
 
     /** The plain column reference as written after {@code CONNECT_BY_ROOT}. */

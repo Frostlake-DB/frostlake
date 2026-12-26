@@ -40,4 +40,10 @@ public class StDisjoint extends BuiltInFunction {
     public int getMinArgCount() { return 2; }
     @Override
     public int getMaxArgCount() { return 2; }
+
+    @Override
+    public boolean relatesGeoValues() { return true; }
+
+    @Override
+    public boolean refusesMissingArgumentsByType() { return true; }
 }

@@ -22,6 +22,7 @@ import dev.frostlake.functions.TableFunction;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.TagMaskingPolicies;
+import dev.frostlake.metastore.Taggable;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.MaterializedView;
@@ -216,7 +217,7 @@ public class PolicyReferencesFunction extends TableFunction {
         if (table != null && "TABLE".equals(domain)) {
             appendTableRows(schema, table, true, rows);
         } else if (view != null && "VIEW".equals(domain)) {
-            appendViewRows(schema, view, rows);
+            appendViewRows(schema, view, true, rows);
         } else if (dynamic != null && "TABLE".equals(domain)) {
             appendDynamicTableRows(schema, dynamic, rows);
         } else if (materialized != null && "TABLE".equals(domain)) {
@@ -335,7 +336,7 @@ public class PolicyReferencesFunction extends TableFunction {
                     appendTableRows(each, table, false, rows);
                 }
                 for (final View view : each.getViews()) {
-                    appendViewRows(each, view, rows);
+                    appendViewRows(each, view, false, rows);
                 }
                 for (final DynamicTable dynamic : each.getDynamicTables()) {
                     appendDynamicTableRows(each, dynamic, rows);
@@ -469,6 +470,27 @@ public class PolicyReferencesFunction extends TableFunction {
     }
 
     /**
+     * The policies a column's tags give it, each listed with its tag (live-verified for a table's column); two are
+     * listed with the status that says so (documented).
+     */
+    private void listedByTags(final Map<String, List<Row>> byPolicy, final Schema schema, final Taggable holder,
+                              final String name, final String domain, final TableColumn column) {
+        final List<String[]> byTags = TagMaskingPolicies.sources(catalog, schema.getDatabaseName(), schema.getName(),
+            holder, column);
+        for (final String[] source : byTags) {
+            final Row row = attachment(schema, source[0], "MASKING_POLICY", name, domain, column.getName(), null);
+            final List<Object> values = new ArrayList<>(row.getValues());
+            values.set(10, source[1]);
+            values.set(11, source[2]);
+            values.set(12, source[3]);
+            if (byTags.size() > 1) {
+                values.set(13, "MULTIPLE_MASKING_POLICY_ASSIGNED_TO_THE_COLUMN");
+            }
+            listed(byPolicy, new Row(values));
+        }
+    }
+
+    /**
      * One row per attachment on a table, ordered by policy name as live orders them, and a policy attached to
      * several columns once for each. An external table's are listed in the EXTERNAL_TABLE domain. A policy a tag
      * gives a column is listed for the table, not for the policy, which lists the tag instead (live-verified).
@@ -485,22 +507,7 @@ public class PolicyReferencesFunction extends TableFunction {
                     table.getName(), domain, column.getName(),
                     conditionalArguments(column)));
             } else if (withTagged && catalog.isTagMaskingInUse()) {
-                // A policy a tag gives the column is listed with the tag (live-verified); two a column's tags give it
-                // are listed with the status that says so (documented).
-                final List<String[]> byTags = TagMaskingPolicies.sources(catalog, schema.getDatabaseName(),
-                    schema.getName(), table, column);
-                for (final String[] source : byTags) {
-                    final Row row = attachment(schema, source[0], "MASKING_POLICY", table.getName(), domain,
-                        column.getName(), null);
-                    final List<Object> values = new ArrayList<>(row.getValues());
-                    values.set(10, source[1]);
-                    values.set(11, source[2]);
-                    values.set(12, source[3]);
-                    if (byTags.size() > 1) {
-                        values.set(13, "MULTIPLE_MASKING_POLICY_ASSIGNED_TO_THE_COLUMN");
-                    }
-                    listed(byPolicy, new Row(values));
-                }
+                listedByTags(byPolicy, schema, table, table.getName(), domain, column);
             }
             if (column.hasProjectionPolicy()) {
                 listed(byPolicy, attachment(schema, column.getProjectionPolicyName(), "PROJECTION_POLICY",
@@ -550,7 +557,8 @@ public class PolicyReferencesFunction extends TableFunction {
      * One row per attachment on a view: its columns' masking and projection policies and its row access policy,
      * ordered by policy name as a table's are.
      */
-    private void appendViewRows(final Schema schema, final View view, final List<Row> rows) {
+    private void appendViewRows(final Schema schema, final View view, final boolean withTagged,
+                                final List<Row> rows) {
         final Map<String, List<Row>> byPolicy = new TreeMap<>();
         if (view.hasResolvedColumns()) {
             for (final TableColumn column : view.getResolvedColumns()) {
@@ -558,6 +566,8 @@ public class PolicyReferencesFunction extends TableFunction {
                     listed(byPolicy, attachment(schema, column.getMaskingPolicyName(), "MASKING_POLICY",
                         view.getName(), "VIEW", column.getName(),
                         conditionalArguments(column)));
+                } else if (withTagged && catalog.isTagMaskingInUse()) {
+                    listedByTags(byPolicy, schema, view, view.getName(), "VIEW", column);
                 }
                 if (column.hasProjectionPolicy()) {
                     listed(byPolicy, attachment(schema, column.getProjectionPolicyName(), "PROJECTION_POLICY",

@@ -20,6 +20,7 @@ import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.AlertState;
+import dev.frostlake.persistence.WriteAheadLog;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.AfterEach;
@@ -110,6 +111,46 @@ public class NewDataAlertTest {
         engine.execute("INSERT INTO src VALUES (12, 'high')");
         round();
         assertEquals(2, logged());
+    }
+
+    @Test
+    public void eachInsertingStatementIsEvaluatedByItself() {
+        started("al", "SELECT COUNT(*) AS n FROM src HAVING COUNT(*) = 2", "INSERT INTO log SELECT COUNT(*) FROM src");
+        engine.execute("INSERT INTO src VALUES (1, 'a'), (2, 'a')");
+        engine.execute("INSERT INTO src VALUES (3, 'b')");
+        engine.execute("UPDATE src SET a = a + 1");
+        engine.execute("INSERT INTO src VALUES (4, 'c'), (5, 'c')");
+        round();
+        assertEquals(Arrays.asList("[AL, TRIGGERED, TRIGGER]", "[AL, TRIGGERED, TRIGGER]"), history(),
+            "the statements of two rows each, and not the one of one row");
+        assertEquals(Arrays.asList("[6]", "[6]"), rows("SELECT what FROM log"), "the action reads the table whole");
+        round();
+        assertEquals(2, history().size(), "every row was read");
+    }
+
+    @Test
+    public void eachStatementUnderAViewThatJoinsIsEvaluatedByItself() {
+        engine.execute("CREATE TABLE names (a INT, n VARCHAR) CHANGE_TRACKING = TRUE");
+        engine.execute("INSERT INTO names VALUES (1, 'one'), (2, 'two'), (3, 'three')");
+        engine.execute("CREATE VIEW j CHANGE_TRACKING = TRUE AS SELECT names.n FROM src JOIN names ON src.a = names.a");
+        started("al", "SELECT COUNT(*) AS n FROM j HAVING COUNT(*) = 1", "INSERT INTO log VALUES ('fired')");
+        engine.execute("INSERT INTO src VALUES (1, 'x')");
+        engine.execute("INSERT INTO src VALUES (9, 'x')");
+        engine.execute("INSERT INTO src VALUES (2, 'x')");
+        round();
+        assertEquals(2, logged(), "one joined row each, and none for the row that joins nothing");
+        round();
+        assertEquals(2, logged());
+    }
+
+    @Test
+    public void anActionThatFeedsItsOwnAlertEndsTheRound() {
+        started("al", "SELECT * FROM src WHERE a > 10", "INSERT INTO src VALUES (11, 'again')");
+        engine.execute("INSERT INTO src VALUES (12, 'x')");
+        round();
+        assertEquals(1, history().size());
+        round();
+        assertEquals(2, history().size());
     }
 
     @Test
@@ -218,8 +259,10 @@ public class NewDataAlertTest {
         engine.execute("CREATE TABLE log (what VARCHAR)");
         started("al", "SELECT * FROM src", "INSERT INTO log VALUES ('fired')");
         engine.execute("INSERT INTO src VALUES (1)");
+        // With stages of its own the directory is not taken for a former version's, which copies the shared ones.
+        Files.createDirectories(copy.resolve("stages"));
         // The log as a killed engine leaves it: no checkpoint of a shutdown stands in for the replay.
-        Files.copy(dir.resolve("wal.log"), copy.resolve("wal.log"));
+        Files.copy(WriteAheadLog.fileOf(dir.resolve("wal.log")), copy.resolve("wal.log"));
         engine.shutdown();
         config.setProperty(EngineConfig.PROP_DURABILITY_WAL_FILE, copy.resolve("wal.log").toString());
         engine = new DatabaseEngine(config);

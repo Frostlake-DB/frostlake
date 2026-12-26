@@ -18,14 +18,12 @@ package dev.frostlake.executor.expressions;
 
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.executor.AmbiguousOverload;
-import dev.frostlake.executor.BareValueBodies;
 import dev.frostlake.executor.BlockReturnText;
 import dev.frostlake.executor.ColumnDefaultCalls;
 import dev.frostlake.executor.DeferredFault;
 import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.NamedArguments;
 import dev.frostlake.executor.OverloadConversionCosts;
-import dev.frostlake.executor.ParameterReferences;
 import dev.frostlake.executor.PrivilegeRefusal;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ReadOnlyRequest;
@@ -101,6 +99,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Function / user-defined-function dispatch extracted from {@link ExpressionEvaluatorVisitor}: overload
@@ -134,6 +133,9 @@ final class UdfInvoker {
     private final Catalog catalog;
     private final FunctionRegistry functionRegistry;
     private final ExpressionEvaluatorVisitor visitor;
+    /** The evaluators of the SQL functions' bodies this visitor's calls run, by the body's plan. */
+    private final Map<SqlBodyPlan, SqlBodyEvaluator> bodyEvaluators =
+        new LazyIdentityMap<SqlBodyPlan, SqlBodyEvaluator>();
 
     UdfInvoker(final Catalog catalog, final FunctionRegistry functionRegistry,
                final ExpressionEvaluatorVisitor visitor) {
@@ -801,30 +803,31 @@ final class UdfInvoker {
     private Object evaluateSqlFunctionBody(final Function function, final List<Object> args,
                                            final List<Object> given, final List<DataType> argTypes) {
         final QueryExecutor queryExecutor = visitor.getQueryExecutor();
-        // A body that closes its own frame before a semicolon runs what the frame holds (see SqlUdfBodyFrame).
-        final String body = SqlUdfBodyFrame.executableBody(function.getBody());
-        if (body == null || body.isEmpty()) return null;
-
-        // Bind parameter names to argument values
-        final List<Parameter> params = function.getParameters();
-
-        // If the body is a query statement (SELECT / WITH … SELECT), execute it via queryExecutor; a bare
-        // scalar expression body falls through to expression evaluation. Decided by parsing, not a prefix.
-        final String trimmedBody = body.trim();
-        if (queryExecutor != null && queryExecutor.isQueryStatement(trimmedBody)) {
+        if (queryExecutor == null) {
+            return null;
+        }
+        // Whether the body is a query, a block or an expression is read off its parse once for the function.
+        final SqlBodyPlan plan = SqlBodyPlan.of(function, queryExecutor, functionRegistry);
+        if (plan == null) {
+            return null;
+        }
+        final List<Parameter> params = plan.parameters();
+        if (plan.isQuery()) {
             // A query that selects one value and reads nothing answers what its expression answers: the
             // expression is evaluated, and where it is refused the query runs and answers for it.
-            final String value = BareValueBodies.valueOf(trimmedBody, functionRegistry);
-            if (value != null) {
+            if (plan.expression() != null) {
+                final Object read = overColumns(plan, args, given, argTypes, queryExecutor);
+                if (read != SqlBodyOverColumns.NOT_TAKEN) {
+                    return read;
+                }
                 try {
-                    return valueOfBody(substituteParams(value, params, args, given, argTypes), params, args,
-                        queryExecutor);
+                    return valueOfBody(plan, args, argumentTexts(params, args, given, argTypes), queryExecutor);
                 } catch (final RuntimeException refused) {
                     // The query answers, or refuses, in its own words below.
                 }
             }
-            // Substitute parameter placeholders
-            final String sql = substituteParams(trimmedBody, params, args, given, argTypes);
+            // Each parameter is written out as its argument.
+            final String sql = plan.queryOver(argumentTexts(params, args, given, argTypes));
             final List<ResultSet> results;
             // A refusal the body earns is placed in the body as the account frames it, inside parentheses: a
             // windowless QUALIFY at body position 16 is refused at 17 (live-verified).
@@ -869,7 +872,7 @@ final class UdfInvoker {
         // DECLARE sections, IF/loops and EXCEPTION handlers all working. Delimiters are irrelevant here:
         // extractBodyDefinition already stripped $$…$$ / '…', and the unquoted `AS BEGIN … END` form
         // parses to the same text.
-        if (queryExecutor != null && queryExecutor.isProceduralBlock(trimmedBody)) {
+        if (plan.isBlock()) {
             rejectUnsupportedScriptingReturnType(function);
             // A block binds its parameters as variables when it starts, so it converts every argument then: an
             // exact number to its parameter's declared type too, 1.239 into a NUMBER(10,2) reading 1.24 and 1
@@ -900,84 +903,73 @@ final class UdfInvoker {
             return queryExecutor.getProceduralExecutor().coerceToType(
                 BlockReturnText.read(returned, function.getReturnType(), functionRegistry), function.getReturnType());
         }
-        if (queryExecutor != null) {
-            // A body that OPENS a block but does not parse as one is not an expression either, and its
-            // own syntax error says why. Live refuses such a body at CREATE ("Compilation of SQL UDF
-            // failed: …"); the CREATE-time check here fails open on a body the grammar cannot read, so
-            // the refusal lands on the call instead — with the same compilation error, not an opaque
-            // evaluator failure.
-            queryExecutor.reportBlockSyntaxError(trimmedBody);
-        }
 
-        // Otherwise evaluate the body as an expression with param substitution. The body arrives ALREADY
-        // unquoted — extractBodyDefinition removed the $$…$$ or '…' delimiters when the routine was created —
-        // so it must not be unquoted again here. Stripping a second time corrupted every body that IS an
-        // expression containing a string literal: `AS $$ 'plain' $$` became the column reference `plain`
-        // ("Column not found: PLAIN") and `AS $$ 'x' || 'y' $$` became `x' || 'y`.
-        //
-        // Params are substituted into the TEXT here too (not only bound via the __UDF__ table below):
-        // an expression body may contain a scalar SUBQUERY — even over nested derived tables — and the
-        // subquery executes through the query engine, where the parameter table's bindings are not
-        // visible. Substituting first (lexer-driven, quote-safe) makes the body self-contained; the
-        // table binding then covers nothing but is kept as a harmless fallback.
-        final String exprBody = substituteParams(trimmedBody, params, args, given, argTypes);
-
-        // Bind all parameters into a single multi-column table row
-        if (!params.isEmpty() && queryExecutor != null) {
-            final List<TableColumn> cols = new ArrayList<>();
-            final List<Object> rowVals = new ArrayList<>();
-            for (int i = 0; i < params.size() && i < args.size(); i++) {
-                cols.add(new TableColumn(
-                    params.get(i).getName(), params.get(i).getDataType(), true, null, false, false, false));
-                rowVals.add(args.get(i) instanceof DeferredConversion
-                    ? new DeferredFault(((DeferredConversion) args.get(i)).getFailure()) : args.get(i));
-            }
-            final Table paramTable =
-                new Table("__UDF__", cols, false);
-            final Row paramRow = new Row(rowVals);
-            final ExpressionEvaluator eval =
-                new ExpressionEvaluator(paramTable, functionRegistry,
-                    queryExecutor.getCatalog(), queryExecutor);
-            try {
-                return eval.evaluate(ExpressionEvaluator.parseShaped(exprBody), paramRow);
-            } catch (final Exception e) {
-                rethrowDeferredConversion(args, e);
-                throw inBody(e);
-            }
+        // Otherwise the body is an expression over its parameters, each written out as its argument: an expression
+        // body may contain a scalar SUBQUERY — even over nested derived tables — which executes through the query
+        // engine, where a parameter bound as a column is not visible. The body arrives ALREADY unquoted —
+        // extractBodyDefinition removed the $$…$$ or '…' delimiters when the routine was created — so it is not
+        // unquoted again here: `AS $$ 'plain' $$` is the text plain, no column's name.
+        final Object read = overColumns(plan, args, given, argTypes, queryExecutor);
+        if (read != SqlBodyOverColumns.NOT_TAKEN) {
+            return read;
         }
-
-        // No params — evaluate body directly
-        if (queryExecutor != null) {
-            final Table emptyTable =
-                new Table("__UDF__", Collections.emptyList(), false);
-            final Row emptyRow =
-                new Row(Collections.emptyList());
-            final ExpressionEvaluator eval =
-                new ExpressionEvaluator(emptyTable, functionRegistry,
-                    queryExecutor.getCatalog(), queryExecutor);
-            try {
-                return eval.evaluate(ExpressionEvaluator.parseShaped(exprBody), emptyRow);
-            } catch (final Exception e) {
-                throw inBody(e);
-            }
+        final List<String> written = argumentTexts(params, args, given, argTypes);
+        try {
+            return valueOfBody(plan, args, written, queryExecutor);
+        } catch (final Exception e) {
+            rethrowDeferredConversion(args, e);
+            throw inBody(e);
         }
-        return null;
     }
 
-    /** What an expression with a function's arguments written into it answers, the parameters bound beside it. */
-    private Object valueOfBody(final String expression, final List<Parameter> params, final List<Object> args,
+    /** What the body's expression answers over a call's arguments, the parameters bound beside it. */
+    private Object valueOfBody(final SqlBodyPlan plan, final List<Object> args, final List<String> written,
                                final QueryExecutor queryExecutor) {
-        final List<TableColumn> cols = new ArrayList<>();
-        final List<Object> rowVals = new ArrayList<>();
+        final List<Parameter> params = plan.parameters();
+        final Expression expression = plan.expressionOver(written);
+        final List<Object> rowVals = new ArrayList<>(params.size());
         for (int i = 0; i < params.size() && i < args.size(); i++) {
-            cols.add(new TableColumn(
-                params.get(i).getName(), params.get(i).getDataType(), true, null, false, false, false));
             rowVals.add(args.get(i) instanceof DeferredConversion
                 ? new DeferredFault(((DeferredConversion) args.get(i)).getFailure()) : args.get(i));
         }
-        final ExpressionEvaluator eval = new ExpressionEvaluator(new Table("__UDF__", cols, false),
-            functionRegistry, queryExecutor.getCatalog(), queryExecutor);
-        return eval.evaluate(ExpressionEvaluator.parseShaped(expression), new Row(rowVals));
+        final Row row = new Row(rowVals);
+        if (!plan.readsNoQuery() || rowVals.size() != params.size()) {
+            // What a subquery answered is remembered for a query's rows, not for a function's calls.
+            return bodyEvaluator(params, rowVals.size(), queryExecutor).evaluate(expression, row);
+        }
+        final SqlBodyEvaluator kept = keptEvaluator(plan);
+        if (!kept.isOpen()) {
+            kept.open(bodyEvaluator(params, rowVals.size(), queryExecutor));
+        }
+        return kept.evaluate(expression, row);
+    }
+
+    /** What the body answers over its arguments as a row's columns, or {@link SqlBodyOverColumns#NOT_TAKEN}. */
+    private Object overColumns(final SqlBodyPlan plan, final List<Object> args, final List<Object> given,
+                               final List<DataType> argTypes, final QueryExecutor queryExecutor) {
+        return plan.readsOverColumns() ? keptEvaluator(plan).overColumns(plan, args, given, argTypes,
+            functionRegistry, queryExecutor) : SqlBodyOverColumns.NOT_TAKEN;
+    }
+
+    private SqlBodyEvaluator keptEvaluator(final SqlBodyPlan plan) {
+        SqlBodyEvaluator kept = bodyEvaluators.get(plan);
+        if (kept == null) {
+            kept = new SqlBodyEvaluator();
+            bodyEvaluators.put(plan, kept);
+        }
+        return kept;
+    }
+
+    /** An evaluator of a body's expression over a row of the function's first {@code bound} parameters. */
+    private ExpressionEvaluator bodyEvaluator(final List<Parameter> params, final int bound,
+                                              final QueryExecutor queryExecutor) {
+        final List<TableColumn> cols = new ArrayList<>(bound);
+        for (int i = 0; i < bound; i++) {
+            cols.add(new TableColumn(
+                params.get(i).getName(), params.get(i).getDataType(), true, null, false, false, false));
+        }
+        return new ExpressionEvaluator(new Table("__UDF__", cols, false), functionRegistry,
+            queryExecutor.getCatalog(), queryExecutor);
     }
 
     /**
@@ -1062,13 +1054,13 @@ final class UdfInvoker {
         return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
     }
 
-    /** Substitute each reference to a parameter in {@code body} with its argument written as SQL text that
-     *  answers the value again, of the parameter's type (see {@link SqlArgumentText}): every parameter in one
-     *  pass, and only where the body reads a value (see {@link ParameterReferences}). */
-    private String substituteParams(final String body, final List<Parameter> params, final List<Object> args,
-                                    final List<Object> given, final List<DataType> argTypes) {
-        final List<String> names = new ArrayList<>();
-        final List<String> bound = new ArrayList<>();
+    /**
+     * Each argument written as SQL text that answers the value again, of the parameter's type (see
+     * {@link SqlArgumentText}), which stands where the body reads the parameter.
+     */
+    private static List<String> argumentTexts(final List<Parameter> params, final List<Object> args,
+                                              final List<Object> given, final List<DataType> argTypes) {
+        final List<String> bound = new ArrayList<>(params.size());
         for (int i = 0; i < params.size() && i < args.size(); i++) {
             final Parameter param = params.get(i);
             final Object argVal = args.get(i);
@@ -1095,10 +1087,9 @@ final class UdfInvoker {
                     i >= given.size() || given.get(i) != argVal,
                     argTypes != null && i < argTypes.size() ? argTypes.get(i) : null);
             }
-            names.add(param.getName());
             bound.add(argStr);
         }
-        return ParameterReferences.bound(body, names, bound);
+        return bound;
     }
 
     private Object evaluateJavaFunction(final Function function, final List<Object> args) {

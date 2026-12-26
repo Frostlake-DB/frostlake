@@ -42,11 +42,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The object store Snowflake's driver moves a PUT's and a GET's files through: the part of Amazon S3's interface the
  * driver's client speaks - a bucket's objects listed by prefix, and an object's metadata, bytes and upload, whole or in
- * parts - over the transfers a statement's answer opened (see {@link StageTransfers}). An object's key is the
+ * parts - and what it speaks of Google Cloud Storage's, which differs in the names of the headers, over the transfers a statement's answer opened (see {@link StageTransfers}). An object's key is the
  * transfer's identifier and the file's name; the identifier, which only that answer gives away, is what admits a
  * request. A file that cannot be stored is refused with 400 or 404, which the driver reports at once, where it repeats
  * a request refused any other way.
@@ -65,7 +67,14 @@ final class StageObjectHandler implements HttpHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(StageObjectHandler.class);
     private static final String METADATA = "x-amz-meta-";
+    /** The prefix of an object's metadata in Google's interface. */
+    private static final String GOOGLE_METADATA = "x-goog-meta-";
+    /** The version Google's interface writes an object over, {@code 0} for none: the object is not to be there yet. */
+    private static final String GOOGLE_VERSION = "x-goog-if-generation-match";
     private static final String XML = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+
+    /** One range of an object's bytes, its last byte left out for the rest of the object. */
+    private static final Pattern RANGE = Pattern.compile("bytes=(\\d{1,18})-(\\d{0,18})");
 
     private final StageTransfers transfers;
 
@@ -197,17 +206,54 @@ final class StageObjectHandler implements HttpHandler {
         }
         try {
             final long size = describe(exchange.getResponseHeaders(), transfer, download, content);
-            exchange.sendResponseHeaders(200, size == 0 ? -1 : size);
-            if (size > 0) {
+            final long[] range = range(exchange.getRequestHeaders().getFirst("Range"), size);
+            final long length = range == null ? size : range[1] - range[0] + 1;
+            if (range != null) {
+                exchange.getResponseHeaders().set("Content-Range", "bytes " + range[0] + "-" + range[1] + "/" + size);
+            }
+            exchange.sendResponseHeaders(range == null ? 200 : 206, length == 0 ? -1 : length);
+            if (length > 0) {
                 try (InputStream plain = Files.newInputStream(content.file());
                      InputStream sent = transfer.masterKey() == null ? plain
                          : StageCipher.encrypting(plain, download.fileKey(), download.iv());
                      OutputStream out = exchange.getResponseBody()) {
-                    sent.transferTo(out);
+                    if (range == null) {
+                        sent.transferTo(out);
+                    } else {
+                        sent.skipNBytes(range[0]);
+                        copy(sent, out, length);
+                    }
                 }
             }
         } finally {
             Files.deleteIfExists(content.file());
+        }
+    }
+
+    /**
+     * The part of an object a request asks for, its first and last byte; null for the whole of it, as for a request
+     * whose range is none this store reads or lies past the object's end.
+     */
+    private static long[] range(final String written, final long size) {
+        final Matcher range = RANGE.matcher(written == null ? "" : written.trim());
+        if (!range.matches()) {
+            return null;
+        }
+        final long first = Long.parseLong(range.group(1));
+        final long last = range.group(2).isEmpty() ? size - 1 : Math.min(Long.parseLong(range.group(2)), size - 1);
+        return first > last ? null : new long[] {first, last};
+    }
+
+    private static void copy(final InputStream from, final OutputStream to, final long length) throws IOException {
+        final byte[] buffer = new byte[1 << 16];
+        long left = length;
+        while (left > 0) {
+            final int read = from.read(buffer, 0, (int) Math.min(buffer.length, left));
+            if (read < 0) {
+                throw new IOException("The file ended " + left + " bytes early");
+            }
+            to.write(buffer, 0, read);
+            left -= read;
         }
     }
 
@@ -219,6 +265,7 @@ final class StageObjectHandler implements HttpHandler {
         headers.set("ETag", "\"" + tag(transfer, download, content.file()) + "\"");
         if (content.digest() != null) {
             headers.set(METADATA + DIGEST, content.digest());
+            headers.set(GOOGLE_METADATA + DIGEST, content.digest());
         }
         if (encrypted) {
             headers.set(METADATA + KEY, StageCipher.wrap(download.fileKey(), transfer.masterKey()));
@@ -252,6 +299,10 @@ final class StageObjectHandler implements HttpHandler {
             }
             exchange.getResponseHeaders().set("ETag", "\"" + UUID.randomUUID() + "\"");
             exchange.sendResponseHeaders(200, -1);
+        } else if ("PUT".equals(method) && "0".equals(exchange.getRequestHeaders().getFirst(GOOGLE_VERSION))
+                && transfers.existing(transfer, name).containsKey(name)) {
+            exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+            refuse(exchange, 412, "PreconditionFailed", "At least one of the pre-conditions you specified did not hold.");
         } else if ("PUT".equals(method)) {
             final Map<String, String> metadata = metadata(exchange.getRequestHeaders());
             transfers.store(transfer, name, Collections.singletonList(received(exchange)), metadata);
@@ -302,6 +353,8 @@ final class StageObjectHandler implements HttpHandler {
             final String name = header.getKey() == null ? "" : header.getKey().toLowerCase(Locale.ROOT);
             if (name.startsWith(METADATA) && !header.getValue().isEmpty()) {
                 metadata.put(name.substring(METADATA.length()), header.getValue().get(0));
+            } else if (name.startsWith(GOOGLE_METADATA) && !header.getValue().isEmpty()) {
+                metadata.put(name.substring(GOOGLE_METADATA.length()), header.getValue().get(0));
             }
         }
         return metadata;

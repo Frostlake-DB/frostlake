@@ -85,7 +85,7 @@ public final class DuplicateRowRefusal {
     }
 
     /**
-     * The refusal naming one target row.
+     * The refusal naming one target row, its masked columns as the session sees them.
      *
      * @param target the table written to
      * @param row    the target row several source rows joined
@@ -102,7 +102,8 @@ public final class DuplicateRowRefusal {
             if (i > 0) {
                 text.append(", ");
             }
-            text.append(stored(row.getValues().get(i), i < columns.size() ? columns.get(i).getDataType() : null));
+            // A masked cell whose policy faulted raises the fault: the row is the one the session sees.
+            text.append(stored(DeferredFault.read(row.getValues().get(i)), i < columns.size() ? columns.get(i).getDataType() : null));
         }
         return text.append(']').toString();
     }

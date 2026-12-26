@@ -344,8 +344,8 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
                 + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        engine.execute("EXPLAIN CREATE MATERIALIZED VIEW ew AS SELECT a, b FROM et WHERE a > 0");
-        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EW} > Filter{ET.A > 0} > "
+        engine.execute("EXPLAIN CREATE MATERIALIZED VIEW ew AS SELECT a, b FROM et WHERE a > 1");
+        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EW} > Filter{ET.A > 1} > "
                 + "TableScan[TEST_DB.TEST_SCHEMA.ET]{METADATA$PARTITION_NAME, A, B}",
             "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
                 + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
@@ -502,10 +502,10 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "EXPLAIN SHOW TABLES;");
         assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of "
                 + "rows deleted|null|null|null ;; 1|1|[0]|Merge|TEST_DB.TEST_SCHEMA.ET|null|null|null|null|null ;; "
-                + "1|2|[1]|InnerJoin|null|null|null|null|null|null ;; "
-                + "1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.EU|null|null|0|0|0 ;; "
-                + "1|4|[2]|JoinFilter|null|null|null|null|null|null ;; "
-                + "1|5|[4]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|null|1|1|1024",
+                + "1|2|[1]|InnerJoin|null|null|joinKey: (EU.A = ET.A)|null|null|null ;; "
+                + "1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.EU|null|A|0|0|0 ;; "
+                + "1|4|[2]|JoinFilter|null|null|joinKey: (EU.A = ET.A)|null|null|null ;; "
+                + "1|5|[4]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|A|1|1|1024",
             "EXPLAIN MERGE INTO et USING eu ON et.a = eu.a WHEN MATCHED THEN DELETE");
         assertAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; 1|0|null|Result|null|null|null|null|null|"
                 + "null ;; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.EU|null|null|null ;; 1|2|[1]|"

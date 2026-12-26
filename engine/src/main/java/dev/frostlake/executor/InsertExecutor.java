@@ -195,6 +195,10 @@ final class InsertExecutor {
                         final String exprText = executor.getOriginalText(expr);
                         final Expression parsed = parsedValueOrNull(exprText);
                         ValuesRefusedFunctions.judgeRoutineArguments(evaluator, parsed, expr.getStart());
+                        if (ValuesRefusedFunctions.holdsOne(parsed)) {
+                            ValuesRefusedFunctions.judgeEarlierItems(evaluator, tuple.valueList().booleanExpr(),
+                                expr.getStart());
+                        }
                         rejectSemiStructuredValueExpression(exprText, evaluator, expr.getStart());
                         cells.add(parsed);
                         types.add(valueStaticType(parsed, evaluator));
@@ -271,6 +275,7 @@ final class InsertExecutor {
                         } finally {
                             ExpressionSource.end(displaced);
                         }
+                        QueryMemory.chargeValue(value, null);
                         computed.add(value);
                         position++;
                     }
@@ -1024,7 +1029,7 @@ final class InsertExecutor {
                 rowValues.add(executor.insertColumnValue(cols.get(c), fullyQualifiedName, null, table, rowValues));
             }
         }
-        return new Row(rowValues);
+        return QueryMemory.chargeMade(new Row(rowValues), values);
     }
 
     /**
@@ -1306,7 +1311,9 @@ final class InsertExecutor {
                     if (into.expressionList() != null) {
                         values = new ArrayList<>();
                         for (final FrostlakeParser.ExpressionContext exprCtx : into.expressionList().expression()) {
-                            values.add(routedValue(exprCtx, sourceTable, srcRow));
+                            final Object computed = routedValue(exprCtx, sourceTable, srcRow);
+                            QueryMemory.chargeValue(computed, srcRow);
+                            values.add(computed);
                         }
                     } else {
                         values = srcRow.getValues();

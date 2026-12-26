@@ -51,6 +51,8 @@ public class DatabaseSnapshot implements Serializable {
     public String owner;
     /** The primary database a secondary replicates, as written; null for any other database and in an older snapshot. */
     public String replicaOf;
+    /** The share the database was made from; null for any other database and in an older snapshot. */
+    public String sharedFrom;
     /**
      * The identities a secondary database's tables and tags took in its account, by the primary's; null for any
      * other database and in an older snapshot.

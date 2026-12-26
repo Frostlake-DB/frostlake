@@ -35,6 +35,7 @@ final class PlanSelect {
     private final List<String> aggregates = new ArrayList<>();
     private final List<String> groupKeys = new ArrayList<>();
     private final List<String> windows = new ArrayList<>();
+    private final List<String> handlers = new ArrayList<>();
     private PlanNode aggregate;
     private PlanNode window;
 
@@ -63,6 +64,13 @@ final class PlanSelect {
         windows.addAll(printed.getWindows());
     }
 
+    /** Leaves the aggregate calls out of the Aggregate, which nobody reads: it lists its keys alone. */
+    void leaveAggregatesOut() {
+        aggregateKeys.clear();
+        aggregates.clear();
+        render();
+    }
+
     /**
      * Takes the window calls a select item named by its alias computes.
      *
@@ -70,6 +78,20 @@ final class PlanSelect {
      */
     void collectWindows(final List<String> computed) {
         windows.addAll(computed);
+    }
+
+    /**
+     * Records the handler functions the select list calls.
+     *
+     * @param called their names, in the order met
+     */
+    void calls(final Set<String> called) {
+        handlers.clear();
+        handlers.addAll(called);
+    }
+
+    List<String> getHandlers() {
+        return handlers;
     }
 
     void groupBy(final String key) {

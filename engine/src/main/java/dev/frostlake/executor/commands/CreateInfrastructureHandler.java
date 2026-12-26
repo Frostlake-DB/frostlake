@@ -27,6 +27,7 @@ import dev.frostlake.executor.StageDirectoryRefresh;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StorageIntegrationReference;
 import dev.frostlake.executor.WarehouseReference;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.copy.StreamingDataSource;
 import dev.frostlake.executor.expressions.TaskConditionWalk;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
@@ -210,8 +211,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
             if (ctx.tagList() != null) {
                 InlineTags.apply(task, ctx.tagList(), queryExecutor);
             }
-            if (ctx.taskContacts() != null) {
-                TaskContacts.apply(task, ctx.taskContacts(), catalog);
+            if (ctx.attachedContacts() != null) {
+                AttachedContacts.apply(task, "TASK", ctx.attachedContacts(), catalog);
             }
             if (orAlter && hasTaskNamed(schema, taskName)) {
                 // The task there becomes what the statement writes: a property it leaves out is unset, while its
@@ -597,11 +598,11 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 // A bound given twice was refused with the statement's other repeats (see WrittenPropertyRepeats).
                 for (final FrostlakeParser.SequenceOptionContext optionCtx : ctx.sequenceOptions().sequenceOption()) {
                     if (optionCtx.START() != null) {
-                        final long value = Long.parseLong(optionCtx.INTEGER_LITERAL().getText());
-                        startValue = optionCtx.MINUS() != null ? -value : value;
+                        startValue = WrittenInteger.longOfProperty((optionCtx.MINUS() != null ? "-" : "")
+                            + optionCtx.INTEGER_LITERAL().getText(), "SEQUENCE_START");
                     } else if (optionCtx.INCREMENT() != null) {
-                        final long value = Long.parseLong(optionCtx.INTEGER_LITERAL().getText());
-                        increment = optionCtx.MINUS() != null ? -value : value;
+                        increment = WrittenInteger.longOfProperty((optionCtx.MINUS() != null ? "-" : "")
+                            + optionCtx.INTEGER_LITERAL().getText(), "SEQUENCE_INCREMENT");
                         // A zero step refuses with the single-quoted property shape; negatives run.
                         if (increment == 0L) {
                             throw new RuntimeException(SqlCompilationError.invalidValueForProperty(
@@ -677,9 +678,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
         String instanceFamily = null;
         for (final FrostlakeParser.ComputePoolOptionContext option : ctx.computePoolOption()) {
             if (option.MIN_NODES() != null) {
-                minNodes = Integer.valueOf(option.INTEGER_LITERAL().getText());
+                minNodes = WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "MIN_NODES");
             } else if (option.MAX_NODES() != null) {
-                maxNodes = Integer.valueOf(option.INTEGER_LITERAL().getText());
+                maxNodes = WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "MAX_NODES");
             } else if (option.INSTANCE_FAMILY() != null) {
                 instanceFamily = getText(option.identifier()).toUpperCase(Locale.ROOT);
             } else if (option.AUTO_RESUME() != null) {
@@ -689,7 +690,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                     pool.setState(ComputePoolState.SUSPENDED);
                 }
             } else if (option.AUTO_SUSPEND_SECS() != null) {
-                pool.setAutoSuspendSecs(Integer.parseInt(option.INTEGER_LITERAL().getText()));
+                pool.setAutoSuspendSecs(WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "AUTO_SUSPEND_SECS"));
             } else if (option.COMMENT() != null) {
                 pool.setComment(ddl.extractStringLiteral(option.STRING_LITERAL()));
             } else if (option.PLACEMENT_GROUP() != null) {
@@ -962,6 +963,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         if (properties == null) {
             return;
         }
+        StageValueShapes.require(properties.stageOption());
         String url = properties.URL() != null && properties.STRING_LITERAL() != null
             ? ddl.extractStringLiteral(properties.STRING_LITERAL()) : null;
         final List<ParserRuleContext> credentials = new ArrayList<>();
@@ -1039,6 +1041,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             Integration storageIntegration = null;
             String endpoint = null;
             boolean credentials = false;
+            String awsKeyId = null;
             StageDirectoryOptions directory = null;
             Boolean privateLink = null;
             final Map<String, String> formatOptions = new LinkedHashMap<>();
@@ -1159,7 +1162,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
                         }
                         if ("CREDENTIALS".equals(key) || "STORAGE_INTEGRATION".equals(key)) {
                             sawCloudAccessOption = true;
-                            credentials = credentials || "CREDENTIALS".equals(key);
+                            if ("CREDENTIALS".equals(key)) {
+                                credentials = true;
+                                awsKeyId = StageCredentials.awsKeyId(option.parenOptionList());
+                            }
                         } else if ("DIRECTORY".equals(key)) {
                             directory = StageDirectoryOptions.read(option.parenOptionList(), true);
                         } else if ("COPY_OPTIONS".equals(key) && option.parenOptionList() != null) {
@@ -1224,6 +1230,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 existing.getCopyOptions().putAll(copyOptions);
                 existing.setEncryptionType(judgedEncryption == null ? null : judgedEncryption.type());
                 existing.setCredentials(credentials);
+                existing.setAwsKeyId(awsKeyId);
                 existing.setEndpoint(endpoint);
                 existing.setStorageIntegration(storageIntegration == null ? null : storageIntegration.getName());
                 existing.setEncryptionKey(judgedEncryption != null && judgedEncryption.key());
@@ -1269,6 +1276,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             created.getCopyOptions().putAll(copyOptions);
             created.setEncryptionType(judgedEncryption == null ? null : judgedEncryption.type());
             created.setCredentials(credentials);
+            created.setAwsKeyId(awsKeyId);
             created.setEndpoint(endpoint);
             created.setStorageIntegration(storageIntegration == null ? null : storageIntegration.getName());
             created.setEncryptionKey(judgedEncryption != null && judgedEncryption.key());

@@ -1722,19 +1722,7 @@ final class ValueRangeInferencer {
         final QueryExecutor queryExecutor = visitor.getQueryExecutor();
         final FrostlakeParser.SelectStatementContext parsed = queryExecutor == null ? null
             : queryExecutor.subqueryStatement(subquery.getSubquery());
-        if (parsed == null || parsed.withClause() != null || !parsed.setOperator().isEmpty()
-                || parsed.orderByClause() != null || parsed.limitClause() != null || parsed.fetchClause() != null) {
-            return null;
-        }
-        final FrostlakeParser.SelectClauseContext select = parsed.selectOperand(0).selectClause();
-        if (select == null || select.tableExpression() != null || select.whereClause() != null
-                || select.topClause() != null || select.connectByClause() != null || select.groupByClause() != null
-                || select.havingClause() != null || select.qualifyClause() != null
-                || select.selectList().selectItem().size() != 1) {
-            return null;
-        }
-        final FrostlakeParser.ExpressionContext value =
-            SelectItemAccessors.getItemValueExpr(select.selectList().selectItem(0));
+        final FrostlakeParser.ExpressionContext value = parsed == null ? null : SelectItemAccessors.fromlessItem(parsed);
         return value == null ? null : ExpressionEvaluator.parse(ParseTreeText.getOriginalText(value));
     }
 

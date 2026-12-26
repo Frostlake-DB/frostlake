@@ -38,4 +38,20 @@ public class CopyTransformationAliasTest extends MeasuredCellsTestSupport {
         assertAnswer("1|one ;; 2|two", "SELECT id, name FROM cta_home ORDER BY id");
         assertAnswer("1|on ;; 2|tw", "SELECT id, name FROM cta_home2 ORDER BY id");
     }
+
+    /** The stage may be written in quotes, a quoted name and a path with a blank in it among them. */
+    @Test
+    public void aQuotedStageIsReadAsABareOne() {
+        engine.execute("CREATE STAGE \"cta Low\" FILE_FORMAT = (TYPE = CSV SKIP_HEADER = 1)");
+        engine.execute("COPY INTO '@\"cta Low\"/sp ace/f1.csv' FROM (SELECT * FROM VALUES ('1', 'one'), ('2', 'two') "
+            + "ORDER BY 1) FILE_FORMAT = (TYPE = CSV COMPRESSION = NONE) HEADER = TRUE SINGLE = TRUE");
+        engine.execute("CREATE TABLE cta_q (id INT, name VARCHAR)");
+        engine.execute("COPY INTO IDENTIFIER('cta_q') (\"ID\", \"NAME\") FROM (SELECT $1 AS \"ID\", $2 AS \"NAME\" "
+            + "FROM '@\"cta Low\"') FORCE = TRUE");
+        engine.execute("COPY INTO cta_q FROM (SELECT t.$1, t.$2 FROM '@\"cta Low\"/sp ace/' t) FORCE = TRUE");
+        engine.execute("COPY INTO cta_q FROM '@\"cta Low\"/sp ace/f1.csv' FORCE = TRUE");
+        assertEngineAnswer("1|one|3 ;; 2|two|3", "SELECT id, name, COUNT(*) FROM cta_q GROUP BY ALL ORDER BY id");
+        assertEngineAnswer("REFUSED SQL compilation error: | invalid URL prefix found in: 'x'",
+            "COPY INTO cta_q FROM (SELECT $1, $2 FROM 'x')");
+    }
 }

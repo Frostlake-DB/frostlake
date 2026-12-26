@@ -136,7 +136,16 @@ public final class AlterStatementAnchor {
                 || statement.ddlStatement().alterStatement() == null) {
             return null;
         }
-        return linesOf(statement.ddlStatement().alterStatement(), stream, word, true);
+        final FrostlakeParser.AlterStatementContext alter = statement.ddlStatement().alterStatement();
+        if (alter.schemaAction() != null && alter.schemaAction().tagSet() != null) {
+            // ALTER SCHEMA s SET TAG t = 'a' SELECT 1 names the TAG, then the tag (live-verified).
+            final FrostlakeParser.TagSetContext tags = alter.schemaAction().tagSet();
+            final List<Token> lines = new ArrayList<>();
+            lines.add(tags.TAG().getSymbol());
+            lines.add(tags.tagAssign(0).getStart());
+            return lines;
+        }
+        return linesOf(alter, stream, word, true);
     }
 
     /**
@@ -154,6 +163,11 @@ public final class AlterStatementAnchor {
         if (tagged != null) {
             return tagged;
         }
+        final Token untagged = modelTagUnset(alter, reported);
+        if (untagged != null) {
+            lines.add(untagged);
+            return lines;
+        }
         final TerminalNode kind = alter.ROLE() != null ? alter.ROLE()
             : alter.STREAM() != null ? alter.STREAM() : alter.FILE();
         if (kind != null) {
@@ -162,6 +176,11 @@ public final class AlterStatementAnchor {
             if (next != null) {
                 lines.add(next);
             }
+            return lines;
+        }
+        final Token releaseTail = after ? afterReleaseLabel(alter, stream) : null;
+        if (releaseTail != null) {
+            lines.add(releaseTail);
             return lines;
         }
         final Token policyWord = after && alter.policyAction() != null && alter.policyAction().BODY() != null
@@ -273,6 +292,30 @@ public final class AlterStatementAnchor {
             }
         }
         return lines;
+    }
+
+    /**
+     * The word written after a package version's complete label, or null: {@code ALTER APPLICATION PACKAGE x ADD
+     * VERSION v USING '@s/p' LABEL = 'l' junk} is refused at the word (live-verified).
+     */
+    private static Token afterReleaseLabel(final FrostlakeParser.AlterStatementContext alter, final TokenStream stream) {
+        final FrostlakeParser.ApplicationPackageReleaseContext release = alter.applicationPackageRelease();
+        return release == null || release.releaseLabel() == null || release.releaseLabel().STRING_LITERAL() == null ? null
+            : nextSpoken(stream, release.releaseLabel().getStop().getTokenIndex());
+    }
+
+    /**
+     * The first name of a model's UNSET TAG list where a fault follows the list, or null: the TAG reads as a
+     * property's name there as it does after a SET, so {@code ALTER MODEL m UNSET TAG t COMMENT} is refused at the
+     * tag (live-verified).
+     */
+    private static Token modelTagUnset(final FrostlakeParser.AlterStatementContext alter, final Token reported) {
+        final FrostlakeParser.TagUnsetContext tags =
+            alter.unmodelledAlterAction() == null ? null : alter.unmodelledAlterAction().tagUnset();
+        return tags == null || tags.exception != null || tags.qualifiedName().isEmpty() || tags.getStop() == null
+            || alter.unmodelledCommentKind() == null
+            || !UnmodelledKindWords.is(alter.unmodelledCommentKind().model, "MODEL")
+            || reported.getTokenIndex() <= tags.getStop().getTokenIndex() ? null : tags.qualifiedName(0).getStart();
     }
 
     /** The RENAME a statement's action opens with, or null when its action is another. */

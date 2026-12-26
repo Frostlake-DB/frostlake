@@ -60,6 +60,10 @@ public class TableColumn implements Taggable {
     // attached without USING.
     private List<String> maskingPolicyArguments = new ArrayList<>();
     private String projectionPolicyName;  // qualified name of attached projection policy, or null
+    // Set only on the column of a view or a dynamic table as a query reads it: the object's name in full, which a
+    // masking policy's tag functions read, and why reading the column is refused where its tags give it no one policy.
+    private String maskedOn;
+    private String maskingRefusal;
 
     // Object tags applied via ALTER TABLE ... ALTER COLUMN ... SET TAG (canonical upper-cased name -> value)
     private final Map<String, String> tags = new HashMap<>();
@@ -909,6 +913,38 @@ public class TableColumn implements Taggable {
      */
     public List<String> getMaskingPolicyArguments() {
         return new ArrayList<>(maskingPolicyArguments);
+    }
+
+    /** The view or dynamic table whose column this is as a query reads it, named in full; null for any other column. */
+    public String getMaskedOn() {
+        return maskedOn;
+    }
+
+    /** The refusal reading this column raises, as its tags give it no one policy it can use; null where they do. */
+    public String getMaskingRefusal() {
+        return maskingRefusal;
+    }
+
+    /**
+     * Masks a column of a relation as the column of a view or a dynamic table its tags mask.
+     *
+     * @param object    the view or the dynamic table, named in full
+     * @param policy    the policy's name in full
+     * @param arguments the columns its parameters read, the column itself first
+     * @param refusal   the refusal reading the column raises instead, or null
+     */
+    public void maskAs(final String object, final String policy, final List<String> arguments, final String refusal) {
+        beforeChange();
+        this.maskedOn = object;
+        this.maskingPolicyName = policy;
+        this.maskingPolicyArguments = new ArrayList<>(arguments);
+        this.maskingRefusal = refusal;
+    }
+
+    /** Sets what {@link #getMaskedOn} answers. */
+    public void setMaskedOn(final String object) {
+        beforeChange();
+        this.maskedOn = object;
     }
 
     public void setMaskingPolicyArguments(final List<String> columns) {

@@ -39,9 +39,7 @@ public class QueryMemoryLimitTest {
 
     private void start(final int limitMb) {
         final EngineConfig config = new EngineConfig();
-        if (limitMb > 0) {
-            config.setProperty(EngineConfig.PROP_QUERY_MEMORY_LIMIT_MB, String.valueOf(limitMb));
-        }
+        config.setProperty(EngineConfig.PROP_QUERY_MEMORY_LIMIT_MB, String.valueOf(limitMb));
         engine = new DatabaseEngine(config);
         engine.execute("CREATE DATABASE MEM_DB");
         engine.execute("USE SCHEMA MEM_DB.PUBLIC");

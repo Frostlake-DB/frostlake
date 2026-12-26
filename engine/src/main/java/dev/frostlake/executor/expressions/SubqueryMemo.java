@@ -17,6 +17,7 @@
 package dev.frostlake.executor.expressions;
 
 import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.ResultSet;
 
 import java.util.HashMap;
@@ -71,6 +72,7 @@ public class SubqueryMemo {
 
     public void recordUncorrelated(final String subquery, final List<ResultSet> result) {
         uncorrelatedResults.put(subquery, result);
+        QueryMemory.keep();
     }
 
     public void recordCorrelated(final String subquery) {
@@ -107,6 +109,7 @@ public class SubqueryMemo {
      */
     public void recordKeySet(final String subquery, final PreparedKeySet keys) {
         keySets.put(subquery, keys);
+        QueryMemory.keep();
     }
 
     /** Prepared IN-membership index for an uncorrelated subquery, or {@code null} if not yet built. */
@@ -116,6 +119,7 @@ public class SubqueryMemo {
 
     public void recordInSet(final String subquery, final PreparedInSet set) {
         inSets.put(subquery, set);
+        QueryMemory.keep();
     }
 
     /**
@@ -132,6 +136,7 @@ public class SubqueryMemo {
      */
     public void recordKeyedValues(final String subquery, final PreparedKeyedValues values) {
         keyedValues.put(subquery, values);
+        QueryMemory.keep();
     }
 
     /**
@@ -148,6 +153,7 @@ public class SubqueryMemo {
      */
     public void recordKeyedMembers(final String subquery, final PreparedKeyedMembers members) {
         keyedMembers.put(subquery, members);
+        QueryMemory.keep();
     }
 
     /**
@@ -165,6 +171,7 @@ public class SubqueryMemo {
      */
     public void recordKeyedRows(final String subquery, final PreparedKeyedRows rows) {
         keyedRows.put(subquery, rows);
+        QueryMemory.keep();
     }
 
     /**

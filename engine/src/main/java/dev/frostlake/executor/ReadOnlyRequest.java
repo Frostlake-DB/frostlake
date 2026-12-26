@@ -259,6 +259,30 @@ public final class ReadOnlyRequest {
         return null;
     }
 
+    /**
+     * Whether a query's text changes, by what it calls, what the write-ahead log has no other record of: a TO_QUERY
+     * may run a procedure, and most system functions that act on the server change its state. SYSTEM$SET_RETURN_VALUE
+     * changes the running task's, which the record of the run holds.
+     *
+     * @param sql the text
+     * @return true when it calls one of them
+     */
+    static boolean actsUnrecorded(final String sql) {
+        for (final Token token : tokens(sql)) {
+            if (runsQueryText(token)) {
+                return true;
+            }
+            if (token.getType() == FrostlakeLexer.SYSTEM_FUNC) {
+                final String name = token.getText().toUpperCase(Locale.ROOT);
+                if (!"SYSTEM$SET_RETURN_VALUE".equals(name)
+                        && (ACTING.contains(name) || !SystemFunctionNames.contains(name))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Whether the word at a place is called: the next token but for comments and spaces is a parenthesis. */
     private static boolean opensCall(final List<Token> tokens, final int at) {
         for (int i = at + 1; i < tokens.size(); i++) {

@@ -23,6 +23,7 @@ import dev.frostlake.executor.expressions.BindVariableExpression;
 import dev.frostlake.executor.expressions.CallOrdinalWalk;
 import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.executor.expressions.ColumnReferenceExpression;
+import dev.frostlake.executor.expressions.DmlTargetScope;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionCollation;
 import dev.frostlake.executor.expressions.ExpressionEvaluatorVisitor;
@@ -71,6 +72,7 @@ public class ExpressionEvaluator {
     private Map<String, Object> outerLateralContext;
     private boolean scopeOpaqueToSubqueries;
     private boolean correlationsPlanned;
+    private DmlTargetScope dmlTarget;
     private Map<String, Table> multiTableAliasToTable;
     private List<Table> multiTableAllTables;
     private Table declaredTypeBase;
@@ -159,6 +161,16 @@ public class ExpressionEvaluator {
     }
 
     /**
+     * Declares that this evaluator computes the values of an UPDATE joining sources or of a MERGE: an EXISTS over a
+     * source's column is TRUE or FALSE, where one over the target's own column may be NULL (live-verified).
+     *
+     * @param target the statement's target
+     */
+    public void setDmlTarget(final DmlTargetScope target) {
+        this.dmlTarget = target;
+    }
+
+    /**
      * Provide a multi-table (JOIN) resolution context so a parsed Expression can be evaluated
      * directly over joined rows with alias-aware column resolution. Set once per query.
      */
@@ -239,6 +251,7 @@ public class ExpressionEvaluator {
         visitor.setLateralContext(outerLateralContext);
         visitor.setScopeOpaqueToSubqueries(scopeOpaqueToSubqueries);
         visitor.setCorrelationsPlanned(correlationsPlanned);
+        visitor.setDmlTarget(dmlTarget);
         if (multiTableAllTables != null) {
             visitor.setMultiTableContext(multiTableAliasToTable, multiTableAllTables);
         }
@@ -255,7 +268,15 @@ public class ExpressionEvaluator {
         // An earlier select item's alias is typed from that item while a row is read too (SYSTEM$TYPEOF of it).
         visitor.setOutputAliasTypes(outputAliasTypes);
         visitor.setOutputAliasRanges(outputAliasRanges);
-        return expression.accept(visitor);
+        final MemoryMark mark = QueryMemory.beginExpression();
+        if (mark == null) {
+            return expression.accept(visitor);
+        }
+        try {
+            return expression.accept(visitor);
+        } finally {
+            QueryMemory.backTo(mark);
+        }
     }
 
     /**
@@ -363,6 +384,11 @@ public class ExpressionEvaluator {
      */
     public boolean filtersEveryRow(final Expression predicate) {
         return preparedVisitor().filtersEveryRow(predicate);
+    }
+
+    /** Refuses a VALUES item that is a date part's word alone (see ExpressionEvaluatorVisitor#rejectBareDateUnit). */
+    public void rejectBareDateUnit(final Expression item) {
+        preparedVisitor().rejectBareDateUnit(item);
     }
 
     /**
@@ -621,6 +647,7 @@ public class ExpressionEvaluator {
         reusableVisitor.setDeclaredTypeBase(declaredTypeBase, declaredTypeAliasToTable, declaredTypeAllTables);
         reusableVisitor.setScopeOpaqueToSubqueries(scopeOpaqueToSubqueries);
         reusableVisitor.setCorrelationsPlanned(correlationsPlanned);
+        reusableVisitor.setDmlTarget(dmlTarget);
         reusableVisitor.setScopeExemptNames(scopeExemptNames);
         reusableVisitor.setWhereAliasRefusals(whereAggregateAliases, whereWindowAliases);
         reusableVisitor.setOutputScopeNames(outputScopeNames);
@@ -1382,6 +1409,7 @@ public class ExpressionEvaluator {
         if (cached != null) {
             return cached;
         }
+        QueryMemory.requireRoomToRead(expression);
         // The ANTLR grammar + ExpressionAstBuilder is the sole parser. A parse failure here means
         // a genuinely malformed expression or a construct not modeled by the builder; let it
         // propagate rather than silently producing a wrong AST.

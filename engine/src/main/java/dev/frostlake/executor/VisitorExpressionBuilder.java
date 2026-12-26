@@ -586,7 +586,7 @@ public class VisitorExpressionBuilder {
             final String operator = unaryCtx.op.getText();
 
             if (operator.equals("-") && operand instanceof Number) {
-                if (operand instanceof Long) {
+                if (operand instanceof Long && ((Long) operand).longValue() != Long.MIN_VALUE) {
                     return -((Long) operand);
                 } else if (operand instanceof Integer) {
                     return -((Integer) operand);

@@ -48,6 +48,7 @@ import dev.frostlake.values.VariantValue;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -120,7 +121,7 @@ public final class SetOperations {
             final List<Row> result = new ArrayList<>(leftRows.size() + rightRows.size());
             result.addAll(leftRows);
             for (final Row row : rightRows) {
-                result.add(row.again());
+                result.add(QueryMemory.chargeShared(row.again()));
             }
             return result;
         }
@@ -130,13 +131,13 @@ public final class SetOperations {
         final List<Row> result = new ArrayList<>();
         final Set<List<Object>> seen = new HashSet<>();
         for (final Row row : leftRows) {
-            if (seen.add(rowKey(row, coercions))) {
-                result.add(row);
+            if (QueryMemory.addKey(seen, rowKey(row, coercions), null)) {
+                result.add(QueryMemory.passedOn(row));
             }
         }
         for (final Row row : rightRows) {
-            if (seen.add(rowKey(row, coercions))) {
-                result.add(row);
+            if (QueryMemory.addKey(seen, rowKey(row, coercions), null)) {
+                result.add(QueryMemory.passedOn(row));
             }
         }
         return result;
@@ -240,7 +241,7 @@ public final class SetOperations {
                 }
                 replaced.set(i, coerced);
             }
-            converted.add(replaced == null ? row : new Row(replaced));
+            converted.add(replaced == null ? row : QueryMemory.charge(new Row(replaced), row));
         }
         return converted;
     }
@@ -370,7 +371,7 @@ public final class SetOperations {
                     if (converted != value) {
                         final List<Object> replaced = new ArrayList<>(row.getValues());
                         replaced.set(col, converted);
-                        rows.set(r, new Row(replaced));
+                        rows.set(r, QueryMemory.charge(new Row(replaced), rows.get(r)));
                     }
                 }
             }
@@ -443,7 +444,7 @@ public final class SetOperations {
                 }
                 final List<Object> replaced = new ArrayList<>(row.getValues());
                 replaced.set(col, converted);
-                rows.set(r, new Row(replaced));
+                rows.set(r, QueryMemory.charge(new Row(replaced), rows.get(r)));
             }
         }
     }
@@ -495,7 +496,7 @@ public final class SetOperations {
                     if (col < row.getValues().size() && row.getValue(col) instanceof LocalDate) {
                         final List<Object> replaced = new ArrayList<>(row.getValues());
                         replaced.set(col, toUnifiedColumnValue(row.getValue(col), target));
-                        rows.set(r, new Row(replaced));
+                        rows.set(r, QueryMemory.charge(new Row(replaced), rows.get(r)));
                     }
                 }
             }
@@ -907,7 +908,7 @@ public final class SetOperations {
                 final List<Object> key = rowKey(leftRow, coercions);
                 final Integer remaining = rightCounts.get(key);
                 if (remaining != null && remaining > 0) {
-                    result.add(leftRow);
+                    result.add(QueryMemory.passedOn(leftRow));
                     rightCounts.put(key, remaining - 1);
                 }
             }
@@ -917,8 +918,8 @@ public final class SetOperations {
             final Set<List<Object>> seen = new HashSet<>();
             for (final Row leftRow : leftRows) {
                 final List<Object> key = rowKey(leftRow, coercions);
-                if (rightKeys.contains(key) && seen.add(key)) {
-                    result.add(leftRow);
+                if (rightKeys.contains(key) && QueryMemory.addKey(seen, key, null)) {
+                    result.add(QueryMemory.passedOn(leftRow));
                 }
             }
         }
@@ -965,7 +966,7 @@ public final class SetOperations {
                 if (remaining != null && remaining > 0) {
                     rightCounts.put(key, remaining - 1);
                 } else {
-                    result.add(leftRow);
+                    result.add(QueryMemory.passedOn(leftRow));
                 }
             }
         } else {
@@ -974,8 +975,8 @@ public final class SetOperations {
             final Set<List<Object>> seen = new HashSet<>();
             for (final Row leftRow : leftRows) {
                 final List<Object> key = rowKey(leftRow, coercions);
-                if (!rightKeys.contains(key) && seen.add(key)) {
-                    result.add(leftRow);
+                if (!rightKeys.contains(key) && QueryMemory.addKey(seen, key, null)) {
+                    result.add(QueryMemory.passedOn(leftRow));
                 }
             }
         }
@@ -1005,12 +1006,17 @@ public final class SetOperations {
         if (!anyCollation(collations)) {
             final List<Row> distinctRows = new ArrayList<>();
             final Set<List<Object>> seen = new HashSet<>();
+            Map<List<Object>, List<Object>> leastOffsets = null;
             for (final Row row : rows) {
-                if (seen.add(rowKey(row, coercions))) {
+                final List<Object> key = rowKey(row, coercions);
+                if (QueryMemory.addKey(seen, key, null)) {
                     distinctRows.add(row);
+                } else if (holdsInstant(key)) {
+                    leastOffsets = leastOffsets == null ? new HashMap<List<Object>, List<Object>>() : leastOffsets;
+                    keepLeastOffsets(leastOffsets, key, row);
                 }
             }
-            return distinctRows;
+            return leastOffsets == null ? distinctRows : reportedAtLeastOffsets(distinctRows, coercions, leastOffsets);
         }
         final Map<List<Object>, List<Object>> reported = new LinkedHashMap<>();
         for (final Row row : rows) {
@@ -1018,6 +1024,7 @@ public final class SetOperations {
             final List<Object> kept = reported.get(key);
             if (kept == null) {
                 reported.put(key, new ArrayList<>(row.getValues()));
+                QueryMemory.gatherKey(key, null);
                 continue;
             }
             for (int i = 0; i < kept.size() && i < collations.length; i++) {
@@ -1028,9 +1035,60 @@ public final class SetOperations {
         }
         final List<Row> distinctRows = new ArrayList<>(reported.size());
         for (final Map.Entry<List<Object>, List<Object>> entry : reported.entrySet()) {
-            distinctRows.add(new Row(entry.getValue()));
+            distinctRows.add(QueryMemory.chargeShared(new Row(entry.getValue())));
         }
         return distinctRows;
+    }
+
+    /** Whether a row's key holds a zoned timestamp's moment. */
+    private static boolean holdsInstant(final List<Object> key) {
+        for (final Object part : key) {
+            if (part instanceof Instant) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Folds a row into the values kept for its key, each zoned timestamp at the smallest offset met. */
+    private static void keepLeastOffsets(final Map<List<Object>, List<Object>> least, final List<Object> key,
+                                         final Row row) {
+        final List<Object> kept = least.get(key);
+        if (kept == null) {
+            least.put(key, new ArrayList<>(row.getValues()));
+            return;
+        }
+        for (int i = 0; i < kept.size(); i++) {
+            if (key.get(i) instanceof Instant && ValueComparisons.compareForRowExtreme(row.getValues().get(i), kept.get(i)) < 0) {
+                kept.set(i, row.getValues().get(i));
+            }
+        }
+    }
+
+    /**
+     * The distinct rows with the equal instants that folded into each reported at the smallest offset, as a group
+     * reports them: over 10:00 +0100 and 09:00 Z the one row is 09:00 Z (live-verified).
+     */
+    private static List<Row> reportedAtLeastOffsets(final List<Row> distinctRows, final SetOpColumnCoercion[] coercions,
+                                                    final Map<List<Object>, List<Object>> least) {
+        final List<Row> reported = new ArrayList<>(distinctRows.size());
+        for (final Row row : distinctRows) {
+            final List<Object> key = rowKey(row, coercions);
+            final List<Object> folded = least.get(key);
+            if (folded == null) {
+                reported.add(row);
+                continue;
+            }
+            keepLeastOffsets(least, key, row);
+            final List<Object> values = new ArrayList<>(row.getValues());
+            for (int i = 0; i < values.size(); i++) {
+                if (key.get(i) instanceof Instant) {
+                    values.set(i, folded.get(i));
+                }
+            }
+            reported.add(new Row(values));
+        }
+        return reported;
     }
 
     /**
@@ -1050,6 +1108,7 @@ public final class SetOperations {
             final List<Object> kept = reported.get(key);
             if (kept == null) {
                 reported.put(key, new ArrayList<>(row.getValues()));
+                QueryMemory.gatherKey(key, null);
                 continue;
             }
             for (int i = 0; i < kept.size() && i < collations.length; i++) {
@@ -1060,7 +1119,7 @@ public final class SetOperations {
         }
         final List<Row> folded = new ArrayList<>(reported.size());
         for (final Map.Entry<List<Object>, List<Object>> entry : reported.entrySet()) {
-            folded.add(new Row(entry.getValue()));
+            folded.add(QueryMemory.chargeShared(new Row(entry.getValue())));
         }
         return folded;
     }
@@ -1070,7 +1129,7 @@ public final class SetOperations {
                                                     final CollationSpec[] collations) {
         final Set<List<Object>> keys = new HashSet<>();
         for (final Row row : rows) {
-            keys.add(rowKey(row, coercions, collations));
+            QueryMemory.addKey(keys, rowKey(row, coercions, collations), null);
         }
         return keys;
     }
@@ -1117,7 +1176,7 @@ public final class SetOperations {
     static Set<List<Object>> keySet(final List<Row> rows, final SetOpColumnCoercion[] coercions) {
         final Set<List<Object>> keys = new HashSet<>();
         for (final Row row : rows) {
-            keys.add(rowKey(row, coercions));
+            QueryMemory.addKey(keys, rowKey(row, coercions), null);
         }
         return keys;
     }
@@ -1129,6 +1188,9 @@ public final class SetOperations {
             final List<Object> key = rowKey(row, coercions);
             final Integer c = counts.get(key);
             counts.put(key, c == null ? 1 : c + 1);
+            if (c == null) {
+                QueryMemory.gatherKey(key, null);
+            }
         }
         return counts;
     }

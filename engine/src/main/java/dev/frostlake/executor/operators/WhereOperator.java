@@ -19,6 +19,8 @@ package dev.frostlake.executor.operators;
 import dev.frostlake.executor.AmbiguousColumnException;
 import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.InvalidQualifierException;
+import dev.frostlake.executor.OrderByExecutor;
+import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
@@ -295,6 +297,13 @@ public class WhereOperator implements Operator {
                 // fallback reads the row without its relations, where the refused shape is no longer seen.
                 throw unsupported;
             } catch (final Exception e) {
+                // A name the relations' own reading does not reach is looked for in the row alone; what the row's
+                // values raise, a division by zero or a failed conversion, is the statement's refusal, and so is its
+                // cancel or its timeout.
+                if (e instanceof RuntimeException && !OrderByExecutor.reachesNoColumn((RuntimeException) e)
+                        && !SqlCompilationError.isCompilationError(e.getMessage())) {
+                    throw (RuntimeException) e;
+                }
                 logger.warn("Failed to evaluate WHERE clause with aliases: {}, trying simple evaluation",
                     e.getMessage());
                 // Fallback to simple evaluation

@@ -92,7 +92,7 @@ public final class ViewExpansionJudgement {
     }
 
     /** Whether a condition holds a constant conjunct that folds to FALSE or NULL. */
-    private static boolean foldsFalse(final QueryExecutor executor, final FrostlakeParser.BooleanExprContext condition) {
+    static boolean foldsFalse(final QueryExecutor executor, final FrostlakeParser.BooleanExprContext condition) {
         final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
         WhereConjuncts.collect(condition, conjuncts);
         for (final FrostlakeParser.BooleanExprContext conjunct : conjuncts) {

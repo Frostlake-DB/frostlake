@@ -24,6 +24,9 @@ import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -98,5 +101,22 @@ public class PurgedDatabaseKeepsNoObjectsTest extends BaseDatabaseTest {
         final ResultSet history = engine.executeQuery("SHOW DATABASES HISTORY LIKE 'PD_AGAIN'");
         assertEquals(2, history.getRowCount());
         engine.execute("DROP DATABASE pd_again");
+    }
+
+    /** The listing ends too: a database per test run, for weeks, would otherwise leave a row each for good. */
+    @Test
+    public void theListingEndsADayAfterTheDrop() {
+        Assumptions.assumeFalse(isLiveSnowflake(), EMBEDDED);
+        final Instant now = Instant.now();
+        engine.getCatalog().recordDropped("DATABASE:PD_OLD", DroppedObject.restored(new Database("PD_OLD"), null,
+            new HashMap<>(), new HashMap<>(), 0, now.minus(Duration.ofHours(25))));
+        engine.getCatalog().recordDropped("DATABASE:PD_OLD", DroppedObject.restored(new Database("PD_OLD"), null,
+            new HashMap<>(), new HashMap<>(), 0, now.minus(Duration.ofHours(23))));
+        engine.getCatalog().recordDropped("DATABASE:PD_OLDER", DroppedObject.restored(new Database("PD_OLDER"), null,
+            new HashMap<>(), new HashMap<>(), 0, now.minus(Duration.ofDays(3))));
+        assertEquals(1, engine.executeQuery("SHOW DATABASES HISTORY LIKE 'PD_OLD%'").getRowCount());
+        final Map<String, List<DroppedObject>> listed = engine.getCatalog().listedOnlyVersions();
+        assertEquals(1, listed.get("DATABASE:PD_OLD").size());
+        assertFalse(listed.containsKey("DATABASE:PD_OLDER"), "a name with nothing left to list is let go");
     }
 }

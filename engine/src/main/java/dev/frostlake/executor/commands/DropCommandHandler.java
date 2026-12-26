@@ -218,9 +218,9 @@ public class DropCommandHandler implements CommandHandler {
     private int schemaRetention(final String databaseName, final String schemaName) {
         try {
             final Database database = catalog.getDatabase(databaseName);
-            return RetentionChain.effectiveDays(database, database.getSchema(schemaName), null);
+            return RetentionChain.effectiveDays(catalog, database, database.getSchema(schemaName), null);
         } catch (final RuntimeException unresolved) {
-            return RetentionChain.ACCOUNT_DEFAULT_DAYS;
+            return RetentionChain.accountDays(catalog);
         }
     }
 
@@ -284,7 +284,7 @@ public class DropCommandHandler implements CommandHandler {
         final List<DroppedSessionTable> ownTemporary = new ArrayList<>();
         snapshotAndReleaseStorage(databaseName, schema, tableRows, hiddenTableRows, kept, ownTemporary);
         final DroppedObject dropped = new DroppedObject(schema, tableRows, hiddenTableRows,
-            RetentionChain.effectiveDays(catalog.databaseExact(databaseName), schema, null),
+            RetentionChain.effectiveDays(catalog, catalog.databaseExact(databaseName), schema, null),
             StatementTokens.draw(STAGE_TOKEN_ALPHABET, STAGE_TOKEN_LENGTH));
         keepStorages(dropped, kept);
         dropped.keepSessionTables(ownTemporary);
@@ -308,7 +308,7 @@ public class DropCommandHandler implements CommandHandler {
             snapshotAndReleaseStorage(database.getName(), schema, tableRows, hiddenTableRows, kept, ownTemporary);
         }
         final DroppedObject dropped = new DroppedObject(database, tableRows, hiddenTableRows,
-            RetentionChain.effectiveDays(database, null, null),
+            RetentionChain.effectiveDays(catalog, database, null, null),
             StatementTokens.draw(STAGE_TOKEN_ALPHABET, STAGE_TOKEN_LENGTH));
         keepStorages(dropped, kept);
         dropped.keepSessionTables(ownTemporary);
@@ -537,6 +537,9 @@ public class DropCommandHandler implements CommandHandler {
         if (kind == UnmodelledDropKind.RESOURCE_MONITOR) {
             return new ResourceMonitorCommandHandler(catalog).drop(name, queryExecutor);
         }
+        if (kind == UnmodelledDropKind.LISTING) {
+            return new ListingCommandHandler(catalog, queryExecutor).drop(name);
+        }
         final AccountIdentity identity = AccountIdentity.of(queryExecutor.getEngineConfig());
         if (kind == UnmodelledDropKind.SHARE) {
             return new ShareCommandHandler(catalog, identity).drop(name, queryExecutor);
@@ -634,7 +637,7 @@ public class DropCommandHandler implements CommandHandler {
                         }
                         // Its tables' and stages' files wait for an UNDROP under a token of the version's own.
                         dropped = new DroppedObject(droppedDb, tableRows, hiddenTableRows,
-                            RetentionChain.effectiveDays(droppedDb, null, null),
+                            RetentionChain.effectiveDays(catalog, droppedDb, null, null),
                             StatementTokens.draw(STAGE_TOKEN_ALPHABET, STAGE_TOKEN_LENGTH));
                         keepStorages(dropped, kept);
                         dropped.keepSessionTables(ownTemporary);
@@ -697,7 +700,7 @@ public class DropCommandHandler implements CommandHandler {
                             ownTemporary);
                         // Its tables' and stages' files wait for an UNDROP under a token of the version's own.
                         dropped = new DroppedObject(snapSchema, tableRows, hiddenTableRows,
-                            RetentionChain.effectiveDays(snapDb, snapSchema, null),
+                            RetentionChain.effectiveDays(catalog, snapDb, snapSchema, null),
                             StatementTokens.draw(STAGE_TOKEN_ALPHABET, STAGE_TOKEN_LENGTH));
                         keepStorages(dropped, kept);
                         dropped.keepSessionTables(ownTemporary);
@@ -834,7 +837,7 @@ public class DropCommandHandler implements CommandHandler {
                     // Its stage's files wait for an UNDROP under a token of the dropped version's own, drawn the same
                     // way when the log replays the DROP (StatementTokens).
                     final DroppedObject dropped = new DroppedObject(table, snapshotRows,
-                        RetentionChain.effectiveDays(catalog.getDatabase(databaseName), schema, table),
+                        RetentionChain.effectiveDays(catalog, catalog.getDatabase(databaseName), schema, table),
                         StatementTokens.draw(STAGE_TOKEN_ALPHABET, STAGE_TOKEN_LENGTH));
                     catalog.recordDropped("TABLE:" + fullyQualifiedName, dropped);
 

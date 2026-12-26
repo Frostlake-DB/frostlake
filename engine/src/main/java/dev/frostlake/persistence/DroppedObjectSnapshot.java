@@ -69,4 +69,9 @@ public class DroppedObjectSnapshot implements Serializable {
      * the tables with their rows.
      */
     public HashMap<String, TableDataSnapshot> keptTables;
+    /**
+     * Whether {@link #rows}, {@link #tableRows} and {@link #hiddenTableRows} leave out what {@link #keptTables} holds,
+     * which they are read from.
+     */
+    boolean rowsInKept;
 }

@@ -154,7 +154,7 @@ public class WalReplayFailuresTest {
     @Test
     public void aStrictStartRefusesAndLeavesTheLogForTheNextStart() throws IOException {
         writeLog();
-        final long logged = Files.size(walFile);
+        final long logged = Files.size(WriteAheadLog.fileOf(walFile));
         String refusal = null;
         try {
             new DatabaseEngine(walConfig(true)).shutdown();
@@ -162,7 +162,7 @@ public class WalReplayFailuresTest {
             refusal = refused.getMessage();
         }
         assertTrue(refusal != null && refusal.contains("2 logged transaction(s)"), String.valueOf(refusal));
-        assertEquals(logged, Files.size(walFile), "the refused start leaves the log as it was");
+        assertEquals(logged, Files.size(WriteAheadLog.fileOf(walFile)), "the refused start leaves the log as it was");
 
         final DatabaseEngine lenient = new DatabaseEngine(walConfig(false));
         try {

@@ -17,6 +17,7 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.executor.procedural.Cursor;
+import dev.frostlake.storage.ResultSet;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -53,6 +54,23 @@ public class CursorManager {
             }
         }
         return null;
+    }
+
+    /**
+     * The rows of the open cursors of the running body.
+     *
+     * @return their results
+     */
+    List<ResultSet> openResults() {
+        final List<ResultSet> results = new ArrayList<>();
+        for (final Map<String, Cursor> scope : scopes) {
+            for (final Cursor cursor : scope.values()) {
+                if (cursor.isOpen() && cursor.getResultSet() != null) {
+                    results.add(cursor.getResultSet());
+                }
+            }
+        }
+        return results;
     }
 
     /** Declares a cursor in the running block, in place of one this block declared under the name before. */

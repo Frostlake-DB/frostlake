@@ -143,7 +143,7 @@ public class DynamicTableRefreshLoggedTest {
         refreshAll(engine);
         engine.say("DELETE FROM src WHERE id = 6");
         refreshAll(engine);
-        assertEquals(Collections.emptyList(), LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+        assertEquals(Collections.emptyList(), LoggedRefreshEngines.checkpoints(data));
         final RefreshBesideEngine recovered = engines.recovered(data);
         assertSame(engine, recovered);
         for (final String table : TABLES) {
@@ -207,7 +207,7 @@ public class DynamicTableRefreshLoggedTest {
         change(engine);
         LoggedRefreshEngines.sweep(engine);
         LoggedRefreshEngines.sweep(engine);
-        assertEquals(Collections.emptyList(), LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+        assertEquals(Collections.emptyList(), LoggedRefreshEngines.checkpoints(data));
         assertTrue(told(engine).contains("LATEST|SUCCEEDED|INCREMENTAL|SCHEDULED"), told(engine));
         assertTrue(told(engine).contains("LATEST|SUCCEEDED|NO_DATA|SCHEDULED"), told(engine));
         final RefreshBesideEngine recovered = engines.recovered(data);
@@ -241,7 +241,7 @@ public class DynamicTableRefreshLoggedTest {
         } finally {
             engine.shutdown();
         }
-        assertEquals(Collections.emptyList(), LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+        assertEquals(Collections.emptyList(), LoggedRefreshEngines.checkpoints(data));
         final DatabaseEngine restarted = new DatabaseEngine(config);
         try {
             assertEquals(2, restarted.executeQuery("SELECT * FROM d.public.dt").getRowCount());
@@ -257,11 +257,11 @@ public class DynamicTableRefreshLoggedTest {
     public void theSchedulesRefreshesCountTowardsTheCheckpointInterval(final boolean parallelWrites) throws Exception {
         final RefreshBesideEngine engine = start(parallelWrites, "durability.checkpointInterval", "12");
         engine.say("CREATE DYNAMIC TABLE latest" + OPTIONS + LATEST);
-        assertEquals(Collections.emptyList(), LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+        assertEquals(Collections.emptyList(), LoggedRefreshEngines.checkpoints(data));
         for (int i = 0; i < 3; i++) {
             LoggedRefreshEngines.sweep(engine);
         }
-        assertEquals(Collections.singletonList("cp-1"), LoggedRefreshEngines.files(data.resolve("wal-checkpoints")));
+        assertEquals(Collections.singletonList("cp-1"), LoggedRefreshEngines.checkpoints(data));
         assertEquals(told(engine), told(engines.recovered(data)));
     }
 
@@ -528,16 +528,16 @@ public class DynamicTableRefreshLoggedTest {
         write(engine, 5, "a");
         engine.say("ALTER DYNAMIC TABLE latest REFRESH");
         write(engine, 6, "a");
-        final long whole = Files.size(data.resolve("wal.log"));
+        final long whole = Files.size(WriteAheadLog.fileOf(data.resolve("wal.log")));
         final String before = LoggedRefreshEngines.picture(engine, "LATEST");
         final String history = LoggedRefreshEngines.history(engine);
         engine.say("ALTER DYNAMIC TABLE latest REFRESH");
-        final long end = Files.size(data.resolve("wal.log"));
+        final long end = Files.size(WriteAheadLog.fileOf(data.resolve("wal.log")));
         final long[] cuts = {whole + 1, whole + 6, whole + 40, (whole + end) / 2, end - 1};
         for (final long cut : cuts) {
             final Path crash = engines.crash(data);
-            final byte[] log = Files.readAllBytes(crash.resolve("wal.log"));
-            Files.write(crash.resolve("wal.log"), Arrays.copyOf(log, (int) cut));
+            final byte[] log = Files.readAllBytes(WriteAheadLog.fileOf(crash.resolve("wal.log")));
+            Files.write(WriteAheadLog.fileOf(crash.resolve("wal.log")), Arrays.copyOf(log, (int) cut));
             final RefreshBesideEngine recovered = engines.on(crash, true);
             assertEquals(Collections.emptyList(), recovered.concurrent().getEngine().getWalReplayFailures());
             assertEquals(before, LoggedRefreshEngines.picture(recovered, "LATEST"));

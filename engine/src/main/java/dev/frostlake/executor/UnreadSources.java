@@ -32,7 +32,8 @@ import java.util.List;
  * Whether the thread is planning a query that reads no row of its FROM clause, whose table functions are therefore
  * never called (live-verified): a WHERE with a constant conjunct that is FALSE or NULL — {@code WHERE 1 = 0},
  * {@code WHERE FALSE}, {@code WHERE NULL}, {@code WHERE 1 = 0 AND name = 'x'}, but not {@code WHERE 1 = 0 OR
- * name = 'x'} — a LIMIT 0, and an inner join whose condition is such a constant. A call whose arguments it would
+ * name = 'x'} — a LIMIT 0, and an inner join whose condition is such a constant, unless a RIGHT or a FULL join after
+ * it reads rows of its own. A call whose arguments it would
  * refuse, or whose input it could not read, answers no row and no refusal then. A query planned inside one that
  * reads no row reads none either.
  */
@@ -102,14 +103,18 @@ final class UnreadSources {
         if (where != null && holdsNothingConstant(executor, where.booleanExpr())) {
             return true;
         }
+        boolean nothing = false;
         for (final FrostlakeParser.JoinClauseContext join : clause.tableExpression().joinClause()) {
-            final boolean inner = join.CROSS() == null && join.ASOF() == null
-                && (join.joinType() == null || join.joinType().INNER() != null);
-            if (inner && join.ON() != null && holdsNothingConstant(executor, join.booleanExpr())) {
-                return true;
+            final FrostlakeParser.JoinTypeContext type = join.joinType();
+            if (type != null && (type.RIGHT() != null || type.FULL() != null)) {
+                // Its right side's rows are read and answered whatever the joins before it left.
+                nothing = false;
+            } else if (!nothing && join.CROSS() == null && join.ASOF() == null
+                    && (type == null || type.INNER() != null) && join.ON() != null) {
+                nothing = holdsNothingConstant(executor, join.booleanExpr());
             }
         }
-        return false;
+        return nothing;
     }
 
     /** Whether a condition's top-level conjuncts hold a constant one that is FALSE or NULL. */

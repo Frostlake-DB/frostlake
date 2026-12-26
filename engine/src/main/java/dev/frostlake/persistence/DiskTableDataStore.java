@@ -20,7 +20,6 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -162,7 +161,7 @@ public final class DiskTableDataStore implements TableDataStore {
         if (!Files.isRegularFile(tableFile)) {
             return null;
         }
-        try (ObjectInputStream ois = new ObjectInputStream(
+        try (SavedObjectStream ois = new SavedObjectStream(
                 new BufferedInputStream(Files.newInputStream(tableFile)))) {
             return (TableDataSnapshot) ois.readObject();
         }

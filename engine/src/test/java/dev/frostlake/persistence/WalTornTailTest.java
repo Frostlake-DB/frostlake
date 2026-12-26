@@ -84,7 +84,7 @@ public class WalTornTailTest {
 
     /** Cut the last bytes off the log, as a crash during its last append leaves it. */
     private void tear(final int bytes) throws IOException {
-        try (FileChannel channel = FileChannel.open(walFile, StandardOpenOption.WRITE)) {
+        try (FileChannel channel = FileChannel.open(WriteAheadLog.fileOf(walFile), StandardOpenOption.WRITE)) {
             channel.truncate(channel.size() - bytes);
         }
     }
@@ -130,11 +130,12 @@ public class WalTornTailTest {
         final WriteAheadLog log = new WriteAheadLog(walFile);
         try {
             log.appendTransaction(Collections.singletonList("SELECT 1"));
-            final long whole = Files.size(walFile);
+            final long whole = Files.size(WriteAheadLog.fileOf(walFile));
             log.appendTransaction(Collections.singletonList("SELECT 2"));
             tear(20);
             assertEquals(1, log.readAll().size());
-            assertEquals(whole, Files.size(walFile), "the file ends where its last whole record ends");
+            assertEquals(whole, Files.size(WriteAheadLog.fileOf(walFile)),
+                "the file ends where its last whole record ends");
             log.appendTransaction(Collections.singletonList("SELECT 3"));
             assertEquals(2, log.readAll().size());
             assertEquals("SELECT 3", log.readAll().get(1).getStatements().get(0));

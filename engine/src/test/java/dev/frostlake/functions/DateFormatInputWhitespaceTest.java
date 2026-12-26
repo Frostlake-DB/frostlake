@@ -243,6 +243,29 @@ public class DateFormatInputWhitespaceTest extends MeasuredCellsTestSupport {
         assertRefusedSql("TO_DATE('01-15-' || CHR(9) || '2020', 'MM-DD-YYYY')", "01-15-\t2020", "MM-DD-YYYY");
     }
 
+    @Test
+    public void aSpaceAfterTwoYearDigitsEndsAYearOfFourPlaces() {
+        assertCells(new String[][] {
+            {"SELECT TO_DATE('01 20 20', 'MMYYYYDD')", "0020-01-20"},
+            {"SELECT TO_DATE('01 20 05', 'MMYYYYDD')", "0020-01-05"},
+            {"SELECT TO_DATE('0120 20', 'MMYYYYDD')", "0020-01-20"},
+        });
+    }
+
+    /** With a weekday and no day the date is the first such weekday of the month. */
+    @Test
+    public void aWeekdayWithoutADayIsTheFirstOfItsMonth() {
+        assertCells(new String[][] {
+            {"SELECT TO_DATE('Mon 202001', 'DYYYYYMM')", "0202-01-04"},
+            {"SELECT TO_DATE('Tue 202001', 'DYYYYYMM')", "0202-01-05"},
+            {"SELECT TO_DATE('Mon 2020-01', 'DY YYYY-MM')", "2020-01-06"},
+            {"SELECT TO_DATE('Mon', 'DY')", "1970-01-05"},
+            {"SELECT TO_DATE('Wed 2020-01', 'DY YYYY-MM')", "2020-01-01"},
+            {"SELECT TO_DATE('Tue 2020-01-20', 'DY YYYY-MM-DD')", "2020-01-20"},
+            {"SELECT TO_TIMESTAMP_NTZ('Mon 202001 05', 'DYYYYYMM HH24')::VARCHAR", "0202-01-04 05:00:00.000"},
+        });
+    }
+
     private void assertRefusedSql(final String call, final String text, final String format) {
         final String sql = "SELECT " + call;
         final RuntimeException refusal = assertThrows(RuntimeException.class, new Executable() {

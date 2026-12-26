@@ -315,23 +315,21 @@ public class PlanColumnFactsTest {
         final String types = "SELECT DISTINCT SYSTEM$TYPEOF(doy), SYSTEM$TYPEOF(DAYOFYEAR(day)),"
             + " SYSTEM$TYPEOF(LENGTH(note)) FROM seen_days";
         final String rows = "SELECT COUNT(*), MAX(doy), COUNT(note) FROM seen_days WHERE day >= '2026-01-03'::DATE";
-        final String narrow = "NUMBER(4,0)[SB1], NUMBER(4,0)[SB1], NUMBER(18,0)[SB1]";
-        assertEquals(narrow, answer(session, types));
+        // The rows are a refresh's: what the table beneath holds, now or once it is written, tags none of its columns.
+        final String declared = "NUMBER(4,0)[SB2], NUMBER(4,0)[SB2], NUMBER(18,0)[SB8]";
+        assertEquals(declared, answer(session, types));
         for (int i = 0; i < 3; i++) {
-            assertReads(0, narrow, session, types);
+            assertReads(0, declared, session, types);
             assertReads(0, "38, 40, 0", session, rows);
             assertReads(0, "38, 40, 0", other, rows);
         }
-        // The table's columns are typed by its query's plan over the rows the query reads now; its rows are
-        // those of its last refresh.
         run(session, String.format(ROW, "100", "1990-06-15", "'said'", "2", "6"));
-        final String wide = "NUMBER(4,0)[SB2], NUMBER(4,0)[SB2], NUMBER(18,0)[SB8]";
-        assertEquals(wide, answer(session, types));
-        assertReads(0, wide, session, types);
+        assertEquals(declared, answer(session, types));
+        assertReads(0, declared, session, types);
         assertReads(0, "38, 40, 0", session, rows);
         run(session, "ALTER DYNAMIC TABLE seen_days REFRESH");
-        assertEquals(wide, answer(session, types));
-        assertReads(0, wide, other, types);
+        assertEquals(declared, answer(session, types));
+        assertReads(0, declared, other, types);
         assertReads(0, "38, 40, 0", other, rows);
     }
 }

@@ -810,6 +810,13 @@ final class ShowRoutineExecutor {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Procedure",
                 owner.qualifiedName(proc.getName())));
         }
+        final GrantedObject granted = QueryExecutor.procedureGrant(owner, proc);
+        if (!ownership.holds(granted.getKind(), granted.getRecordedName(), granted.getOwner())) {
+            // MANAGE GRANTS lists a procedure and does not describe it: ACCOUNTADMIN is refused one it gave away
+            // (live-verified).
+            throw new RuntimeException(SqlAccessControlError.insufficientPrivileges("procedure", proc.getName())
+                + PrivilegeHint.of("Procedure", granted.getName()));
+        }
         final List<Row> rows = new ArrayList<>();
         rows.add(new Row(Arrays.asList("signature", describedSignature(proc.getParameters()))));
         rows.add(new Row(Arrays.asList("returns", proc.returnsTable()

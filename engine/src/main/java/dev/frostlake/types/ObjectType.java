@@ -21,6 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.Map;
 
 public class ObjectType extends DataType {
+    private static final long serialVersionUID = 3322956902839725054L;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 

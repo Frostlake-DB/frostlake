@@ -197,6 +197,24 @@ public final class JoinedRelations {
         return false;
     }
 
+    /**
+     * Whether a merged join key is its left-most copy in every row: no join extends the relation holding that copy
+     * with NULLs, as a RIGHT or a FULL one does.
+     *
+     * @param keyName the key's exact name
+     * @return whether reading the copy reads the key
+     */
+    public boolean keepsLeftCopy(final String keyName) {
+        for (final Table member : members) {
+            for (final TableColumn column : member.getColumns()) {
+                if (column.getName().equals(keyName)) {
+                    return !isNullExtended(member);
+                }
+            }
+        }
+        return false;
+    }
+
     /** @return how many name scopes the joined relations form */
     public int scopeCount() {
         return scopes.size();

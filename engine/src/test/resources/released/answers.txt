@@ -1,0 +1,269 @@
+? SELECT * FROM numbers ORDER BY id
+  1 | 12.34 | 99999999999999999999999999999999999999 | 0.1 | 1.25
+  2 | -0.01 | -7 | NaN | 1.0000000000000000159028911097599180468E+100
+  3 | null | null | null | null
+  4 | 5.55 | 5 | 2.5 | 0.5
+? SELECT * FROM texts ORDER BY id
+  1 | a żółw 😀 | short | abc | 00FF | 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+  2 |  |  | null | null | null
+? SELECT * FROM times ORDER BY id
+  1 | 2024-02-29 | 12:34:56.789123456 | 01:02:03.004 | 2024-02-29T01:02:03.123456789 | 1969-12-31T23:59:59.999 | 2024-07-01T10:00Z | 2024-07-01T10:00+05:30 | true
+  2 | 0001-01-01 | null | null | null | null | null | null | false
+? SELECT * FROM spans
+  1 | +1-02 | +3 04:05:06.700000000
+? SELECT * FROM documents ORDER BY id
+  1 | {"a":[1,2.5,null,"x"],"b":{"c":true}} | {"d":"2024-01-02","k":1} | [1,"two",3.5,undefined]
+  2 | 2024-01-02 | null | []
+  3 | null | null | null
+  4 | [1,1.000000000000000e+03] | {"later":true} | null
+? SELECT id, SYSTEM$TYPEOF(v:a[1]), TYPEOF(v), TYPEOF(o:d), o:d::DATE + 1, v:b.c::BOOLEAN FROM documents ORDER BY id
+  1 | VARIANT[LOB] | OBJECT | DATE | 2024-01-03 | true
+  2 | VARIANT[LOB] | DATE | null | null | null
+  3 | VARIANT[LOB] | NULL_VALUE | null | null | null
+  4 | VARIANT[LOB] | ARRAY | null | null | null
+? SELECT * FROM shaped
+  1 | [1,2] | {"x":1,"y":"z"} | {"k":5}
+? SELECT id, a[0] + 1, o:x + 1, m['k'] FROM shaped
+  1 | 2 | 2 | 5
+? SELECT * FROM vectors
+  1 | [1.500000,-2.000000,0.000000] | [1,2]
+? SELECT VECTOR_L2_DISTANCE(f, [1.5, -2, 1]::VECTOR(FLOAT, 3)) FROM vectors
+  1.0
+? SELECT id, g, m IS NULL FROM places ORDER BY id
+  1 | null | true
+  2 | {"coordinates":[1.5,-2],"type":"Point"} | false
+? SELECT * FROM files
+  1 | null
+? SELECT COUNT(*), SUM(id), SUM(n), COUNT(DISTINCT a), MAX(a) FROM changed
+  19 | 204 | 385 | 19 | row 9
+? SELECT METADATA$ACTION, METADATA$ISUPDATE, id, a, n FROM changes ORDER BY id, 1
+  DELETE | true | 1 | row 0 | 0
+  INSERT | true | 1 | row 0 | 100
+  DELETE | true | 2 | row 1 | 1
+  INSERT | true | 2 | row 1 | 101
+  DELETE | false | 6 | row 5 | 5
+  DELETE | true | 20 | row 19 | 19
+  INSERT | true | 20 | later | 19
+? SELECT COUNT(*), MAX(a) FROM small
+  7 | row 9
+? SELECT * FROM summed
+  19 | 385
+? SELECT counter.NEXTVAL
+  15
+? SELECT * FROM drawn ORDER BY v
+  10
+? SELECT * FROM loaded
+  7
+? SELECT twice(4), joined('ab')
+  8 | abab
+? SELECT * FROM TABLE(pairs(3)) ORDER BY 1
+  1 | row 0
+  2 | row 1
+? CALL added(3)
+  3
+? SELECT * FROM masked
+  ***
+? SELECT COUNT(*), SUM(n) FROM copied
+  19 | 385
+? SELECT COUNT(*) FROM followed
+  11
+? SELECT * FROM "odd Name"
+  1
+? SELECT * FROM late
+  1.5 | 2
+? SELECT table_name, column_name, data_type, numeric_precision, numeric_scale, character_maximum_length, datetime_precision, is_nullable, column_default FROM INFORMATION_SCHEMA.COLUMNS WHERE table_schema = 'S' ORDER BY 1, ordinal_position
+  CHANGED | ID | NUMBER | 38 | 0 | null | null | YES | null
+  CHANGED | A | TEXT | null | null | 16777216 | null | YES | null
+  CHANGED | N | NUMBER | 38 | 0 | null | null | YES | null
+  COPIED | ID | NUMBER | 38 | 0 | null | null | YES | null
+  COPIED | A | TEXT | null | null | 16777216 | null | YES | null
+  COPIED | N | NUMBER | 38 | 0 | null | null | YES | null
+  DOCUMENTS | ID | NUMBER | 38 | 0 | null | null | YES | null
+  DOCUMENTS | V | VARIANT | null | null | null | null | YES | null
+  DOCUMENTS | O | OBJECT | null | null | null | null | YES | null
+  DOCUMENTS | A | ARRAY | null | null | null | null | YES | null
+  DRAWN | V | NUMBER | 19 | 0 | null | null | YES | null
+  FILES | ID | NUMBER | 38 | 0 | null | null | YES | null
+  FILES | F | FILE | null | null | null | null | YES | null
+  FOLLOWED | ID | NUMBER | 38 | 0 | null | null | YES | null
+  FOLLOWED | N | NUMBER | 38 | 0 | null | null | YES | null
+  LATE | N | NUMBER | 5 | 1 | null | null | YES | null
+  LATE | V | VARIANT | null | null | null | null | YES | null
+  LOADED | V | NUMBER | 38 | 0 | null | null | YES | null
+  MASKED | V | TEXT | null | null | 16777216 | null | YES | null
+  NUMBERS | ID | NUMBER | 38 | 0 | null | null | NO | null
+  NUMBERS | N | NUMBER | 12 | 2 | null | null | YES | 1.5
+  NUMBERS | W | NUMBER | 38 | 0 | null | null | YES | null
+  NUMBERS | F | FLOAT | null | null | null | null | YES | null
+  NUMBERS | D | DECFLOAT | null | null | null | null | YES | null
+  PLACES | ID | NUMBER | 38 | 0 | null | null | YES | null
+  PLACES | G | GEOGRAPHY | null | null | null | null | YES | null
+  PLACES | M | GEOMETRY | null | null | null | null | YES | null
+  SHAPED | ID | NUMBER | 38 | 0 | null | null | YES | null
+  SHAPED | A | ARRAY | null | null | null | null | YES | null
+  SHAPED | O | OBJECT | null | null | null | null | YES | null
+  SHAPED | M | MAP | null | null | null | null | YES | null
+  SMALL | ID | NUMBER | 38 | 0 | null | null | YES | null
+  SMALL | A | TEXT | null | null | 16777216 | null | YES | null
+  SPANS | ID | NUMBER | 38 | 0 | null | null | YES | null
+  SPANS | M | INTERVAL YEAR TO MONTH | null | null | null | null | YES | null
+  SPANS | S | INTERVAL DAY TO SECOND | null | null | null | null | YES | null
+  SUMMED | C | NUMBER | 18 | 0 | null | null | YES | null
+  SUMMED | T | NUMBER | 38 | 0 | null | null | YES | null
+  TEXTS | ID | NUMBER | 38 | 0 | null | null | YES | null
+  TEXTS | V | TEXT | null | null | 16777216 | null | YES | null
+  TEXTS | S | TEXT | null | null | 20 | null | NO | null
+  TEXTS | C | TEXT | null | null | 3 | null | YES | null
+  TEXTS | B | BINARY | null | null | null | null | YES | null
+  TEXTS | U | UUID | null | null | null | null | YES | null
+  TIMES | ID | NUMBER | 38 | 0 | null | null | YES | null
+  TIMES | D | DATE | null | null | null | null | YES | null
+  TIMES | T | TIME | null | null | null | 9 | YES | null
+  TIMES | T3 | TIME | null | null | null | 3 | YES | null
+  TIMES | N | TIMESTAMP_NTZ | null | null | null | 9 | YES | null
+  TIMES | N3 | TIMESTAMP_NTZ | null | null | null | 3 | YES | null
+  TIMES | L | TIMESTAMP_LTZ | null | null | null | 9 | YES | null
+  TIMES | Z | TIMESTAMP_TZ | null | null | null | 9 | YES | null
+  TIMES | B | BOOLEAN | null | null | null | null | YES | null
+  VECTORS | ID | NUMBER | 38 | 0 | null | null | YES | null
+  VECTORS | F | VECTOR(FLOAT, 3) | null | null | null | null | YES | null
+  VECTORS | I | VECTOR(INT, 2) | null | null | null | null | YES | null
+  odd Name | a b | NUMBER | 38 | 0 | null | null | YES | null
+? SELECT table_name, table_type, row_count FROM INFORMATION_SCHEMA.TABLES WHERE table_schema = 'S' ORDER BY 1
+  CHANGED | BASE TABLE | 19
+  COPIED | BASE TABLE | 19
+  DOCUMENTS | BASE TABLE | 4
+  DRAWN | BASE TABLE | 2
+  FILES | BASE TABLE | 1
+  FOLLOWED | BASE TABLE | 11
+  LATE | BASE TABLE | 1
+  LOADED | BASE TABLE | 1
+  MASKED | BASE TABLE | 1
+  NUMBERS | BASE TABLE | 4
+  PLACES | BASE TABLE | 2
+  SHAPED | BASE TABLE | 1
+  SMALL | VIEW | null
+  SPANS | BASE TABLE | 1
+  SUMMED | MATERIALIZED VIEW | null
+  TEXTS | BASE TABLE | 2
+  TIMES | BASE TABLE | 2
+  VECTORS | BASE TABLE | 1
+  odd Name | BASE TABLE | 1
+? SELECT GET_DDL('TABLE', 'numbers')
+  create or replace TABLE NUMBERS (\n\tID NUMBER(38,0) NOT NULL,\n\tN NUMBER(12,2) DEFAULT 1.5,\n\tW NUMBER(38,0),\n\tF FLOAT,\n\tD DECFLOAT(38),\n\tprimary key (ID)\n);
+? SELECT GET_DDL('VIEW', 'small')
+  create or replace view SMALL(\n\tID,\n\tA\n) as SELECT id, a FROM changed WHERE n < 10;
+? SELECT GET_DDL('DYNAMIC_TABLE', 'followed')
+  create or replace dynamic table FOLLOWED(\n\tID,\n\tN\n) target_lag = '1 day' refresh_mode = AUTO initialize = ON_CREATE warehouse = WH\n as SELECT id, n FROM changed WHERE n > 10;
+? SELECT GET_DDL('TASK', 'after_it')
+  create or replace task AFTER_IT\n\tafter KEPT.S.HOURLY\n\tas SELECT 1;
+? SELECT GET_DDL('SEQUENCE', 'counter')
+  create or replace sequence COUNTER start with 10 increment by 5 noorder;
+? SELECT GET_DDL('FUNCTION', 'twice(INT)')
+  CREATE OR REPLACE FUNCTION "TWICE"("X" NUMBER(38,0))\nRETURNS NUMBER(38,0)\nLANGUAGE SQL\nAS 'x * 2';
+? SELECT GET_DDL('POLICY', 'hidden')
+  create or replace masking policy HIDDEN as (V VARCHAR) \nreturns VARCHAR ->\nCASE WHEN CURRENT_ROLE() = 'NONE' THEN v ELSE '***' END\n;
+? SELECT SYSTEM$GET_TAG('kind', 'changed', 'table')
+  a
+? SELECT privilege_type, table_name, grantee FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE grantee = 'READER' ORDER BY 1
+  SELECT | CHANGED | READER
+! SHOW TASKS
+? SELECT "name", "warehouse", "schedule", "predecessors", "state", "definition" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  AFTER_IT | null | null | ["KEPT.S.HOURLY"] | suspended | SELECT 1
+  HOURLY | null | 60 MINUTE | [] | suspended | INSERT INTO drawn SELECT 0
+! SHOW ALERTS
+? SELECT "name", "schedule", "state", "condition", "action" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  WATCH | 60 MINUTE | suspended | SELECT 1 FROM changed | INSERT INTO drawn SELECT 0
+! SHOW STREAMS
+? SELECT "name", "table_name", "mode", "stale" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  CHANGES | KEPT.S.CHANGED | DEFAULT | false
+! SHOW USERS LIKE 'guest'
+? SELECT "name", "default_role", "disabled" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  GUEST | READER | false
+! SHOW WAREHOUSES LIKE 'wh'
+? SELECT "name", "size", "auto_suspend" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  WH | X-Small | 600
+! SHOW FILE FORMATS
+? SELECT "name", "type", "format_options" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  BARS | CSV | {"TYPE":"CSV","RECORD_DELIMITER":"\n","FIELD_DELIMITER":"|","FILE_EXTENSION":null,"SKIP_HEADER":0,"PARSE_HEADER":false,"DATE_FORMAT":"AUTO","TIME_FORMAT":"AUTO","TIMESTAMP_FORMAT":"AUTO","BINARY_FORMAT":"HEX","ESCAPE":"NONE","ESCAPE_UNENCLOSED_FIELD":"\\","TRIM_SPACE":false,"FIELD_OPTIONALLY_ENCLOSED_BY":"NONE","NULL_IF":["\\N"],"COMPRESSION":"AUTO","ERROR_ON_COLUMN_COUNT_MISMATCH":true,"VALIDATE_UTF8":true,"SKIP_BLANK_LINES":false,"REPLACE_INVALID_CHARACTERS":false,"EMPTY_FIELD_AS_NULL":true,"SKIP_BYTE_ORDER_MARK":true,"ENCODING":"UTF8","MULTI_LINE":true}
+! SHOW STAGES
+? SELECT "name", "type" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  LOADS | INTERNAL
+! SHOW GRANTS TO ROLE reader
+? SELECT "privilege", "granted_on", "name", "granted_by" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  USAGE | DATABASE | KEPT | SYSADMIN
+  SELECT | TABLE | KEPT.S.CHANGED | SYSADMIN
+! SHOW DATABASES LIKE 'kept'
+? SELECT "name", "comment" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))
+  KEPT | from a release
+? INSERT INTO numbers (id) VALUES (1)
+  1
+? INSERT INTO changed (n) VALUES (1000)
+  1
+? SELECT MAX(id) FROM changed
+  21
+? INSERT INTO documents SELECT 5, OBJECT_CONSTRUCT('n', 1.10), NULL, [1, 2]
+  1
+? UPDATE texts SET s = 'new' WHERE id = 2
+  1 | 0
+? DELETE FROM times WHERE id = 2
+  1
+? CREATE TABLE taken AS SELECT * FROM shaped
+  Table TAKEN successfully created.
+? ALTER TABLE numbers ADD COLUMN extra NUMBER(5, 2) DEFAULT 2.5
+  Statement executed successfully.
+? INSERT INTO drawn SELECT METADATA$ISUPDATE::INT FROM changes WHERE id = 1
+  2
+= restart
+? SELECT * FROM numbers ORDER BY id, n
+  1 | 1.50 | null | null | null | 2.50
+  1 | 12.34 | 99999999999999999999999999999999999999 | 0.1 | 1.25 | 2.50
+  2 | -0.01 | -7 | NaN | 1.0000000000000000159028911097599180468E+100 | 2.50
+  3 | null | null | null | null | 2.50
+  4 | 5.55 | 5 | 2.5 | 0.5 | 2.50
+? SELECT * FROM texts ORDER BY id
+  1 | a żółw 😀 | short | abc | 00FF | 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+  2 |  | new | null | null | null
+? SELECT * FROM times ORDER BY id
+  1 | 2024-02-29 | 12:34:56.789123456 | 01:02:03.004 | 2024-02-29T01:02:03.123456789 | 1969-12-31T23:59:59.999 | 2024-07-01T10:00Z | 2024-07-01T10:00+05:30 | true
+? SELECT * FROM spans
+  1 | +1-02 | +3 04:05:06.700000000
+? SELECT * FROM documents ORDER BY id
+  1 | {"a":[1,2.5,null,"x"],"b":{"c":true}} | {"d":"2024-01-02","k":1} | [1,"two",3.5,undefined]
+  2 | 2024-01-02 | null | []
+  3 | null | null | null
+  4 | [1,1.000000000000000e+03] | {"later":true} | null
+  5 | {"n":1.1} | null | [1,2]
+? SELECT * FROM taken
+  1 | [1,2] | {"x":1,"y":"z"} | {"k":5}
+? SELECT * FROM vectors
+  1 | [1.500000,-2.000000,0.000000] | [1,2]
+? SELECT id, g, m IS NULL FROM places ORDER BY id
+  1 | null | true
+  2 | {"coordinates":[1.5,-2],"type":"Point"} | false
+? SELECT COUNT(*), SUM(id), SUM(n) FROM changed
+  20 | 225 | 1385
+? SELECT COUNT(*) FROM changes
+  0
+? SELECT * FROM drawn ORDER BY v
+  1
+  1
+  3
+  10
+? SELECT counter.NEXTVAL
+  20
+? SELECT twice(4), joined('ab')
+  8 | abab
+? SELECT * FROM masked
+  ***
+? SELECT COUNT(*) FROM small
+  7
+? SELECT * FROM late
+  1.5 | 2
+? DESCRIBE TABLE numbers
+  ID | NUMBER(38,0) | COLUMN | N | null | Y | N | null | null | null | null | null | null
+  N | NUMBER(12,2) | COLUMN | Y | 1.5 | N | N | null | null | null | null | null | null
+  W | NUMBER(38,0) | COLUMN | Y | null | N | N | null | null | null | null | null | null
+  F | FLOAT | COLUMN | Y | null | N | N | null | null | null | null | null | null
+  D | DECFLOAT(38) | COLUMN | Y | null | N | N | null | null | null | null | null | null
+  EXTRA | NUMBER(5,2) | COLUMN | Y | 2.5 | N | N | null | null | null | null | null | null

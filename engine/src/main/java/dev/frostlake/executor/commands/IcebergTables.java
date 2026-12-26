@@ -40,9 +40,11 @@ import dev.frostlake.types.StringType;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Snowflake-managed Iceberg tables: the rows are an ordinary table's, and the Iceberg metadata — external volume,
@@ -75,6 +77,15 @@ final class IcebergTables {
     private static final String VOLUME_PARAMETER = "EXTERNAL_VOLUME";
     /** The parameter a table without a CATALOG option takes its catalog from. */
     private static final String CATALOG_PARAMETER = "CATALOG";
+    private static final String POLICY_PARAMETER = "STORAGE_SERIALIZATION_POLICY";
+    /** The parameters only a CREATE gives a table: none of them is changed later (documented). */
+    private static final Set<String> CREATED_PARAMETERS = new HashSet<>(Arrays.asList(VOLUME_PARAMETER,
+        CATALOG_PARAMETER, POLICY_PARAMETER));
+    /** The parameters an Iceberg table keeps of its own, beside those any table does. */
+    private static final Set<String> OWN_PARAMETERS = new HashSet<>(Arrays.asList(VOLUME_PARAMETER,
+        CATALOG_PARAMETER, "CATALOG_SYNC", "TARGET_FILE_SIZE", "REPLACE_INVALID_CHARACTERS",
+        "ENABLE_DATA_COMPACTION", "ENABLE_ICEBERG_MERGE_ON_READ", "ICEBERG_MERGE_ON_READ_BEHAVIOR",
+        "ICEBERG_DEFAULT_DDL_COLLATION", "ALLOW_ROW_TIMESTAMP", "LOG_EVENT_LEVEL"));
 
     /**
      * The volume the nearest container sets — the schema, its database, then the account — or null. A parameter
@@ -138,6 +149,7 @@ final class IcebergTables {
             }
             final String key = tail.propertyName().getText().toUpperCase(Locale.ROOT);
             final String value = optionValue(tail.copyOptionValue());
+            keepParameter(metadata, key, value);
             if ("EXTERNAL_VOLUME".equals(key)) {
                 // The empty text names none.
                 metadata.setExternalVolume(value.isEmpty() ? metadata.getExternalVolume() : value);
@@ -186,6 +198,13 @@ final class IcebergTables {
                 recordExternallyManaged(ctx, table, metadata, catalogName, policy, catalog);
                 return;
             }
+        }
+        metadata.getParameters().put(POLICY_PARAMETER, policy == null ? metadata.getStorageSerializationPolicy()
+            : policy(policy));
+        if (metadata.getParameters().get(VOLUME_PARAMETER) == null
+                && inheritedVolume(schema, database, catalog) == null) {
+            // Managed storage no container names is the table's own volume.
+            metadata.getParameters().put(VOLUME_PARAMETER, DEFAULT_VOLUME);
         }
         if (definedByOptions(ctx)) {
             // Only a table an external catalog manages is written without columns.
@@ -287,7 +306,47 @@ final class IcebergTables {
         if (policy != null) {
             metadata.setStorageSerializationPolicy(policy(policy));
         }
+        metadata.getParameters().put(POLICY_PARAMETER, metadata.getStorageSerializationPolicy());
         table.setIcebergMetadata(metadata);
+    }
+
+    /**
+     * Keeps a parameter an Iceberg table's statement gives the table itself, as SHOW PARAMETERS IN TABLE reports it:
+     * the text as it was written, a volume's or a catalog's own double quotes with it. The empty text names no volume
+     * and no catalog, and the storage serialization policy is kept once it is judged.
+     */
+    private static void keepParameter(final IcebergTableMetadata metadata, final String key, final String value) {
+        if (!OWN_PARAMETERS.contains(key) || value.isEmpty()
+                && (VOLUME_PARAMETER.equals(key) || CATALOG_PARAMETER.equals(key))) {
+            return;
+        }
+        metadata.getParameters().put(key, "TRUE".equalsIgnoreCase(value) || "FALSE".equalsIgnoreCase(value)
+            ? value.toLowerCase(Locale.ROOT) : value);
+    }
+
+    /**
+     * Keeps a parameter ALTER ICEBERG TABLE … SET gives a table, or takes it away again. A table of another kind
+     * keeps none here, and the volume, the catalog and the storage serialization policy are a CREATE's alone.
+     *
+     * @param table the table altered
+     * @param name  the parameter's name as written
+     * @param value the value, or null to take the table's own away
+     */
+    static void alterParameter(final Table table, final String name,
+                               final FrostlakeParser.CopyOptionValueContext value) {
+        final IcebergTableMetadata metadata = table.getIcebergMetadata();
+        final String key = ParameterRegistry.canonical(name);
+        if (metadata == null || CREATED_PARAMETERS.contains(key)) {
+            return;
+        }
+        if (value == null) {
+            metadata.getParameters().remove(key);
+        } else {
+            keepParameter(metadata, key, optionValue(value));
+        }
+        if ("CATALOG_SYNC".equals(key)) {
+            metadata.setCatalogSync(value == null ? null : optionValue(value));
+        }
     }
 
     /**
@@ -510,7 +569,7 @@ final class IcebergTables {
             rows.add(new Row(Arrays.asList(row.getValue(created), row.getValue(name), row.getValue(database),
                 row.getValue(schema), row.getValue(owner), metadata.getExternalVolume(), metadata.getCatalog(),
                 metadata.isManaged() ? "MANAGED" : "UNMANAGED", metadata.getCatalogTableName(),
-                metadata.getCatalogNamespace(), metadata.getBaseLocation(), metadata.isManaged() ? "Y" : "N",
+                metadata.getCatalogNamespace(), metadata.getBaseLocation(), "Y",
                 ShowResultHelpers.text((String) row.getValue(comment)), ShowResultHelpers.OWNER_ROLE_TYPE, null,
                 ShowResultHelpers.text(metadata.getCatalogSync()), "", PARTITION_SPECS, Long.valueOf(0L),
                 Long.valueOf(2L))));

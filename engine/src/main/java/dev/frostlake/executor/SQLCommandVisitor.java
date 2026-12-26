@@ -21,6 +21,7 @@ import dev.frostlake.DatabaseEngine;
 import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.commands.AccessControlHandler;
+import dev.frostlake.executor.commands.AccountObjectCommands;
 import dev.frostlake.executor.commands.AlertCommandHandler;
 import dev.frostlake.executor.commands.AlterCommandHandler;
 import dev.frostlake.executor.commands.AppObjectCommandHandler;
@@ -93,6 +94,7 @@ import dev.frostlake.metastore.HiddenDatabases;
 import dev.frostlake.metastore.NoCurrentDatabaseRefusal;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.metastore.StatementAnswers;
 import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.metastore.SystemDatabaseSight;
 import dev.frostlake.metastore.UnseenCurrentDatabase;
@@ -167,6 +169,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -181,6 +184,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -335,7 +339,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         final ScriptedStep judged = ScriptedRequest.active() ? ScriptedStatements.stepOf(ctx, queryExecutor) : null;
         final ScriptedStep needs = judged != null && alone ? ScriptedStep.ALONE : judged;
         final ScriptedStep step = needs == null ? null
-            : ScriptedRequest.enter(needs, needs == ScriptedStep.ALONE
+            : ScriptedRequest.enter(needs, needs == ScriptedStep.ALONE && !ScriptedRequest.runs()
                 && ScriptedStatements.keepsCatalog(ctx, queryExecutor),
                 needs == ScriptedStep.ALONE_IN_DATABASE && catalog != null
                     ? DatabaseLocalStatements.changed(ctx, queryExecutor)
@@ -695,12 +699,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         } else if (node instanceof FrostlakeParser.JoinPolicyClauseContext) {
             requireApplyAttachedPolicy("JOIN_POLICY", ((FrostlakeParser.JoinPolicyClauseContext) node).qualifiedName());
         }
-        // A CREATE STAGE judges its own clause once its name is (see InlineTags#isStageOwn), an external table's
-        // column once its stage is (see InlineTags#isExternalColumnOwn).
+        // A CREATE STAGE judges its own clause once its name is (see InlineTags#isStageOwn), an external table
+        // once its stage is (see InlineTags#isExternalTableOwn).
         // A CREATE CODE BUNDLE refuses any clause at all (see BackupAndBundleHandler).
         if (node instanceof FrostlakeParser.TagListContext && catalog != null
                 && !InlineTags.isStageOwn((FrostlakeParser.TagListContext) node)
-                && !InlineTags.isExternalColumnOwn((FrostlakeParser.TagListContext) node)
+                && !InlineTags.isExternalTableOwn((FrostlakeParser.TagListContext) node)
                 && !(node.getParent() instanceof FrostlakeParser.CodeBundleStatementContext)) {
             InlineTags.requireApplicable((FrostlakeParser.TagListContext) node, queryExecutor);
         }
@@ -793,6 +797,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             // (see TableLockGate#requireStreamFree): the query runs before the table is made.
             long waitingSince = 0L;
             while (true) {
+                // The query a table is created from is the statement's own; a view's body is read when the view is.
+                final QueryTextAnswers outerAnswers = ctx.TABLE() != null && ctx.selectStatement() != null
+                    ? QueryTextAnswers.begin() : QueryTextAnswers.beginBody();
                 try {
                     return ddlHandler.handleCreateStatement(ctx);
                 } catch (final TableLockWait held) {
@@ -808,6 +815,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     if (!ScriptedRequest.failedOverMovedRows()) {
                         throw failed;
                     }
+                } finally {
+                    QueryTextAnswers.restore(outerAnswers);
                 }
             }
         } catch (final Exception e) {
@@ -842,6 +851,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     @Override
     public Object visitAccountObjectStatement(final FrostlakeParser.AccountObjectStatementContext ctx) {
         try {
+            if (ctx.listingWord != null || ctx.listingAction() != null) {
+                return new AccountObjectCommands(catalog, queryExecutor).listing(ctx);
+            }
             if (ctx.EXTERNAL() != null) {
                 return new ExternalTableCommandHandler(catalog, queryExecutor, this).create(ctx);
             }
@@ -852,7 +864,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (ctx.SHARE() != null) {
                 return new ShareCommandHandler(catalog, identity).handle(ctx, queryExecutor);
             }
-            if (ctx.connectionWord != null) {
+            if (ctx.connectionWord != null || ctx.connectionAction() != null) {
                 return new ConnectionCommandHandler(catalog, identity).handle(ctx, queryExecutor);
             }
             return new FailoverGroupCommandHandler(catalog, identity).handle(ctx, queryExecutor);
@@ -1282,7 +1294,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     // ==================== DML STATEMENTS ====================
 
     @Override
-    public Object visitDmlStatement(final FrostlakeParser.DmlStatementContext ctx) {
+    public Object visitDmlStatement(final FrostlakeParser.DmlStatementContext written) {
+        final FrostlakeParser.DmlStatementContext ctx = AliasListReferences.read(written, queryExecutor);
         // A DML statement consumes any stream it reads (the offset advances when its transaction
         // commits). Open the consuming window here — the one dispatch point every execution path
         // shares (top-level execute(), procedural BEGIN…END bodies, task bodies) — so a stream read
@@ -1339,8 +1352,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             queryExecutor.forgetRequiredTables();
             // The values a dropped computation drew from sequences are not the ones its rows hold in the end.
             final int drawn = StatementDraws.drawnSoFar();
+            final Map<String, Integer> read = StatementAnswers.readsSoFar();
             boolean completed = false;
             TableLockWait held = null;
+            final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
             try {
                 final Object answer = computedAlone(statement);
                 completed = true;
@@ -1353,8 +1368,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 // The statement holds the data by now, and runs again at once.
                 held = null;
             } finally {
+                QueryTextAnswers.restore(outerAnswers);
                 savepoint.end(completed);
             }
+            queryExecutor.recordedReads().dropAfter(read);
             // A statement that held its database sharing the data and met something held runs again holding all of
             // it: what it changed is dropped first, as a stale computation's is.
             final boolean refused = ScriptedRequest.takeRefusal();
@@ -1471,16 +1488,21 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // A query of an explicit transaction that meets a stream another session's transaction holds waits for it and
         // runs again (see TableLockGate#requireStreamFree).
         long waitingSince = 0L;
-        while (true) {
-            try {
-                return readHolding(ctx);
-            } catch (final TableLockWait held) {
-                // What the reading's waits gathered before it met the lock is not slept twice.
-                DeferredWaits.runsAgain();
-                // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
-                waitingSince = System.nanoTime();
-                queryExecutor.awaitTableLock(held, waitingSince);
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.beginQuery();
+        try {
+            while (true) {
+                try {
+                    return readHolding(ctx);
+                } catch (final TableLockWait held) {
+                    // What the reading's waits gathered before it met the lock is not slept twice.
+                    DeferredWaits.runsAgain();
+                    // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
+                    waitingSince = System.nanoTime();
+                    queryExecutor.awaitTableLock(held, waitingSince);
+                }
             }
+        } finally {
+            QueryTextAnswers.restore(outerAnswers);
         }
     }
 
@@ -1625,18 +1647,18 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             long errorCode = -20000L;
             String message = null;
             if (ctx.INTEGER_LITERAL() != null) {
-                errorCode = Long.parseLong(ctx.INTEGER_LITERAL().getText());
-                if (ctx.MINUS() != null) {
-                    errorCode = -errorCode;
-                }
-                if (errorCode <= -20999L || errorCode >= -20000L) {
+                final BigInteger written = new BigInteger((ctx.MINUS() != null ? "-" : "")
+                    + ctx.INTEGER_LITERAL().getText());
+                if (written.compareTo(BigInteger.valueOf(-20999L)) <= 0
+                        || written.compareTo(BigInteger.valueOf(-20000L)) >= 0) {
                     final Token start = ctx.getStart();
                     throw new RuntimeException(SqlCompilationError.at(
                         start.getLine(), start.getCharPositionInLine(),
                         String.format(Locale.US,
                             " Invalid error code '%,d'. Must be between -20,999 and -20,000",
-                            errorCode)));
+                            written)));
                 }
+                errorCode = written.longValue();
                 message = extractStringLiteral(ctx.STRING_LITERAL());
             }
 
@@ -3548,8 +3570,11 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 final DatabaseEngine host = queryExecutor.getDatabaseEngine();
                 // A handler may answer otherwise when called again (see CheckpointDebt). A JavaScript handler whose
                 // statements go to the log each where it ran is not called again: a replay runs those statements.
-                if (language != UdfLanguage.JAVASCRIPT || !ScriptedRequest.carrying()) {
+                if (!ScriptedRequest.carrying()) {
                     CheckpointDebt.owe();
+                } else if (language != UdfLanguage.JAVASCRIPT) {
+                    // Its statements are logged where they ran, but for those a session of its own sends.
+                    CheckpointDebt.oweUnlogged();
                 }
                 if (language == UdfLanguage.PYTHON && !PythonSnowparkPackage.isNamed(procedure.getAllPackages())) {
                     throw PythonSnowparkPackage.missing(procedure.getName(), procedure.getHandler());
@@ -4286,6 +4311,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      *  location string ('file://…'). */
     private String readImmediateScript(final FrostlakeParser.ExecuteImmediateStatementContext ctx) {
         final String location = immediateScriptLocation(ctx);
+        final RecordedReads reads = queryExecutor.recordedReads();
+        final String kind = RecordedReads.SCRIPT + location;
+        final RecordedRead recorded = reads.next(kind, false);
+        if (recorded != null) {
+            return (String) recorded.rows().get(0).getValue(0);
+        }
         final Path path = queryExecutor.resolveStageFilePath(location);
         if (path == null || !Files.isRegularFile(path)) {
             // A named stage's missing file is refused in the account's words; a directory is no file either.
@@ -4293,10 +4324,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             throw new RuntimeException(missing != null ? missing : "EXECUTE IMMEDIATE FROM: script file not found: "
                 + (path == null ? null : StagePathSegments.namedPath(path)));
         }
-        // The script is read as the file holds it now (see CheckpointDebt).
-        CheckpointDebt.owe();
         try {
-            return Files.readString(path);
+            // The script goes to the log as the file holds it now.
+            final String script = Files.readString(path);
+            if (!reads.record(kind, new ArrayList<Object>(), Collections.singletonList(
+                    new Row(new ArrayList<Object>(Collections.singletonList(script)))))) {
+                CheckpointDebt.owe();
+            }
+            return script;
         } catch (final IOException e) {
             throw new RuntimeException("EXECUTE IMMEDIATE FROM: failed to read " + path + ": " + e.getMessage(), e);
         }
@@ -4317,7 +4352,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
     @Override
     public Object visitBeginEndBlock(final FrostlakeParser.BeginEndBlockContext ctx) {
-        return beginEndBlockHandler.handle(ctx);
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.beginBody();
+        try {
+            return beginEndBlockHandler.handle(ctx);
+        } finally {
+            QueryTextAnswers.restore(outerAnswers);
+        }
     }
 
     // ==================== HELPER METHODS ====================
@@ -4715,7 +4755,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 return negated ? exact.negate() : exact;
             }
         }
-        return procedural().executor.writtenIntoArray(ctx, evaluateExpression(ctx), declared);
+        final BaseExpression place = new LiteralExpression(null);
+        place.setSourcePosition(ctx.getStart().getLine(), ctx.getStart().getCharPositionInLine());
+        final BaseExpression displaced = procedural().executor.placeInitialiser(place);
+        try {
+            return procedural().executor.writtenIntoArray(ctx, evaluateExpression(ctx), declared);
+        } finally {
+            procedural().executor.placeInitialiser(displaced);
+        }
     }
 
     /**

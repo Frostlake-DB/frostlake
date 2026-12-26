@@ -287,7 +287,7 @@ final class RepeatableRefreshQuery {
         }
         if (container.hasDynamicTable(relation)) {
             final DynamicTable upstream = container.getDynamicTable(relation);
-            if (cte || masked(upstream.getResolvedColumns())) {
+            if (cte || catalog.isTagMaskingInUse() || masked(upstream.getResolvedColumns())) {
                 return false;
             }
             definitions.append("D ").append(full).append(' ').append(upstream.getCreatedTime()).append('\n');
@@ -351,7 +351,8 @@ final class RepeatableRefreshQuery {
     private boolean repeatableView(final View view, final String full, final String database, final String schema,
                                    final int depth) {
         if (InformationSchemaViews.isSystemView(view) || view.hasRowAccessPolicy() || view.hasAggregationPolicy()
-                || view.hasJoinPolicy() || view.hasPrivacyPolicy()) {
+                || view.hasJoinPolicy() || view.hasPrivacyPolicy() || catalog.isTagMaskingInUse()
+                || view.hasResolvedColumns() && masked(view.getResolvedColumns())) {
             return false;
         }
         final FrostlakeParser.SelectStatementContext body = ChangeTrackedQuery.body(view);

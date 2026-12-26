@@ -37,6 +37,7 @@ public class ResourceMonitor extends SqlObject {
     private final List<Integer> notifyAt = new ArrayList<>();
     private Integer suspendAt;
     private Integer suspendImmediatelyAt;
+    private boolean accountLevel;
 
     /** @param name the monitor's canonical name */
     public ResourceMonitor(final String name) {
@@ -47,6 +48,16 @@ public class ResourceMonitor extends SqlObject {
     @Override
     public String getObjectType() {
         return "RESOURCE MONITOR";
+    }
+
+    /** Whether the monitor watches the whole account, as ALTER ACCOUNT SET RESOURCE_MONITOR makes one. */
+    public boolean isAccountLevel() {
+        return accountLevel;
+    }
+
+    /** Makes the monitor the account's, or no longer the account's. */
+    public void setAccountLevel(final boolean accountLevel) {
+        this.accountLevel = accountLevel;
     }
 
     /** The credits allocated per interval, or null for no quota. */

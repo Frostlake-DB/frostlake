@@ -102,16 +102,18 @@ public class VariableNamedComputedBesideTest {
 
     @Test
     public void aTargetNamedByAVariableIsComputedHoldingItsRows() {
+        final long unnamed = EngineDataLock.unnamedReads();
         final long takes = EngineDataLock.rowTakes();
         engine.execute("DECLARE t VARCHAR DEFAULT 'other_t'; "
             + "BEGIN INSERT INTO IDENTIFIER(:t) SELECT k FROM read_t WHERE k > 1; END", writer);
         assertEquals(takes + 1, EngineDataLock.rowTakes(), "the table's rows, not all of the data");
         assertEquals(2L, number("SELECT COUNT(*) FROM other_t"));
-        assertEquals(0L, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
+        assertEquals(unnamed, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
     }
 
     @Test
     public void aSourceNamedByAVariableIsComputedHoldingTheRowsOfTheTableWritten() {
+        final long unnamed = EngineDataLock.unnamedReads();
         final long takes = EngineDataLock.rowTakes();
         engine.execute("DECLARE s VARCHAR DEFAULT 'd.public.read_t'; t VARCHAR DEFAULT '\"OTHER_T\"'; "
             + "BEGIN INSERT INTO other_t SELECT k FROM IDENTIFIER(:s); "
@@ -122,7 +124,7 @@ public class VariableNamedComputedBesideTest {
         assertEquals(takes + 4, EngineDataLock.rowTakes(), "each statement held its table's rows");
         assertEquals(3L, number("SELECT COUNT(*) FROM other_t"));
         assertEquals(1L, number("SELECT SUM(k) FROM other_t"));
-        assertEquals(0L, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
+        assertEquals(unnamed, EngineDataLock.unnamedReads(), "no statement read rows it had not named");
     }
 
     @Test

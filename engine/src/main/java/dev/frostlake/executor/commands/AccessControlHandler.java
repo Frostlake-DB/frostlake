@@ -51,6 +51,8 @@ import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.Role;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
+import dev.frostlake.metastore.model.Share;
+import dev.frostlake.metastore.model.ShareGrantee;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.Table;
@@ -66,6 +68,7 @@ import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.StringType;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -377,6 +380,9 @@ public final class AccessControlHandler {
                 holder.revokeDatabaseRole(qualified);
             }
         }
+        for (final ShareGrantee holder : catalog.shareGrantees()) {
+            holder.revokeDatabaseRole(qualified);
+        }
     }
 
     /** Moves every grant of a renamed database role to its new name. */
@@ -386,6 +392,7 @@ public final class AccessControlHandler {
         if (database != null) {
             holders.addAll(database.getDatabaseRoles());
         }
+        holders.addAll(catalog.shareGrantees());
         for (final Role holder : holders) {
             final String grantor = holder.getDatabaseRoleGrants().get(oldQualified);
             if (grantor != null) {
@@ -408,7 +415,12 @@ public final class AccessControlHandler {
      */
     public Object grantDatabaseRole(final FrostlakeParser.GrantDatabaseRoleStatementContext ctx) {
         final String grantor = catalog.currentRoleForOwner();
-        if (ctx.databaseRoleGrantee() != null) {
+        if (ctx.SHARE() != null) {
+            final ShareGrants shares = new ShareGrants(catalog, queryExecutor);
+            final Share share = shares.owned(PrincipalNames.of(ctx.principalName(), queryExecutor));
+            shares.grantDatabaseRole(share, authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notGranted()),
+                grantor);
+        } else if (ctx.databaseRoleGrantee() != null) {
             final DatabaseRole holder = databaseRole(catalog,
                 PrincipalNames.parts(ctx.databaseRoleGrantee().referencedName(), queryExecutor));
             final DatabaseRole role = grantedDatabaseRole(ctx.referencedName());
@@ -465,7 +477,12 @@ public final class AccessControlHandler {
 
     /** REVOKE DATABASE ROLE d.r FROM USER u | ROLE r | DATABASE ROLE d.r2, its holder found first as a GRANT's is. */
     public Object revokeDatabaseRole(final FrostlakeParser.RevokeDatabaseRoleStatementContext ctx) {
-        if (ctx.databaseRoleGrantee() != null) {
+        if (ctx.SHARE() != null) {
+            final Share share = new ShareGrants(catalog, queryExecutor).owned(
+                PrincipalNames.of(ctx.principalName(), queryExecutor));
+            share.getGrantee().revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(),
+                GrantRefusal.notRevoked("SHARE", SqlIdentifiers.spellCanonical(share.getName()))).getQualifiedName());
+        } else if (ctx.databaseRoleGrantee() != null) {
             final DatabaseRole holder = databaseRole(catalog,
                 PrincipalNames.parts(ctx.databaseRoleGrantee().referencedName(), queryExecutor));
             holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notRevoked("DATABASE ROLE",
@@ -533,6 +550,15 @@ public final class AccessControlHandler {
 
     private ResultSet grantsListing(final FrostlakeParser.AccessControlStatementContext ctx) {
         final AccessControlListings listings = new AccessControlListings(catalog);
+        if (ctx.SHARE() != null) {
+            final String name = PrincipalNames.of(ctx.principalName(), queryExecutor);
+            final Share share = catalog.getShares().find(name);
+            if (share == null) {
+                throw new ShareGrants(catalog, queryExecutor).missing(name);
+            }
+            return ctx.OF() != null ? listings.grantsOfShare()
+                : listings.grantsTo(share.getGrantee(), "SHARE", listings.shareName(share.getGrantee()));
+        }
         if (ctx.ON() != null && ctx.referencedName() == null) {
             return listings.grantsOnRole(catalog.getRoleExact(PrincipalNames.of(ctx.principalName(), queryExecutor)));
         }
@@ -662,6 +688,20 @@ public final class AccessControlHandler {
                     }
                 }
                 break;
+            case "EXTERNAL_TABLE":
+                for (final Table table : schema.getNonTemporaryTables()) {
+                    if (table.getExternalMetadata() != null) {
+                        objects.add(table.getName());
+                    }
+                }
+                break;
+            case "ICEBERG_TABLE":
+                for (final Table table : schema.getNonTemporaryTables()) {
+                    if (table.getIcebergMetadata() != null) {
+                        objects.add(table.getName());
+                    }
+                }
+                break;
             case "DYNAMIC_TABLE":
                 for (final DynamicTable table : schema.getDynamicTables()) {
                     objects.add(table.getName());
@@ -755,7 +795,8 @@ public final class AccessControlHandler {
             createAccount(ctx, directory, name);
         } else if (first == FrostlakeParser.DROP) {
             final Integer written = ctx.INTEGER_LITERAL() == null ? null
-                : Integer.valueOf(ctx.INTEGER_LITERAL().getText());
+                : Integer.valueOf(new BigInteger(ctx.INTEGER_LITERAL().getText())
+                    .min(BigInteger.valueOf(Integer.MAX_VALUE)).intValue());
             if (written != null) {
                 requireGracePeriod(written.intValue());
             }
@@ -881,6 +922,10 @@ public final class AccessControlHandler {
         final String name = visitor.getText(ctx.identifier());
         if (first == FrostlakeParser.DROP) {
             if (!directory.removeManagedAccount(name)) {
+                if (ctx.if_exists() != null) {
+                    ConditionalDdlOutcome.dropSkipped();
+                    return null;
+                }
                 throw new RuntimeException(SqlCompilationError.doesNotExist("Managed account", name));
             }
             return null;

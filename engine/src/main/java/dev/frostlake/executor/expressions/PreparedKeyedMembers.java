@@ -17,6 +17,7 @@
 package dev.frostlake.executor.expressions;
 
 import dev.frostlake.executor.DeferredFault;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.Row;
 
 import java.util.ArrayList;
@@ -57,6 +58,7 @@ public final class PreparedKeyedMembers {
      */
     public static PreparedKeyedMembers build(final List<Row> rows, final int width,
                                              final ExpressionCollation collation, final boolean variants) {
+        QueryMemory.keepEntries(rows.size());
         final PreparedKeyedMembers keyed = new PreparedKeyedMembers(width, collation, variants);
         for (final Row row : rows) {
             final List<Object> key = PreparedKeySet.keyOf(row, width);

@@ -23,6 +23,7 @@ import dev.frostlake.executor.ReadOnlyRequest;
 import dev.frostlake.executor.RelationShapeOnly;
 import dev.frostlake.executor.SessionOnlyRequest;
 import dev.frostlake.executor.StatementCancellation;
+import dev.frostlake.executor.StatementCountMismatch;
 import dev.frostlake.executor.StatementsLeavingNothing;
 import dev.frostlake.functions.scalar.file.NamedStage;
 import dev.frostlake.http.ExpiredSessionListener;
@@ -234,6 +235,29 @@ public class ConcurrentDatabaseEngine {
                 }
             }
         }
+    }
+
+    /**
+     * Lists in the query history a request refused for the number of statements it holds, before any of it ran: the
+     * account keeps a failed row of it, under its text without the comment it opens with (live-verified).
+     *
+     * @param sql     the request's text
+     * @param session the session it was sent to
+     * @param refusal why it is refused
+     */
+    public void recordRefusedRequest(final String sql, final SessionContext session,
+                                     final StatementCountMismatch refusal) {
+        if (session.getSettings().isAborted()) {
+            return;
+        }
+        execute(sql, session, null, new SessionPreparation() {
+            @Override
+            public boolean prepare(final PreparingSession prepared) {
+                engine.getExecutor().failChildStatement(engine.getExecutor().beginChildStatement(sql, null), sql,
+                    refusal);
+                return false;
+            }
+        });
     }
 
     /**

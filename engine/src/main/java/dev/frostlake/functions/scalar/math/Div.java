@@ -17,6 +17,8 @@
 package dev.frostlake.functions.scalar.math;
 
 import dev.frostlake.functions.BuiltInFunction;
+import dev.frostlake.types.BooleanType;
+import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
 
 import java.util.List;
@@ -26,7 +28,8 @@ import java.util.List;
  * {@code Unsupported feature 'DIV'.} (SQLSTATE 0A000), whatever the arguments' types, while fewer than two is
  * the usual not-enough-arguments refusal. An argument the account folds to NULL before it plans the call — a NULL
  * literal, a cast or an arithmetic over one — folds the whole call to NULL instead: {@code DIV(NULL, 3)} and
- * {@code DIV(a, NULL)} are NULL, where {@code DIV(n, n)} over a NULL column is refused (live-verified).
+ * {@code DIV(a, NULL)} are NULL, where {@code DIV(n, n)} over a NULL column is refused. Ahead of
+ * either a BOOLEAN argument is refused by the call's argument types (live-verified).
  *
  * <p>A statement is refused for such a call before it reads a row (see {@code DivCalls}); a value reaches this
  * function only where a call is evaluated on its own, in a block's expression, and there a NULL argument is what
@@ -49,6 +52,21 @@ public class Div extends BuiltInFunction {
             }
         }
         throw new RuntimeException(UNSUPPORTED);
+    }
+
+    @Override
+    public String signatureName(final int count) {
+        return getName();
+    }
+
+    @Override
+    public boolean refusesSignatureTypes(final List<DataType> types) {
+        for (final DataType type : types) {
+            if (type instanceof BooleanType) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

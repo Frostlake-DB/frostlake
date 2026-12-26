@@ -33,8 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * row the function hands on has passed it; the WHERE that follows reads it as settled and evaluates, for each
  * flattened row, the conditions that are left. The count below is the conditions read so, a row at a time. Only a
  * top-level condition the filter took is read so; one under an OR, one that reads a select alias, a query, or a
- * name a later relation carries too is evaluated for every row, and so is every condition after a RIGHT or FULL
- * join. What the conditions left answer, set aside or raise is what they did.
+ * name a later relation carries too is evaluated for every row. What the conditions left answer, set aside or raise is what they did.
  *
  * <p>The engine is the test's own and runs each statement on the test's thread, which is the thread counted.
  */
@@ -130,11 +129,12 @@ public class LeftSettledConjunctsTest {
         // A condition holding a query decides which rows are flattened, and is evaluated again by the WHERE.
         assertEquals(0, settled("SELECT COUNT(*) FROM held h, LATERAL FLATTEN(INPUT => h.arr) f"
             + " WHERE EXISTS (SELECT 1 FROM other o WHERE o.id = h.id) AND f.index = 0", "[6]"));
-        // A RIGHT join brings rows no filter saw: nothing is tested before the function.
-        assertEquals(0, settled("SELECT COUNT(*), COUNT(h.id) FROM held h, LATERAL FLATTEN(INPUT => h.arr) f"
-            + " RIGHT JOIN other o ON o.id = h.id + 3 WHERE h.n > 0", "[4, 4]"));
-        assertEquals(0, settled("SELECT COUNT(*), COUNT(h.id) FROM held h, LATERAL FLATTEN(INPUT => h.arr) f"
-            + " RIGHT JOIN other o ON o.id = h.id + 3 WHERE o.n >= 0", "[9, 6]"));
+        // A RIGHT join takes no lateral relation on its left.
+        final String refused = "SQL compilation error:\nLateral View cannot be on the left side of join";
+        assertEquals(refused, refusal("SELECT COUNT(*), COUNT(h.id) FROM held h, LATERAL FLATTEN(INPUT => h.arr) f"
+            + " RIGHT JOIN other o ON o.id = h.id + 3 WHERE h.n > 0"));
+        assertEquals(refused, refusal("SELECT COUNT(*), COUNT(h.id) FROM held h, LATERAL FLATTEN(INPUT => h.arr) f"
+            + " RIGHT JOIN other o ON o.id = h.id + 3 WHERE o.n >= 0"));
     }
 
     @Test

@@ -25,6 +25,7 @@ package dev.frostlake.types;
  * is a syntax error.
  */
 public class UuidType extends StringType {
+    private static final long serialVersionUID = 6960384569847865095L;
 
     /** The width of the canonical text. */
     private static final int TEXT_WIDTH = 36;

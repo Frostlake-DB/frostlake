@@ -45,6 +45,7 @@ import org.antlr.v4.runtime.tree.ParseTree;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -123,6 +124,9 @@ public final class BlockExpressionTypes {
     /** What a call given fewer arguments than it takes is refused with, before its echo. */
     private static final String NOT_ENOUGH = "not enough arguments for function [";
 
+    /** What a call whose named arguments fit no overload is refused with, after the names. */
+    private static final String NAMED_MISFIT = "] do not match any signature for function ";
+
     /** What a unit outside its function's vocabulary is refused with, after the unit. */
     private static final String UNKNOWN_UNIT = "] is not a valid date/time component for function ";
 
@@ -193,7 +197,7 @@ public final class BlockExpressionTypes {
             throw new BlockExpressionTypeError(placedInExpression(echoed, expression, types, counters, bound, query,
                 namesBound && query));
         }
-        final String antiJoin = antiJoinRefusal(expression, types, counters, queryExecutor);
+        final String antiJoin = antiJoinRefusal(expression, types, counters, values, queryExecutor);
         if (antiJoin != null) {
             throw new BlockExpressionTypeError(antiJoin);
         }
@@ -212,10 +216,12 @@ public final class BlockExpressionTypes {
      * lead-ins, and {@code RETURN 3 NOT IN (…)} at 17. Of several the one written last is placed. A
      * variable written before the subquery on its line moves the place as each name of a query expression moves it,
      * written out as a bind: {@code n NOT IN (…)} over an INT is placed seventeen columns on, {@code n} read as
-     * {@code (:n)::NUMBER(38,0)}, a text three, {@code (:s)} (all live-verified). Null for none.
+     * {@code (:n)::NUMBER(38,0)}, a text three, {@code (:s)}. Beside {@code n IS NULL AND} over a variable holding a
+     * value, which the plan folds to FALSE, none is planned (all live-verified). Null for none.
      */
     private static String antiJoinRefusal(final ParserRuleContext expression, final Map<String, DataType> types,
-                                          final Set<String> counters, final QueryExecutor queryExecutor) {
+                                          final Set<String> counters, final Map<String, Object> values,
+                                          final QueryExecutor queryExecutor) {
         if (queryExecutor == null) {
             return null;
         }
@@ -228,7 +234,7 @@ public final class BlockExpressionTypes {
             new CorrelatedSubqueryRule(queryExecutor, new HashSet<String>()), null);
         Token at = null;
         for (final ParserRuleContext antiJoin : antiJoins) {
-            if (judge.refuses(antiJoin)) {
+            if (!besideFalseNullTest(antiJoin, expression, types, values) && judge.refuses(antiJoin)) {
                 at = NullableAntiJoins.anchor(antiJoin);
             }
         }
@@ -244,6 +250,54 @@ public final class BlockExpressionTypes {
                 + (assignsAValue(expression) ? ASSIGNED_VALUE_LEAD : 0));
         return SqlCompilationError.of("Unsupported subquery type cannot be evaluated at line " + line
             + ", position " + position);
+    }
+
+    /** Whether an AND around a node, inside the expression, has a NULL test of a variable that is FALSE beside it. */
+    private static boolean besideFalseNullTest(final ParserRuleContext node, final ParserRuleContext expression,
+                                               final Map<String, DataType> types, final Map<String, Object> values) {
+        ParserRuleContext below = node;
+        while (below != expression && below.getParent() != null) {
+            final ParserRuleContext around = below.getParent();
+            if (around instanceof FrostlakeParser.AndExprContext) {
+                for (final FrostlakeParser.BooleanExprContext side
+                        : ((FrostlakeParser.AndExprContext) around).booleanExpr()) {
+                    if (side != below && isFalseNullTest(side, types, values)) {
+                        return true;
+                    }
+                }
+            }
+            below = around;
+        }
+        return false;
+    }
+
+    /**
+     * Whether a condition is {@code n IS NULL} over a variable, or {@code :n}, that holds a value the plan reads: a
+     * VARIANT, an OBJECT or an ARRAY is read back from its text, and its test decides nothing as the block compiles
+     * (live-verified).
+     */
+    private static boolean isFalseNullTest(final FrostlakeParser.BooleanExprContext condition,
+                                           final Map<String, DataType> types, final Map<String, Object> values) {
+        final FrostlakeParser.ExpressionContext test = condition instanceof FrostlakeParser.ValueExprContext
+            ? ((FrostlakeParser.ValueExprContext) condition).expression() : null;
+        if (!(test instanceof FrostlakeParser.IsNullExprContext)
+                || ((FrostlakeParser.IsNullExprContext) test).NOT() != null) {
+            return false;
+        }
+        final FrostlakeParser.ExpressionContext tested = ((FrostlakeParser.IsNullExprContext) test).expression();
+        String name = null;
+        if (tested instanceof FrostlakeParser.BindVarExprContext
+                && ((FrostlakeParser.BindVarExprContext) tested).variableName() != null) {
+            name = SqlIdentifiers.canonicalText(
+                ((FrostlakeParser.BindVarExprContext) tested).variableName().getText());
+        } else if (tested instanceof FrostlakeParser.QualifiedNameExprContext) {
+            final String[] parts = ParseTreeText.qualifiedNameParts(
+                ((FrostlakeParser.QualifiedNameExprContext) tested).qualifiedName());
+            name = parts.length == 1 ? parts[0] : null;
+        }
+        final String held = name == null ? null : name.toUpperCase(Locale.ROOT);
+        return held != null && values != null && types.containsKey(held) && values.get(held) != null
+            && !isSemiStructured(types.get(held));
     }
 
     /**
@@ -406,6 +460,35 @@ public final class BlockExpressionTypes {
     }
 
     /**
+     * Refuse an untyped declaration's initialiser that names the arguments of a user's function no overload of which
+     * takes them, as the block compiles: {@code LET r := 'a' || fd(p => v)} over {@code fd(p DATE)} and a BOOLEAN
+     * {@code v} is {@code named arguments [P] do not match any signature for function FD} at the call's place in the
+     * block, uncaught by any handler (live-verified). A typed one is refused when it is reached.
+     *
+     * @param initialiser   the initialiser as parsed in the block
+     * @param types         the types of the names declared before it, keyed as the resolver folds them
+     * @param queryExecutor the executor whose functions the initialiser calls
+     */
+    public static void requireNamedCalls(final ParserRuleContext initialiser, final Map<String, DataType> types,
+                                         final QueryExecutor queryExecutor) {
+        final Expression sql = sqlOf(initialiser);
+        if (sql == null) {
+            return;
+        }
+        final SourcePosition displaced = ExpressionSource.begin(new SourcePosition(1, 0));
+        try {
+            DeclarationTypes.scriptTyper(types, queryExecutor).validateUdfArguments(sql);
+        } catch (final RuntimeException refused) {
+            if (SqlCompilationError.isCompilationError(refused.getMessage())
+                    && refused.getMessage().contains(NAMED_MISFIT)) {
+                throw refused;
+            }
+        } finally {
+            ExpressionSource.end(displaced);
+        }
+    }
+
+    /**
      * SQL's refusal of a call the expression writes with a shape it does not take — a quantifier, a WITHIN GROUP or
      * named arguments (see {@link ExpressionEvaluator#validateCallShapes}) — placed in the block, or null for none.
      */
@@ -527,7 +610,15 @@ public final class BlockExpressionTypes {
      */
     public static int boundNamesShift(final ParserRuleContext expression, final int line, final int column,
                                       final Map<String, DataType> types) {
-        return writtenOutShift(expression, line, column, types, Collections.emptySet(), true, false);
+        // A FOR counter is written out at the width a cast gives a bare NUMBER: FOR i IN 1 TO 1 DO RETURN i + (SELECT
+        // ABS(1, 2)) is refused at 36, and with :i at 33 (live-verified).
+        final Map<String, DataType> writtenOut = new HashMap<>(types);
+        for (final Map.Entry<String, DataType> named : writtenOut.entrySet()) {
+            if (named.getValue() == SUPPLIED_COUNT) {
+                named.setValue(SUPPLIED_COUNT_WRITTEN_OUT);
+            }
+        }
+        return writtenOutShift(expression, line, column, writtenOut, Collections.emptySet(), true, false);
     }
 
     private static String placed(final String refusal, final Matcher place, final int line, final int column) {
@@ -603,9 +694,12 @@ public final class BlockExpressionTypes {
      * whatever the value holds, where a NUMBER's and a VARCHAR's places take the cast alone (live-verified).
      */
     private static String jsonReading(final DataType type) {
-        final boolean semiStructured = type instanceof VariantType || type instanceof ObjectType
-            || type instanceof ArrayType || type instanceof MapType;
-        return semiStructured ? "PARSE_JSON()" : "";
+        return isSemiStructured(type) ? "PARSE_JSON()" : "";
+    }
+
+    private static boolean isSemiStructured(final DataType type) {
+        return type instanceof VariantType || type instanceof ObjectType || type instanceof ArrayType
+            || type instanceof MapType;
     }
 
     /**

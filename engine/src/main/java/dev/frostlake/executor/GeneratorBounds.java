@@ -219,6 +219,8 @@ final class GeneratorBounds {
             return null;
         }
         UnsupportedSetOperatorAll.requireNone(argument.expression());
+        // A braced star is refused as a star written outside a select list before the bound is judged (live-verified).
+        StarArgumentPlacement.rejectOutsideSelectList(argument.expression());
         final int position = index + 1;
         final ParserRuleContext written = inlined(argument.expression());
         final ParserRuleContext bound = unwrapped(written);
@@ -264,7 +266,75 @@ final class GeneratorBounds {
             return null;
         }
         return new RuntimeException(SqlCompilationError.of("argument " + position
-            + " to function GENERATOR needs to be constant, found '" + values.planText(written) + "'"));
+            + " to function GENERATOR needs to be constant, found '" + echoOf(written) + "'"));
+    }
+
+    /**
+     * Refuses a bound written without its parameter's name that is a VARIANT, an ARRAY or an OBJECT, as a named one is
+     * (live-verified for {@code GENERATOR(3::VARIANT)} and {@code GENERATOR(3::VARIANT, 1)}).
+     *
+     * @param functionName the called table function; any other than GENERATOR is not judged here
+     * @param positional   the call's positional arguments
+     * @param values       evaluates the parts of a bound that read no row
+     */
+    static void requirePositionalConstants(final String functionName,
+                                           final List<FrostlakeParser.ExpressionContext> positional,
+                                           final RowFreeValues values) {
+        if (!GENERATOR.equals(functionName) || positional == null) {
+            return;
+        }
+        final GeneratorBounds bounds = new GeneratorBounds(null, null, values);
+        for (int index = 0; index < positional.size(); index++) {
+            final ParserRuleContext written = positional.get(index);
+            final RuntimeException refused = readsColumn(written) || !bounds.readsNoRow(written) ? null
+                : bounds.semiStructuredRefusal(written, index + 1);
+            if (refused != null) {
+                throw refused;
+            }
+        }
+    }
+
+    /** Whether an expression names a column or a variable, outside any query nested in it. */
+    private static boolean readsColumn(final ParseTree node) {
+        if (node instanceof FrostlakeParser.QualifiedNameExprContext) {
+            return true;
+        }
+        if (node instanceof FrostlakeParser.SelectStatementContext) {
+            return false;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (readsColumn(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A semi-structured bound as the plan holds it once its constants are folded (live-verified): NVL of a value is
+     * that value, {@code CAST(3 AS VARIANT)}, and an IFF beside a NULL the branch it takes, which may be NULL still,
+     * {@code ENSURE_NULLABLE(CAST(3 AS VARIANT))}.
+     */
+    private String echoOf(final ParserRuleContext written) {
+        final ParserRuleContext node = unwrapped(written);
+        if (node instanceof FrostlakeParser.FunctionCallExprContext
+                && ((FrostlakeParser.FunctionCallExprContext) node).functionArgList() != null) {
+            final List<FrostlakeParser.FunctionArgContext> arguments =
+                ((FrostlakeParser.FunctionCallExprContext) node).functionArgList().functionArg();
+            final String name = nameOf(node);
+            if (FIRST_NON_NULL.contains(name) && arguments.get(0).booleanExpr() != null
+                    && values.valueOf(arguments.get(0).booleanExpr()) != null) {
+                return echoOf(arguments.get(0).booleanExpr());
+            }
+            if ("IFF".equals(name) && arguments.size() == 3 && arguments.get(0).booleanExpr() != null
+                    && arguments.get(1).booleanExpr() != null && arguments.get(2).booleanExpr() != null) {
+                final boolean taken = Boolean.TRUE.equals(values.valueOf(arguments.get(0).booleanExpr()));
+                if ("NULL".equalsIgnoreCase(arguments.get(taken ? 2 : 1).booleanExpr().getText())) {
+                    return "ENSURE_NULLABLE(" + echoOf(arguments.get(taken ? 1 : 2).booleanExpr()) + ")";
+                }
+            }
+        }
+        return values.planText(written);
     }
 
     /**
@@ -527,6 +597,13 @@ final class GeneratorBounds {
             if (left instanceof Number && right instanceof Number) {
                 return plain(left) + " " + sum.getChild(1).getText() + " " + plain(right);
             }
+        }
+        if (node instanceof FrostlakeParser.FunctionCallExprContext && "PARSE_JSON".equals(nameOf(node))
+                && ((FrostlakeParser.FunctionCallExprContext) node).functionArgList() != null
+                && "NULL".equalsIgnoreCase(
+                    ((FrostlakeParser.FunctionCallExprContext) node).functionArgList().getText())) {
+            // PARSE_JSON's untyped NULL is printed bare here (live-verified).
+            return "PARSE_JSON(null)";
         }
         return values.planText(written);
     }

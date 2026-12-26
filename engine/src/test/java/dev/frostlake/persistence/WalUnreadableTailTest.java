@@ -64,7 +64,7 @@ public class WalUnreadableTailTest {
     }
 
     private void append(final byte[] bytes) throws IOException {
-        Files.write(dir.resolve("wal.log"), bytes, StandardOpenOption.APPEND);
+        Files.write(WriteAheadLog.fileOf(dir.resolve("wal.log")), bytes, StandardOpenOption.APPEND);
     }
 
     private List<Path> setAsideCopies() throws IOException {
@@ -119,7 +119,7 @@ public class WalUnreadableTailTest {
         final byte[] tail = new byte[32];
         Arrays.fill(tail, (byte) 0x5A);
         firstRunThenAppend(tail);
-        final byte[] before = Files.readAllBytes(dir.resolve("wal.log"));
+        final byte[] before = Files.readAllBytes(WriteAheadLog.fileOf(dir.resolve("wal.log")));
         secondAndThirdRun(1);
         final List<Path> copies = setAsideCopies();
         assertEquals(1, copies.size(), String.valueOf(copies));
@@ -132,10 +132,11 @@ public class WalUnreadableTailTest {
         final WriteAheadLog log = new WriteAheadLog(walFile);
         try {
             log.appendTransaction(Collections.singletonList("SELECT 1"));
-            final long whole = Files.size(walFile);
+            final long whole = Files.size(WriteAheadLog.fileOf(walFile));
             append(new byte[] {9, 1, 2, 3});
             assertEquals(1, log.readAll().size());
-            assertEquals(whole, Files.size(walFile), "the file ends where its last readable record ends");
+            assertEquals(whole, Files.size(WriteAheadLog.fileOf(walFile)),
+                "the file ends where its last readable record ends");
             assertEquals(1, log.takeSetAside().size());
             assertTrue(log.takeSetAside().isEmpty(), "taken once");
             log.appendTransaction(Collections.singletonList("SELECT 2"));

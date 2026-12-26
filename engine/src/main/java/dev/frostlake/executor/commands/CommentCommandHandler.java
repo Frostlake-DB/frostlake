@@ -119,6 +119,17 @@ public class CommentCommandHandler implements CommandHandler {
         return named[0];
     }
 
+    /**
+     * The name of a COMMENT ON whose object is written {@code IDENTIFIER()}: the word itself, the empty pair its
+     * signature. A table's signature is an unsupported feature, a warehouse's changes nothing (live-verified).
+     */
+    private static String[] nameBeforeEmptyPair(final FrostlakeParser.CommentStatementContext ctx) {
+        if (ctx.TABLE() != null) {
+            throw new RuntimeException("Unsupported feature 'TOK_UDF_TARGET'.");
+        }
+        return new String[] {"IDENTIFIER"};
+    }
+
     public Object handle(final FrostlakeParser.CommentStatementContext ctx) {
         RoutineSignatureForm.requireTypesOnly(ctx.dataTypeList());
         try {
@@ -127,6 +138,7 @@ public class CommentCommandHandler implements CommandHandler {
             // The commented object's name, an IDENTIFIER() reference resolved to the name it holds; a secret is
             // refused whatever it names, before the name is read.
             final String[] named = ctx.SECRET() != null || ctx.containerName() == null ? null
+                : ctx.containerName().openedIdentifierReference() != null ? nameBeforeEmptyPair(ctx)
                 : queryExecutor.resolveObjectNameParts(ctx.containerName().objectName());
 
             if (ctx.commentedKind() != null) {

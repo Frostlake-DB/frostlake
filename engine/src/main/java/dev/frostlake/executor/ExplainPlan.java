@@ -131,13 +131,22 @@ final class ExplainPlan {
                 compileDdl(executor, ctx.ddlStatement());
             } else if (ctx.showStatement() != null || ctx.showClassStatement() != null
                     || ctx.describeStatement() != null) {
-                final Token start = ctx.getStart();
-                executor.executeFromUnrecorded(ParseTreeText.getOriginalText(ctx),
-                    new SourcePosition(start.getLine(), start.getCharPositionInLine()));
+                runInPlace(executor, ctx);
             }
         } finally {
             PLANNING.get()[0]--;
         }
+    }
+
+    /**
+     * Runs the statement an EXPLAIN names with its text where it stands in the request, so that whatever refuses it
+     * is placed there: {@code EXPLAIN DESCRIBE ROLE PUBLIC junk} runs out of input at position 33 (live-verified).
+     */
+    private static void runInPlace(final QueryExecutor executor, final ParserRuleContext explained) {
+        final Token start = explained.getStart();
+        final int[] at = LeadingCommentOffset.rebase(start.getLine(), start.getCharPositionInLine());
+        executor.executeFromUnrecorded("\n".repeat(at[0] - 1) + " ".repeat(at[1])
+            + ParseTreeText.getOriginalText(explained), null);
     }
 
     /** A DDL statement compiled as its plan is, and the query a CREATE makes its object from. */
@@ -183,7 +192,11 @@ final class ExplainPlan {
                 plan = ctx.selectStatement() != null ? builder.query(ctx.selectStatement())
                     : builder.dml(ctx.dmlStatement());
             }
-            number(plan, null, 0, new int[1], operators, new IdentityHashMap<PlanNode, PlanOperator>());
+            int step = 1;
+            for (final PlanNode ahead : builder.getSteps()) {
+                number(ahead, null, 0, new int[1], operators, new IdentityHashMap<PlanNode, PlanOperator>(), step++);
+            }
+            number(plan, null, 0, new int[1], operators, new IdentityHashMap<PlanNode, PlanOperator>(), step);
         } finally {
             PLANNING.get()[0]--;
         }
@@ -294,9 +307,7 @@ final class ExplainPlan {
         }
         if (explained.showStatement() != null || explained.showClassStatement() != null
                 || explained.describeStatement() != null || explained.listStatement() != null) {
-            final Token start = explained.getStart();
-            executor.executeFromUnrecorded(ParseTreeText.getOriginalText(explained),
-                new SourcePosition(start.getLine(), start.getCharPositionInLine()));
+            runInPlace(executor, explained);
         }
         return PlanBuilder.bareResult();
     }
@@ -496,10 +507,11 @@ final class ExplainPlan {
      * Numbers a plan's operators from the top, each before the operators under it, as the account lists them. An
      * operator a plan does not list takes a number all the same, and the operators under it stand no deeper for it.
      * Where a recursive term reads its own common table expression no operator is numbered: the operator over it is
-     * listed among the RecursiveWithClause's parents instead.
+     * listed among the RecursiveWithClause's parents instead. Each step is numbered on its own.
      */
     private static void number(final PlanNode node, final Integer parent, final int depth, final int[] next,
-                               final List<PlanOperator> into, final Map<PlanNode, PlanOperator> numbered) {
+                               final List<PlanOperator> into, final Map<PlanNode, PlanOperator> numbered,
+                               final int step) {
         if (node.isUntold()) {
             final PlanOperator recursion = node.getLoop() == null ? null : numbered.get(node.getLoop());
             if (recursion != null && parent != null) {
@@ -516,11 +528,13 @@ final class ExplainPlan {
             if (node.isCountedTwice()) {
                 operator.countedTwice();
             }
+            operator.inStep(step);
             into.add(operator);
             numbered.put(node, operator);
         }
         for (final PlanNode child : node.getChildren()) {
-            number(child, Integer.valueOf(id), node.isHidden() ? depth : depth + 1, next, into, numbered);
+            number(child, Integer.valueOf(id), node.isHidden() ? depth : depth + 1, next, into, numbered,
+                step);
         }
     }
 
@@ -542,7 +556,8 @@ final class ExplainPlan {
             Long.valueOf(scanned[0]), Long.valueOf(scanned[1]), Long.valueOf(scanned[1] * PARTITION_BYTES))));
         for (final PlanOperator operator : operators) {
             final Long assigned = operator.getPartitionsAssigned();
-            rows.add(new Row(Arrays.<Object>asList(Long.valueOf(1), Long.valueOf(operator.getId()),
+            rows.add(new Row(Arrays.<Object>asList(Long.valueOf(operator.getStep()),
+                Long.valueOf(operator.getId()),
                 operator.getParent() == null ? null : "[" + operator.getParent()
                     + (operator.getLoopParent() == null ? "" : ", " + operator.getLoopParent()) + "]",
                 operator.getOperation(),
@@ -585,7 +600,7 @@ final class ExplainPlan {
             + "\n    partitionsAssigned=" + scanned[1] + "\n    bytesAssigned=" + scanned[1] * PARTITION_BYTES
             + "\nOperations:\n");
         for (final PlanOperator operator : operators) {
-            plan.append("1:").append(operator.getId());
+            plan.append(operator.getStep()).append(':').append(operator.getId());
             for (int i = 0; i < 5 * (operator.getDepth() + 1); i++) {
                 plan.append(' ');
             }
@@ -611,7 +626,7 @@ final class ExplainPlan {
         return plan.toString();
     }
 
-    /** The JSON plan: the GlobalStats object, then the operators as one step's list. */
+    /** The JSON plan: the GlobalStats object, then the operators in a list for each step. */
     private static String json(final List<PlanOperator> operators) {
         final long[] scanned = partitionsOf(operators);
         final StringBuilder plan = new StringBuilder("{\"GlobalStats\":{\"partitionsTotal\":" + scanned[0]
@@ -619,7 +634,8 @@ final class ExplainPlan {
             + "},\"Operations\":[[");
         for (int i = 0; i < operators.size(); i++) {
             final PlanOperator operator = operators.get(i);
-            plan.append(i > 0 ? "," : "").append("{\"id\":").append(operator.getId())
+            plan.append(i == 0 ? "" : operators.get(i - 1).getStep() == operator.getStep() ? "," : "],[")
+                .append("{\"id\":").append(operator.getId())
                 .append(",\"operation\":").append(quoted(operator.getOperation()));
             if (!operator.getObjects().isEmpty()) {
                 plan.append(",\"objects\":[");

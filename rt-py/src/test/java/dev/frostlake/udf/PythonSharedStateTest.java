@@ -18,13 +18,19 @@ package dev.frostlake.udf;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.metastore.model.Task;
+import dev.frostlake.rt.py.PythonInterpreter;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * What Python routines share on a thread beside their own names - the built-in names, the environment and the
@@ -286,6 +292,71 @@ public class PythonSharedStateTest {
             assertEquals(UNTOUCHED, scalar(second, "CALL victim()"));
         } finally {
             second.shutdown();
+        }
+    }
+
+    /**
+     * A routine that moves its working directory moves itself alone: the JVM stays where it was, as do the statements
+     * the routine sends, while the threads and the processes it starts follow it.
+     */
+    @Test
+    public void aRoutinesWorkingDirectoryIsItsOwn() {
+        assumeFalse(PythonInterpreter.description().endsWith("(CPython)"), "a CPython routine runs in no JVM");
+        assumeTrue(Files.exists(Path.of("/proc/self/cwd")), "a thread has a directory of its own on Linux only");
+        final DatabaseEngine engine = engineWith("""
+            CREATE FUNCTION here() RETURNS VARCHAR LANGUAGE PYTHON RUNTIME_VERSION = '3.12' HANDLER = 'h' AS $$
+            import os
+            def h():
+                return os.getcwd()
+            $$""", """
+            CREATE PROCEDURE moves() RETURNS VARIANT LANGUAGE PYTHON RUNTIME_VERSION = '3.12'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main' AS $$
+            import os, shutil, subprocess, tempfile, threading
+            def main(session):
+                home = os.getcwd()
+                here = os.path.realpath(tempfile.mkdtemp())
+                seen = {}
+                try:
+                    os.chdir(here)
+                    with open('made.txt', 'w') as f:
+                        f.write('x')
+                    seen['moved'] = os.getcwd() == here and os.path.exists(os.path.join(here, 'made.txt'))
+                    seen['jvm'] = os.readlink('/proc/self/cwd') == home
+                    seen['child'] = subprocess.run(['pwd'], capture_output=True, text=True).stdout.strip() == here
+                    seen['statement'] = session.sql('SELECT here()').collect()[0][0] == home
+                    seen['back'] = os.getcwd() == here
+                    os.mkdir('inner')
+                    def move():
+                        os.chdir('inner')
+                    worker = threading.Thread(target=move)
+                    worker.start()
+                    worker.join()
+                    seen['thread'] = os.getcwd() == os.path.join(here, 'inner')
+                    seen['jvm still'] = os.readlink('/proc/self/cwd') == home
+                    try:
+                        os.chdir('nowhere')
+                    except FileNotFoundError as e:
+                        seen['missing'] = str(e)
+                finally:
+                    shutil.rmtree(here)
+                return seen
+            $$""");
+        try {
+            final String home = scalar(engine, "SELECT here()");
+            for (int i = 0; i < 2; i++) {
+                assertEquals("[true,true,true,true,true,true,true,\"[Errno 2] No such file or directory: 'nowhere'\"]",
+                    scalar(engine, """
+                        EXECUTE IMMEDIATE $$
+                        DECLARE v VARIANT;
+                        BEGIN
+                            CALL moves() INTO :v;
+                            RETURN (SELECT TO_JSON(ARRAY_CONSTRUCT(:v:moved, :v:jvm, :v:child, :v:statement, :v:back,
+                                :v:thread, :v:"jvm still", :v:missing)));
+                        END $$"""));
+                assertEquals(home, scalar(engine, "SELECT here()"));
+            }
+        } finally {
+            engine.shutdown();
         }
     }
 }

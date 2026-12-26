@@ -56,7 +56,7 @@ public final class OutsideWindowCalls {
         tables.add(table);
         final PlanEcho echo = new PlanEcho(table, aliases, tables, executor.getFunctionRegistry(),
             executor.getCatalog(), executor);
-        return new RuntimeException(SqlCompilationError.of("Window function [" + echo.printWindowCall(call)
+        return new RuntimeException(SqlCompilationError.of("Window function [" + echo.printPlannedWindowCall(call)
             + "] appears outside of SELECT, QUALIFY, and ORDER BY clauses."));
     }
 

@@ -101,9 +101,18 @@ final class LoggedRefreshEngines {
 
     /** The names of the files in a directory of an engine's, or none where it is not there. */
     static List<String> files(final Path directory) throws IOException {
+        return files(directory, "*");
+    }
+
+    /** The checkpoints beside an engine's log. */
+    static List<String> checkpoints(final Path data) throws IOException {
+        return files(data.resolve("wal-checkpoints"), "cp-*");
+    }
+
+    private static List<String> files(final Path directory, final String glob) throws IOException {
         final List<String> names = new ArrayList<String>();
         if (Files.isDirectory(directory)) {
-            try (DirectoryStream<Path> files = Files.newDirectoryStream(directory)) {
+            try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, glob)) {
                 for (final Path file : files) {
                     names.add(file.getFileName().toString());
                 }

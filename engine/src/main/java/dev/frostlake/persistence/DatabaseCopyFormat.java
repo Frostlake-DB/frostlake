@@ -105,7 +105,7 @@ final class DatabaseCopyFormat {
         final long sequence = in.readLong();
         final Instant takenAt = Instant.ofEpochSecond(in.readLong(), in.readInt());
         final int tableCount = in.readInt();
-        final ObjectInputStream objects = new ObjectInputStream(in);
+        final ObjectInputStream objects = new SavedObjectStream(in);
         try {
             final DatabaseCopy copy = new DatabaseCopy(organization, account, database, run, sequence, takenAt,
                 (DatabaseSnapshot) objects.readObject());

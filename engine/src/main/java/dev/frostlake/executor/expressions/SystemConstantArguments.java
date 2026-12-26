@@ -50,6 +50,8 @@ import java.util.Set;
  *   SYSTEM$WAIT(n)   SYSTEM$WAIT(0, n)      argument 0 / 1 to function SqlIdentifier{qualifierNames=[],
  *                                           identifierName=SYSTEM$WAIT} needs to be constant, found 'T.N'
  *   SYSTEM$WAIT(1.5)   SYSTEM$WAIT(1 + 0)   … found 'CAST(1.5 AS NUMBER(18,0))'   … found '1 + 0'
+ *   SYSTEM$ABORT_SESSION(n)                 argument 0 to function SqlIdentifier{qualifierNames=[],
+ *                                           identifierName=SYSTEM$ABORT_SESSION} needs to be constant, found 'T.N'
  *   SYSTEM$PIPE_FORCE_RESUME(c)             argument 0 to function SYSTEM$PIPE_FORCE_RESUME needs to be constant,
  *                                           found '"values".C'
  *   SYSTEM$TASK_DEPENDENTS_ENABLE(1)        argument 1 to function …, found 'CAST(1 AS VARCHAR(134217728))'
@@ -99,6 +101,10 @@ final class SystemConstantArguments {
 
     /** How the account names SYSTEM$WAIT in this refusal. */
     private static final String WAIT_NAME = "SqlIdentifier{qualifierNames=[], identifierName=SYSTEM$WAIT}";
+
+    /** How the account names SYSTEM$ABORT_SESSION in this refusal. */
+    private static final String ABORT_SESSION_NAME =
+        "SqlIdentifier{qualifierNames=[], identifierName=SYSTEM$ABORT_SESSION}";
 
     /** How the account names SYSTEM$AUTO_REFRESH_STATUS in this refusal. */
     private static final String AUTO_REFRESH_NAME =
@@ -165,6 +171,13 @@ final class SystemConstantArguments {
                 requireConstant(WAIT_NAME, i, args.get(i), visitor);
             }
             judgeWaitedAmount(args.get(0), call, visitor);
+        } else if ("SYSTEM$ABORT_SESSION".equals(funcName)) {
+            // A session is named as the statement compiles: a query over rows ends none. A block's own variable holds
+            // one value and names its session.
+            if (!(args.get(0) instanceof ColumnReferenceExpression)
+                    || visitor.boundBlockVariable((ColumnReferenceExpression) args.get(0)) == null) {
+                requireConstant(ABORT_SESSION_NAME, 0, args.get(0), visitor);
+            }
         } else if ("SYSTEM$TASK_DEPENDENTS_ENABLE".equals(funcName)) {
             // A task named by a number is refused as the converted text it would be (live-verified).
             judgeTaskName(funcName, args.get(0), visitor);

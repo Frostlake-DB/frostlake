@@ -23,6 +23,7 @@ import dev.frostlake.executor.ClusteringKeySpelling;
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.ContainerParameterCatalog;
 import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.FileFormatReference;
 import dev.frostlake.executor.InformationSchemaGuard;
 import dev.frostlake.executor.NumericRangeRefusal;
 import dev.frostlake.executor.ParseTreeText;
@@ -40,6 +41,7 @@ import dev.frostlake.executor.StatementErrors;
 import dev.frostlake.executor.TransientRetentionLimit;
 import dev.frostlake.executor.UserLookup;
 import dev.frostlake.executor.WarehouseReference;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.expressions.ColumnReferenceExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.IntervalCasts;
@@ -133,6 +135,7 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -243,6 +246,12 @@ public class AlterCommandHandler implements CommandHandler {
             if (ctx.unmodelledCommentKind() != null) {
                 // A missing database or schema is refused, IF EXISTS or not.
                 branchHandlesIfExists = true;
+                if (ctx.unmodelledCommentKind().SEMANTIC() != null && ctx.unmodelledAlterAction().RENAME() != null) {
+                    // A semantic view named through IDENTIFIER(), which its own RENAME does not read (live-verified).
+                    return new SemanticViewCommandHandler(catalog, queryExecutor).rename(
+                        queryExecutor.resolveObjectNameParts(ctx.objectName()),
+                        queryExecutor.resolveObjectNameParts(ctx.unmodelledAlterAction().objectName()), ifExists);
+                }
                 final UnmodelledAlteration alteration = new UnmodelledAlteration(queryExecutor);
                 if (ctx.unmodelledAlterAction().VERSION() != null) {
                     throw alteration.missingDataset(ctx.unmodelledAlterAction(),
@@ -1513,22 +1522,7 @@ public class AlterCommandHandler implements CommandHandler {
                         judgeTableUnset(ctx.tableAction().tableUnsetProperties().propertyName(), table);
                         for (final FrostlakeParser.PropertyNameContext key
                                 : ctx.tableAction().tableUnsetProperties().propertyName()) {
-                            if ("CHANGE_TRACKING".equalsIgnoreCase(key.getText())) {
-                                table.setChangeTracking(false);
-                            } else if ("DATA_RETENTION_TIME_IN_DAYS".equalsIgnoreCase(key.getText())) {
-                                // Back to INHERITING the container's value, like the schema's UNSET.
-                                table.setDataRetentionTimeInDays(null);
-                            } else if ("MAX_DATA_EXTENSION_TIME_IN_DAYS".equalsIgnoreCase(key.getText())) {
-                                table.setMaxDataExtensionTimeInDays(null);
-                            } else if ("DEFAULT_DDL_COLLATION".equalsIgnoreCase(key.getText())) {
-                                table.setDefaultDdlCollation(null);
-                            } else if ("ENABLE_SCHEMA_EVOLUTION".equalsIgnoreCase(key.getText())) {
-                                table.setSchemaEvolution(false);
-                            } else if ("DATA_METRIC_SCHEDULE".equalsIgnoreCase(key.getText())) {
-                                table.setDataMetricSchedule(null);
-                            } else if ("COMMENT".equalsIgnoreCase(key.getText())) {
-                                table.setComment(null);
-                            }
+                            unsetTableProperty(table, key.getText());
                         }
                         logger.trace("Unset table properties on {}", tableName);
                     } else if (ctx.tableAction().SET() != null
@@ -1552,6 +1546,11 @@ public class AlterCommandHandler implements CommandHandler {
                                 continue;
                             }
                             final String rawKey = property.propertyName().getText();
+                            if (property.NULL() != null) {
+                                // NULL gives the name its default back (a switch was refused it above).
+                                unsetTableProperty(table, rawKey);
+                                continue;
+                            }
                             if (table.getIcebergMetadata() == null) {
                                 CreatedObjectProperties.refuseOtherTableKindParameter(
                                     ParameterRegistry.canonical(rawKey), property.copyOptionValue(), table.getName(),
@@ -1581,6 +1580,9 @@ public class AlterCommandHandler implements CommandHandler {
                                     && property.copyOptionValue().STRING_LITERAL() != null) {
                                 table.setDefaultDdlCollation(
                                     SqlStringLiterals.decode(property.copyOptionValue().getText()));
+                            }
+                            if (property.copyOptionValue() != null) {
+                                IcebergTables.alterParameter(table, rawKey, property.copyOptionValue());
                             }
                             if ("CHANGE_TRACKING".equalsIgnoreCase(rawKey)) {
                                 // The one modeled table property: the CHANGES clause requires it.
@@ -2570,13 +2572,13 @@ public class AlterCommandHandler implements CommandHandler {
             final List<FrostlakeParser.ComputePoolSetOptionContext> options) {
         for (final FrostlakeParser.ComputePoolSetOptionContext option : options) {
             if (option.MIN_NODES() != null) {
-                pool.setMinNodes(Integer.parseInt(option.INTEGER_LITERAL().getText()));
+                pool.setMinNodes(WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "MIN_NODES"));
             } else if (option.MAX_NODES() != null) {
-                pool.setMaxNodes(Integer.parseInt(option.INTEGER_LITERAL().getText()));
+                pool.setMaxNodes(WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "MAX_NODES"));
             } else if (option.AUTO_RESUME() != null) {
                 pool.setAutoResume("TRUE".equalsIgnoreCase(option.booleanValue().getText()));
             } else if (option.AUTO_SUSPEND_SECS() != null) {
-                pool.setAutoSuspendSecs(Integer.parseInt(option.INTEGER_LITERAL().getText()));
+                pool.setAutoSuspendSecs(WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "AUTO_SUSPEND_SECS"));
             } else if (option.INSTANCE_FAMILY() != null) {
                 if (pool.getState() != ComputePoolState.SUSPENDED) {
                     throw new RuntimeException("Invalid property 'INSTANCE_FAMILY' for"
@@ -3730,13 +3732,10 @@ public class AlterCommandHandler implements CommandHandler {
         if (!"MAX_DATA_EXTENSION_TIME_IN_DAYS".equalsIgnoreCase(rawKey) || value == null) {
             return;
         }
-        try {
-            if (Long.parseLong(value.getText()) > 90L) {
-                throw new RuntimeException(SqlCompilationError.of(
-                    "Exceeds maximum allowable extension time (90)."));
-            }
-        } catch (final NumberFormatException notANumber) {
-            // A non-numeric value is out of this check's measured scope.
+        // A non-numeric value is out of this check's measured scope.
+        if (value.getText().matches("[0-9]+")
+                && new BigInteger(value.getText()).compareTo(BigInteger.valueOf(90L)) > 0) {
+            throw new RuntimeException(SqlCompilationError.of("Exceeds maximum allowable extension time (90)."));
         }
     }
 
@@ -4014,6 +4013,13 @@ public class AlterCommandHandler implements CommandHandler {
                 applyTagSet(catalog.getAccountTags(), ctx.tagSet());
             } else {
                 applyTagUnset(catalog.getAccountTags(), ctx.tagUnset());
+            }
+            return;
+        }
+        if (ResourceMonitorCommandHandler.isOfAccount(action)) {
+            if (isThisAccount(named, ifExists)) {
+                AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.MODIFY);
+                new ResourceMonitorCommandHandler(catalog).alterAccount(action);
             }
             return;
         }
@@ -4728,7 +4734,7 @@ public class AlterCommandHandler implements CommandHandler {
     private static void applyCortexSearchProperty(final CortexSearchService service, final String property,
                                                   final FrostlakeParser.CortexSearchSettingContext setting) {
         final Integer number = setting.INTEGER_LITERAL() == null ? null
-            : Integer.valueOf(setting.INTEGER_LITERAL().getText());
+            : Integer.valueOf(WrittenInteger.ofParameter(setting.INTEGER_LITERAL().getText(), property));
         if ("REQUEST_LOGGING".equals(property)) {
             service.setRequestLogging(setting.TRUE() != null);
         } else if ("AUTO_SUSPEND".equals(property)) {
@@ -5431,6 +5437,28 @@ public class AlterCommandHandler implements CommandHandler {
     private static final String SEARCH_SOURCE_ALIAS = "IDX_SRC_TABLE";
 
     /** One {@code DROP … ON …} entry: an expression number, or the method and target. */
+    /** A table's property back at its default, as an UNSET leaves it; a name the table keeps nothing for is inert. */
+    private static void unsetTableProperty(final Table table, final String key) {
+        if ("CHANGE_TRACKING".equalsIgnoreCase(key)) {
+            table.setChangeTracking(false);
+        } else if ("DATA_RETENTION_TIME_IN_DAYS".equalsIgnoreCase(key)) {
+            // Back to INHERITING the container's value, like the schema's UNSET.
+            table.setDataRetentionTimeInDays(null);
+        } else if ("MAX_DATA_EXTENSION_TIME_IN_DAYS".equalsIgnoreCase(key)) {
+            table.setMaxDataExtensionTimeInDays(null);
+        } else if ("DEFAULT_DDL_COLLATION".equalsIgnoreCase(key)) {
+            table.setDefaultDdlCollation(null);
+        } else if ("ENABLE_SCHEMA_EVOLUTION".equalsIgnoreCase(key)) {
+            table.setSchemaEvolution(false);
+        } else if ("DATA_METRIC_SCHEDULE".equalsIgnoreCase(key)) {
+            table.setDataMetricSchedule(null);
+        } else if ("COMMENT".equalsIgnoreCase(key)) {
+            table.setComment(null);
+        } else {
+            IcebergTables.alterParameter(table, key, null);
+        }
+    }
+
     /**
      * Refuses the first name an ALTER TABLE … SET does not take before any property is applied: of several, the
      * first of a table hashed by name, so {@code SET FOO = 1 BAR = 2} names BAR, and {@code SET COMMENT = 'c' FOO = 1}
@@ -5448,6 +5476,11 @@ public class AlterCommandHandler implements CommandHandler {
         }
         // A parameter of another level is no table's to set (see ParameterLevels).
         ParameterLevels.judgeAlter(names, taken, values, "TABLE", privilegeKind(table), table.getName());
+        for (final FrostlakeParser.TableSetPropertyContext property : properties) {
+            if (property.NULL() != null) {
+                CreatedObjectProperties.refuseNullSwitch(property.propertyName().getText());
+            }
+        }
     }
 
     /**
@@ -5477,6 +5510,11 @@ public class AlterCommandHandler implements CommandHandler {
             if ("STAGE_FILE_FORMAT".equalsIgnoreCase(rawKey) && property.parenOptionList() != null) {
                 TableStageOptions.keepFormat(property.parenOptionList(), new LinkedHashMap<String, String>(),
                     catalog);
+            } else if ("STAGE_FILE_FORMAT".equalsIgnoreCase(rawKey) && property.copyOptionValue() != null
+                    && property.copyOptionValue().STRING_LITERAL() != null) {
+                // A text names a format, looked up ahead of the table: File format 'NOFMT' does not exist.
+                FileFormatReference.require(catalog, SqlIdentifiers.canonicalText(
+                    SqlStringLiterals.decode(property.copyOptionValue().STRING_LITERAL().getText())));
             } else if ("STAGE_COPY_OPTIONS".equalsIgnoreCase(rawKey) && property.stageCopyOptionList() != null) {
                 StageCopyOptions.read(property.stageCopyOptionList());
             }
@@ -5734,7 +5772,9 @@ public class AlterCommandHandler implements CommandHandler {
     private void dropSearchOptimization(final Table table,
                                         final FrostlakeParser.SearchOptimizationDropContext ctx) {
         if (ctx.INTEGER_LITERAL() != null) {
-            table.dropSearchOptimization(Integer.parseInt(ctx.INTEGER_LITERAL().getText()));
+            // An id past an INT's range is no expression's, as any other id that names none.
+            final BigInteger id = new BigInteger(ctx.INTEGER_LITERAL().getText());
+            table.dropSearchOptimization(id.bitLength() < Integer.SIZE ? id.intValue() : -1);
             return;
         }
         final FrostlakeParser.SearchOptimizationTargetContext target = ctx.searchOptimizationTarget();

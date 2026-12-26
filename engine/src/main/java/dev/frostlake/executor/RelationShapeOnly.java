@@ -66,4 +66,27 @@ public final class RelationShapeOnly {
             HANDLER_STATES.remove();
         }
     }
+
+    /**
+     * Leaves the mode for what runs in full while a shape is read: the body of a procedure called for its answer.
+     *
+     * @return what {@link #resume} puts back, or null where the mode is not in force
+     */
+    static HandlerStateScope suspend() {
+        if (!isActive()) {
+            return null;
+        }
+        final HandlerStateScope states = HANDLER_STATES.get();
+        ACTIVE.remove();
+        HANDLER_STATES.remove();
+        return states;
+    }
+
+    /** Puts back the mode {@link #suspend} left. */
+    static void resume(final HandlerStateScope states) {
+        if (states != null) {
+            ACTIVE.set(Boolean.TRUE);
+            HANDLER_STATES.set(states);
+        }
+    }
 }

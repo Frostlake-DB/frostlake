@@ -68,11 +68,30 @@ public final class GeoShapes {
      * @return the value, or null for an input holding an EMPTY shape
      */
     public static GeoValue parse(final Object input, final boolean geography) {
+        return parse(input, geography, false);
+    }
+
+    /**
+     * As {@link #parse(Object, boolean)}, a polygon that crosses itself taken where {@code allowInvalid} says so and
+     * refused otherwise (see {@link PolygonValidity}).
+     *
+     * @param input        the text or BINARY
+     * @param geography    whether a GEOGRAPHY is read
+     * @param allowInvalid whether an invalid polygon is taken
+     * @return the value, or null for an input holding an EMPTY shape
+     */
+    public static GeoValue parse(final Object input, final boolean geography, final boolean allowInvalid) {
+        final GeoValue read;
         if (input instanceof BinaryValue) {
             final BinaryValue binary = (BinaryValue) input;
-            return fromWkb(binary.bytes(), binary.toHex(), geography, true);
+            read = fromWkb(binary.bytes(), binary.toHex(), geography, true);
+        } else {
+            read = parse(input.toString(), geography);
         }
-        return parse(input.toString(), geography);
+        if (read != null && !allowInvalid) {
+            PolygonValidity.check(read);
+        }
+        return read;
     }
 
     /**
@@ -660,7 +679,8 @@ public final class GeoShapes {
     /**
      * Refuses a value WKB cannot write: a MultiPoint of no points, which a GEOGRAPHY read from GeoJSON may hold, at
      * the top or as a collection's member ({@code Error converting GeoJSON to WKB: GeoJSON::MultiPoint: 'coordinates'
-     * must not be empty.}, live-verified).
+     * must not be empty.}, live-verified), or points that differ in their number of coordinates (see
+     * {@link GeoDimensionCheck}).
      */
     public static void requireWkbWritable(final JsonNode model) {
         final String type = model.get("type").asText();
@@ -673,6 +693,7 @@ public final class GeoShapes {
         } else if ("MultiPoint".equals(type) && model.get("coordinates").isEmpty()) {
             throw emptyMultiPointWkb("");
         }
+        GeoDimensionCheck.checkWritten(model, "WKB");
     }
 
     private static RuntimeException emptyMultiPointWkb(final String prefix) {

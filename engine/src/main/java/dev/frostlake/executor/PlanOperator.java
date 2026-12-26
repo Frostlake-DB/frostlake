@@ -36,6 +36,7 @@ final class PlanOperator {
     private final Long partitionsAssigned;
     private Integer loopParent;
     private int counted = 1;
+    private int step = 1;
 
     /**
      * @param id                 the operator's id, 0 for the root
@@ -64,6 +65,15 @@ final class PlanOperator {
 
     int getId() {
         return id;
+    }
+
+    /** Records which of the plan's steps the operator belongs to, counted from one. */
+    void inStep(final int number) {
+        step = number;
+    }
+
+    int getStep() {
+        return step;
     }
 
     /** Counts this scan's partitions twice in GlobalStats, as a Sort with no row limit reads them. */

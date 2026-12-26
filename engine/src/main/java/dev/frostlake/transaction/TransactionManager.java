@@ -17,6 +17,7 @@
 package dev.frostlake.transaction;
 
 import dev.frostlake.EngineThreadLocal;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.storage.Row;
@@ -637,6 +638,15 @@ public class TransactionManager {
     }
 
     public void commit() {
+        final StatementCancellation committing = StatementCancellation.beginWhole();
+        try {
+            commitWhole();
+        } finally {
+            StatementCancellation.endWhole(committing);
+        }
+    }
+
+    private void commitWhole() {
         // One that another session aborted while this request held nothing of the engine is the aborted one.
         abortedWhileWaiting();
         final Transaction txn = currentTransaction.get();
@@ -669,11 +679,15 @@ public class TransactionManager {
         // writes apply. A commit the log could not keep fails whole: it is rolled back, so no session reads or builds
         // on rows a restart would not bring back. Appending after the apply left a failed commit's rows visible.
         final List<String> walStatements = txn.getWalStatements();
+        AppendedRecord record = null;
         if (walSink != null && !walStatements.isEmpty()) {
             try {
-                walSink.appendTransaction(walStatements, txn.getWalInstants(), txn.getWalContexts());
+                record = walSink.appendTransaction(walStatements, txn.getWalInstants(), txn.getWalContexts());
             } catch (final RuntimeException notLogged) {
                 endUnapplied(txn, TransactionState.ROLLED_BACK, notLogged);
+                throw notLogged;
+            } catch (final Error notLogged) {
+                endUnapplied(txn, TransactionState.ROLLED_BACK, new RuntimeException(notLogged));
                 throw notLogged;
             }
         }
@@ -681,20 +695,16 @@ public class TransactionManager {
             // Apply all changes
             txn.commit();
             txn.setState(TransactionState.COMMITTED);
-            // The statements that ran inside it became visible now, not when each one finished.
-            final LocalDateTime committedAt = LocalDateTime.now(ZoneOffset.UTC);
-            for (final QueryHistory statement : txn.getStatements()) {
-                statement.setVisibleFrom(committedAt);
-                statement.markVisibleSequence();
-            }
+            showStatements(txn);
         } catch (final Exception e) {
             txn.setState(TransactionState.FAILED);
-            final RuntimeException notApplied = new RuntimeException("Failed to commit transaction", e);
-            noteNotApplied(walStatements, notApplied);
-            throw notApplied;
+            throw notApplied(record, e);
         } catch (final Error e) {
             txn.setState(TransactionState.FAILED);
-            noteNotApplied(walStatements, e);
+            final RuntimeException uncertain = notApplied(record, e);
+            if (uncertain.getSuppressed().length > 0) {
+                throw uncertain;
+            }
             throw e;
         } finally {
             ended(txn);
@@ -704,18 +714,36 @@ public class TransactionManager {
         }
     }
 
+    /** The statements that ran inside a transaction became visible as it committed, not when each one finished. */
+    private void showStatements(final Transaction txn) {
+        try {
+            final LocalDateTime committedAt = LocalDateTime.now(ZoneOffset.UTC);
+            for (final QueryHistory statement : txn.getStatements()) {
+                statement.setVisibleFrom(committedAt);
+                statement.markVisibleSequence();
+            }
+        } catch (final RuntimeException notShown) {
+            // The transaction is committed: its rows stand, and the log holds it.
+            logger.error("The query history of a committed transaction could not be completed", notShown);
+        }
+    }
+
     /**
-     * The log holds the record of a transaction that did not apply: a checkpoint, which holds what did, takes the
-     * record out of what a restart replays. The commit's failure is the one reported.
+     * The failure of a commit whose writes did not apply, once its record is out of the log: what the session is told
+     * and what a restart does are then one thing. Where the record could not be taken out the failure says so.
      */
-    private void noteNotApplied(final List<String> walStatements, final Throwable notApplied) {
-        if (walSink != null && !walStatements.isEmpty()) {
+    private static RuntimeException notApplied(final AppendedRecord record, final Throwable failure) {
+        if (record != null) {
             try {
-                walSink.appendedNotApplied();
-            } catch (final RuntimeException notNoted) {
-                notApplied.addSuppressed(notNoted);
+                record.takeBack();
+            } catch (final RuntimeException stands) {
+                final RuntimeException uncertain = new RuntimeException("Failed to commit transaction: "
+                    + stands.getMessage(), failure);
+                uncertain.addSuppressed(stands);
+                return uncertain;
             }
         }
+        return new RuntimeException("Failed to commit transaction", failure);
     }
 
     /**
@@ -1095,6 +1123,17 @@ public class TransactionManager {
     public boolean endsOverRowsAndStreams(final Long transactionId) {
         final Transaction txn = transactionId == null ? null : activeTransactions.get(transactionId);
         return txn != null && txn.endsOverRowsAndStreams() && heldSetAside.isEmpty();
+    }
+
+    /**
+     * {@link #rowsToHold(Transaction)} for a session's open transaction, by its number: what a COMMIT or a
+     * ROLLBACK sent for itself holds while it ends the transaction.
+     *
+     * @param transactionId the session's transaction, or null
+     * @return what tells the tables; it tells of more than tables' rows where the transaction is not open
+     */
+    public RowsToHold rowsToHold(final Long transactionId) {
+        return rowsToHold(transactionId == null ? null : activeTransactions.get(transactionId));
     }
 
     /**

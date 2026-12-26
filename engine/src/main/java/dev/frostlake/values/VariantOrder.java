@@ -117,7 +117,7 @@ public final class VariantOrder {
                     : Boolean.compare(DecfloatTextNode.holds(left), DecfloatTextNode.holds(right));
             case STRING:
                 // A UUID never equals the string of its text, so the tie between the two is broken.
-                final int byText = left.asText().compareTo(right.asText());
+                final int byText = TextOrder.compare(left.asText(), right.asText());
                 return byText != 0 ? byText
                     : Boolean.compare(UuidTextNode.holds(left), UuidTextNode.holds(right));
             case TIMESTAMP:
@@ -356,7 +356,7 @@ public final class VariantOrder {
         final int shared = Math.min(leftKeys.size(), rightKeys.size());
         for (int i = 0; i < shared; i++) {
             // The larger key sorts FIRST at a position (live-verified: {"c":0} < {"b":0} < {"a":0}).
-            final int byKey = rightKeys.get(i).compareTo(leftKeys.get(i));
+            final int byKey = TextOrder.compare(rightKeys.get(i), leftKeys.get(i));
             if (byKey != 0) {
                 return byKey;
             }
@@ -373,7 +373,7 @@ public final class VariantOrder {
         for (final String name : object.propertyNames()) {
             keys.add(name);
         }
-        Collections.sort(keys);
+        Collections.sort(keys, TextOrder.BY_CODE_POINT);
         return keys;
     }
 }

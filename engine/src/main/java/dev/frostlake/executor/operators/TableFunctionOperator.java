@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.operators;
 
+import dev.frostlake.executor.QueryMemoryExceededException;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.functions.table.ResultScan;
 import dev.frostlake.storage.ResultSet;
@@ -179,6 +180,8 @@ public class TableFunctionOperator implements Operator {
 
         try {
             return tableFunction.execute(namedArguments);
+        } catch (final QueryMemoryExceededException refused) {
+            throw refused;
         } catch (final Exception e) {
             logger.error("Failed to execute table function {}: {}", functionName, e.getMessage());
             throw new RuntimeException("Failed to execute table function " + functionName + ": " + e.getMessage(), e);
@@ -209,6 +212,8 @@ public class TableFunctionOperator implements Operator {
 
             // Delegate to the function's own positional-arg execute method (e.g. UDTFs)
             return tableFunction.execute(positionalArguments);
+        } catch (final QueryMemoryExceededException refused) {
+            throw refused;
         } catch (final Exception e) {
             logger.error("Failed to execute table function {}: {}", functionName, e.getMessage());
             throw new RuntimeException("Failed to execute table function " + functionName + ": " + e.getMessage(), e);

@@ -65,8 +65,15 @@ public class ToQueryCallWithinDmlRestartTest {
                     + " RESULTSET; BEGIN " + made[1] + " r := (SELECT 7 AS a); RETURN TABLE(r); END $$");
                 engine.execute("INSERT INTO t SELECT a FROM TABLE(TO_QUERY('CALL " + made[0] + "()'))");
             }
+            assertEquals("[7,7,7, 1,2,3]", contents(engine));
+            // An UPDATE and a DELETE beside the procedure's rows, and a subquery over them, call it once each.
+            engine.execute("UPDATE t SET a = s.a + 1 FROM (SELECT a FROM TABLE(TO_QUERY('CALL plain()'))) s "
+                + "WHERE t.a = s.a");
+            engine.execute("INSERT INTO t VALUES (7)");
+            engine.execute("DELETE FROM t USING TABLE(TO_QUERY('CALL plain()')) s WHERE t.a = s.a");
+            engine.execute("UPDATE t SET a = 9 WHERE a - 1 IN (SELECT a FROM TABLE(TO_QUERY('CALL plain()')))");
             written = contents(engine);
-            assertEquals("[7,7,7, 1,2,3]", written);
+            assertEquals("[9,9,9, 1,1,1,1,2,3]", written);
         } finally {
             engine.shutdown();
         }

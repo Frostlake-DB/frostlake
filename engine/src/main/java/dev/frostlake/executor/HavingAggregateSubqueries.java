@@ -333,7 +333,7 @@ final class HavingAggregateSubqueries {
                 if (!relation.getValue().isCatalogResident()) {
                     return false;
                 }
-                return !column.isNullable() || Boolean.FALSE.equals(
+                return !column.isNullable() && !executor.isMasked(relation.getValue(), column) || Boolean.FALSE.equals(
                     new StoredColumnValues(executor).holdsNull(relation.getValue(), column.getName()));
             }
         }
@@ -1865,11 +1865,8 @@ final class HavingAggregateSubqueries {
             innerKnown = false;
             return;
         }
-        final String written = ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName());
-        final Table table;
-        try {
-            table = executor.getCatalog().resolveTable(written);
-        } catch (final RuntimeException notATable) {
+        final Table table = executor.statisticsTable(reference.tableSource());
+        if (table == null) {
             innerKnown = false;
             return;
         }

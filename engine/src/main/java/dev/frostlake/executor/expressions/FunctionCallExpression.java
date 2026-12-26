@@ -383,4 +383,20 @@ public class FunctionCallExpression implements Expression {
         this.callOrdinal = callOrdinal;
     }
 
+    /**
+     * This call as written over other arguments, everything else of it kept, its count among the calls of its name
+     * included.
+     *
+     * @param rebuilt the arguments, as many as this call's
+     * @return the call
+     */
+    FunctionCallExpression over(final List<Expression> rebuilt) {
+        final FunctionCallExpression copy = withArguments(rebuilt);
+        copy.argumentPositions = argumentPositions;
+        copy.operatorSpelling = operatorSpelling;
+        copy.operatorNegated = operatorNegated;
+        copy.callOrdinal = callOrdinal;
+        return copy;
+    }
+
 }

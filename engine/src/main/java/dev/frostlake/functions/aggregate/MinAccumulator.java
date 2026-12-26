@@ -28,7 +28,7 @@ public class MinAccumulator implements AggregateFunction.Accumulator {
     @SuppressWarnings("unchecked")
     public void accumulate(final Object value) {
         if (value != null && value instanceof Comparable) {
-            if (min == null || ValueComparisons.compareForExtreme(value, min) < 0) {
+            if (min == null || ValueComparisons.compareForRowExtreme(value, min) < 0) {
                 min = (Comparable) value;
             }
         }

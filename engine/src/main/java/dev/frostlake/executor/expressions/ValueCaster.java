@@ -23,6 +23,7 @@ import dev.frostlake.executor.SignedStorageWidth;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
 import dev.frostlake.functions.scalar.conversion.BooleanWords;
 import dev.frostlake.functions.scalar.conversion.TimestampFlavourConversion;
+import dev.frostlake.functions.scalar.conversion.ToDecfloat;
 import dev.frostlake.functions.scalar.conversion.ToUuid;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
@@ -32,6 +33,7 @@ import dev.frostlake.values.DayTimeInterval;
 import dev.frostlake.values.DecfloatRangeException;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.Decfloats;
+import dev.frostlake.values.TypedScalarNode;
 import dev.frostlake.values.VariantBooleans;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
@@ -178,7 +180,11 @@ public final class ValueCaster {
                 return ApproximateText.read(castSourceText(value));
 
             case DECFLOAT:
-                // A decimal of 38 significant digits, a FLOAT taken at its exact binary value (see Decfloats).
+                // A decimal of 38 significant digits, a FLOAT taken at its exact binary value (see Decfloats), which a
+                // VARIANT's DOUBLE is not (live-verified).
+                if (value instanceof VariantValue && holdsDouble(((VariantValue) value).node())) {
+                    throw new RuntimeException(ToDecfloat.NO_VARIANT_DOUBLE);
+                }
                 if (value instanceof Number) {
                     return Decfloats.of((Number) value, "TO_DECFLOAT");
                 }
@@ -586,6 +592,10 @@ public final class ValueCaster {
     }
 
 
+    private static boolean holdsDouble(final JsonNode node) {
+        return (node.isDouble() || node.isFloat()) && TypedScalarNode.typedValueOf(node) == null;
+    }
+
     /**
      * A VARIANT cast to BINARY: a string it holds read as the session's BINARY_INPUT_FORMAT says, and any other
      * value, or a string that format refuses, refused as the variant it is - {@code Failed to cast variant value
@@ -603,7 +613,7 @@ public final class ValueCaster {
                 // Refused as the variant it is, below.
             }
         }
-        throw new RuntimeException("Failed to cast variant value " + variant.text() + " to BINARY");
+        throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(variant) + " to BINARY");
     }
 
     /**
@@ -635,7 +645,7 @@ public final class ValueCaster {
         }
         if (VARIANT_ONLY_FROM_TEXT.contains(baseType)) {
             throw new RuntimeException("Failed to cast variant value "
-                + ((VariantValue) value).text() + " to " + baseType);
+                + VariantJsonText.castEchoOf((VariantValue) value) + " to " + baseType);
         }
         final String flavour = timestampFlavour(baseType);
         if (flavour != null) {
@@ -660,7 +670,8 @@ public final class ValueCaster {
             ? "FIXED" : category == CastTargetCategory.FLOAT ? "REAL"
             : category == CastTargetCategory.BOOLEAN ? "BOOLEAN" : null;
         if (family != null) {
-            throw new RuntimeException("Failed to cast variant value " + value.text() + " to " + family);
+            throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(value) + " to "
+                + family);
         }
         return value.node().asString();
     }
@@ -696,7 +707,7 @@ public final class ValueCaster {
     private static RuntimeException numericCastFailure(final Object value, final String family) {
         if (value instanceof VariantValue) {
             return new RuntimeException("Failed to cast variant value "
-                + ((VariantValue) value).text() + " to " + family);
+                + VariantJsonText.castEchoOf((VariantValue) value) + " to " + family);
         }
         return new RuntimeException("Numeric value '" + castSourceText(value) + "' is not recognized");
     }

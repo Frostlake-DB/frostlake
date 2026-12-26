@@ -96,7 +96,8 @@ public final class WindowedOperand {
                 + open.getText() + "'.", order, true);
         }
         final ParseTree value = unwrapped(windowed.expression());
-        final String spelled = valueSpelling(value);
+        final String spelled = windowed.expression() instanceof FrostlakeParser.RowComparisonExprContext
+            ? rightRowSpelling((FrostlakeParser.RowComparisonExprContext) windowed.expression()) : valueSpelling(value);
         if (spelled != null) {
             return new OperandRefusal("invalid function '" + spelled + "'", order, true);
         }
@@ -193,6 +194,11 @@ public final class WindowedOperand {
             return parsedSpelling(QuantifiedComparisonOperand.written((ParserRuleContext) value));
         }
         return null;
+    }
+
+    /** The right ROW of a comparison of two, which an OVER written after them follows: ROW(1, 2). */
+    private static String rightRowSpelling(final FrostlakeParser.RowComparisonExprContext rows) {
+        return parsedSpelling("(" + QuantifiedComparisonOperand.written(rows.right) + ")");
     }
 
     /** A value's text as the tree it parses to prints it, or null when the printer does not read it. */
@@ -308,6 +314,9 @@ public final class WindowedOperand {
         }
         if (value instanceof FrostlakeParser.ComparisonExprContext) {
             return ((FrostlakeParser.ComparisonExprContext) value).op.getText();
+        }
+        if (value instanceof FrostlakeParser.RowComparisonExprContext) {
+            return ((FrostlakeParser.RowComparisonExprContext) value).op.getText();
         }
         if (value instanceof FrostlakeParser.UnaryExprContext) {
             final Token sign = ((FrostlakeParser.UnaryExprContext) value).op;

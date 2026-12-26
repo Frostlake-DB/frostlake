@@ -303,11 +303,7 @@ final class VirtualColumnDefinitions {
             read.setStaticallyTyped(true);
             scope.add(read);
         }
-        metadataColumn(scope, "METADATA$FILENAME", StringType.VARCHAR);
-        metadataColumn(scope, "METADATA$FILE_ROW_NUMBER", new NumericType("NUMBER", 18, 0));
-        metadataColumn(scope, "METADATA$FILE_CONTENT_KEY", StringType.VARCHAR);
-        metadataColumn(scope, "METADATA$FILE_LAST_MODIFIED", new DateTimeType("TIMESTAMP_NTZ", 3, false));
-        metadataColumn(scope, "METADATA$START_SCAN_TIME", DateTimeType.TIMESTAMP_LTZ);
+        fileMetadata(scope);
         for (int i = 0; i < written.size() && i + 1 < columns.size(); i++) {
             final FrostlakeParser.ExternalTableColumnContext definition = written.get(i);
             if (definition.expression() == null) {
@@ -349,6 +345,16 @@ final class VirtualColumnDefinitions {
             read.setStaticallyTyped(true);
             scope.set(i + 1, read);
         }
+    }
+
+    /** Adds the metadata columns of a staged file, which an external table's virtual columns read. */
+    static void fileMetadata(final List<TableColumn> scope) {
+        metadataColumn(scope, "METADATA$FILENAME", StringType.VARCHAR);
+        metadataColumn(scope, "METADATA$FILE_ROW_NUMBER", new NumericType("NUMBER", 18, 0));
+        metadataColumn(scope, "METADATA$FILE_CONTENT_KEY", StringType.VARCHAR);
+        metadataColumn(scope, "METADATA$FILE_LAST_MODIFIED", new DateTimeType("TIMESTAMP_NTZ", 3, false));
+        metadataColumn(scope, "METADATA$START_SCAN_TIME", DateTimeType.TIMESTAMP_LTZ);
+        metadataColumn(scope, "METADATA$EXTERNAL_TABLE_PARTITION", StringType.VARCHAR);
     }
 
     /** Adds a staged file's metadata column an external table's virtual column reads, at the type it reads at. */

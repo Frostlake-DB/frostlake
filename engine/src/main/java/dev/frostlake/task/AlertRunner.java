@@ -105,6 +105,7 @@ public final class AlertRunner {
             alert.setNextScheduledTime(null);
             alert.setNewDataWatch(null);
         }
+        executor.alertEvaluated(database, schema, alert, execution);
         return execution;
     }
 
@@ -142,7 +143,7 @@ public final class AlertRunner {
     }
 
     /**
-     * The condition's answer over the rows that arrived since the alert last read them. They are read once, a failed
+     * The condition's answer over the rows of the first commit the alert has not read yet. They are read once, a failed
      * read included, and before the action runs, so the rows an action adds to the watched table are new again.
      */
     private List<ResultSet> readNewData(final NewDataWatch watch) {
@@ -151,7 +152,6 @@ public final class AlertRunner {
             return executor.executeQuery(watch.getCondition());
         } finally {
             NewDataReads.end();
-            watch.getArrivals().consume();
         }
     }
 

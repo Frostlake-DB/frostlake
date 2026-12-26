@@ -22,6 +22,7 @@ package dev.frostlake.types;
  * GEOMETRY output format.
  */
 public class GeometryType extends DataType {
+    private static final long serialVersionUID = 1164582489957110037L;
 
     public static final GeometryType GEOMETRY = new GeometryType();
 

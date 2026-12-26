@@ -34,6 +34,7 @@ import dev.frostlake.metastore.model.FailoverGroup;
 import dev.frostlake.metastore.model.FileFormat;
 import dev.frostlake.metastore.model.IcebergTableMetadata;
 import dev.frostlake.metastore.model.JoinPolicy;
+import dev.frostlake.metastore.model.Listing;
 import dev.frostlake.metastore.model.MaskingPolicy;
 import dev.frostlake.metastore.model.MaterializedView;
 import dev.frostlake.metastore.model.ObjectParameters;
@@ -48,6 +49,7 @@ import dev.frostlake.metastore.model.RowAccessPolicy;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.SecurityObjectStore;
 import dev.frostlake.metastore.model.Share;
+import dev.frostlake.metastore.model.ShareGrantee;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.StageType;
 import dev.frostlake.metastore.model.StorageLifecyclePolicy;
@@ -62,6 +64,7 @@ import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.security.SessionContext;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -102,6 +105,7 @@ public class Catalog {
     private final AccountObjectRegistry<Share> shares = new AccountObjectRegistry<>();
     private final AccountObjectRegistry<FailoverGroup> failoverGroups = new AccountObjectRegistry<>();
     private final AccountObjectRegistry<Connection> connections = new AccountObjectRegistry<>();
+    private final AccountObjectRegistry<Listing> listings = new AccountObjectRegistry<>();
     private final Map<String, User> users;
     private final Map<String, Role> roles;
     private final AccountDirectory accountDirectory = new AccountDirectory();
@@ -172,9 +176,13 @@ public class Catalog {
     private final Map<String, List<DroppedObject>> droppedObjects = new ConcurrentHashMap<>();
     /**
      * The table, schema and database versions purged with a retention of 0, kept only to be listed (see
-     * {@link #listedOnlyVersions}), each name's oldest first; guarded by the dropped versions' lock.
+     * {@link #listedOnlyVersions}), each name's oldest first; guarded by the dropped versions' lock. Each is listed
+     * for {@link #LISTED_AFTER_PURGE}, so an engine that makes and drops databases for weeks keeps a day of them.
      */
     private final Map<String, List<DroppedObject>> listedOnly = new HashMap<>();
+
+    /** How long after its drop a version with a retention of 0 is still listed: the default retention, a day. */
+    private static final Duration LISTED_AFTER_PURGE = Duration.ofDays(RetentionChain.ACCOUNT_DEFAULT_DAYS);
 
     /** Told of every dropped version {@link #purgeExpiredDropped} forgets for good; null for none. */
     private volatile DroppedVersionPurge droppedVersionPurge;
@@ -1434,6 +1442,15 @@ public class Catalog {
         return resourceMonitors;
     }
 
+    /** What each of the account's shares holds, for whatever looks at every grantee. */
+    public List<ShareGrantee> shareGrantees() {
+        final List<ShareGrantee> grantees = new ArrayList<>();
+        for (final Share share : getShares().all()) {
+            grantees.add(share.getGrantee());
+        }
+        return grantees;
+    }
+
     /** The account's outbound shares. */
     public AccountObjectRegistry<Share> getShares() {
         return shares;
@@ -1442,6 +1459,11 @@ public class Catalog {
     /** The account's failover groups. */
     public AccountObjectRegistry<FailoverGroup> getFailoverGroups() {
         return failoverGroups;
+    }
+
+    /** The account's listings. */
+    public AccountObjectRegistry<Listing> getListings() {
+        return listings;
     }
 
     /** The account's connections. */
@@ -1709,7 +1731,7 @@ public class Catalog {
      * The table, schema and database versions purged with a retention of 0 that SHOW TABLES, SCHEMAS and DATABASES
      * HISTORY still list, by "TABLE:fqName", "SCHEMA:fqName" and "DATABASE:name", which UNDROP no longer finds: every
      * version of the name, a replaced one and a dropped one alike, however often the name is dropped again
-     * (live-verified).
+     * (live-verified), until a day after its drop.
      *
      * @return a copy of the listings, each name's oldest first
      */
@@ -1788,6 +1810,22 @@ public class Catalog {
         }
         for (final String container : gone) {
             forgetDroppedUnder(container, purge);
+        }
+        endListings(now);
+    }
+
+    /** Ends the listing of the versions that were kept only to be listed and have been for long enough. */
+    private void endListings(final Instant now) {
+        final Iterator<List<DroppedObject>> names = listedOnly.values().iterator();
+        while (names.hasNext()) {
+            final List<DroppedObject> versions = names.next();
+            final Iterator<DroppedObject> oldest = versions.iterator();
+            while (oldest.hasNext() && !oldest.next().getDroppedOn().plus(LISTED_AFTER_PURGE).isAfter(now)) {
+                oldest.remove();
+            }
+            if (versions.isEmpty()) {
+                names.remove();
+            }
         }
     }
 
@@ -2839,6 +2877,9 @@ public class Catalog {
                 holder.revokeGrantedBy(heldAs);
             }
         }
+        for (final ShareGrantee holder : shareGrantees()) {
+            holder.revokeGrantedBy(heldAs);
+        }
         for (final User user : users.values()) {
             for (final String granted : user.getGrantedRoles()) {
                 if (granted.equals(heldAs) || heldAs.equals(user.getRoleGrantor(granted))) {
@@ -3341,6 +3382,9 @@ public class Catalog {
             for (final DatabaseRole holder : database.getDatabaseRoles()) {
                 holder.renameRoleInGrants(heldAs, newName);
             }
+        }
+        for (final ShareGrantee holder : shareGrantees()) {
+            holder.renameRoleInGrants(heldAs, newName);
         }
         for (final User user : users.values()) {
             user.renameRoleInGrants(heldAs, newName);

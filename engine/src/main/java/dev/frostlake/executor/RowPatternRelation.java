@@ -513,7 +513,7 @@ final class RowPatternRelation {
             for (int m = 0; m < measures; m++) {
                 cells.add(measuredRow == null ? null : measuredRow.getValue(m + 1));
             }
-            answer.add(new Row(cells));
+            answer.add(QueryMemory.charge(new Row(cells), source));
         }
         for (final Row source : unmatched) {
             final List<Object> cells = new ArrayList<>();
@@ -523,7 +523,7 @@ final class RowPatternRelation {
             for (int m = 0; m < measures; m++) {
                 cells.add(null);
             }
-            answer.add(new Row(cells));
+            answer.add(QueryMemory.charge(new Row(cells), source));
         }
         return answer;
     }
@@ -543,7 +543,7 @@ final class RowPatternRelation {
         cells.add(sequence);
         cells.add(classifier);
         cells.add(Boolean.valueOf(empty));
-        return new Row(cells);
+        return QueryMemory.charge(new Row(cells), source);
     }
 
     /** Where the next match is looked for. */

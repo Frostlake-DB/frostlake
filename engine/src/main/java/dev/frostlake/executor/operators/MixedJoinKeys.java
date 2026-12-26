@@ -17,6 +17,7 @@
 package dev.frostlake.executor.operators;
 
 import dev.frostlake.executor.expressions.ExpressionArithmetic;
+import dev.frostlake.executor.expressions.SpelledNumberKeys;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
@@ -51,9 +52,6 @@ final class MixedJoinKeys {
 
     /** The bucket of a VARIANT that holds no number, beside a number. */
     private static final Object NO_NUMBER = new Object();
-
-    /** The longest text read as a number here: its value is far inside the range of a NUMBER. */
-    private static final int LONGEST_PLAIN_NUMBER = 30;
 
     private MixedJoinKeys() {
     }
@@ -163,27 +161,7 @@ final class MixedJoinKeys {
      * among them — with blanks around it, which reads as a number wherever it is compared.
      */
     private static Object spelledNumber(final String text) {
-        final String trimmed = text.trim();
-        final int length = trimmed.length();
-        if (length == 0 || length > LONGEST_PLAIN_NUMBER) {
-            return NOT_BUCKETED;
-        }
-        int i = trimmed.charAt(0) == '+' || trimmed.charAt(0) == '-' ? 1 : 0;
-        int digits = 0;
-        boolean point = false;
-        for (; i < length; i++) {
-            final char c = trimmed.charAt(i);
-            if (c >= '0' && c <= '9') {
-                digits++;
-            } else if (c == '.' && !point && digits > 0 && i + 1 < length) {
-                point = true;
-            } else {
-                return NOT_BUCKETED;
-            }
-        }
-        if (digits == 0) {
-            return NOT_BUCKETED;
-        }
-        return JoinOperator.bucketValue(Double.valueOf(new BigDecimal(trimmed).doubleValue()));
+        final BigDecimal number = SpelledNumberKeys.numberOf(text);
+        return number == null ? NOT_BUCKETED : JoinOperator.bucketValue(Double.valueOf(number.doubleValue()));
     }
 }

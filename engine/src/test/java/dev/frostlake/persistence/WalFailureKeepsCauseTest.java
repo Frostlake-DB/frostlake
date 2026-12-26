@@ -17,6 +17,7 @@
 package dev.frostlake.persistence;
 
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.transaction.AppendedRecord;
 import dev.frostlake.transaction.Transaction;
 import dev.frostlake.transaction.TransactionManager;
 import dev.frostlake.transaction.TransactionOutcome;
@@ -66,13 +67,13 @@ public class WalFailureKeepsCauseTest {
 
     @Test
     public void aCompactionFailureSurvivesAFailedReopen() throws IOException {
-        final Path path = dir.resolve("wal.log");
-        final WriteAheadLog log = new WriteAheadLog(path);
+        final WriteAheadLog log = new WriteAheadLog(dir.resolve("wal.log"));
+        final Path path = WriteAheadLog.fileOf(dir.resolve("wal.log"));
         try {
             log.appendTransaction(Collections.singletonList("INSERT INTO t VALUES (1)"));
             log.appendCheckpoint("c1");
             // The compacted log has nowhere to go, and the log itself can no longer be opened for writing.
-            Files.createDirectory(dir.resolve("wal.log.compact"));
+            Files.createDirectory(path.resolveSibling("log.compact"));
             assumeFalse(!path.toFile().setWritable(false) || Files.isWritable(path), "file permissions are enforced");
             final IOException failed = assertThrows(IOException.class, new Executable() {
                 @Override
@@ -80,7 +81,7 @@ public class WalFailureKeepsCauseTest {
                     log.truncateToCheckpoint("c1");
                 }
             });
-            assertTrue(failed.getMessage().contains("wal.log.compact"), failed.getMessage());
+            assertTrue(failed.getMessage().contains("log.compact"), failed.getMessage());
             assertEquals(1, failed.getSuppressed().length);
             assertTrue(failed.getSuppressed()[0].getMessage().contains("wal.log"),
                 failed.getSuppressed()[0].getMessage());
@@ -97,13 +98,9 @@ public class WalFailureKeepsCauseTest {
         final RuntimeException notRolledBack = new RuntimeException("the rollback failed");
         manager.setWalSink(new WalSink() {
             @Override
-            public void appendTransaction(final List<String> statements, final List<Instant> instants,
-                                          final List<WalStatementContext> contexts) {
+            public AppendedRecord appendTransaction(final List<String> statements, final List<Instant> instants,
+                                                    final List<WalStatementContext> contexts) {
                 throw refused;
-            }
-
-            @Override
-            public void appendedNotApplied() {
             }
         });
         final Transaction txn = manager.beginTransaction();
@@ -131,19 +128,20 @@ public class WalFailureKeepsCauseTest {
     }
 
     @Test
-    public void aCommitThatDidNotApplySurvivesAFailedNote() {
+    public void aCommitWhoseRecordStandsSaysSo() {
         final TransactionManager manager = engine.getTransactionManager();
         final RuntimeException notApplied = new RuntimeException("the apply failed");
-        final RuntimeException notNoted = new RuntimeException("the note failed");
+        final RuntimeException stands = new RuntimeException("the record stands");
         manager.setWalSink(new WalSink() {
             @Override
-            public void appendTransaction(final List<String> statements, final List<Instant> instants,
-                                          final List<WalStatementContext> contexts) {
-            }
-
-            @Override
-            public void appendedNotApplied() {
-                throw notNoted;
+            public AppendedRecord appendTransaction(final List<String> statements, final List<Instant> instants,
+                                                    final List<WalStatementContext> contexts) {
+                return new AppendedRecord() {
+                    @Override
+                    public void takeBack() {
+                        throw stands;
+                    }
+                };
             }
         });
         final Transaction txn = manager.beginTransaction();
@@ -164,10 +162,10 @@ public class WalFailureKeepsCauseTest {
                 manager.commit();
             }
         });
-        assertEquals("Failed to commit transaction", thrown.getMessage());
+        assertEquals("Failed to commit transaction: the record stands", thrown.getMessage());
         assertSame(notApplied, thrown.getCause());
         assertEquals(1, thrown.getSuppressed().length);
-        assertSame(notNoted, thrown.getSuppressed()[0]);
+        assertSame(stands, thrown.getSuppressed()[0]);
         assertFalse(manager.hasActiveTransaction(), "the failed commit ends the transaction");
     }
 }

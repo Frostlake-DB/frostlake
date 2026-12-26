@@ -20,6 +20,7 @@ import dev.frostlake.executor.operators.ResultSetProvider;
 import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
+import dev.frostlake.metastore.RetentionChain;
 import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.model.CortexSearchService;
 import dev.frostlake.metastore.model.Database;
@@ -66,9 +67,6 @@ final class ShowPipelineExecutor {
 
     /** Snowflake's default MAX_DATA_EXTENSION_TIME_IN_DAYS, which bounds how long a stream stays fresh. */
     private static final int MAX_DATA_EXTENSION_DAYS = 14;
-
-    /** Snowflake's default DATA_RETENTION_TIME_IN_DAYS. */
-    private static final int DEFAULT_RETENTION_DAYS = 1;
 
     private final Catalog catalog;
 
@@ -523,17 +521,14 @@ final class ShowPipelineExecutor {
         if (base == null) {
             return null;
         }
-        int retention = DEFAULT_RETENTION_DAYS;
+        int retention = RetentionChain.ACCOUNT_DEFAULT_DAYS;
         int extension = MAX_DATA_EXTENSION_DAYS;
         final Table table = stream.getSourceType() == StreamSourceType.TABLE && home != null
             ? StreamSources.sourceOf(catalog, home, stream) : null;
         if (table != null) {
             final Schema holder = StreamSources.holderOf(catalog, table);
             final Database database = holder == null ? null : catalog.findDatabase(holder.getDatabaseName());
-            retention = days(table.getDataRetentionTimeInDays(),
-                holder == null ? null : holder.getDataRetentionTimeInDays(),
-                database == null ? null : database.getDataRetentionTimeInDays(),
-                catalog.getAccountParameters().get("DATA_RETENTION_TIME_IN_DAYS"), DEFAULT_RETENTION_DAYS);
+            retention = RetentionChain.effectiveDays(catalog, database, holder, table);
             extension = days(table.getMaxDataExtensionTimeInDays(),
                 parsedDays(holder == null ? null : holder.getParameters().get("MAX_DATA_EXTENSION_TIME_IN_DAYS")),
                 parsedDays(database == null ? null : database.getParameters().get("MAX_DATA_EXTENSION_TIME_IN_DAYS")),

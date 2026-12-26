@@ -18,6 +18,8 @@ package dev.frostlake.executor.copy;
 
 import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.executor.ColumnLengthException;
+import dev.frostlake.executor.CopyLoad;
+import dev.frostlake.executor.CopyLoadReads;
 import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.FileFormatClause;
 import dev.frostlake.executor.FileFormatReference;
@@ -26,6 +28,7 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SessionInputFormats;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.executor.StageLocation;
 import dev.frostlake.executor.StagePathSegments;
 import dev.frostlake.executor.StagePrefix;
 import dev.frostlake.executor.StageQueryArguments;
@@ -34,6 +37,7 @@ import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StatementErrors;
 import dev.frostlake.executor.StorageIntegrationReference;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.commands.ColumnChecks;
 import dev.frostlake.executor.expressions.AntlrExpressionParser;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
@@ -61,7 +65,6 @@ import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
-import dev.frostlake.persistence.CheckpointDebt;
 import dev.frostlake.persistence.PurgedFileHold;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
@@ -395,17 +398,27 @@ public final class CopyCommandExecutor {
                 executor.requireStagePrivilege(Privilege.WRITE, ctx.stageRef());
                 isLoadIntoTable = false;
             } else if (ctx.STRING_LITERAL() != null) {
-                // COPY INTO 'protocol://bucket/path' (unloading data to an external location)
+                // COPY INTO 'protocol://bucket/path' (unloading data to an external location), or a stage's location
+                // in quotes
                 targetName = ParseTreeText.extractStringLiteral(ctx.STRING_LITERAL());
                 targetDisplay = targetName;
+                if (targetName.startsWith("@")) {
+                    final StageLocation quoted = StageLocation.ofQuoted(targetName);
+                    targetName = executor.stageLocationText(quoted);
+                    executor.requireStagePrivilege(Privilege.WRITE, quoted.stage());
+                }
                 isLoadIntoTable = false;
             }
 
             if (isLoadIntoTable) {
                 // COPY INTO table FROM stage/location, which reads its fields by its file format's formats.
                 final Map<String, String> statementInputs = SessionInputFormats.pinned();
+                final CopyLoadReads reads = executor.copyLoadReads();
                 try {
-                    return executeCopyIntoTable(ctx, targetName);
+                    return executeCopyIntoTable(ctx, targetName, reads);
+                } catch (final RuntimeException | Error failed) {
+                    reads.failed(failed);
+                    throw failed;
                 } finally {
                     SessionInputFormats.restore(statementInputs);
                 }
@@ -459,7 +472,8 @@ public final class CopyCommandExecutor {
      * returns them empty rather than collapsing, and the unload path ({@code COPY INTO @stage}) always answers
      * {@code rows_unloaded / input_bytes / output_bytes}, reporting 0/0/0 for an empty source table.
      */
-    private Object executeCopyIntoTable(final FrostlakeParser.CopyIntoStatementContext ctx, final String tableName) {
+    private Object executeCopyIntoTable(final FrostlakeParser.CopyIntoStatementContext ctx, final String tableName,
+                                        final CopyLoadReads reads) {
         logger.info("Executing COPY INTO table: {}", tableName);
         requireStorageIntegration(ctx);
 
@@ -532,9 +546,15 @@ public final class CopyCommandExecutor {
                     executor.requireStagePrivilege(Privilege.READ, sourceCtx.stageRef());
                     sourceStage = sourceCtx.stageRef();
                 } else if (sourceCtx.STRING_LITERAL() != null) {
-                    // FROM 's3://bucket/path/'
+                    // FROM 's3://bucket/path/', or a stage's location in quotes
                     fromLocation = ParseTreeText.extractStringLiteral(sourceCtx.STRING_LITERAL());
                     fromLocationDisplay = fromLocation;
+                    if (fromLocation.startsWith("@")) {
+                        final StageLocation quoted = StageLocation.ofQuoted(fromLocation);
+                        fromLocation = executor.stageLocationText(quoted);
+                        executor.requireStagePrivilege(Privilege.READ, quoted.stage());
+                        sourceStage = quoted.stage();
+                    }
                 } else if (sourceCtx.copyTransformation() != null) {
                     // FROM (SELECT $1, $2, … FROM @stage) — column transformation over staged file fields.
                     transformation = sourceCtx.copyTransformation();
@@ -544,10 +564,17 @@ public final class CopyCommandExecutor {
                     }
                     validateTransformationFunctions(transformation);
                     transformationArguments = StageQueryArguments.read(executor, transformation.stageQueryParams());
-                    fromLocation = executor.stageRefToLocation(transformation.stageRef());
-                    fromLocationDisplay = ParseTreeText.getOriginalText(transformation.stageRef());
-                    executor.requireStagePrivilege(Privilege.READ, transformation.stageRef());
-                    sourceStage = transformation.stageRef();
+                    if (transformation.STRING_LITERAL() != null) {
+                        fromLocationDisplay = ParseTreeText.extractStringLiteral(transformation.STRING_LITERAL());
+                        final StageLocation quoted = StageLocation.ofQuoted(fromLocationDisplay);
+                        fromLocation = executor.stageLocationText(quoted);
+                        sourceStage = quoted.stage();
+                    } else {
+                        fromLocation = executor.stageRefToLocation(transformation.stageRef());
+                        fromLocationDisplay = ParseTreeText.getOriginalText(transformation.stageRef());
+                        sourceStage = transformation.stageRef();
+                    }
+                    executor.requireStagePrivilege(Privilege.READ, sourceStage);
                 }
             } else if (clause.FILE_FORMAT() != null) {
                 requireDistinctCopyOption(seenCopyOptions, "FILE_FORMAT");
@@ -579,7 +606,7 @@ public final class CopyCommandExecutor {
                     throw new RuntimeException(SqlCompilationError.of(
                         "invalid value [" + limitText + "] for parameter 'SIZE_LIMIT'"));
                 }
-                sizeLimit = Long.parseLong(limitText);
+                sizeLimit = WrittenInteger.longOfParameter(limitText, "SIZE_LIMIT");
             } else if (clause.FILES() != null) {
                 files = new ArrayList<>();
                 for (final TerminalNode fileNode : clause.stringLiteralList().STRING_LITERAL()) {
@@ -657,7 +684,7 @@ public final class CopyCommandExecutor {
             purge = Boolean.parseBoolean(stageOptions.get("PURGE"));
         }
         if (!seenCopyOptions.contains("SIZE_LIMIT") && stageOptions.get("SIZE_LIMIT") != null) {
-            sizeLimit = Long.parseLong(stageOptions.get("SIZE_LIMIT"));
+            sizeLimit = WrittenInteger.longOfParameter(stageOptions.get("SIZE_LIMIT"), "SIZE_LIMIT");
         }
         if (!seenCopyOptions.contains("MATCH_BY_COLUMN_NAME") && stageOptions.get("MATCH_BY_COLUMN_NAME") != null) {
             matchByColumnName = stageOptions.get("MATCH_BY_COLUMN_NAME");
@@ -762,6 +789,18 @@ public final class CopyCommandExecutor {
         // OnErrorOption.errorLimit gives.
         final boolean abortOnError = onError.aborts();
 
+        if (validationMode == null) {
+            // A replayed load stores what it stored when it first ran, whatever its stage holds by now.
+            final CopyLoad replayed = reads.begin();
+            if (replayed != null) {
+                if (replayed.isStored()) {
+                    storeLoad(table, fullyQualifiedTableName, replayed, Collections.<Path>emptyList(), false);
+                }
+                resultRows.addAll(replayed.getAnswered());
+                return loadAnswer(resultColumns, resultRows, returnFailedOnly);
+            }
+        }
+
         // Resolve the local directory backing the FROM location (@stage / s3:// / file://) and load CSV or
         // JSON files from it.
         // A stage reference reads its path as a PREFIX of the staged names (see StagePrefix); a URL or a
@@ -829,9 +868,6 @@ public final class CopyCommandExecutor {
                     candidates, recordReader, format, checkColumnCount, fromLocationDisplay, missingFiles, rowRules,
                     staged);
             }
-            // The load reads the stage's files as they are now, which a replay of its text would not find again.
-            CheckpointDebt.owe();
-
             // The transaction's own loads count as done for it; another open transaction's are not done yet. An
             // autocommit statement's transaction begins with its first write, so it has none of its own yet. After
             // the transaction's own TRUNCATE the table has loaded nothing, for it alone until it commits.
@@ -1104,54 +1140,87 @@ public final class CopyCommandExecutor {
                     }
                 }));
 
-            // A load is DML (documented): its rows belong to the statement's transaction, seen by other sessions
-            // once it commits and gone when it rolls back. The files it loaded, the load history and the purge wait
-            // for the commit too: until then the files count as loaded for the transaction alone, and a rollback
-            // forgets them, so the next COPY loads them again.
-            executor.storeLoadedRows(table, fullyQualifiedTableName, pending);
-            final Transaction own = executor.getTransactionManager().getCurrentTransaction();
-            final UncommittedLoad load = new UncommittedLoad(table, addedKeys);
-            synchronized (this) {
-                List<UncommittedLoad> ownLoads = uncommittedLoads.get(own);
-                if (ownLoads == null) {
-                    ownLoads = new ArrayList<>();
-                    uncommittedLoads.put(own, ownLoads);
-                }
-                ownLoads.add(load);
-            }
-            own.onOutcome(new TransactionOutcome() {
-                @Override
-                public void committed() {
-                    synchronized (CopyCommandExecutor.this) {
-                        if (endUncommittedLoad(own, load)) {
-                            table.getLoads().addFiles(addedKeys);
-                            table.getLoads().addRecords(completedLoads);
-                        }
-                    }
-                    purgeLoadedFiles(purgeCandidates);
-                }
-
-                @Override
-                public void rolledBack() {
-                    endUncommittedLoad(own, load);
-                }
-            });
+            addMissingFiles(resultRows, missingFiles, onError, fromLocationDisplay);
+            final CopyLoad load = new CopyLoad(true, pending, addedKeys, completedLoads, resultRows);
+            reads.write(load);
+            storeLoad(table, fullyQualifiedTableName, load, purgeCandidates, reads.isRecorded());
+            reads.stored();
+        } else {
+            addMissingFiles(resultRows, missingFiles, onError, fromLocationDisplay);
+            reads.write(new CopyLoad(false, Collections.<Row>emptyList(), Collections.<String>emptyList(),
+                Collections.<LoadRecord>emptyList(), resultRows));
+            reads.stored();
         }
 
-        // The files FILES = (…) named but the stage does not hold. Reaching here means ON_ERROR tolerates
-        // them (the aborting default already threw above), so each is reported as its own LOAD_FAILED row,
-        // AFTER the files that were really read — the order the account listed them in. The file is left out
-        // of the load history, so a later COPY picks it up once it appears (live-verified: a re-COPY of the
-        // same name loaded it, LOADED, as soon as the file was staged).
+        if (validationMode != null) {
+            // VALIDATION_MODE keeps its own shape on a stage with no readable directory, where it validates nothing.
+            return new ResultSet(resultColumns, resultRows);
+        }
+        return loadAnswer(resultColumns, resultRows, returnFailedOnly);
+    }
+
+    /**
+     * The files FILES = (…) named but the stage does not hold, where ON_ERROR tolerates them (the aborting default
+     * refuses them before anything is read): each is reported as its own LOAD_FAILED row, after the files that were
+     * really read — the order the account listed them in. The file is left out of the load history, so a later COPY
+     * picks it up once it appears (live-verified: a re-COPY of the same name loaded it, LOADED, as soon as the file
+     * was staged).
+     */
+    private static void addMissingFiles(final List<Row> resultRows, final List<String> missingFiles,
+                                        final OnErrorOption onError, final String fromLocationDisplay) {
         for (final String missing : missingFiles) {
             resultRows.add(new Row(Arrays.asList(missing, "LOAD_FAILED", 0, 0,
                 onError.errorLimit(0), 1, remoteFileMissingDetail(fromLocationDisplay, missing),
                 null, null, null)));
         }
+    }
 
+    /**
+     * Stores what a COPY read. A load is DML (documented): its rows belong to the statement's transaction, seen by
+     * other sessions once it commits and gone when it rolls back. The files it loaded, the load history and the purge
+     * wait for the commit too: until then the files count as loaded for the transaction alone, and a rollback forgets
+     * them, so the next COPY loads them again.
+     */
+    private void storeLoad(final Table table, final String fullyQualifiedTableName, final CopyLoad read,
+                           final List<Path> purgeCandidates, final boolean logged) {
+        executor.storeLoadedRows(table, fullyQualifiedTableName, read.getRows());
+        final Transaction own = executor.getTransactionManager().getCurrentTransaction();
+        final Set<String> addedKeys = new LinkedHashSet<>(read.getFiles());
+        final List<LoadRecord> completedLoads = read.getHistory();
+        final UncommittedLoad load = new UncommittedLoad(table, addedKeys);
+        synchronized (this) {
+            List<UncommittedLoad> ownLoads = uncommittedLoads.get(own);
+            if (ownLoads == null) {
+                ownLoads = new ArrayList<>();
+                uncommittedLoads.put(own, ownLoads);
+            }
+            ownLoads.add(load);
+        }
+        own.onOutcome(new TransactionOutcome() {
+            @Override
+            public void committed() {
+                synchronized (CopyCommandExecutor.this) {
+                    if (endUncommittedLoad(own, load)) {
+                        table.getLoads().addFiles(addedKeys);
+                        table.getLoads().addRecords(completedLoads);
+                    }
+                }
+                purgeLoadedFiles(purgeCandidates, logged);
+            }
+
+            @Override
+            public void rolledBack() {
+                endUncommittedLoad(own, load);
+            }
+        });
+    }
+
+    /** What a COPY into a table answers, of the rows its files have. */
+    private static ResultSet loadAnswer(final List<ResultSetColumn> resultColumns, final List<Row> resultRows,
+                                        final Boolean returnFailedOnly) {
         // RETURN_FAILED_ONLY = TRUE answers only the files that failed to load (documented): a file LOADED whole is
         // left out, and a load in which none failed answers no file at all.
-        if (validationMode == null && Boolean.TRUE.equals(returnFailedOnly) && !resultRows.isEmpty()) {
+        if (Boolean.TRUE.equals(returnFailedOnly) && !resultRows.isEmpty()) {
             final List<Row> failed = new ArrayList<>();
             for (final Row row : resultRows) {
                 if (!"LOADED".equals(row.getValue(1))) {
@@ -1167,9 +1236,8 @@ public final class CopyCommandExecutor {
         }
 
         // No per-file row means no file was processed — answer with the one-column summary rather than an
-        // empty per-file result. VALIDATION_MODE is excluded: it keeps its own (possibly empty) shape, and on
-        // a stage with no readable directory it never reaches validateCopyFiles above.
-        if (validationMode == null && resultRows.isEmpty()) {
+        // empty per-file result.
+        if (resultRows.isEmpty()) {
             logger.info("COPY INTO table completed: no files processed");
             return new ResultSet(
                 Arrays.asList(new ResultSetColumn("status", StringType.VARCHAR)),
@@ -1334,8 +1402,9 @@ public final class CopyCommandExecutor {
      * fail a statement Snowflake completes, which is the same class of divergence as accepting SQL
      * Snowflake rejects. The warning keeps the operator informed without changing the statement's outcome.
      */
-    private void purgeLoadedFiles(final List<Path> loadedFiles) {
-        final PurgedFileHold hold = executor.getPurgedFileHold();
+    private void purgeLoadedFiles(final List<Path> loadedFiles, final boolean logged) {
+        // A load the write-ahead log holds with its rows needs its files no more.
+        final PurgedFileHold hold = logged ? null : executor.getPurgedFileHold();
         if (StatementClock.isReplay()) {
             // The files a replayed load purged are gone already, or the recovery put them back from the hold for it;
             // one staged again under their name since stays.
@@ -2222,9 +2291,7 @@ public final class CopyCommandExecutor {
         boolean credentials = false;
         for (final FrostlakeParser.CopyIntoTableClauseContext clause : ctx.copyIntoTableClause()) {
             if (clause.FROM() != null && clause.copySource() != null) {
-                source = clause.copySource().stageRef() != null ? clause.copySource().stageRef()
-                    : clause.copySource().copyTransformation() != null
-                        ? clause.copySource().copyTransformation().stageRef() : null;
+                source = stageOf(clause.copySource());
             } else if (clause.optionKey() != null && clause.parenOptionList() != null
                     && "CREDENTIALS".equalsIgnoreCase(clause.optionKey().getText())) {
                 credentials = true;
@@ -2276,8 +2343,19 @@ public final class CopyCommandExecutor {
         if (targetColumns <= 1) {
             return;
         }
+        throw oneColumnOnly(type);
+    }
+
+    /**
+     * The refusal of a semi-structured file read as a table's columns: by a load into several of them, and by a query
+     * over the files of a table's stage, which reads that table's columns.
+     *
+     * @param type the file format's type, in capitals
+     * @return the refusal
+     */
+    public static RuntimeException oneColumnOnly(final String type) {
         // XML is the one type MATCH_BY_COLUMN_NAME does not read, and the sentence leaves it out (live-verified).
-        throw new RuntimeException("SQL compilation error:\n" + type + " file format can produce one and"
+        return new RuntimeException("SQL compilation error:\n" + type + " file format can produce one and"
             + " only one column of type variant, object, or array. Load data into separate columns using"
             + ("XML".equals(type) ? "" : " the MATCH_BY_COLUMN_NAME copy option or") + " copy with transformation.");
     }
@@ -2420,7 +2498,7 @@ public final class CopyCommandExecutor {
         if (node instanceof TerminalNode) {
             final Token token = ((TerminalNode) node).getSymbol();
             if (token.getType() == FrostlakeLexer.POSITIONAL_PARAMETER) {
-                return Integer.parseInt(token.getText().substring(1));
+                return SqlIdentifiers.positionOf(token.getText());
             }
             return 0;
         }
@@ -2853,7 +2931,7 @@ public final class CopyCommandExecutor {
             // An unload reads its table as a query does, so it needs SELECT on it as the query form does
             // (documented: COPY INTO <location> requires SELECT on the table it unloads).
             executor.requireSelect(fromTable);
-            if (hasMaskedColumns(sourceTable) || hasProjectionPolicies(sourceTable)
+            if (executor.masksAny(sourceTable) || hasProjectionPolicies(sourceTable)
                     || sourceTable.hasRowAccessPolicy()) {
                 // An unload reads the table as a query does, so its masking, projection and row access policies
                 // apply: the raw scan below wrote the unmasked values, a column no query may project and the rows
@@ -3224,13 +3302,25 @@ public final class CopyCommandExecutor {
             if (clause.FROM() != null) {
                 from = true;
                 final FrostlakeParser.CopySourceContext source = clause.copySource();
-                stage = source.stageRef() != null ? source.stageRef()
-                    : source.copyTransformation() != null ? source.copyTransformation().stageRef() : null;
+                stage = stageOf(source);
             }
         }
         // A COPY with no FROM reads the target table's own stage.
         final String location = stage != null ? executor.stageRefToLocation(stage) : from ? null : "@%" + tableName;
         return location == null ? Collections.<String, String>emptyMap() : executor.stageCopyOptions(location);
+    }
+
+    /** The stage a COPY's source reads, bare or in quotes, itself or below its transformation; null for no stage. */
+    private static FrostlakeParser.StageRefContext stageOf(final FrostlakeParser.CopySourceContext source) {
+        final FrostlakeParser.CopyTransformationContext transformation = source.copyTransformation();
+        final FrostlakeParser.StageRefContext bare = transformation != null ? transformation.stageRef()
+            : source.stageRef();
+        final TerminalNode quoted = transformation != null ? transformation.STRING_LITERAL() : source.STRING_LITERAL();
+        if (bare != null || quoted == null) {
+            return bare;
+        }
+        final String text = ParseTreeText.extractStringLiteral(quoted);
+        return text.startsWith("@") ? StageLocation.ofQuoted(text).stage() : null;
     }
 
     /**
@@ -3248,8 +3338,7 @@ public final class CopyCommandExecutor {
             if (clause.FROM() != null) {
                 from = true;
                 final FrostlakeParser.CopySourceContext source = clause.copySource();
-                stage = source.stageRef() != null ? source.stageRef()
-                    : source.copyTransformation() != null ? source.copyTransformation().stageRef() : null;
+                stage = stageOf(source);
             }
         }
         // A COPY with no FROM reads the target table's own stage.
@@ -3300,19 +3389,6 @@ public final class CopyCommandExecutor {
     private static boolean hasProjectionPolicies(final Table table) {
         for (final TableColumn column : table.getColumns()) {
             if (column.hasProjectionPolicy()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** Whether a masking policy applies to any of the table's columns (masking needs the security manager). */
-    private boolean hasMaskedColumns(final Table table) {
-        if (executor.getSecurityManager() == null) {
-            return false;
-        }
-        for (final TableColumn column : table.getColumns()) {
-            if (column.hasMaskingPolicy()) {
                 return true;
             }
         }

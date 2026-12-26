@@ -97,7 +97,7 @@ public class WalCheckpointDebtKeptTest {
         final File[] made = dir.resolve("wal-checkpoints").toFile().listFiles();
         if (made != null) {
             for (final File checkpoint : made) {
-                if (checkpoint.getName().startsWith("cp-") && new File(checkpoint, "catalog.dat").isFile()) {
+                if (checkpoint.getName().startsWith("cp-") && new File(checkpoint, "state").isFile()) {
                     count++;
                 }
             }

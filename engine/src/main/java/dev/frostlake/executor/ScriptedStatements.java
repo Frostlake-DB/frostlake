@@ -21,6 +21,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.security.SessionSettings;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.transaction.ScriptedStep;
 import dev.frostlake.transaction.TransactionManager;
 
@@ -86,6 +87,10 @@ public final class ScriptedStatements {
      * @return the step
      */
     static ScriptedStep stepOf(final FrostlakeParser.StatementContext statement, final QueryExecutor executor) {
+        if (ScriptedRequest.runs() && statement.proceduralStatement() == null) {
+            // Its thread holds the engine: the statement is told from the ones that carry others, and no more.
+            return statement.transactionStatement() != null ? ScriptedStep.CARRIES : ScriptedStep.ALONE;
+        }
         try {
             return judged(statement, executor);
         } catch (final RuntimeException unreadable) {
@@ -431,7 +436,8 @@ public final class ScriptedStatements {
         }
         final String text = ParseTreeText.getOriginalText(statement);
         try {
-            return ReadOnlyRequest.tokenRefusal(text) != null
+            // A sequence it draws from is marked in the log where it stands (see CounterMark).
+            return ReadOnlyRequest.actsUnrecorded(text)
                 || ReadOnlyBodies.reachWrite(executor.getCatalog(), text, executor.boundSessionSettings());
         } catch (final RuntimeException unreadable) {
             return true;

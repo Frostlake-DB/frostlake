@@ -36,6 +36,7 @@ import dev.frostlake.metastore.model.SecurityObject;
 import dev.frostlake.metastore.model.SecurityObjectKind;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.UdfLanguage;
+import dev.frostlake.parser.ClauseWords;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.security.SecurityManager;
 import org.antlr.v4.runtime.tree.TerminalNode;
@@ -75,6 +76,17 @@ final class RoutineEnvironments {
         this.queryExecutor = queryExecutor;
     }
 
+    /** The word an option is written with that names no option of a routine, or null. */
+    private static FrostlakeParser.IdentifierContext unknownWord(final FrostlakeParser.FunctionOptionContext option) {
+        if (option.routineUnknownOption() != null) {
+            return option.routineUnknownOption().identifier();
+        }
+        final FrostlakeParser.RoutineArtifactRepositoryPackagesContext packages =
+            option.routineArtifactRepositoryPackages();
+        return packages == null || ClauseWords.isWord(packages.identifier().getStart(), "ARTIFACT_REPOSITORY_PACKAGES")
+            ? null : packages.identifier();
+    }
+
     /**
      * Read a routine's environment from its options, refusing what the account refuses.
      *
@@ -95,7 +107,11 @@ final class RoutineEnvironments {
         FrostlakeParser.RoutineIntegrationListContext integrations = null;
         FrostlakeParser.RoutineSecretListContext secrets = null;
         for (final FrostlakeParser.FunctionOptionContext option : options) {
-            if (option.packagesClause() != null) {
+            final FrostlakeParser.IdentifierContext unknown = unknownWord(option);
+            if (unknown != null) {
+                // Named as a function's, a procedure's too (live-verified).
+                throw new RuntimeException(SqlCompilationError.invalidPropertyFor(unknown.getText(), "FUNCTION"));
+            } else if (option.packagesClause() != null) {
                 packages = option.packagesClause();
             } else if (option.routineArtifactRepository() != null) {
                 repository = option.routineArtifactRepository();
@@ -113,6 +129,7 @@ final class RoutineEnvironments {
             : artifactRepositoryPackages(repositoryPackages, repository != null, language);
         final RoutineEnvironment environment = new RoutineEnvironment();
         environment.setArtifactRepositoryPackages(fromRepository);
+        environment.setPackagesDeclared(packages != null);
         if (packages != null && packages.stringLiteralList() != null) {
             final List<String> named = new ArrayList<>();
             for (final TerminalNode literal : packages.stringLiteralList().STRING_LITERAL()) {
@@ -214,8 +231,7 @@ final class RoutineEnvironments {
         }
         final Schema owner = owningSchema(parts);
         if (owner == null || owner.getContainerObjects().getArtifactRepository(parts[parts.length - 1]) == null) {
-            throw new RuntimeException(SqlCompilationError.of("Object '" + written
-                + "' does not exist or not authorized."));
+            throw new MissingArtifactRepository(written);
         }
         return written;
     }

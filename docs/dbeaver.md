@@ -79,7 +79,7 @@ jdbc:frostlake:file:/home/you/frostlake-data
 ```
 
 That directory holds the persisted catalog and data (WAL-durable; add `?wal=false` for
-snapshot-only). Use `jdbc:frostlake:direct:scratch` instead for a throwaway in-memory database that
+snapshot-only; [persistence.md](persistence.md) has the rest). Use `jdbc:frostlake:direct:scratch` instead for a throwaway in-memory database that
 lives as long as DBeaver does.
 
 Leave user and password empty.
@@ -349,5 +349,5 @@ process id. Opening many DBeaver tabs on one directory is fine — they share a 
 single lock.
 
 The lock is an OS lock on `frostlake.lock`, which the kernel releases when its holder ends *however* it
-ends, so force-quitting DBeaver no longer leaves a directory stuck. A leftover `frostlake.lock` from a
-crashed run is harmless and never needs deleting by hand.
+ends, so force-quitting DBeaver no longer leaves a directory stuck. The file itself stays in the
+directory, empty while nobody has it open; it is harmless and never needs deleting by hand.

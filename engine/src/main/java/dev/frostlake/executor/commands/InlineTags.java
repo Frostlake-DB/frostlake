@@ -168,14 +168,15 @@ public final class InlineTags {
     }
 
     /**
-     * Whether a tag clause is an external table column's, which the statement judges once its stage is: a stage that
-     * is not there is refused before a tag that is not (live-verified).
+     * Whether a tag clause is an external table's or one of its columns', which the statement judges once its file
+     * format and its stage are: either that is not there is refused before a tag that is not (live-verified).
      *
      * @param tags the tag clause
-     * @return whether it is an external table column's
+     * @return whether it is an external table's or its column's
      */
-    public static boolean isExternalColumnOwn(final FrostlakeParser.TagListContext tags) {
-        return tags.getParent() instanceof FrostlakeParser.ExternalTableColumnContext;
+    public static boolean isExternalTableOwn(final FrostlakeParser.TagListContext tags) {
+        return tags.getParent() instanceof FrostlakeParser.ExternalTableColumnContext
+            || tags.getParent() instanceof FrostlakeParser.ExternalTableOptionContext;
     }
 
     /**

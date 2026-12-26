@@ -107,9 +107,7 @@ final class LeftRowLayout {
                     final String colName = column.getName();
                     final Integer place = Integer.valueOf(offset + i);
                     bind(bound, colName, place, pass);
-                    bind(bound, t.getName() + "." + colName, place, pass);
                     noteCollation(collated, colName, column, pass);
-                    noteCollation(collated, t.getName() + "." + colName, column, pass);
                     for (final Map.Entry<String, Table> entry : scope.entrySet()) {
                         if (entry.getValue() == t) {
                             bind(bound, entry.getKey() + "." + colName, place, pass);

@@ -18,6 +18,7 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Privilege;
@@ -109,7 +110,7 @@ public final class InteractiveWarehouses {
                     throw new RuntimeException("Unable to perform warehouse operation.");
                 }
             } else if (property.AUTO_SUSPEND() != null && property.NULL() == null) {
-                final int seconds = Integer.parseInt(property.INTEGER_LITERAL().getText());
+                final int seconds = WrittenInteger.ofProperty(property.INTEGER_LITERAL().getText(), "AUTO_SUSPEND");
                 if (property.MINUS() != null || seconds < LOWEST_AUTO_SUSPEND) {
                     throw new RuntimeException(SqlCompilationError.invalidValueForProperty(
                         (property.MINUS() != null ? "-" : "") + seconds, "AUTO_SUSPEND"));
@@ -153,7 +154,7 @@ public final class InteractiveWarehouses {
         if (warehouse.isInteractive() && property.STATEMENT_TIMEOUT_IN_SECONDS() != null) {
             warehouse.markParameterSet("STATEMENT_TIMEOUT_IN_SECONDS");
             // Zero asks for the longest timeout there is, which is the five seconds here.
-            final int seconds = Integer.parseInt(property.INTEGER_LITERAL().getText());
+            final int seconds = WrittenInteger.ofParameter(property.INTEGER_LITERAL().getText(), "STATEMENT_TIMEOUT_IN_SECONDS");
             warehouse.setStatementTimeoutSeconds(seconds == 0 ? Warehouse.INTERACTIVE_STATEMENT_TIMEOUT_SECONDS
                 : Math.min(seconds, Warehouse.INTERACTIVE_STATEMENT_TIMEOUT_SECONDS));
             return true;

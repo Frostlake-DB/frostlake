@@ -16,14 +16,18 @@
 
 package dev.frostlake.persistence;
 
+import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.http.SessionContext;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.DataOutputStream;
 import java.io.FileOutputStream;
@@ -41,10 +45,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A statement that runs in no transaction (DDL) applies before it is logged. When its append fails, a checkpoint
- * written at once keeps its work and the statement stands; when none can be written, the statement fails and no
- * statement that writes runs until a checkpoint is, so nothing is built on work a restart would not bring back.
+ * written at once keeps its work and the statement stands; when none can be written, the statement fails and says that
+ * its work is applied, and no statement runs until a checkpoint is, so nothing read or built rests on work a restart
+ * would not bring back. A COMMIT rolls back meanwhile.
  */
 public class WalAppendOutsideTransactionTest {
+
+    private static final String APPLIED = "WAL append failed: Stream Closed; its work is applied and not on the disk: a"
+        + " restart loses it unless a checkpoint is written before";
+    private static final String BEHIND = "The write-ahead log could not record work already applied, and no checkpoint"
+        + " could be written since; no statement runs until one is, but for a COMMIT or a ROLLBACK";
+    private static final String ROLLED_BACK = "Failed to commit transaction: the write-ahead log does not hold work"
+        + " applied before it, which a restart would lose from under it; the transaction was rolled back";
 
     @TempDir
     Path dir;
@@ -141,7 +153,7 @@ public class WalAppendOutsideTransactionTest {
     public void aStatementTheLogCannotKeepRefusesTheWritesAfterIt() throws ReflectiveOperationException, IOException {
         final DatabaseEngine engine = started(crashingEngine());
         breakTheLog(engine);
-        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(APPLIED, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE u (i INT)");
@@ -153,15 +165,20 @@ public class WalAppendOutsideTransactionTest {
                 engine.execute("INSERT INTO t VALUES (2)");
             }
         });
-        assertTrue(refused.getMessage().contains("no statement that writes runs"), refused.getMessage());
-        assertEquals("The write-ahead log could not record work already applied, and no checkpoint could be written since; no statement that writes runs until one is", assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(BEHIND, refused.getMessage());
+        assertEquals(BEHIND, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE v (i INT)");
             }
         }).getMessage());
-        // A read still runs.
-        assertEquals("1", answer(engine, "SELECT i FROM t ORDER BY 1"));
+        // A read could answer from the work a restart loses.
+        assertEquals(BEHIND, assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                answer(engine, "SELECT COUNT(*) FROM u");
+            }
+        }).getMessage());
         // The process ends here: what it holds is what ran before the log broke.
         assertEquals("1", recovered("SELECT i FROM d.PUBLIC.t ORDER BY 1"));
         assertEquals("0", recovered(
@@ -172,7 +189,7 @@ public class WalAppendOutsideTransactionTest {
     public void aCheckpointOnceTheLogMendsLetsWritesRunAgain() throws ReflectiveOperationException, IOException {
         final DatabaseEngine engine = started(crashingEngine());
         breakTheLog(engine);
-        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(APPLIED, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE u (i INT)");
@@ -195,5 +212,46 @@ public class WalAppendOutsideTransactionTest {
         // The process ends here.
         assertEquals("7", recovered("SELECT i FROM d.PUBLIC.u ORDER BY 1"));
         assertEquals("1", recovered("SELECT i FROM d.PUBLIC.t ORDER BY 1"));
+    }
+
+    /** The disk takes writes again by the time another session commits: its record would rest on what the log lacks. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aCommitWhileTheLogIsBehindRollsBack(final boolean parallel) throws ReflectiveOperationException {
+        final EngineConfig config = walConfig();
+        config.setProperty(EngineConfig.PROP_CONCURRENCY_PARALLEL_WRITES, String.valueOf(parallel));
+        final ConcurrentDatabaseEngine shared = new ConcurrentDatabaseEngine(config);
+        final DatabaseEngine engine = shared.getEngine();
+        crashed.add(engine);
+        final SessionContext a = shared.createSession();
+        final SessionContext b = shared.createSession();
+        for (final String sql : new String[] {"CREATE DATABASE d", "USE SCHEMA d.PUBLIC", "CREATE TABLE t (i INT)"}) {
+            shared.execute(sql, a);
+        }
+        shared.execute("USE SCHEMA d.PUBLIC", b);
+        shared.execute("BEGIN", b);
+        shared.execute("INSERT INTO t VALUES (1)", b);
+        // One append fails; b's open transaction holds the checkpoint off.
+        failTheNextAppend(engine);
+        assertEquals("WAL append failed: injected append failure" + APPLIED.substring(APPLIED.indexOf(';')),
+            refusal(shared, "CREATE TABLE u (i INT)", a));
+        assertEquals(BEHIND, refusal(shared, "SELECT COUNT(*) FROM u", a));
+        assertEquals(BEHIND, refusal(shared, "INSERT INTO t SELECT COUNT(*) FROM u", b));
+        assertEquals(ROLLED_BACK, refusal(shared, "COMMIT", b));
+        // The transaction is over, which let the checkpoint in: the table is on the disk now, b's row nowhere.
+        assertEquals("0", String.valueOf(shared.executeQuery("SELECT COUNT(*) FROM t", b).getRows().get(0).getValue(0)));
+        shared.execute("INSERT INTO u VALUES (7)", a);
+        assertEquals("7", recovered("SELECT i FROM d.PUBLIC.u"));
+        assertEquals("0", recovered("SELECT COUNT(*) FROM d.PUBLIC.t"));
+    }
+
+    private static String refusal(final ConcurrentDatabaseEngine engine, final String sql,
+                                  final SessionContext session) {
+        return assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql, session);
+            }
+        }).getMessage();
     }
 }

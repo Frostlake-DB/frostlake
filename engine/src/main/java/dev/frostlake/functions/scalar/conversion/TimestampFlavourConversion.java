@@ -20,6 +20,7 @@ import dev.frostlake.executor.SessionZone;
 import dev.frostlake.functions.scalar.EpochOutOfRange;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
 import dev.frostlake.functions.scalar.SnowflakeDateParser;
+import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
 import tools.jackson.databind.JsonNode;
 
@@ -160,6 +161,7 @@ public final class TimestampFlavourConversion {
         if (node.isTextual()) {
             return node.asText();
         }
-        throw new RuntimeException("Failed to cast variant value " + variant.text() + " to " + flavour);
+        throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(variant) + " to "
+            + flavour);
     }
 }

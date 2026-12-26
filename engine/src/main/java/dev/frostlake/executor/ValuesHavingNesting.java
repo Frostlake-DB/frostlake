@@ -136,8 +136,7 @@ final class ValuesHavingNesting {
     private static RuntimeException placedRefusal(final FrostlakeParser.ScalarSubqueryExprContext subquery) {
         final Token at = SubqueryAnchor.of(subquery);
         final SourcePosition place = ExpressionSource.place(at.getLine(), at.getCharPositionInLine());
-        return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be evaluated"
-            + " at line " + place.getLine() + ", position " + place.getCharPositionInLine()));
+        return UnsupportedSubqueryException.at(place.getLine(), place.getCharPositionInLine());
     }
 
     /** Collects the query's VALUES lists; false where a relation is of another shape or no list is read. */

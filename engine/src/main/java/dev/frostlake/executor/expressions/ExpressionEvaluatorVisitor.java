@@ -33,6 +33,7 @@ import dev.frostlake.executor.FromlessDual;
 import dev.frostlake.executor.InvalidQualifierException;
 import dev.frostlake.executor.LateralShapeArguments;
 import dev.frostlake.executor.LeftRowNames;
+import dev.frostlake.executor.MergedRelationStatistics;
 import dev.frostlake.executor.MissingQualifierDatabase;
 import dev.frostlake.executor.NamedArguments;
 import dev.frostlake.executor.NumericRangeRefusal;
@@ -42,10 +43,12 @@ import dev.frostlake.executor.PrivilegeRefusal;
 import dev.frostlake.executor.ProceduralExecutor;
 import dev.frostlake.executor.ProcedureTokenCalls;
 import dev.frostlake.executor.QueryExecutor;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.ReadOnlyRequest;
 import dev.frostlake.executor.ReferenceNullability;
 import dev.frostlake.executor.RelationShapeOnly;
 import dev.frostlake.executor.ResultNullability;
+import dev.frostlake.executor.ScopeRelations;
 import dev.frostlake.executor.SearchPath;
 import dev.frostlake.executor.SelectItemAccessors;
 import dev.frostlake.executor.SessionTimestampMapping;
@@ -209,7 +212,6 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -339,6 +341,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private final SharedRowDraws sharedRowDraws = new SharedRowDraws();
     /** Per scalar subquery, the item {@link #bareSharedDrawItem} folds it to, or FALSE where it folds to none. */
     private final Map<SubqueryExpression, Object> bareSharedDrawItems = new LazyIdentityMap<>();
+    /** Per IN over a query, the item of {@link #constantDrawOverRelation}, or FALSE where there is none. */
+    private final Map<InExpression, Object> constantDraws = new LazyIdentityMap<>();
     /**
      * Whether the relation a reference reads is read once in its FROM clause: a CTE the query reads under two names is
      * computed once for both, so its draws are its own rows' (live-verified).
@@ -348,12 +352,14 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (owner == null) {
             owner = joinedOwner(expr);
         }
-        if (owner == null || owner.getRelationStatistics() == null || multiTableAllTables == null) {
+        if (owner == null || multiTableAllTables == null
+                || owner.getRelationStatistics() == null && owner.getFromlessItems() == null) {
             return true;
         }
         int reads = 0;
         for (final Table candidate : multiTableAllTables) {
-            if (candidate.getRelationStatistics() == owner.getRelationStatistics()) {
+            if (owner.getFromlessItems() != null ? candidate.getFromlessItems() == owner.getFromlessItems()
+                    : candidate.getRelationStatistics() == owner.getRelationStatistics()) {
                 reads++;
             }
         }
@@ -386,6 +392,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     // reaching one runs it: a MERGE's, whose pairs this visitor reads through one merged shape the statistics of the
     // two relations do not reach.
     private boolean correlationsPlanned;
+    /** The target of the UPDATE or MERGE whose joined row is evaluated, or null for any other statement. */
+    private DmlTargetScope dmlTarget;
     private Map<String, Table> multiTableAliasToTable;
     private List<Table> multiTableAllTables;
     // Per-context memo of how each column reference resolved against the CURRENT multi-table
@@ -455,10 +463,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     // The scalar subqueries whose one column projects a constant wrapped into a VARIANT, by identity; see
     // isUncheckedConstant.
     private final Set<SubqueryExpression> uncheckedConstantSubqueries =
-        Collections.newSetFromMap(new IdentityHashMap<SubqueryExpression, Boolean>());
+        Collections.newSetFromMap(new LazyIdentityMap<SubqueryExpression, Boolean>());
     // The scalar subqueries whose one column projects a double live's compiler folds; see isFoldedDouble.
     private final Set<SubqueryExpression> foldedDoubleSubqueries =
-        Collections.newSetFromMap(new IdentityHashMap<SubqueryExpression, Boolean>());
+        Collections.newSetFromMap(new LazyIdentityMap<SubqueryExpression, Boolean>());
 
     /** The context functions Snowflake accepts WITHOUT parentheses — exactly these six, measured on
      *  a real account (bare CURRENT_ROLE, CURRENT_ACCOUNT, SYSDATE and GETDATE are all rejected). */
@@ -470,7 +478,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         "flatten", "table_function", "multi_insert_source", "unioned");
     private SubqueryMemo subqueryMemo;
     private final UdfInvoker udfInvoker;
-    private final SubqueryEvaluator subqueryEvaluator;
+    /** Runs the subqueries met, made when the first one is: most expressions hold none. */
+    private SubqueryEvaluator subqueryEvaluator;
 
     // Lambda variable scopes for higher-order functions (TRANSFORM/FILTER/REDUCE): a scope is pushed while
     // evaluating a lambda body, mapping the upper-cased lambda parameter name to the current element (and
@@ -512,7 +521,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         this.functionRegistry = functionRegistry;
         this.catalog = catalog;
         this.udfInvoker = new UdfInvoker(catalog, functionRegistry, this);
-        this.subqueryEvaluator = new SubqueryEvaluator(this);
+    }
+
+    private SubqueryEvaluator subqueryEvaluator() {
+        if (subqueryEvaluator == null) {
+            subqueryEvaluator = new SubqueryEvaluator(this);
+        }
+        return subqueryEvaluator;
     }
 
     /** Point this visitor at a new row — lets one visitor be reused across rows (see ExpressionEvaluator). */
@@ -571,6 +586,15 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     /** Whether a subquery evaluated here may read this visitor's relation as an outer row. */
     boolean isScopeOpaqueToSubqueries() {
         return scopeOpaqueToSubqueries;
+    }
+
+    /** See {@link #dmlTarget}. */
+    public void setDmlTarget(final DmlTargetScope target) {
+        this.dmlTarget = target;
+    }
+
+    DmlTargetScope dmlTarget() {
+        return dmlTarget;
     }
 
     /** See {@link #correlationsPlanned}. */
@@ -680,7 +704,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     /** The names a subquery evaluated over this visitor's row reads it by; see {@code ExpressionEvaluator.rowBindings}. */
     public Map<String, Object> rowBindings() {
-        return subqueryEvaluator.rowBindings();
+        return subqueryEvaluator().rowBindings();
     }
 
     /**
@@ -1184,9 +1208,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final List<ExpressionEvaluatorVisitor> enclosing = SubqueryCompilation.enclosingScopes(this);
         final Map<String, Object> names = new HashMap<>();
         for (int i = enclosing.size() - 1; i >= 0; i--) {
-            names.putAll(enclosing.get(i).subqueryEvaluator.outerNamesContext());
+            names.putAll(enclosing.get(i).subqueryEvaluator().outerNamesContext());
         }
-        names.putAll(subqueryEvaluator.outerNamesContext());
+        names.putAll(subqueryEvaluator().outerNamesContext());
         return names;
     }
 
@@ -2340,11 +2364,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
             return read;
         }
-        if (readOnce(expr)) {
+        if (!readsColumn((FunctionCallExpression) drawn) && readOnce(expr)) {
             return drawn.accept(this);
         }
         // A relation read under two names is computed once, its rows' draws its own, which an equal call of the
-        // query over it then reads: c1.a = ENCRYPT('msg', 'key') over a CTE read as c1 and c2 (live-verified).
+        // query over it then reads: c1.a = ENCRYPT('msg', 'key') over a CTE read as c1 and c2 (live-verified). So is
+        // one drawn from columns, once for each row of the relation: an equal call read after it shares it, x =
+        // ENCRYPT(m, k), and one read before it draws its own, ENCRYPT(m, k) = x (live-verified).
         sharedRowDraws.offer(table instanceof FromlessDual ? table : row, sharedDrawKey((FunctionCallExpression) drawn),
             read);
         return read;
@@ -2364,7 +2390,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         Expression item = null;
         try {
             final MergedDerivedColumn merged = MergedDerivedColumn.of(expr, this);
-            item = merged == null ? null : merged.getItem();
+            item = merged == null ? fromlessItem(expr) : drawInThisScope(expr, merged);
         } catch (final RuntimeException unmerged) {
             item = null;
         }
@@ -2372,7 +2398,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             item = null;
         } else {
             for (final Expression argument : ((FunctionCallExpression) item).getArguments()) {
-                if (!ConstantArgumentWalk.isConstant(argument, functionRegistry)) {
+                if (!(argument instanceof ColumnReferenceExpression)
+                        && !ConstantArgumentWalk.isConstant(argument, functionRegistry)) {
                     item = null;
                     break;
                 }
@@ -2380,6 +2407,73 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         mergedDrawItems.put(expr, new Object[] {table, item});
         return item;
+    }
+
+    /** The item a column of a select with no FROM stands for, which the plan merges into the query, or null. */
+    private Expression fromlessItem(final ColumnReferenceExpression expr) {
+        Table owner = declaredOwner(expr);
+        if (owner == null || owner.getFromlessItems() == null) {
+            owner = joinedOwner(expr);
+        }
+        if (owner == null || owner.getFromlessItems() == null || owner.getFromlessItems().isEmpty()
+                || expr.getPositionalOrdinal() > 0 || !owner.hasColumn(expr.getColumnName())) {
+            return null;
+        }
+        final int index = owner.getColumnIndex(expr.getColumnName());
+        final String written = index < owner.getFromlessItems().size() ? owner.getFromlessItems().get(index) : null;
+        final Expression item = written == null ? null : ExpressionEvaluator.parse(written);
+        // A column among the arguments is an earlier item's name, or the row's around the select.
+        return item instanceof FunctionCallExpression && readsColumn((FunctionCallExpression) item) ? null : item;
+    }
+
+    private static boolean readsColumn(final FunctionCallExpression call) {
+        for (final Expression argument : call.getArguments()) {
+            if (argument instanceof ColumnReferenceExpression) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A merged relation's drawing item as this query computes it, each column among its arguments read through the
+     * column of the relation passing it on: {@code x = ENCRYPT(m, k)} over {@code (SELECT m, k, ENCRYPT(m, k) x FROM
+     * t)} is TRUE (live-verified). Null where the relation passes one of them not on.
+     */
+    private Expression drawInThisScope(final ColumnReferenceExpression expr, final MergedDerivedColumn merged) {
+        final Expression item = merged.getItem();
+        if (!(item instanceof FunctionCallExpression) || !SharedRowDraws.shares((FunctionCallExpression) item)
+                || !readsColumn((FunctionCallExpression) item)) {
+            return item;
+        }
+        Table owner = declaredOwner(expr);
+        if (owner == null || !(owner.getRelationStatistics() instanceof MergedRelationStatistics)) {
+            owner = joinedOwner(expr);
+        }
+        if (owner == null) {
+            return null;
+        }
+        final Map<String, String> passedOn = new HashMap<String, String>();
+        for (final TableColumn column : owner.columnsView()) {
+            final MergedDerivedColumn passed =
+                MergedDerivedColumn.of(new ColumnReferenceExpression(expr.getTableName(), column.getName()), this);
+            if (passed != null && passed.isColumn() && passed.getScope().table == merged.getScope().table) {
+                passedOn.putIfAbsent(((ColumnReferenceExpression) passed.getItem()).getColumnName(), column.getName());
+            }
+        }
+        final List<Expression> arguments = new ArrayList<Expression>();
+        for (final Expression argument : ((FunctionCallExpression) item).getArguments()) {
+            if (!(argument instanceof ColumnReferenceExpression)) {
+                arguments.add(argument);
+                continue;
+            }
+            final String name = passedOn.get(((ColumnReferenceExpression) argument).getColumnName());
+            if (name == null) {
+                return null;
+            }
+            arguments.add(new ColumnReferenceExpression(expr.getTableName(), name));
+        }
+        return new FunctionCallExpression(((FunctionCallExpression) item).getFunctionName(), arguments);
     }
 
     /**
@@ -2731,7 +2825,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
 
             // Try case-insensitive
-            for (final TableColumn col : table.getColumns()) {
+            for (final TableColumn col : table.columnsView()) {
                 if (col.getName().equals(columnName)) {
                     final int index = table.getColumnIndex(col.getName());
                     return row.getValue(index);
@@ -2748,7 +2842,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
         // Try case-insensitive
         if (table != null) {
-            for (final TableColumn col : table.getColumns()) {
+            for (final TableColumn col : table.columnsView()) {
                 if (col.getName().equals(columnName)) {
                     final int index = table.getColumnIndex(col.getName());
                     return row.getValue(index);
@@ -2847,7 +2941,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // echoes '"v"' for a quoted lower-case name over a column V.
         // A qualified name echoes its parts as a resolved reference spells them: '"`A`".B' for a backticked qualifier.
         final String spelled = expr.getPositionalOrdinal() > 0
-            ? "$" + expr.getPositionalOrdinal() : sequenceRead ? expr.getWrittenName()
+            ? expr.positionText() : sequenceRead ? expr.getWrittenName()
             : expr.getWrittenName() != null && !expr.isQualified() && !expr.getWrittenName().equals(expr.getColumnName())
                 && expr.getWrittenName().startsWith("\"") ? expr.getWrittenName()
             : expr.isQualified() && expr.getWrittenName() != null && expr.getWrittenName().indexOf('`') >= 0
@@ -2917,7 +3011,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         } catch (final RuntimeException unresolved) {
             return;
         }
-        if (cat.hasDatabaseExact(database) && cat.databaseExact(database).getReplicaOf() != null) {
+        if (cat.hasDatabaseExact(database) && cat.databaseExact(database).isFilledElsewhere()) {
             throw ReplicationRefusals.readOnly(database);
         }
     }
@@ -2977,7 +3071,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
             spelled.append(SqlIdentifiers.spellCanonical(part));
         }
-        throw new RuntimeException(SqlCompilationError.of(
+        throw new SequenceReferenceException(SqlCompilationError.of(
             "Invalid reference to sequence object without nextval: " + spelled + "."));
     }
 
@@ -3128,6 +3222,14 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (expr.getOperator() == BinaryOperator.AND || expr.getOperator() == BinaryOperator.OR) {
             return logicalOperation(expr);
         }
+        if (expr.getOperator() == BinaryOperator.CONCAT && QueryMemory.isLimited()) {
+            final long before = QueryMemory.passing();
+            return QueryMemory.made(operationValue(expr), before);
+        }
+        return operationValue(expr);
+    }
+
+    private Object operationValue(final BinaryOperationExpression expr) {
         final ComparisonFacts settled = heldFactsOf(expr);
         if (settled != null && settled.isDirect() && typeInferencer.typesAreFixed()) {
             return directComparison(expr, settled);
@@ -3922,6 +4024,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 if (uuidEqual != null) {
                     return uuidEqual == 0;
                 }
+                if (left instanceof VariantValue && right instanceof VariantValue && correlates(expr)) {
+                    return ExpressionArithmetic.keyEquals(left, right);
+                }
                 return subqueryEquals(expr, comparisonOperand(expr.getLeft(), left, right),
                     comparisonOperand(expr.getRight(), right, left));
             case NOT_EQUAL:
@@ -4163,6 +4268,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      *  A private singleton, so it can never collide with a real (possibly null) function result. */
     private static final Object NOT_CONDITIONAL = new Object();
 
+    /** The functions that build a container of their arguments. */
+    private static final Set<String> CONTAINER_CONSTRUCTORS = Set.of("ARRAY_CONSTRUCT", "ARRAY_CONSTRUCT_COMPACT",
+        "OBJECT_CONSTRUCT", "OBJECT_CONSTRUCT_KEEP_NULL");
+
     /** The conditionals evaluated through the ordinary dispatch, whose branches fold like the rest. */
     private static final Set<String> NON_SHORT_CIRCUIT_CONDITIONALS =
         Set.of("NVL2", "GREATEST", "LEAST", "NULLIF");
@@ -4394,8 +4503,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         settledLeftToRight(TypeInferencer.conditionalBranches("DECODE", args));
         final CollationSpec rules = decodeCollation(args);
         final int pairs = (args.size() - 1) / 2;
+        final boolean textsAreJson = comparesTextsAsJson(args);
         for (int i = 0; i < pairs; i++) {
-            final Object searchValue = args.get(1 + i * 2).accept(this);
+            final Object written = args.get(1 + i * 2).accept(this);
+            final Object searchValue = textsAreJson && written instanceof String
+                ? functionRegistry.getFunction("PARSE_JSON").evaluate(Collections.singletonList(written)) : written;
             final boolean searchJsonNull = jsonNullIsValue && VariantJsonNulls.isJsonNull(searchValue);
             final Object search = comparedOperand(args.get(1 + i * 2), searchValue);
             final Object subjectRead = typedVariantOperand(args.get(0), subject, args.get(1 + i * 2), search);
@@ -4409,6 +4521,25 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
         }
         return args.size() % 2 == 0 ? args.get(args.size() - 1).accept(this) : null;
+    }
+
+    /**
+     * Whether DECODE reads its text search values as JSON: beside a number for its subject and a VARIANT among the
+     * search values the comparison is of VARIANTs, and {@code DECODE(NULL::INT, 'x', 'a', PARSE_JSON('null'), 'jn',
+     * 'miss')} is refused for 'x' being no JSON (live-verified).
+     */
+    private boolean comparesTextsAsJson(final List<Expression> args) {
+        if (!(typeInferencer.infer(args.get(0)) instanceof NumericType)) {
+            return false;
+        }
+        boolean text = false;
+        boolean variant = false;
+        for (int i = 1; i + 1 < args.size(); i += 2) {
+            final DataType type = typeInferencer.infer(args.get(i));
+            text |= type instanceof StringType;
+            variant |= type instanceof VariantType;
+        }
+        return text && variant;
     }
 
     /**
@@ -4510,10 +4641,12 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             // to the text '0.000001' and read back at that type, and so on for each element.
             final String held = accumulator instanceof NumericType ? SqlTypeNames.canonical(accumulator) : null;
             Object acc = args.size() >= 3 ? heldAt(args.get(1).accept(this), held) : null;
+            final long before = QueryMemory.passing();
             for (int i = 0; i < array.size(); i++) {
                 // An `undefined` element binds as SQL NULL, never as the sentinel — live:
                 // REDUCE([1,NULL,2], 0, (acc,x) -> acc + COALESCE(x::int,10)) is 13.
-                acc = heldAt(applyLambda(lambda, acc, VariantUndefined.elementValue(array.get(i))), held);
+                acc = QueryMemory.made(
+                    heldAt(applyLambda(lambda, acc, VariantUndefined.elementValue(array.get(i))), held), before);
             }
             return acc;
         }
@@ -4679,6 +4812,14 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     @Override
     public Object visitFunctionCall(final FunctionCallExpression written) {
         StatementCancellation.tick();
+        if (!QueryMemory.isLimited()) {
+            return functionValue(written);
+        }
+        final long before = QueryMemory.passing();
+        return QueryMemory.made(functionValue(written), before);
+    }
+
+    private Object functionValue(final FunctionCallExpression written) {
         if (written.getQualifierDatabase() != null && catalog != null
                 && !catalog.hasDatabaseExact(written.getQualifierDatabase())) {
             // A name under a database's INFORMATION_SCHEMA looks the database up (live-verified).
@@ -7393,7 +7534,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (held != null) {
             return held;
         }
-        final Object converted = castEvaluated(expr, expr.getExpression().accept(this));
+        final Object operand = expr.getExpression().accept(this);
+        final Object converted = castEvaluated(expr, operand);
+        if (converted == operand && QueryMemory.isLimited() && MemberReading.ofColumn(expr.getExpression())) {
+            QueryMemory.sharedValue(converted);
+        }
         temporalCastFold.hold(expr, converted);
         return converted;
     }
@@ -8222,11 +8367,37 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                     if (scales == null) {
                         scales = new IdentityHashMap<Object, Integer>();
                     }
-                    scales.put(value, Integer.valueOf(scale));
+                    final Integer other = scales.put(value, Integer.valueOf(scale));
+                    if (other != null && other.intValue() != scale
+                            && CONTAINER_CONSTRUCTORS.contains(expr.getFunctionName().toUpperCase(Locale.ROOT))) {
+                        return membersAtOwnScale(expr, argValues);
+                    }
                 }
             }
         }
         return scales;
+    }
+
+    /**
+     * Makes the times and timestamps a container is built from its members one by one, each at the scale of its own
+     * type: two arguments of different types may be one object, as every whole hour is, which no scale kept by the
+     * value tells apart. {@code ARRAY_CONSTRUCT(t1, t9)[0]} of a TIME(1) prints one fraction digit whatever t9 is
+     * (live-verified).
+     */
+    private IdentityHashMap<Object, Integer> membersAtOwnScale(final FunctionCallExpression expr,
+                                                               final List<Object> argValues) {
+        for (int i = 0; i < argValues.size() && i < expr.getArguments().size(); i++) {
+            final Object value = argValues.get(i);
+            if (value instanceof Temporal && !(value instanceof LocalDate)) {
+                final int displaced = FractionScale.enter(cachedFractionScale(expr.getArguments().get(i)));
+                try {
+                    argValues.set(i, VariantValue.ofNode(ArrayFunctionHelper.toNode(ArrayFunctionHelper.MAPPER, value)));
+                } finally {
+                    FractionScale.exit(displaced);
+                }
+            }
+        }
+        return null;
     }
 
     /** {@link #temporalFractionScale}, read once for each expression. */
@@ -8412,6 +8583,15 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether a column is the folded double of a FROM-less select it is read out of, a derived table's or a common
+     * table expression's, which the plan folds into the query as it does the constant.
+     */
+    boolean readsFromlessDouble(final ColumnReferenceExpression reference) {
+        final Table owner = resolveDeclaredOwner(reference);
+        return owner != null && owner.isFromless() && isFoldedDouble(reference);
     }
 
     /** The branch a CASE takes when its first condition is the literal TRUE, else null. */
@@ -8928,7 +9108,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             if (queryExecutor == null) {
                 throw new RuntimeException("Cannot evaluate tuple IN subquery: QueryExecutor not available");
             }
-            final List<ResultSet> results = subqueryEvaluator.executeMembers(expr.getSubquery());
+            final List<ResultSet> results = subqueryEvaluator().executeMembers(expr.getSubquery());
             if (results.isEmpty() || results.get(0).getRowCount() == 0) {
                 // An empty set holds nothing: FALSE for IN, TRUE for NOT IN, a NULL in the row included.
                 return expr.isNot();
@@ -14818,6 +14998,28 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     /**
+     * A function relating two geospatial values takes two of one kind, a GEOGRAPHY pair alone where it has no
+     * GEOMETRY form: anything else is refused by the call's argument types (live-verified). A bare NULL and an
+     * argument of no known type pass.
+     */
+    private void judgeGeoPair(final BuiltInFunction func, final String funcName, final FunctionCallExpression call) {
+        DataType kind = func.relatesGeographyOnly() ? GeographyType.GEOGRAPHY : null;
+        for (int i = 0; i < 2; i++) {
+            final Expression argument = call.getArguments().get(i);
+            final DataType type = isNullLiteral(argument) ? null : typeInferencer.infer(argument);
+            if (type == null) {
+                continue;
+            }
+            if (!(type instanceof GeographyType) && !(type instanceof GeometryType)
+                    || kind != null && kind instanceof GeographyType != type instanceof GeographyType) {
+                throw arityMismatch("Invalid argument types for function '" + funcName + "': ("
+                    + strictArgTypeList(call.getArguments()) + ")", call);
+            }
+            kind = type;
+        }
+    }
+
+    /**
      * Refuse a call that falls short of, or mistypes, the signature its argument count selects, for a function of
      * several signatures: the refusal names that signature, not the name written — {@code TIMESTAMP_FROM_PARTS(2024,
      * 3, 15)} is "not enough arguments for function [TIMESTAMP_NTZ_FROM_PARTS(2024, 3, 15)], expected 6, got 3" and
@@ -14829,6 +15031,10 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (func.takesGeoOnly() && count >= func.getMinArgCount()
                 && (func.getMaxArgCount() < 0 || count <= func.getMaxArgCount())) {
             judgeGeoArguments(funcName, call);
+        }
+        if (func.relatesGeoValues() && count >= func.getMinArgCount()
+                && (func.getMaxArgCount() < 0 || count <= func.getMaxArgCount())) {
+            judgeGeoPair(func, funcName, call);
         }
         if (func.namesStructuredKeysByLiteral() && count > 0) {
             judgeStructuredKeys(funcName, call);
@@ -16940,14 +17146,6 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (!expr.hasTupleRows()) {
             return;
         }
-        if (expr.isScalarLeft()) {
-            final StringBuilder sb = new StringBuilder("Invalid argument types for function 'IN': (");
-            sb.append(strictArgTypeText(expr.getValues().get(0)));
-            for (final List<Expression> row : expr.getTupleRows()) {
-                sb.append(", ").append(row.size() == 1 ? strictArgTypeText(row.get(0)) : rowTypeText(row));
-            }
-            throw new RuntimeException(tupleInRefusal(expr, sb.append(')').toString()));
-        }
         for (final List<Expression> row : expr.getTupleRows()) {
             if (row.size() != expr.getValues().size()) {
                 // The members are named from the plan too — live writes ROW(EB.I, EB.N, EB.G) for a
@@ -18382,9 +18580,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         }
         if (source instanceof NumericType) {
             if (NumericType.isApproximate(source)) {
-                // An approximate source passes into a FLOAT or a DECFLOAT.
-                return "NUMBER".equals(kind) ? TRY_TO_CAST
-                    : "FLOAT".equals(kind) || "DECFLOAT".equals(kind) ? TRY_TO_PASS : TRY_TO_CONVERSION;
+                // An approximate source passes into a FLOAT; into a DECFLOAT TRY_CAST refuses it (live-verified).
+                return "NUMBER".equals(kind) || "DECFLOAT".equals(kind) ? TRY_TO_CAST
+                    : "FLOAT".equals(kind) ? TRY_TO_PASS : TRY_TO_CONVERSION;
             }
             return "NUMBER".equals(kind) || "FLOAT".equals(kind) || "DECFLOAT".equals(kind)
                 || "BOOLEAN".equals(kind) || "TIMESTAMP".equals(kind) ? TRY_TO_CAST : TRY_TO_CONVERSION;
@@ -19573,7 +19771,9 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
      * @return the relations, keyed
      */
     public Map<String, Table> scopeRelations() {
-        final Map<String, Table> relations = new LinkedHashMap<>();
+        final ScopeRelations relations = new ScopeRelations();
+        final Table joined = joinedRelation();
+        relations.joinedAs(joined == null ? null : joined.getJoinedRelations());
         if (multiTableAliasToTable != null) {
             for (final Map.Entry<String, Table> entry : multiTableAliasToTable.entrySet()) {
                 if (entry.getValue() != null) {
@@ -19868,7 +20068,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         final UnguardedSubqueryWalk walk = new UnguardedSubqueryWalk(inputOpen ? null : this);
         item.accept(walk);
         for (final SubqueryExpression subquery : walk.subqueries()) {
-            RuntimeException refused = subqueryEvaluator.openingOuterAggregateRefusal(subquery);
+            RuntimeException refused = subqueryEvaluator().openingOuterAggregateRefusal(subquery);
             if (refused == null) {
                 refused = fromlessItemRefusal(subquery, inputOpen);
             }
@@ -19932,7 +20132,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         expression.accept(walk);
         RuntimeException waiting = null;
         for (final SubqueryExpression subquery : walk.subqueries()) {
-            final RuntimeException refused = subqueryEvaluator.compile(subquery, enclosingNames,
+            final RuntimeException refused = subqueryEvaluator().compile(subquery, enclosingNames,
                 walk.isMembership(subquery));
             if (waiting == null) {
                 waiting = refused;
@@ -19943,7 +20143,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     /** Compile one subquery in this scope, as {@link #compileSubqueries} compiles each. */
     public RuntimeException compileSubquery(final SubqueryExpression subquery, final Map<String, Object> enclosingNames) {
-        return queryExecutor == null ? null : subqueryEvaluator.compile(subquery, enclosingNames, false);
+        return queryExecutor == null ? null : subqueryEvaluator().compile(subquery, enclosingNames, false);
     }
 
     /** PHASE ONE of the plan-time walk: every column reference in {@code expression}, nothing else. */
@@ -20053,7 +20253,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             final int candidates = table == null ? 1 : joinedScope
                 ? scopes.positional(ref.getPositionalOrdinal()).size()
                 : RelationSlot.at(table, ref.getPositionalOrdinal()) != null || table.hasColumn(columnName) ? 1 : 0;
-            final String dollar = "$" + ref.getPositionalOrdinal();
+            final String dollar = ref.positionText();
             if (candidates > 1) {
                 throw new AmbiguousColumnException(dollar);
             }
@@ -20184,7 +20384,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             }
             if (RelationSlot.at(qualified, ref.getPositionalOrdinal()) == null
                     && RelationSlot.refusesPastPositionsAsMissing(qualified)) {
-                throw new RuntimeException(SqlCompilationError.columnDoesNotExist("$" + ref.getPositionalOrdinal()));
+                throw new RuntimeException(SqlCompilationError.columnDoesNotExist(ref.positionText()));
             }
         }
         final SourcePosition at = ExpressionSource.resolve(ref.getPosition());
@@ -20226,6 +20426,25 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return byAlias;
         }
         return table != null && qualifier.equalsIgnoreCase(table.getName()) ? table : null;
+    }
+
+    /**
+     * Refuses a VALUES item that is a date part's word alone, which names a column there and no part of a call:
+     * {@code SELECT * FROM VALUES (day)} is "invalid identifier 'DAY'", and a sequence of the word's name is
+     * refused as a sequence read without NEXTVAL (live-verified).
+     *
+     * @param item the item, or null
+     */
+    public void rejectBareDateUnit(final Expression item) {
+        if (!(item instanceof ColumnReferenceExpression) || ((ColumnReferenceExpression) item).isQualified()
+                || !isDateTimeUnitKeyword(((ColumnReferenceExpression) item).getColumnName().toUpperCase(Locale.ROOT))) {
+            return;
+        }
+        refuseSequenceWithoutNextval((ColumnReferenceExpression) item);
+        final SourcePosition at = ExpressionSource.resolve(((ColumnReferenceExpression) item).getPosition());
+        throw new RuntimeException(at != null
+            ? SqlCompilationError.invalidIdentifier(at.getLine(), at.getCharPositionInLine(), String.valueOf(item))
+            : SqlCompilationError.invalidIdentifier(String.valueOf(item)));
     }
 
     /**
@@ -20448,7 +20667,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return true;
         }
         try {
-            return named == cat.resolveTable(qualifier);
+            return named.isSameTable(cat.resolveTable(qualifier));
         } catch (final RuntimeException unresolvable) {
             return false;
         }
@@ -20502,7 +20721,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             return qualifier;
         }
         try {
-            return cat.resolveTable(qualifier) == candidate ? relation : qualifier;
+            return candidate.isSameTable(cat.resolveTable(qualifier)) ? relation : qualifier;
         } catch (final RuntimeException unresolvable) {
             return qualifier;
         }
@@ -20849,15 +21068,15 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private Boolean rowNotIn(final List<Object> left, final List<Expression> leftExpressions,
                              final SubqueryExpression subquery, final ResultSet answered,
                              final List<CollationSpec> rules) {
-        final boolean correlated = subqueryEvaluator.readsOuterRow(subquery);
-        final Boolean[] literals = subqueryEvaluator.literalPlaces(subquery, left.size());
+        final boolean correlated = subqueryEvaluator().readsOuterRow(subquery);
+        final Boolean[] literals = subqueryEvaluator().literalPlaces(subquery, left.size());
         final boolean[] unmatched = new boolean[left.size()];
         final boolean[] foldedAway = new boolean[left.size()];
         boolean leftNull = false;
         for (int i = 0; i < left.size(); i++) {
             final ResultSetColumn column = i < answered.getColumnCount() ? answered.getColumns().get(i) : null;
             final boolean neverNull = Boolean.TRUE.equals(literals[i])
-                || column != null && column.isNullabilityKnown() && !column.isNullable();
+                || column != null && column.isNullabilityKnown() && !column.isNullable() && !answersNull(answered, i);
             final Expression written = i < leftExpressions.size() ? leftExpressions.get(i) : null;
             unmatched[i] = left.get(i) == null && neverNull && written instanceof LiteralExpression
                 && ((LiteralExpression) written).getValue() == null;
@@ -20866,8 +21085,8 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             // holds one value or nothing but NULLs — is compared while the plan compiles: a NULL there or another
             // value leaves no row of the set equal, whatever NULLs stand elsewhere.
             foldedAway[i] = !correlated && left.get(i) != null && written != null
-                && subqueryEvaluator.readsNoColumn(written)
-                && subqueryEvaluator.placeIsConstant(subquery, i, left.size());
+                && subqueryEvaluator().readsNoColumn(written)
+                && subqueryEvaluator().placeIsConstant(subquery, i, left.size());
         }
         boolean anyUnknown = false;
         for (final Row subRow : answered.getRows()) {
@@ -20930,6 +21149,16 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         for (int i = 0; i < row.size(); i++) {
             if (row.get(i) == null && !(i < written.size() && written.get(i) instanceof LiteralExpression
                     && ((LiteralExpression) written.get(i)).getValue() == null)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a query answers NULL in a column, as a masking policy may for one declared NOT NULL. */
+    private static boolean answersNull(final ResultSet answered, final int column) {
+        for (final Row row : answered.getRows()) {
+            if (row.getValue(column) == null) {
                 return true;
             }
         }
@@ -21216,6 +21445,47 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         return item;
     }
 
+    /**
+     * The one call an IN's query answers for every row of a relation, where the call draws a value equal calls share
+     * and takes literals alone, or null: ENCRYPT('msg', 'key') IN (SELECT ENCRYPT('msg', 'key') FROM t) is TRUE
+     * (live-verified).
+     */
+    private Expression constantDrawOverRelation(final InExpression expr) {
+        if (!(expr.getValue() instanceof FunctionCallExpression)
+                || !SharedRowDraws.shares((FunctionCallExpression) expr.getValue()) || queryExecutor == null) {
+            return null;
+        }
+        final Object known = constantDraws.get(expr);
+        if (known != null) {
+            return known instanceof Expression ? (Expression) known : null;
+        }
+        final Expression item = queryExecutor.plainItemOverRelation(expr.getSubquery().getSubquery());
+        final boolean constant = item instanceof FunctionCallExpression
+            && SharedRowDraws.shares((FunctionCallExpression) item)
+            && allLiterals(((FunctionCallExpression) item).getArguments());
+        constantDraws.put(expr, constant ? item : Boolean.FALSE);
+        return constant ? item : null;
+    }
+
+    private static boolean allLiterals(final List<Expression> arguments) {
+        for (final Expression argument : arguments) {
+            if (!(argument instanceof LiteralExpression)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The type an argument handed to a CALL as a text is converted back to, as a cast writes it: a number's, a
+     * BOOLEAN's, a date's or a time's; null for any other, which the CALL takes as the text.
+     */
+    private String argumentType(final Expression argument) {
+        final DataType type = inferStaticType(argument);
+        return type instanceof NumericType || type instanceof BooleanType || type instanceof DateTimeType
+            ? SqlTypeNames.refusalSpelling(type) : null;
+    }
+
     @Override
     public Object visitExecuteImmediate(final ExecuteImmediateExpression expr) {
         if (queryExecutor == null) {
@@ -21228,10 +21498,15 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         String sqlText = sqlValue != null ? sqlValue.toString() : "";
         final List<Expression> binds = expr.getUsingBindings();
         final List<Object> bindValues = new ArrayList<>();
+        final List<String> bindTypes = new ArrayList<>();
         if (binds != null) {
             for (final Expression bind : binds) {
                 bindValues.add(UsingBindText.of(bind.accept(this), null));
+                bindTypes.add(expr instanceof AnonymousCallExpression ? argumentType(bind) : null);
             }
+        }
+        if (expr instanceof AnonymousCallExpression) {
+            sqlText = ((AnonymousCallExpression) expr).typedCallText(bindTypes);
         }
         // The USING list binds ? and :n; the text reads nothing else (see DynamicStatementBinds).
         sqlText = DynamicStatementBinds.bind(sqlText, bindValues, new HashSet<Integer>());
@@ -21341,7 +21616,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (!expr.isAll() && expr.getPatterns().size() == 1 && expr.getPatterns().get(0) instanceof SubqueryExpression
                 && queryExecutor != null) {
             final List<ResultSet> results =
-                subqueryEvaluator.executeSubquery((SubqueryExpression) expr.getPatterns().get(0));
+                subqueryEvaluator().executeSubquery((SubqueryExpression) expr.getPatterns().get(0));
             if (!results.isEmpty() && results.get(0).getColumnCount() == 1) {
                 for (final Row row : results.get(0).getRows()) {
                     values.add(DeferredFault.read(row.getValue(0)));
@@ -21433,13 +21708,13 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     private boolean negatesSettledMembership(final Expression operand) {
         if (operand instanceof InExpression && ((InExpression) operand).hasSubquery()
                 && !((InExpression) operand).isNot()) {
-            return subqueryEvaluator.correlationSettledAway(((InExpression) operand).getSubquery());
+            return subqueryEvaluator().correlationSettledAway(((InExpression) operand).getSubquery());
         }
         if (operand instanceof QuantifiedComparisonExpression
                 && ((QuantifiedComparisonExpression) operand).getQuantifier() != Quantifier.ALL
                 && ((QuantifiedComparisonExpression) operand).getOperator() == BinaryOperator.EQUAL
                 && ((QuantifiedComparisonExpression) operand).getSubquery() instanceof SubqueryExpression) {
-            return subqueryEvaluator.correlationSettledAway(
+            return subqueryEvaluator().correlationSettledAway(
                 (SubqueryExpression) ((QuantifiedComparisonExpression) operand).getSubquery());
         }
         return false;
@@ -21512,6 +21787,16 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 final Object member = drawn.accept(this);
                 return value == null || member == null ? null : equals(value, member) != expr.isNot();
             }
+            if (value != null) {
+                final Expression repeated = constantDrawOverRelation(expr);
+                if (repeated != null) {
+                    // One draw of constants for every row a relation gives, and the row's own.
+                    final List<ResultSet> read = subqueryEvaluator().executeSubquery(expr.getSubquery());
+                    final boolean member = !read.isEmpty() && read.get(0).getRowCount() > 0
+                        && equals(value, repeated.accept(this));
+                    return member != expr.isNot();
+                }
+            }
             // IN with subquery
             NODE_QUESTIONS.get()[0]++;
             outerCollationRead = false;
@@ -21521,7 +21806,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 expr.getValue());
             if (value != null && settled == null && subjectStands && subqueryMemo != null
                     && typeInferencer.typesAreFixed()) {
-                final PreparedInSet probed = subqueryEvaluator.lastProbedSet();
+                final PreparedInSet probed = subqueryEvaluator().lastProbedSet();
                 if (probed != null) {
                     if (++nodeFactsHeld > MAX_NODE_FACTS) {
                         forgetNodeFacts();
@@ -21679,11 +21964,11 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         if (!(expr.getSubquery() instanceof SubqueryExpression)) {
             throw new RuntimeException("Quantified comparison requires SubqueryExpression");
         }
-        if (subqueryEvaluator.requireSupportedQuantified(expr)) {
+        if (subqueryEvaluator().requireSupportedQuantified(expr)) {
             return null;
         }
 
-        final List<ResultSet> results = subqueryEvaluator.executeSubquery((SubqueryExpression) expr.getSubquery());
+        final List<ResultSet> results = subqueryEvaluator().executeSubquery((SubqueryExpression) expr.getSubquery());
         // The subject and the query's column settle the collation as `=` settles two columns' (an IN's does too):
         // two that differ are refused, whatever rows the query answers (live-verified).
         if (!results.isEmpty() && results.get(0) != null) {
@@ -21693,7 +21978,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
         // A NULL operand that reads no column is folded with its comparison, which is UNKNOWN whatever the
         // query answers, no row included (live-verified).
-        if (leftValue == null && subqueryEvaluator.nullBeforeAnyRow(expr.getLeft())) {
+        if (leftValue == null && subqueryEvaluator().nullBeforeAnyRow(expr.getLeft())) {
             return null;
         }
         if (results.isEmpty() || results.get(0).getRowCount() == 0) {
@@ -21713,7 +21998,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
             // settle is FALSE for a NULL subject and reads a set of NULLs alone as empty (see
             // SubqueryEvaluator.correlationSettledAway).
             final boolean settledNegation = operator == BinaryOperator.NOT_EQUAL
-                && subqueryEvaluator.correlationSettledAway((SubqueryExpression) expr.getSubquery());
+                && subqueryEvaluator().correlationSettledAway((SubqueryExpression) expr.getSubquery());
             if (settledNegation && leftValue == null) {
                 return Boolean.FALSE;
             }
@@ -21738,7 +22023,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 }
             }
             if (leftValue == null) {
-                return nullMember || !subqueryEvaluator.answersNoNull((SubqueryExpression) expr.getSubquery(), resultSet)
+                return nullMember || !subqueryEvaluator().answersNoNull((SubqueryExpression) expr.getSubquery(), resultSet)
                     || queryExecutor.aggregatesToOneRow(((SubqueryExpression) expr.getSubquery()).getSubquery())
                     ? null : Boolean.FALSE;
             }
@@ -21762,7 +22047,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 }
             }
             return anyUnknown && operator == BinaryOperator.EQUAL
-                && !subqueryEvaluator.matchesRowAgainstRow((SubqueryExpression) expr.getSubquery())
+                && !subqueryEvaluator().matchesRowAgainstRow((SubqueryExpression) expr.getSubquery())
                 ? null : Boolean.FALSE;
         }
     }
@@ -21834,6 +22119,19 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
 
     private boolean equals(final Object left, final Object right) {
         return ExpressionArithmetic.equals(left, right);
+    }
+
+    /**
+     * Whether a comparison is of a column of the row and one of the row around its subquery, which the plan makes the
+     * key of a join: its VARIANTs key exactly, so an integer never meets the double it rounds to (live-verified).
+     */
+    private boolean correlates(final BinaryOperationExpression expr) {
+        if (lateralContext == null || !(expr.getLeft() instanceof ColumnReferenceExpression)
+                || !(expr.getRight() instanceof ColumnReferenceExpression)) {
+            return false;
+        }
+        return resolveDeclaredOwner((ColumnReferenceExpression) expr.getLeft()) == null
+            != (resolveDeclaredOwner((ColumnReferenceExpression) expr.getRight()) == null);
     }
 
     /**
@@ -22624,13 +22922,29 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
                 return ArrayFunctionHelper.MAPPER.getNodeFactory().textNode((String) value);
             }
             // A UUID member of a literal keeps its type: TYPEOF([u][0]) is UUID (live-verified).
-            if (typeInferencer.infer(element) instanceof UuidType) {
+            final DataType held = typeInferencer.infer(element);
+            if (held instanceof UuidType) {
                 return new UuidTextNode((String) value);
+            }
+            if (held instanceof StringType) {
+                // A text stays the string it is however much it looks like JSON, as ARRAY_CONSTRUCT keeps it.
+                return ArrayFunctionHelper.MAPPER.getNodeFactory().textNode((String) value);
             }
             final String structure = jsonStructureOrNull((String) value);
             final JsonNode nested = structure == null ? null : ArrayFunctionHelper.parseNode(structure);
             if (nested != null) {
                 return nested;
+            }
+        }
+        if (value instanceof Temporal && !(value instanceof LocalDate)) {
+            // A time or timestamp member keeps the scale of its own type, which a bare FF prints: two members may be
+            // one object, as every whole hour is, and still have two scales (see membersAtOwnScale).
+            final int declared = cachedFractionScale(element);
+            final int displaced = FractionScale.enter(declared >= 0 ? declared : FractionScale.carried(value));
+            try {
+                return ArrayFunctionHelper.toNode(ArrayFunctionHelper.MAPPER, value);
+            } finally {
+                FractionScale.exit(displaced);
             }
         }
         return ArrayFunctionHelper.toNode(ArrayFunctionHelper.MAPPER, value);
@@ -22661,16 +22975,16 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
     }
 
     private Object evaluateExists(final SubqueryExpression subquery) {
-        return subqueryEvaluator.evaluateExists(subquery);
+        return subqueryEvaluator().evaluateExists(subquery);
     }
 
     private Object evaluateScalarSubquery(final SubqueryExpression expr) {
-        return subqueryEvaluator.evaluateScalarSubquery(expr);
+        return subqueryEvaluator().evaluateScalarSubquery(expr);
     }
 
     private Object evaluateInSubquery(final Object value, final SubqueryExpression subquery, final boolean not,
                                       final ExpressionCollation collation, final Expression subject) {
-        return subqueryEvaluator.evaluateInSubquery(value, subquery, not, collation, subject);
+        return subqueryEvaluator().evaluateInSubquery(value, subquery, not, collation, subject);
     }
 
     private Boolean compareWithOperator(final Object left, final Object right,
@@ -22690,7 +23004,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         for (final Expression element : ((RowExpression) expr.getLeft()).getArguments()) {
             row.add(element.accept(this));
         }
-        final List<ResultSet> results = subqueryEvaluator.executeSubquery((SubqueryExpression) expr.getSubquery());
+        final List<ResultSet> results = subqueryEvaluator().executeSubquery((SubqueryExpression) expr.getSubquery());
         final boolean all = expr.getQuantifier() == Quantifier.ALL;
         if (results.isEmpty() || results.get(0).getRowCount() == 0) {
             return all;
@@ -22705,7 +23019,7 @@ public class ExpressionEvaluatorVisitor implements ExpressionVisitor<Object> {
         // none, is no row ALL answers TRUE or UNKNOWN for; a NULL literal of the row compares as one.
         if (all && readsNull(row, ((RowExpression) expr.getLeft()).getArguments())
                 && !holdsNull(results.get(0), row.size())
-                && !subqueryEvaluator.placeMayAnswerNull((SubqueryExpression) expr.getSubquery(), row.size())) {
+                && !subqueryEvaluator().placeMayAnswerNull((SubqueryExpression) expr.getSubquery(), row.size())) {
             return Boolean.FALSE;
         }
         boolean anyUnknown = false;

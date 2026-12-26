@@ -16,6 +16,7 @@
 
 package dev.frostlake.parser;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.antlr.v4.runtime.Token;
@@ -30,6 +31,8 @@ import org.antlr.v4.runtime.Token;
  *   ALTER EXTERNAL TABLE e SET AUTO_REFRESH = TRUE FOO            the SET alone
  *   ALTER TABLE t SET COMMENT = 'c' TAG x = 'v'                   the TAG, which names no property after a value
  *   ALTER HYBRID TABLE h SET COMMENT = 'c' FOO = 1                the HYBRID alone
+ *   ALTER HYBRID TABLE h SET COMMENT = 'c' FOO                    the HYBRID, then the end of input
+ *   ALTER HYBRID TABLE h SET COMMENT = 'c' SET COMMENT = 'd'      the HYBRID, then the second SET
  *   ALTER DATA METRIC FUNCTION f(TABLE(INT)) SET COMMENT = 'c'    the token after DATA alone
  * </pre>
  */
@@ -61,9 +64,14 @@ final class AlterKindTrailLines {
             return lines;
         }
         final int kind = type(spoken, start + 1);
-        if (at == start + 1 && (kind == FrostlakeLexer.HYBRID || kind == FrostlakeLexer.DATA)) {
-            return Collections.singletonList(SyntaxErrorListener.sentence(spoken.get(
-                kind == FrostlakeLexer.DATA ? at + 1 : at)));
+        if (at == start + 1 && kind == FrostlakeLexer.HYBRID) {
+            final int after = hybridTrail(spoken, start);
+            return after < 0 ? Collections.singletonList(SyntaxErrorListener.sentence(spoken.get(at)))
+                : Arrays.asList(SyntaxErrorListener.sentence(spoken.get(at)),
+                    SyntaxErrorListener.sentence(spoken.get(after)));
+        }
+        if (at == start + 1 && kind == FrostlakeLexer.DATA) {
+            return Collections.singletonList(SyntaxErrorListener.sentence(spoken.get(at + 1)));
         }
         final int second = type(spoken, start + 2);
         final boolean materialized = kind == FrostlakeLexer.MATERIALIZED && second == FrostlakeLexer.VIEW;
@@ -98,6 +106,23 @@ final class AlterKindTrailLines {
             return Collections.singletonList(SyntaxErrorListener.sentence(spoken.get(verb + 2)));
         }
         return lines;
+    }
+
+    /**
+     * The index of the token a hybrid table's SET of one property is given up at besides its HYBRID: a second SET, or
+     * the end of input after a lone word; -1 for any other statement.
+     */
+    private static int hybridTrail(final List<Token> spoken, final int start) {
+        final int verb = type(spoken, start + 2) == FrostlakeLexer.TABLE ? verb(spoken, start + 3, spoken.size()) : -1;
+        final int after = verb + 4;
+        if (verb < 0 || type(spoken, verb + 2) != FrostlakeLexer.EQ) {
+            return -1;
+        }
+        if (type(spoken, after) == FrostlakeLexer.SET) {
+            return after;
+        }
+        return type(spoken, after) == FrostlakeLexer.IDENTIFIER && after + 1 < spoken.size()
+            && type(spoken, after + 1) == Token.EOF ? after + 1 : -1;
     }
 
     /**

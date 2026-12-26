@@ -737,4 +737,39 @@ public final class SelectItemAccessors {
 
     private SelectItemAccessors() {
     }
+
+    /**
+     * The one item of a query that is nothing but a FROM-less select of it.
+     *
+     * @param query the query
+     * @return the item's expression, or null where the query is anything more
+     */
+    public static FrostlakeParser.ExpressionContext fromlessItem(final FrostlakeParser.SelectStatementContext query) {
+        return plainItem(query, false);
+    }
+
+    /**
+     * The one item of a query that has no clause but the select list and, where {@code fromRelation} says so, a FROM
+     * and perhaps a WHERE.
+     *
+     * @param query        the query
+     * @param fromRelation whether the query must read a relation, or must read none
+     * @return the item's expression, or null where the query is anything else
+     */
+    static FrostlakeParser.ExpressionContext plainItem(final FrostlakeParser.SelectStatementContext query,
+                                                       final boolean fromRelation) {
+        if (query.withClause() != null || !query.setOperator().isEmpty() || query.orderByClause() != null
+                || query.limitClause() != null || query.fetchClause() != null) {
+            return null;
+        }
+        final FrostlakeParser.SelectClauseContext select = query.selectOperand(0).selectClause();
+        if (select == null || (select.tableExpression() != null) != fromRelation
+                || select.whereClause() != null && !fromRelation
+                || select.topClause() != null || select.connectByClause() != null || select.groupByClause() != null
+                || select.havingClause() != null || select.qualifyClause() != null
+                || select.selectList().selectItem().size() != 1) {
+            return null;
+        }
+        return getItemValueExpr(select.selectList().selectItem(0));
+    }
 }

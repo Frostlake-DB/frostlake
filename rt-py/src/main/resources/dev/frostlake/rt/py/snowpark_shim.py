@@ -31,8 +31,17 @@ import datetime as _datetime
 import decimal as _decimal
 import json as _json
 import math as _math
+import os as _os
 import sys as _sys
 import types as _types_mod
+
+
+# Calls the engine from the engine's own working directory while a routine has moved to another one. A runtime whose
+# interpreter is a process of its own leaves it out: the engine's directory is not the routine's there.
+_at_home = globals().get('_frostlake_at_home')
+if _at_home is None:
+    def _at_home(call, argument):
+        return call(argument)
 
 
 def _frostlake_install_snowpark():
@@ -983,6 +992,9 @@ def _frostlake_install_snowpark():
                 rows.append(out)
             return DataFrame(df._session, names=names, types=[None] * len(names), rows=rows)
 
+    # How often an overwrite whose table another session drops meanwhile is written before its failure is told.
+    _OVERWRITE_ATTEMPTS = 20
+
     class DataFrameWriter:
         def __init__(self, dataframe):
             self._dataframe = dataframe
@@ -1011,24 +1023,38 @@ def _frostlake_install_snowpark():
             if batch:
                 batches.append(' UNION ALL '.join(batch))
             if effective_mode == 'overwrite':
-                # One statement empties the table and stores the frame's first rows - INSERT OVERWRITE - so no
-                # other session's statement finds the table empty between two statements of this write. The
-                # table keeps its definition: Snowpark replaces it with the frame's own column types, which a
-                # frame of Python values does not carry. A frame of more rows than one statement carries is
-                # appended to what that statement stored.
-                if not session._table_exists(table_name):
-                    session._execute(_create_table_sql(table_name, df))
-                if batches:
-                    session._execute('INSERT OVERWRITE INTO %s (%s) %s' % (table_name, columns, batches[0]))
-                    batches = batches[1:]
-                else:
-                    session._execute('TRUNCATE TABLE IF EXISTS ' + table_name)
-            elif effective_mode == 'append':
+                self._overwrite(table_name, columns, batches)
+                return
+            if effective_mode == 'append':
                 session._execute(_create_table_sql(table_name, df))
             elif not session._table_exists(table_name):
                 session._execute(_create_table_sql(table_name, df))
             for rows in batches:
                 session._execute('INSERT INTO %s (%s) %s' % (table_name, columns, rows))
+
+        def _overwrite(self, table_name, columns, batches):
+            # One statement empties the table and stores the frame's first rows - INSERT OVERWRITE - so no
+            # other session's statement finds the table empty between two statements of this write. The
+            # table keeps its definition: Snowpark replaces it with the frame's own column types, which a
+            # frame of Python values does not carry. A frame of more rows than one statement carries is
+            # appended to what that statement stored.
+            #
+            # Snowpark's own overwrite is one CREATE OR REPLACE TABLE ... AS SELECT, which no DROP of another
+            # session can fail: a table dropped between the statements here is made again and written whole.
+            session = self._dataframe._session
+            for attempt in _builtins.range(_OVERWRITE_ATTEMPTS):
+                if not session._table_exists(table_name):
+                    session._execute(_create_table_sql(table_name, self._dataframe))
+                try:
+                    if not batches:
+                        session._execute('TRUNCATE TABLE IF EXISTS ' + table_name)
+                    for i, rows in _builtins.enumerate(batches):
+                        session._execute('INSERT %s %s (%s) %s' % (
+                            'OVERWRITE INTO' if i == 0 else 'INTO', table_name, columns, rows))
+                    return
+                except BaseException:
+                    if attempt == _OVERWRITE_ATTEMPTS - 1 or session._table_exists(table_name):
+                        raise
 
         def saveAsTable(self, table_name, mode=None, column_order=None, table_type=None, **kwargs):
             return self.save_as_table(table_name, mode, column_order, table_type, **kwargs)
@@ -1662,8 +1688,12 @@ def _frostlake_install_snowpark():
 
     def _quote_file_url(path):
         text = str(path)
-        if not text.startswith('file://'):
-            text = 'file://' + text
+        if text.startswith('file://'):
+            text = text[len('file://'):]
+        # The engine runs in a directory of its own, not in the one the routine is in.
+        if not text.startswith('/'):
+            text = _os.path.abspath(text)
+        text = 'file://' + text
         return "'" + text.replace("'", "''") + "'"
 
     class Session:
@@ -1674,7 +1704,7 @@ def _frostlake_install_snowpark():
             # The engine answers a refusal as a value, so no host exception crosses into Python: one that
             # does while another language's frame lies below this one trips the polyglot runtime's checks.
             try:
-                outcome = self._java.attempt(sql)
+                outcome = _at_home(self._java.attempt, sql)
             except BaseException as e:
                 # Host exceptions from the Java facade are FOREIGN objects, not python Exception
                 # subclasses; only BaseException matches them.
@@ -1711,7 +1741,7 @@ def _frostlake_install_snowpark():
             # Catalog-side probe (no SQL round-trip): a failing probe query would be logged as an
             # engine ERROR even though a missing table is an expected answer here.
             try:
-                return bool(self._java.tableExists(name))
+                return bool(_at_home(self._java.tableExists, name))
             except BaseException:
                 return False
 

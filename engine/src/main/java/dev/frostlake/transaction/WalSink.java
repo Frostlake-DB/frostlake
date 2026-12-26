@@ -30,13 +30,9 @@ public interface WalSink {
     /**
      * Append one committed transaction's statements to the log and force them to disk (fsync), each with the
      * instant it called "now" and what it ran under.
+     *
+     * @return the record, to be taken back where the transaction's writes then do not apply
      */
-    void appendTransaction(final List<String> statements, final List<Instant> instants,
-                           final List<WalStatementContext> contexts);
-
-    /**
-     * The transaction whose statements {@link #appendTransaction} appended last did not apply: the log holds a record
-     * of work that is not there, which a restart must not replay.
-     */
-    void appendedNotApplied();
+    AppendedRecord appendTransaction(final List<String> statements, final List<Instant> instants,
+                                     final List<WalStatementContext> contexts);
 }

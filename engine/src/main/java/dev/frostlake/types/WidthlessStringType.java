@@ -24,6 +24,7 @@ package dev.frostlake.types;
  * VARCHAR(16777216) (live-verified).
  */
 public final class WidthlessStringType extends StringType {
+    private static final long serialVersionUID = 7009652860546426503L;
 
     /** The one widthless string type. */
     public static final WidthlessStringType WIDTHLESS = new WidthlessStringType();

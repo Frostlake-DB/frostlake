@@ -16,10 +16,13 @@
 
 package dev.frostlake.functions.aggregate;
 
+import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.functions.MultiArgumentAccumulator;
 
 import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.List;
 
 /**
@@ -53,7 +56,7 @@ public class HllAccumulator implements AggregateFunction.Accumulator, MultiArgum
             if (member == null) {
                 return;
             }
-            tuple.append(member.toString()).append('\u0001');
+            tuple.append(keyOf(member)).append('\u0001');
         }
         accumulateKey(tuple.toString());
     }
@@ -63,7 +66,13 @@ public class HllAccumulator implements AggregateFunction.Accumulator, MultiArgum
         if (value == null) {
             return;
         }
-        accumulateKey(value.toString());
+        accumulateKey(keyOf(value));
+    }
+
+    /** The text a value is hashed by; a zoned timestamp by its instant, as COUNT(DISTINCT) keys it (live-verified). */
+    private static String keyOf(final Object value) {
+        return value instanceof OffsetDateTime || value instanceof ZonedDateTime
+            ? ValueComparisons.canonicalGroupKeyValue(value).toString() : value.toString();
     }
 
     private void accumulateKey(final String key) {

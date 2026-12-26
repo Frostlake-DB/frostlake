@@ -34,8 +34,11 @@ import dev.frostlake.executor.FunctionBodyCompileError;
 import dev.frostlake.executor.InferredInitialiserCalls;
 import dev.frostlake.executor.InfiniteBindRefusal;
 import dev.frostlake.executor.LeadingCommentOffset;
+import dev.frostlake.executor.MemoryMark;
 import dev.frostlake.executor.ProceduralExecutor;
 import dev.frostlake.executor.QueryExecutor;
+import dev.frostlake.executor.QueryMemory;
+import dev.frostlake.executor.QueryTextAnswers;
 import dev.frostlake.executor.RowSourceBinds;
 import dev.frostlake.executor.SQLCommandVisitor;
 import dev.frostlake.executor.ScriptedErrorPlace;
@@ -194,6 +197,7 @@ public class BeginEndBlockHandler implements CommandHandler {
                     return;
                 }
                 BlockExpressionTypes.judgeCompiled(initialiser, declaredSoFar, queryExecutor);
+                BlockExpressionTypes.requireNamedCalls(initialiser, declaredSoFar, queryExecutor);
                 // A bind written alone hands on its variable's type.
                 final FrostlakeParser.VariableNameContext bound = bindWrittenAlone(initialiser);
                 DataType inferred;
@@ -385,6 +389,7 @@ public class BeginEndBlockHandler implements CommandHandler {
         // A call, a window or a CREATE TABLE refused for its shape alone is refused while the block compiles, on a
         // branch that never runs too, so no handler of the block catches it (see BlockCompiledShapes).
         BlockCompiledShapes.require(ctx, queryExecutor);
+        BlockCompiledShapes.requireNamedPlaces(ctx, queryExecutor);
         // What a SHOW statement's shape rules out, and a DESCRIBE TAG, are refused while the block compiles too, ahead
         // of an unnamed bind and of the names (see ShowShapeCompiler).
         ShowShapeCompiler.requireShapes(ctx, new ShowCommandHandler(catalog, queryExecutor));
@@ -498,7 +503,12 @@ public class BeginEndBlockHandler implements CommandHandler {
         try {
             // Process DECLARE section if present
             if (ctx.declareSection() != null) {
-                visitor.visit(ctx.declareSection());
+                final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
+                try {
+                    visitor.visit(ctx.declareSection());
+                } finally {
+                    QueryTextAnswers.restore(outerAnswers);
+                }
             }
 
             // Check if there's an exception section
@@ -659,7 +669,7 @@ public class BeginEndBlockHandler implements CommandHandler {
                         && !(uncaught instanceof BlockExpressionTypeError) && !BodyPlacedError.isIn(uncaught)
                     ? ExpressionErrorPlace.placed(ctx, proceduralExecutor().getFailureLine(),
                         proceduralExecutor().getFailurePosition(), uncaught.getMessage(),
-                        proceduralExecutor().typesForJudging())
+                        proceduralExecutor().typesAtFailure())
                     : uncaught.getMessage();
                 final int[] failed = placedPastOpeningComments(ctx, proceduralExecutor().getFailureLine(),
                     proceduralExecutor().getFailurePosition());
@@ -768,6 +778,9 @@ public class BeginEndBlockHandler implements CommandHandler {
         final int raisedPosition = proceduralExecutor().getFailurePosition();
         final String raisedKind = proceduralExecutor().getFailureKind();
         proceduralExecutor().clearStatementFailure();
+        // An error of the handler's own ends the block it belongs to, a loop's in it too: no handler of this block
+        // takes it, and an enclosing block's takes it as this block's failure.
+        final List<ContinueHandler> running = proceduralExecutor().setAsideContinueHandlers();
         try {
             for (final FrostlakeParser.StatementContext stmtCtx : handlerCtx.statementList().statement()) {
                 StatementClock.advance();
@@ -792,6 +805,7 @@ public class BeginEndBlockHandler implements CommandHandler {
                 }
             }
         } finally {
+            proceduralExecutor().restoreContinueHandlers(running);
             proceduralExecutor().exitHandler();
             proceduralExecutor().exitCompound();
             proceduralExecutor().popHandledException();
@@ -844,6 +858,8 @@ public class BeginEndBlockHandler implements CommandHandler {
         final List<ResultSet> stages = BlockFlowChains.followsAStage(stmtCtx)
             ? proceduralExecutor().runningFlowChains().get(stmtCtx.getParent()) : null;
         final Object stmtResult;
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
+        final MemoryMark memory = QueryMemory.mark();
         try {
             if (bindsAsAStatement(stmtCtx)) {
                 InfiniteBindRefusal.requireFiniteBinds(stmtCtx, proceduralExecutor());
@@ -852,14 +868,17 @@ public class BeginEndBlockHandler implements CommandHandler {
                 queryExecutor.setFlowChainResults(stages);
             }
             stmtResult = inHandler ? visitor.visit(stmtCtx) : visitStatement(stmtCtx);
+            proceduralExecutor().endStatementMemory(memory);
             if (apart != null) {
                 apart.complete();
             }
         } catch (final RuntimeException failure) {
+            QueryMemory.failBlockStatement(memory);
             proceduralExecutor().runningFlowChains().remove(stmtCtx.getParent());
             queryExecutor.failChildStatement(row, text, failure);
             throw failure;
         } finally {
+            QueryTextAnswers.restore(outerAnswers);
             queryExecutor.setFlowChainResults(outerStages);
             if (apart != null) {
                 queryExecutor.endApartRecording(apart, text, false);

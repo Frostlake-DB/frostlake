@@ -93,10 +93,10 @@ public class IcebergExternalCatalogTableTest extends MeasuredCellsTestSupport {
         assertEngineAnswer("Table IX_DELTA_T successfully created.", "CREATE ICEBERG TABLE ix_delta_t"
             + " EXTERNAL_VOLUME = 'ix_vol' CATALOG = 'ix_delta' BASE_LOCATION = 'relative/path/'");
         // A table that names no namespace is in its catalog integration's; none is the catalog's that writes it.
-        assertEngineAnswer("IX_DELTA_T|IX_VOL|IX_DELTA|UNMANAGED|null|null|relative/path/|N| ;; "
-            + "IX_FILES_T|IX_VOL|IX_FILES|UNMANAGED|null|null|null|N| ;; "
-            + "IX_GLUE_T|IX_VOL|IX_GLUE|UNMANAGED|glue_orders|lake|null|N| ;; "
-            + "IX_REST_T|IX_VOL|IX_REST|UNMANAGED|remote|ns2|null|N|a rest table", LISTED);
+        assertEngineAnswer("IX_DELTA_T|IX_VOL|IX_DELTA|UNMANAGED|null|null|relative/path/|Y| ;; "
+            + "IX_FILES_T|IX_VOL|IX_FILES|UNMANAGED|null|null|null|Y| ;; "
+            + "IX_GLUE_T|IX_VOL|IX_GLUE|UNMANAGED|glue_orders|lake|null|Y| ;; "
+            + "IX_REST_T|IX_VOL|IX_REST|UNMANAGED|remote|ns2|null|Y|a rest table", LISTED);
         assertEngineAnswer("IX_DELTA_T|Y ;; IX_FILES_T|Y ;; IX_GLUE_T|Y ;; IX_REST_T|Y",
             "SHOW TABLES LIKE 'IX_%' ->> SELECT \"name\", \"is_iceberg\" FROM $1 ORDER BY 1");
         // The engine knows no column of it: the catalog outside defines them.

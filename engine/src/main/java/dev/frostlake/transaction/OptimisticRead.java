@@ -17,6 +17,8 @@ package dev.frostlake.transaction;
 
 import dev.frostlake.storage.StatementReadSet;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 /**
  * A query that reads without holding the engine's data, so that no statement of another session waits for it to
  * apply its changes. Those statements apply while the query reads, so what it reads may move under it: once it has
@@ -37,7 +39,20 @@ public final class OptimisticRead {
         }
     };
 
+    /** How many queries found something they had read written meanwhile, and read again holding the data. */
+    private static final AtomicLong RAN_AGAIN = new AtomicLong();
+
     private OptimisticRead() {
+    }
+
+    /**
+     * How many queries, in this JVM, read again holding the data because something they had read without it was
+     * written meanwhile: what a test counts.
+     *
+     * @return the count
+     */
+    public static long ranAgainCount() {
+        return RAN_AGAIN.get();
     }
 
     /**
@@ -84,6 +99,7 @@ public final class OptimisticRead {
         if (StatementReadSet.unchanged()) {
             return true;
         }
+        RAN_AGAIN.incrementAndGet();
         gate.holdData();
         StatementReadSet.end();
         return false;

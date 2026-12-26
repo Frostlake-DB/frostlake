@@ -658,6 +658,33 @@ public class Stream implements Named, Taggable, ChangeCounted, RowsLocked {
     }
 
     /**
+     * How many of the records were captured by the end of the first commit past the offset: what a reader that takes
+     * the changes commit by commit reads next.
+     *
+     * @return the records captured by then, the consumed ones among them; as many as were consumed where none waits
+     */
+    public synchronized long firstCommitCut() {
+        final long end = captured();
+        long cut = currentOffset;
+        while (cut < end && (cut == currentOffset
+                || records.get(held(cut)).getSequence() == records.get(held(cut - 1)).getSequence())) {
+            cut++;
+        }
+        return cut;
+    }
+
+    /**
+     * Where an offset past the first {@code cut} records falls among the snapshots: before the first change not
+     * among them.
+     *
+     * @param cut how many records lie before the offset
+     * @return the number
+     */
+    public synchronized long offsetPast(final long cut) {
+        return cut < captured() ? records.get(held(cut)).getSequence() - 1 : SnapshotSequence.mark();
+    }
+
+    /**
      * Whether a read ending at the records captured before a moment would list now what it listed when it was
      * made: the offset, the initial rows and the records as they were, and no record added before that moment.
      *

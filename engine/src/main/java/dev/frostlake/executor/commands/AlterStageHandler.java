@@ -100,6 +100,7 @@ final class AlterStageHandler {
         if (action.REFRESH() != null) {
             requireOptionValues(action);
         }
+        StageValueShapes.require(action.stageSetting());
         requireLocations(action.stageSetting());
         requireCredentials(action.stageSetting(), null);
         judgeListsBeforeLookup(action.stageSetting());
@@ -405,6 +406,10 @@ final class AlterStageHandler {
         }
         if ("CREDENTIALS".equals(key)) {
             refuseOnInternalStage(stage);
+            if (apply) {
+                stage.setCredentials(true);
+                stage.setAwsKeyId(StageCredentials.awsKeyId(setting.parenOptionList()));
+            }
         } else if ("STORAGE_INTEGRATION".equals(key)) {
             final Integration integration = requireIntegration(setting);
             if (apply) {

@@ -24,6 +24,7 @@ package dev.frostlake.types;
  * bytes where a {@code YEAR(9)} takes eight.
  */
 public final class IntervalYearMonthType extends DataType {
+    private static final long serialVersionUID = 4311705768398448729L;
 
     /** The digits a leading field holds when nothing declares them. */
     public static final int DEFAULT_PRECISION = 9;

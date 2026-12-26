@@ -77,7 +77,11 @@ public final class FailoverGroupCommandHandler {
                 throw missing(name);
             }
             AccountPrivileges.requireOwnership(queryExecutor, kindOf(standing), standing);
-            alter(standing, ctx.failoverGroupAction());
+            if (ctx.failoverGroupAction().moveWord != null) {
+                move(standing, ctx.failoverGroupAction(), queryExecutor);
+            } else {
+                alter(standing, ctx.failoverGroupAction());
+            }
             return StatusResults.of(StatusResults.EXECUTED);
         }
         AccountPrivileges.requireOnAccount(queryExecutor, catalog, "FAILOVER".equals(groupType)
@@ -125,6 +129,45 @@ public final class FailoverGroupCommandHandler {
 
     private static String kindOf(final FailoverGroup group) {
         return group.isFailover() ? "FAILOVER_GROUP" : "REPLICATION_GROUP";
+    }
+
+    /**
+     * Moves databases or shares from one failover group to another, which has to list objects of their kind and be
+     * the session's too (documented). The refusals' wording is the engine's own.
+     */
+    private void move(final FailoverGroup group, final FrostlakeParser.FailoverGroupActionContext action,
+                      final QueryExecutor queryExecutor) {
+        final String key = action.DATABASES() != null ? "DATABASES" : "SHARES";
+        if (!group.isFailover()) {
+            throw invalidProperty(group, "MOVE");
+        }
+        final String target = SqlIdentifiers.canonical(action.identifier());
+        final FailoverGroup to = registry().find(target);
+        if (to == null || !to.isFailover()) {
+            throw missing(target);
+        }
+        AccountPrivileges.requireOwnership(queryExecutor, kindOf(to), to);
+        if (!to.getObjectTypes().contains(key)) {
+            throw new RuntimeException(SqlCompilationError.of("Failover group " + SqlIdentifiers.spellCanonical(target)
+                + " does not include " + key + " in its OBJECT_TYPES."));
+        }
+        final List<String> from = list(group, "ALLOWED_" + key);
+        final List<String> moved = new ArrayList<>();
+        for (final FrostlakeParser.QualifiedNameContext written : action.qualifiedName()) {
+            final String name = QualifiedName.join(ParseTreeText.qualifiedNameParts(written));
+            if (!from.contains(name)) {
+                throw new RuntimeException(SqlCompilationError.of("Failover group "
+                    + SqlIdentifiers.spellCanonical(group.getName()) + " does not include " + name + " in its ALLOWED_"
+                    + key + "."));
+            }
+            moved.add(name);
+        }
+        from.removeAll(moved);
+        for (final String name : moved) {
+            if (!list(to, "ALLOWED_" + key).contains(name)) {
+                list(to, "ALLOWED_" + key).add(name);
+            }
+        }
     }
 
     private void alter(final FailoverGroup group, final FrostlakeParser.FailoverGroupActionContext action) {

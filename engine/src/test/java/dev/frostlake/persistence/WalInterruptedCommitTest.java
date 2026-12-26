@@ -297,9 +297,10 @@ public class WalInterruptedCommitTest {
         final WriteAheadLog log = new WriteAheadLog(path);
         try {
             log.appendTransaction(Arrays.asList("whole"));
-            final long whole = Files.size(path);
-            // A record a crash tore: its type and half of its statement count.
-            try (FileOutputStream torn = new FileOutputStream(path.toFile(), true)) {
+            final Path file = WriteAheadLog.fileOf(path);
+            final long whole = Files.size(file);
+            // A record a crash tore: that it counts, and the beginning of what follows.
+            try (FileOutputStream torn = new FileOutputStream(file.toFile(), true)) {
                 torn.write(new byte[] {1, 0, 0});
             }
             final boolean flagKept = onInterruptedThread(new Callable<Object>() {
@@ -310,7 +311,7 @@ public class WalInterruptedCommitTest {
                 }
             });
             assertTrue(flagKept, "the interrupt flag is still set for the caller");
-            assertEquals(whole, Files.size(path), "the torn bytes are cut off");
+            assertEquals(whole, Files.size(file), "the torn bytes are cut off");
             log.appendTransaction(Arrays.asList("after"));
             assertEquals(2, log.readAll().size());
         } finally {

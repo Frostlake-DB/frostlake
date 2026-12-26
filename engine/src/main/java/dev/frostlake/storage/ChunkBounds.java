@@ -15,6 +15,8 @@
  */
 package dev.frostlake.storage;
 
+import dev.frostlake.values.TextOrder;
+
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -110,7 +112,7 @@ public final class ChunkBounds {
      */
     public static int order(final ChunkValueKind kind, final Object left, final Object right) {
         if (kind == ChunkValueKind.TEXT) {
-            return ((String) left).compareTo((String) right);
+            return TextOrder.compare((String) left, (String) right);
         }
         if (kind == ChunkValueKind.DATE) {
             return ((LocalDate) left).compareTo((LocalDate) right);

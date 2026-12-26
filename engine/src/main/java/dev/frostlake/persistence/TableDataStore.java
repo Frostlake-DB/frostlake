@@ -37,4 +37,9 @@ public interface TableDataStore {
     /** The saved rows of a hidden permanent table, or null when none were recorded. */
     TableDataSnapshot loadShadowed(String database, String schema, String table)
         throws IOException, ClassNotFoundException;
+
+    /** What writes the tables' rows apart, or null where a table's saved data holds them. */
+    default TableRowsWriter rowsWriter() {
+        return null;
+    }
 }

@@ -158,6 +158,9 @@ public final class BackupAndBundleHandler {
         policy.setExpireAfterDays(days);
         policy.setComment(properties.containsKey(COMMENT) ? comment(properties.get(COMMENT)) : null);
         policy.setOwner(catalog.currentRoleForOwner());
+        if (ctx.tagList() != null) {
+            InlineTags.apply(policy, ctx.tagList(), queryExecutor);
+        }
         objects.putBackupPolicy(policy);
         return null;
     }
@@ -174,6 +177,14 @@ public final class BackupAndBundleHandler {
             }
             objects.removeBackupPolicy(existing.getName());
             targetObjects.putBackupPolicy(existing.renamed(newName));
+            return;
+        }
+        if (ctx.tagSet() != null) {
+            TagActions.set(existing, ctx.tagSet(), catalog, queryExecutor);
+            return;
+        }
+        if (ctx.tagUnset() != null) {
+            TagActions.unset(existing, ctx.tagUnset(), catalog);
             return;
         }
         if (ctx.SET() != null) {

@@ -19,6 +19,7 @@ package dev.frostlake.executor;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.parser.FrostlakeParser;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -76,9 +77,19 @@ public final class SqlIdentifiers {
         }
         if (ctx.POSITIONAL_PARAMETER() != null) {
             final String param = ctx.POSITIONAL_PARAMETER().getText();
-            return "COLUMN" + Integer.parseInt(param.substring(1));
+            return "COLUMN" + new BigInteger(param.substring(1));
         }
         return ctx.getText().toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * The number a {@code $n} writes.
+     *
+     * @param written the parameter as written
+     * @return the number; for one past an INT's range the largest INT, which no source has columns enough for
+     */
+    public static int positionOf(final String written) {
+        return new BigInteger(written.substring(1)).min(BigInteger.valueOf(Integer.MAX_VALUE)).intValue();
     }
 
     /**

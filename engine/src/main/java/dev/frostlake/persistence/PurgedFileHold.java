@@ -34,7 +34,8 @@ import java.util.UUID;
 
 /**
  * The stage files a committed {@code COPY … PURGE = TRUE} took off the stage, kept beside the write-ahead log until a
- * checkpoint holds the rows they loaded. The log replays a load from its text, which reads the stage's files again; a
+ * checkpoint holds the rows they loaded, where the log could not take the rows with the load: it replays such a load from
+ * its text, which reads the stage's files again; a
  * purge removed them, and the checkpoint the load owes cannot be written while another session's transaction is open.
  * A crash in that window would lose the load, so the purge moves its files here instead of deleting them, and a
  * recovery puts them back where they were for the replayed load to read, which purges them again.

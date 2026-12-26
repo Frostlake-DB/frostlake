@@ -47,4 +47,20 @@ public class VariantCastJsonIndentTest extends MeasuredCellsTestSupport {
             });
         }
     }
+
+    @Test
+    public void aFunctionReadsTheCompactTextAtEveryWidth() {
+        for (final String width : new String[] {"0", "2", "4"}) {
+            engine.execute("ALTER SESSION SET JSON_INDENT = " + width);
+            assertCells(new String[][] {
+                {"SELECT PARSE_JSON('{\"a\":1}') || 'x' AS a, CONCAT(PARSE_JSON('{\"a\":1}')) AS b, "
+                    + "LPAD(PARSE_JSON('{\"a\":1}'), 20) AS c",
+                    "{\"a\":1}x|{\"a\":1}|             {\"a\":1}"},
+                {"SELECT LISTAGG(v) AS a FROM (SELECT PARSE_JSON('{\"a\":1}') AS v)",
+                    "{\"a\":1}"},
+                {"SELECT LENGTH(PARSE_JSON('{\"a\":1}'))",
+                    "7", ENGINE_ONLY},
+            });
+        }
+    }
 }

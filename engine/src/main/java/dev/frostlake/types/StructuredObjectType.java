@@ -36,6 +36,7 @@ import java.util.List;
  * renders in.
  */
 public class StructuredObjectType extends ObjectType {
+    private static final long serialVersionUID = -9032094240906686749L;
 
     private final List<StructuredField> fields;
 

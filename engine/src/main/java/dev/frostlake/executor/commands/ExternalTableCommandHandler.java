@@ -17,6 +17,7 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.FileFormatClause;
 import dev.frostlake.executor.FileFormatReference;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
@@ -94,10 +95,17 @@ public final class ExternalTableCommandHandler {
         if (ctx.if_not_exists() != null && ctx.or_replace() != null) {
             throw new RuntimeException(SqlCompilationError.of("options IF NOT EXISTS and OR REPLACE are incompatible."));
         }
+        for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
+            if (option.COPY() != null && ctx.or_replace() == null) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Invalid operation COPY GRANTS without specifying source object."));
+            }
+        }
         FrostlakeParser.StageRefContext location = null;
         FrostlakeParser.ParenOptionListContext format = null;
         String comment = null;
         final ExternalTableMetadata metadata = new ExternalTableMetadata();
+        boolean userPartitions = false;
         final List<String> invalid = new ArrayList<>();
         FrostlakeParser.RowAccessPolicyClauseContext rowAccess = null;
         for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
@@ -130,10 +138,10 @@ public final class ExternalTableCommandHandler {
                         metadata.setPattern(SqlStringLiterals.decode(option.STRING_LITERAL().getText()));
                     }
                     if ("TABLE_FORMAT".equals(key)) {
-                        metadata.setTableFormat(option.valueWord != null
-                            ? option.valueWord.getText().toUpperCase(Locale.ROOT)
-                            : SqlStringLiterals.decode(option.STRING_LITERAL().getText()).toUpperCase(Locale.ROOT));
+                        metadata.setTableFormat(word(option));
                     }
+                    userPartitions = userPartitions
+                        || "PARTITION_TYPE".equals(key) && "USER_SPECIFIED".equals(word(option));
                 } else {
                     invalid.add(key);
                 }
@@ -148,8 +156,13 @@ public final class ExternalTableCommandHandler {
         if (!invalid.isEmpty()) {
             throw new RuntimeException(SqlCompilationError.of("invalid property '" + invalid.get(0) + "' for 'TABLE'"));
         }
-        requireNamedFormat(format);
+        final FileFormatClause judged = FileFormatClause.readOfExternalTable(format, new FileFormat("READ", "CSV"));
+        final String namedType = requireNamedFormat(format);
         readFormat(format, metadata);
+        judged.judgeByType();
+        if (namedType != null) {
+            judged.judgeBesideName(namedType);
+        }
         final Stage stage = stage(location);
         if (stage.getUrl() == null) {
             throw new RuntimeException("Cannot use internal stage " + stage.getName()
@@ -160,6 +173,11 @@ public final class ExternalTableCommandHandler {
         for (final FrostlakeParser.ExternalTableColumnContext written : ctx.externalTableColumn()) {
             if (written.tagList() != null) {
                 InlineTags.requireApplicable(written.tagList(), queryExecutor);
+            }
+        }
+        for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
+            if (option.tagList() != null) {
+                InlineTags.requireApplicable(option.tagList(), queryExecutor);
             }
         }
         final String[] parts = catalog.withoutAccount(queryExecutor.resolveObjectNameParts(ctx.objectName()), 3);
@@ -181,7 +199,9 @@ public final class ExternalTableCommandHandler {
         final TableColumn value = new TableColumn("VALUE", VariantType.VARIANT, true, null, false, false, false);
         value.setComment(VALUE_COMMENT);
         columns.add(value);
-        final Table read = new Table("DUMMY", new ArrayList<>(columns), false);
+        final List<TableColumn> readable = new ArrayList<>(columns);
+        VirtualColumnDefinitions.fileMetadata(readable);
+        final Table read = new Table("DUMMY", readable, false);
         for (final FrostlakeParser.ExternalTableColumnContext written : ctx.externalTableColumn()) {
             final TableColumn column = new TableColumn(SqlIdentifiers.canonicalText(written.columnDefName().getText()),
                 types.parseDataType(written.dataTypeName(), written.typeParameters()), written.NOT().isEmpty(), null,
@@ -197,6 +217,7 @@ public final class ExternalTableCommandHandler {
             columns.add(column);
         }
         VirtualColumnDefinitions.judgeExternal(columns, ctx.externalTableColumn(), queryExecutor);
+        requirePartitionColumns(ctx.externalTableColumn(), metadata.getPartitionColumns(), userPartitions);
         final Table table = new Table(name, columns, false, false);
         for (final FrostlakeParser.ExternalTableColumnContext written : ctx.externalTableColumn()) {
             if (written.maskingPolicy != null) {
@@ -215,6 +236,11 @@ public final class ExternalTableCommandHandler {
         }
         if (rowAccess != null) {
             attachRowAccessPolicy(rowAccess, table);
+        }
+        for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
+            if (option.tagList() != null) {
+                InlineTags.apply(table, option.tagList(), queryExecutor);
+            }
         }
         final String key = QualifiedName.key(schema.getDatabaseName(), schema.getName(), name);
         if (exists) {
@@ -292,8 +318,11 @@ public final class ExternalTableCommandHandler {
      * The format FILE_FORMAT's FORMAT_NAME names has to exist, which is asked before the list's TYPE is judged and
      * before the stage is looked for (live-verified). A name of one part is named as written, upper-cased unless
      * quoted; a longer one by its full name.
+     *
+     * @return the named format's type, or null where the list names none
      */
-    private void requireNamedFormat(final FrostlakeParser.ParenOptionListContext format) {
+    private String requireNamedFormat(final FrostlakeParser.ParenOptionListContext format) {
+        String type = null;
         for (final FrostlakeParser.ParenOptionContext option : format.parenOption()) {
             final FrostlakeParser.CopyOptionValueContext value = option.copyOptionValue();
             if (value == null || !"FORMAT_NAME".equals(ObjectProperties.key(option.optionKey()))) {
@@ -309,6 +338,45 @@ public final class ExternalTableCommandHandler {
             } else if (catalog.getFileFormatExact(name) == null) {
                 throw new RuntimeException(SqlCompilationError.doesNotExist("File format",
                     catalog.qualifiedExactName(name)));
+            }
+            type = catalog.getFileFormatExact(name).getType();
+        }
+        return type;
+    }
+
+    /** The word or the text an option is given, upper-cased. */
+    private static String word(final FrostlakeParser.ExternalTableOptionContext option) {
+        return (option.valueWord != null ? option.valueWord.getText()
+            : SqlStringLiterals.decode(option.STRING_LITERAL().getText())).toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * Refuses the partition columns a table may not have (live-verified): a table whose partitions are its user's has
+     * to name some, and the columns of a table partitioned by its files' paths read no field of a value.
+     *
+     * @param columns        the columns as written
+     * @param partitionedBy  the columns PARTITION BY names
+     * @param userPartitions whether the table's PARTITION_TYPE is USER_SPECIFIED
+     */
+    private static void requirePartitionColumns(final List<FrostlakeParser.ExternalTableColumnContext> columns,
+                                                final List<String> partitionedBy, final boolean userPartitions) {
+        if (userPartitions) {
+            if (partitionedBy.isEmpty()) {
+                throw new RuntimeException(SqlCompilationError.inline(
+                    "External table with user-specified partitions must contain partition columns."));
+            }
+            return;
+        }
+        for (final FrostlakeParser.ExternalTableColumnContext column : columns) {
+            if (column.expression() == null
+                    || !partitionedBy.contains(SqlIdentifiers.canonicalText(column.columnDefName().getText()))) {
+                continue;
+            }
+            final FieldReadWalk read = new FieldReadWalk();
+            ExpressionEvaluator.parse(ParseTreeText.getOriginalText(column.expression())).accept(read);
+            if (read.found()) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Function GET is not supported in an external table partition column expression."));
             }
         }
     }

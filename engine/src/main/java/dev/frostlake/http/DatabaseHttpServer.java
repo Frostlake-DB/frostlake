@@ -29,6 +29,9 @@ import dev.frostlake.functions.scalar.file.PresignedUrls;
 import dev.frostlake.http.rest.RestApiHandler;
 import dev.frostlake.http.rest.RestResults;
 import dev.frostlake.http.streaming.StreamingIngestHandler;
+import dev.frostlake.persistence.DataDirectory;
+import dev.frostlake.persistence.DataDirectoryException;
+import dev.frostlake.persistence.RestoredData;
 import java.io.File;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -108,7 +111,13 @@ public class DatabaseHttpServer {
     public DatabaseHttpServer(final EngineConfig config) throws IOException {
         // The engine runs on the server's own configuration, so a file named on the command line sets the engine's
         // properties (database.default, http.session.idleTimeoutMinutes, ...) as well as the server's.
-        this(config, new ConcurrentDatabaseEngine(config));
+        this(config, engineFor(config));
+    }
+
+    /** An engine of the server's own, on the data directory the configuration names where it names one. */
+    private static ConcurrentDatabaseEngine engineFor(final EngineConfig config) {
+        DataDirectory.requireOwn(config);
+        return new ConcurrentDatabaseEngine(config);
     }
 
     /**
@@ -133,7 +142,7 @@ public class DatabaseHttpServer {
         enableNoDelay();
 
         final String host = config.getHttpHost();
-        this.server = HttpServer.create(new InetSocketAddress(host, config.getHttpPort()), 0);
+        this.server = listen(config, engine);
         // Port 0 takes a free port: the port bound is the one the server is reached at.
         this.port = server.getAddress().getPort();
         this.listeners = new ListenerThreads(this, port);
@@ -159,17 +168,45 @@ public class DatabaseHttpServer {
 
         // An HTTPS listener beside the plain one, where http.tls.port names one: the same endpoints, for a client
         // that speaks TLS only - the Snowflake driver's default.
-        if (config.getHttpTlsPort() >= 0) {
-            final HttpsServer https = HttpsServer.create(new InetSocketAddress(host, config.getHttpTlsPort()), 0);
-            https.setHttpsConfigurator(new HttpsConfigurator(sslContext(config)));
-            registerContexts(https, host, config);
-            https.setExecutor(pool("frostlake-https-" + https.getAddress().getPort(), maxConnections));
-            this.tlsServer = https;
-        } else {
-            this.tlsServer = null;
+        boolean whole = false;
+        try {
+            this.tlsServer = config.getHttpTlsPort() >= 0 ? tlsListener(host, maxConnections) : null;
+            whole = true;
+        } finally {
+            if (!whole) {
+                // Nobody is given the server, so nobody would let its port and its engine's data directory go.
+                server.stop(0);
+                engine.shutdown();
+            }
         }
 
         logger.info("HTTP server created on {}:{} with max {} connections", host, port, maxConnections);
+    }
+
+    /** The HTTPS listener, with every endpoint. */
+    private HttpsServer tlsListener(final String host, final int maxConnections) throws IOException {
+        final HttpsConfigurator keys = new HttpsConfigurator(sslContext(config));
+        final HttpsServer https = HttpsServer.create(new InetSocketAddress(host, config.getHttpTlsPort()), 0);
+        https.setHttpsConfigurator(keys);
+        registerContexts(https, host, config);
+        https.setExecutor(pool("frostlake-https-" + https.getAddress().getPort(), maxConnections));
+        return https;
+    }
+
+    /** Takes the server's port; where it cannot be had the engine, which nobody will be given, is shut down. */
+    private static HttpServer listen(final EngineConfig config, final ConcurrentDatabaseEngine engine)
+            throws IOException {
+        boolean taken = false;
+        try {
+            final HttpServer listener = HttpServer.create(
+                new InetSocketAddress(config.getHttpHost(), config.getHttpPort()), 0);
+            taken = true;
+            return listener;
+        } finally {
+            if (!taken) {
+                engine.shutdown();
+            }
+        }
     }
 
     /**
@@ -436,7 +473,7 @@ public class DatabaseHttpServer {
      */
     public static void main(final String[] args) {
         try {
-            // Parse arguments: [port] [configFile] [-f|--file <sqlFile>]
+            // Parse arguments: [port] [configFile] [--data <dir>] [-f|--file <sqlFile>]
             final ServerArguments arguments;
             try {
                 arguments = ServerArguments.parse(args);
@@ -449,6 +486,7 @@ public class DatabaseHttpServer {
             final String initFile = arguments.initFile();
 
             final DatabaseHttpServer server = new DatabaseHttpServer(config);
+            tellWhatWasRestored(server.getEngine().getEngine().getRestoredData());
             // A server of its own process ends the process when it can no longer serve, so that what started it
             // sees it gone instead of a port that answers nothing.
             server.setFailureHandler(new ExitOnServerFailure());
@@ -479,9 +517,28 @@ public class DatabaseHttpServer {
 
             logger.info("Server is running. Press Ctrl+C to stop.");
 
+        } catch (final DataDirectoryException refused) {
+            logger.error("Failed to start server: {}", refused.getMessage());
+            System.err.println("Error: " + refused.getMessage());
+            System.exit(1);
         } catch (final Exception e) {
             logger.error("Failed to start server", e);
+            System.err.println("Error: the server did not start: " + e.getMessage());
             System.exit(1);
+        }
+    }
+
+    /**
+     * Tells whoever started the server where its data is and what was restored: the log may go to a file, and a
+     * server that keeps its data must not look like one that lost it.
+     */
+    private static void tellWhatWasRestored(final RestoredData restored) {
+        if (restored == null) {
+            return;
+        }
+        System.out.println(restored.summary());
+        if (restored.warning() != null) {
+            System.err.println("Warning: " + restored.warning());
         }
     }
 }

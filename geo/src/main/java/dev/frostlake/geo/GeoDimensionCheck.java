@@ -24,19 +24,35 @@ import tools.jackson.databind.JsonNode;
  * three or the other way round, anywhere in the value, a collection's members included
  * ({@code Geometry validation failed: GeoJSON::MultiPoint::Point: points in 'coordinates' should have the same
  * dimension.}, the path naming the shapes down to the one holding the odd point). Points are compared in reading
- * order against the value's first point.
+ * order against the value's first point. A GEOGRAPHY takes such points and is refused once it is written as WKT or
+ * WKB ({@code Error converting GeoJSON to WKT: GeoJSON::LineString: points in 'coordinates' should have the same
+ * dimension.}, live-verified).
  */
 final class GeoDimensionCheck {
 
     /** The number of coordinates of the value's first point, 0 until one is seen. */
     private int dims;
 
-    private GeoDimensionCheck() {
+    /** What a GEOGRAPHY is being written as, WKT or WKB; null for a GEOMETRY being read. */
+    private final String form;
+
+    private GeoDimensionCheck(final String form) {
+        this.form = form;
     }
 
     /** Checks the model of a GEOMETRY. */
     static void check(final JsonNode model) {
-        new GeoDimensionCheck().shape(model, "");
+        new GeoDimensionCheck(null).shape(model, "");
+    }
+
+    /**
+     * Checks a value about to be written.
+     *
+     * @param model the value
+     * @param form  what it is written as, {@code WKT} or {@code WKB}
+     */
+    static void checkWritten(final JsonNode model, final String form) {
+        new GeoDimensionCheck(form).shape(model, "");
     }
 
     private void shape(final JsonNode model, final String prefix) {
@@ -88,13 +104,23 @@ final class GeoDimensionCheck {
 
     private void point(final JsonNode pt, final String path) {
         if (pt.size() > 3) {
-            throw new RuntimeException("Invalid GeoJSON. Point array can have at most 3 elements.");
+            throw new RuntimeException(form == null ? "Invalid GeoJSON. Point array can have at most 3 elements."
+                : unwritten(path) + "'coordinates' malformed. Point array should have at most 3 elements.");
+        }
+        if (pt.size() == 3 && !pt.get(2).isNumber()) {
+            final String found = "'" + GeoJsonShapeCheck.typeName(pt.get(2)) + "'.";
+            throw new RuntimeException(form == null ? "Invalid GeoJSON. Coordinate value is not numeric: " + found
+                : unwritten(path) + "point coordinate is of non numeric type: " + found);
         }
         if (dims == 0) {
             dims = pt.size();
         } else if (pt.size() != dims) {
-            throw new RuntimeException("Geometry validation failed: GeoJSON::" + path
-                + ": points in 'coordinates' should have the same dimension.");
+            throw new RuntimeException((form == null ? "Geometry validation failed: GeoJSON::" + path + ": "
+                : unwritten(path)) + "points in 'coordinates' should have the same dimension.");
         }
+    }
+
+    private String unwritten(final String path) {
+        return "Error converting GeoJSON to " + form + ": GeoJSON::" + path + ": ";
     }
 }

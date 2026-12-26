@@ -32,6 +32,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
@@ -75,6 +76,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.metastore.model.WarehouseState;
+import dev.frostlake.parser.ClauseWords;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
@@ -967,8 +969,26 @@ public class DDLCommandHandler implements CommandHandler {
         throw new RuntimeException("Unsupported ALTER target in handleAlterStatement");
     }
 
+    /** Whether an ALTER sets a routine's packages, of its own or of its artifact repository. */
+    private static boolean altersPackages(final FrostlakeParser.RoutineAlterActionContext action) {
+        if (action.packagesClause() != null) {
+            return true;
+        }
+        for (final FrostlakeParser.RoutineSetPropertyContext property : action.routineSetProperty()) {
+            if (!property.identifier().isEmpty()
+                    && ClauseWords.isWord(property.identifier(0).getStart(), "ARTIFACT_REPOSITORY_PACKAGES")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Object handleAlterRoutine(final FrostlakeParser.AlterStatementContext ctx, final boolean isFunction) {
         requireSignatureForm(ctx);
+        if (altersPackages(ctx.routineAlterAction())) {
+            throw new RuntimeException("Unsupported feature 'ALTER " + (isFunction ? "FUNCTION" : "PROCEDURE")
+                + " SET PACKAGES'.");
+        }
         // A secrets list naming a variable twice is refused before the routine is looked up.
         for (final FrostlakeParser.RoutineSetPropertyContext property
                 : ctx.routineAlterAction().routineSetProperty()) {
@@ -1706,7 +1726,7 @@ public class DDLCommandHandler implements CommandHandler {
             dt.setComment(ListValues.PROPERTY_LIST);
         } else if ("DATA_RETENTION_TIME_IN_DAYS".equals(name) && setting.INTEGER_LITERAL() != null
                 && setting.MINUS() == null) {
-            dt.setDataRetentionDays(Integer.parseInt(setting.INTEGER_LITERAL().getText()));
+            dt.setDataRetentionDays(WrittenInteger.ofParameter(setting.INTEGER_LITERAL().getText(), name));
         } else if (DynamicTableParameters.takes(name)) {
             DynamicTableParameters.set(dt, name, setting);
         } else {
@@ -1811,7 +1831,7 @@ public class DDLCommandHandler implements CommandHandler {
             if (option.START() != null) {
                 throw new RuntimeException(SqlCompilationError.of("invalid property 'SEQUENCE_START' for 'SEQUENCE'"));
             }
-            if (option.INCREMENT() != null && Long.parseLong(option.INTEGER_LITERAL().getText()) == 0) {
+            if (option.INCREMENT() != null && sequenceStep(option) == 0) {
                 throw new RuntimeException(
                     SqlCompilationError.of("invalid value '0' for property 'SEQUENCE_INCREMENT'"));
             }
@@ -1821,8 +1841,7 @@ public class DDLCommandHandler implements CommandHandler {
         }
         for (final FrostlakeParser.SequenceAlterOptionContext option : options) {
             if (option.INCREMENT() != null) {
-                final long value = Long.parseLong(option.INTEGER_LITERAL().getText());
-                sequence.setIncrement(option.MINUS() != null ? -value : value);
+                sequence.setIncrement(sequenceStep(option));
             } else if (option.NOORDER() != null) {
                 sequence.setOrder(false);
             } else if (option.propertyName() != null && option.parenOptionList() != null) {
@@ -1841,6 +1860,12 @@ public class DDLCommandHandler implements CommandHandler {
                 }
             }
         }
+    }
+
+    /** The step an ALTER SEQUENCE sets. */
+    private static long sequenceStep(final FrostlakeParser.SequenceAlterOptionContext option) {
+        return WrittenInteger.longOfProperty((option.MINUS() != null ? "-" : "") + option.INTEGER_LITERAL().getText(),
+            "SEQUENCE_INCREMENT");
     }
 
     /**
@@ -2556,7 +2581,7 @@ public class DDLCommandHandler implements CommandHandler {
             final List<Long> ids = new ArrayList<>();
             final List<Row> rows = version == null ? source.scanWithIds(ids) : version.getRows();
             // Each row keeps its source identity (see TableStorage#insertCloned).
-            copy.insertCloned(rows, version == null ? ids : version.getRowIds());
+            copy.insertCloned(rows, version == null ? ids : version.getRowIds(), source);
         }
         if (point != null) {
             cloneDroppedTables(sourceDb, sourceSchema, tgt, point, cloned);
@@ -2619,7 +2644,7 @@ public class DDLCommandHandler implements CommandHandler {
                     ? queryExecutor.versionAtClonePoint(dropped, history, point) : null;
                 final List<Row> rows = atPoint != null ? atPoint.getRows() : version.getRows();
                 if (rows != null) {
-                    copied.insertCloned(rows, atPoint != null ? atPoint.getRowIds() : null);
+                    copied.insertCloned(rows, atPoint != null ? atPoint.getRowIds() : null, history);
                 }
                 break;
             }
@@ -2868,9 +2893,11 @@ public class DDLCommandHandler implements CommandHandler {
         Integer maxWritten = null;
         for (final FrostlakeParser.WarehousePropertyContext prop : properties) {
             if (prop.MIN_CLUSTER_COUNT() != null) {
-                minWritten = Integer.valueOf(prop.INTEGER_LITERAL().getText());
+                minWritten = Integer.valueOf(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                    "MIN_CLUSTER_COUNT"));
             } else if (prop.MAX_CLUSTER_COUNT() != null) {
-                maxWritten = Integer.valueOf(prop.INTEGER_LITERAL().getText());
+                maxWritten = Integer.valueOf(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                    "MAX_CLUSTER_COUNT"));
             } else if (prop.RESOURCE_MONITOR() != null) {
                 final String monitor = getText(prop.identifier());
                 if (catalog.getResourceMonitors().find(monitor) == null) {
@@ -2931,12 +2958,14 @@ public class DDLCommandHandler implements CommandHandler {
                 return;
             }
             // A negative suspend interval is ACCEPTED on a real account, so it parses and stores.
-            final int suspendSeconds = Integer.parseInt(prop.INTEGER_LITERAL().getText());
+            final int suspendSeconds = WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "AUTO_SUSPEND");
             warehouse.setAutoSuspendSeconds(prop.MINUS() != null ? -suspendSeconds : suspendSeconds);
         } else if (prop.AUTO_RESUME() != null) {
             warehouse.setAutoResume(prop.booleanValue().TRUE() != null);
         } else if (prop.MIN_CLUSTER_COUNT() != null) {
-            final int minCount = Integer.parseInt(prop.INTEGER_LITERAL().getText());
+            final int minCount = WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "MIN_CLUSTER_COUNT");
             // Zero clusters refuses with the single-quoted property shape, live-verified.
             if (minCount < 1) {
                 throw new RuntimeException(SqlCompilationError.invalidValueForProperty(
@@ -2944,7 +2973,8 @@ public class DDLCommandHandler implements CommandHandler {
             }
             warehouse.setMinClusterCount(minCount);
         } else if (prop.MAX_CLUSTER_COUNT() != null) {
-            warehouse.setMaxClusterCount(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setMaxClusterCount(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "MAX_CLUSTER_COUNT"));
         } else if (prop.SCALING_POLICY() != null) {
             warehouse.setScalingPolicy(scalingPolicyValue(prop));
         } else if (prop.INITIALLY_SUSPENDED() != null) {
@@ -2956,17 +2986,21 @@ public class DDLCommandHandler implements CommandHandler {
             warehouse.setResourceMonitor(getText(prop.identifier()));
         } else if (prop.MAX_CONCURRENCY_LEVEL() != null) {
             warehouse.markParameterSet("MAX_CONCURRENCY_LEVEL");
-            warehouse.setMaxConcurrencyLevel(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setMaxConcurrencyLevel(WrittenInteger.ofParameter(prop.INTEGER_LITERAL().getText(),
+                "MAX_CONCURRENCY_LEVEL"));
         } else if (prop.STATEMENT_QUEUED_TIMEOUT_IN_SECONDS() != null) {
             warehouse.markParameterSet("STATEMENT_QUEUED_TIMEOUT_IN_SECONDS");
-            warehouse.setStatementQueuedTimeoutSeconds(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setStatementQueuedTimeoutSeconds(WrittenInteger.ofParameter(prop.INTEGER_LITERAL().getText(),
+                "STATEMENT_QUEUED_TIMEOUT_IN_SECONDS"));
         } else if (prop.STATEMENT_TIMEOUT_IN_SECONDS() != null) {
             warehouse.markParameterSet("STATEMENT_TIMEOUT_IN_SECONDS");
-            warehouse.setStatementTimeoutSeconds(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setStatementTimeoutSeconds(WrittenInteger.ofParameter(prop.INTEGER_LITERAL().getText(),
+                "STATEMENT_TIMEOUT_IN_SECONDS"));
         } else if (prop.ENABLE_QUERY_ACCELERATION() != null) {
             warehouse.setEnableQueryAcceleration(prop.booleanValue().TRUE() != null);
         } else if (prop.QUERY_ACCELERATION_MAX_SCALE_FACTOR() != null) {
-            warehouse.setQueryAccelerationMaxScaleFactor(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setQueryAccelerationMaxScaleFactor(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "QUERY_ACCELERATION_MAX_SCALE_FACTOR"));
         } else if (prop.GENERATION() != null) {
             warehouse.setGeneration(prop.STRING_LITERAL() != null
                 ? extractStringLiteral(prop.STRING_LITERAL())

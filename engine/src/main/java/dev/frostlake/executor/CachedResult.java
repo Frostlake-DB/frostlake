@@ -41,7 +41,7 @@ final class CachedResult {
         } else {
             final long width = Math.max(1, result.getColumns() == null ? 0 : result.getColumns().size());
             this.cells = width * result.getRows().size();
-            this.bytes = QueryMemory.keptBytes(result.getRows());
+            this.bytes = QueryMemory.estimate(result.getRows());
         }
     }
 

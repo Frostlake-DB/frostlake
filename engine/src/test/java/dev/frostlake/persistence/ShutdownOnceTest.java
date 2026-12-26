@@ -84,7 +84,11 @@ public class ShutdownOnceTest {
         if (Files.isDirectory(directory)) {
             try (DirectoryStream<Path> listed = Files.newDirectoryStream(directory)) {
                 for (final Path entry : listed) {
-                    names.add(entry.getFileName().toString());
+                    final String name = entry.getFileName().toString();
+                    // The directory the checkpoints share for their rows is no checkpoint.
+                    if (!name.equals("rows")) {
+                        names.add(name);
+                    }
                 }
             }
         }
@@ -202,12 +206,12 @@ public class ShutdownOnceTest {
         assertEquals(1L, Files.size(checkpoints.resolve("cp-2")));
         Files.delete(checkpoints.resolve("cp-1"));
         Files.delete(checkpoints.resolve("cp-2"));
-        final byte[] log = Files.readAllBytes(dir.resolve("wal.log"));
+        final byte[] log = Files.readAllBytes(WriteAheadLog.fileOf(dir.resolve("wal.log")));
         // Nothing stands in a checkpoint's way now: a shutdown that ran again would write its snapshot, and could
         // not note it in the log.
         engine.shutdown();
         assertEquals(Collections.<String>emptyList(), entries(checkpoints), "no snapshot the log does not name");
-        assertArrayEquals(log, Files.readAllBytes(dir.resolve("wal.log")));
+        assertArrayEquals(log, Files.readAllBytes(WriteAheadLog.fileOf(dir.resolve("wal.log"))));
     }
 
     @ParameterizedTest

@@ -64,6 +64,21 @@ final class SourceColumnNames {
         return names != null && names.contains(name);
     }
 
+    /** Whether {@code source} brings a column of the canonical {@code name}, or its names are not known. */
+    boolean mayCarry(final FrostlakeParser.TableSourceContext source, final String name) {
+        final Set<String> names = namesOf(source, new HashSet<ParserRuleContext>());
+        return names == null || names.contains(name);
+    }
+
+    /** The sources a select's FROM clause reads, the queries nested in it left out; none for a select with no FROM. */
+    static List<FrostlakeParser.TableSourceContext> sourcesOf(final FrostlakeParser.SelectClauseContext select) {
+        final List<FrostlakeParser.TableSourceContext> sources = new ArrayList<>();
+        if (select.tableExpression() != null) {
+            collectSources(select.tableExpression(), sources);
+        }
+        return sources;
+    }
+
     /** The canonical names {@code source} brings, or null where they are not known. */
     private Set<String> namesOf(final FrostlakeParser.TableSourceContext source,
                                 final Set<ParserRuleContext> visiting) {

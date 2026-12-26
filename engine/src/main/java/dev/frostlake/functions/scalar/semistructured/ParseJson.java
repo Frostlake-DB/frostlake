@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar.semistructured;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
@@ -50,6 +51,7 @@ public class ParseJson extends BuiltInFunction {
         // A lone decimal point is the number zero — the degenerate end of the leading-point spelling that
         // reads '.5' as 0.5. No JSON reader accepts it on its own, so it is spelled out for one.
         final String document = input.equals(".") ? "0" : input;
+        QueryMemory.requireRoomForParts(document, ",");
         // Parse leniently (Snowflake tolerates \' and invalid backslash escapes such as a regex \d).
         final JsonNode parsed = JsonTypeHelper.parseLenient(document, duplicateKeys);
         // A raw line break inside a string is refused, which the lenient reader does not do.

@@ -4,13 +4,13 @@ grammar Frostlake;
 // as a name, FINAL and RUNNING inside that clause as a call's prefix or as names, the | and & as tokens of one
 // character, and the $ of a row pattern as a token there alone: see the lexer members below. The word INTERACTIVE
 // is a token of its own only where a statement names an interactive warehouse, table or materialized view by it, the
-// word FALLBACK_WAREHOUSE only where a statement on a warehouse gives the property of that name a value, and the word
-// MANAGE is MANAGE_ATTACHED only where a GRANT or a REVOKE names the privilege MANAGE ATTACHED TABLES. The reserved
+// word FALLBACK_WAREHOUSE only where a statement on a warehouse gives the property of that name a value, the word
+// SEMANTIC_VIEW only where a FROM item queries a semantic view by it, and the word MANAGE is MANAGE_ATTACHED only where a GRANT or a REVOKE names the privilege MANAGE ATTACHED TABLES. The reserved
 // words ALL and ON are the token PARAMETER_WORD where one is the value a parameter documents, after that
 // parameter's name and its '='.
 tokens {
     KW_IDENTIFIER_REF, KW_IDENTIFIER_OPEN, MATCH_RECOGNIZE_OPEN, ROW_PATTERN_SEMANTICS, BAR, AMP, DOLLAR, TABLE_QUERY,
-    INTERACTIVE, FALLBACK_WAREHOUSE, PARAMETER_WORD, MANAGE_ATTACHED
+    INTERACTIVE, FALLBACK_WAREHOUSE, PARAMETER_WORD, MANAGE_ATTACHED, SEMANTIC_VIEW_OPEN
 }
 
 @lexer::header {
@@ -63,6 +63,8 @@ import java.util.List;
             if (word.length() == 15 && "MATCH_RECOGNIZE".equalsIgnoreCase(word) && opensRowPatternClause()) {
                 ((WritableToken) token).setType(FrostlakeParser.MATCH_RECOGNIZE_OPEN);
                 rowPatternClauses.add(Integer.valueOf(parentheses + 1));
+            } else if (word.length() == 13 && "SEMANTIC_VIEW".equalsIgnoreCase(word) && opensSemanticQuery()) {
+                ((WritableToken) token).setType(FrostlakeParser.SEMANTIC_VIEW_OPEN);
             } else if (!rowPatternClauses.isEmpty() && leadsRowPatternCall(word)) {
                 ((WritableToken) token).setType(FrostlakeParser.ROW_PATTERN_SEMANTICS);
             } else if (word.length() == 11 && "INTERACTIVE".equalsIgnoreCase(word) && namesInteractiveKind(before)) {
@@ -472,6 +474,26 @@ import java.util.List;
         }
         final String word = tokensAhead.get(1).getText();
         return "MEASURES".equalsIgnoreCase(word) || "ONE".equalsIgnoreCase(word) || "DEFINE".equalsIgnoreCase(word);
+    }
+
+    /**
+     * Whether SEMANTIC_VIEW opens the query of a semantic view: a parenthesis, a name and one of the clauses METRICS,
+     * DIMENSIONS and FACTS follow. Anywhere else the word is a name.
+     */
+    private boolean opensSemanticQuery() {
+        if (typeAhead(0) != LPAREN) {
+            return false;
+        }
+        int at = 2;
+        while (at < 6 && typeAhead(at) == DOT) {
+            at += 2;
+        }
+        if (typeAhead(at) != IDENTIFIER) {
+            return false;
+        }
+        final String clause = tokensAhead.get(at).getText();
+        return "METRICS".equalsIgnoreCase(clause) || "DIMENSIONS".equalsIgnoreCase(clause)
+            || "FACTS".equalsIgnoreCase(clause);
     }
 
     /**
@@ -985,17 +1007,21 @@ import java.util.List;
         }
         if (operand instanceof QualifiedNameExprContext) {
             // A bare name could still open a call, so the reading stops at the ')' — and live's recovery
-            // names the token after it on a second line.
-            final Token close = _input.get(operand.getStop().getTokenIndex() + 1);
+            // names the token after it on a second line. A text that ends there has no token after its end.
+            final Token close = tokenAfter(operand.getStop());
+            final boolean ended = close.getType() == EOF;
             notifyErrorListeners(close, "unexpected '" + close.getText() + "'",
-                new IdentifierReferenceFault(this, source, false));
-            final Token after = _input.get(close.getTokenIndex() + 1);
+                new IdentifierReferenceFault(this, source, ended));
+            if (ended) {
+                return;
+            }
+            final Token after = tokenAfter(close);
             notifyErrorListeners(after, "unexpected '" + after.getText() + "'",
                 new IdentifierReferenceFault(this, source, true));
             return;
         }
         final Token fault = operand.getChildCount() > 1 && operand.getChild(0) instanceof ParserRuleContext
-            ? _input.get(((ParserRuleContext) operand.getChild(0)).getStop().getTokenIndex() + 1)
+            ? tokenAfter(((ParserRuleContext) operand.getChild(0)).getStop())
             : operand.getStart();
         notifyErrorListeners(fault, "unexpected '" + fault.getText() + "'",
             new IdentifierReferenceFault(this, source, true));
@@ -1236,7 +1262,16 @@ import java.util.List;
     private void refuseOpenedIdentifierReference(final ParserRuleContext reference, final Token open,
                                                  final Token closing, final boolean commaLine) {
         final int close = closing.getTokenIndex();
+        if (close == open.getTokenIndex() + 1 && readsSignature(reference, true)) {
+            return;
+        }
         final Token fault = _input.get(openedReferenceFault(open.getTokenIndex()));
+        if (fault.getTokenIndex() == open.getTokenIndex() + 1 && opensCall(fault) && readsSignature(reference, false)) {
+            final Token held = _input.get(fault.getTokenIndex() + 2);
+            notifyErrorListeners(held, "unexpected '" + held.getText() + "'",
+                new IdentifierReferenceFault(this, reference, true));
+            return;
+        }
         // A FROM clause reads the word IDENTIFIER as a table's name when its parentheses open with a name, a keyword
         // or nothing at all, and refuses the parenthesis then (live-verified).
         final Token refused = reference.getParent() instanceof TableSourceContext
@@ -1249,12 +1284,35 @@ import java.util.List;
             }
             for (int paren = comma + 1; paren <= close; paren++) {
                 if (_input.get(paren).getType() == RPAREN) {
-                    notifyErrorListeners(_input.get(paren), "unexpected ')'",
-                        new IdentifierReferenceFault(this, reference, true));
+                    // In the FROM of an EXISTS's query the reference's own ')' is read and the one after it refused.
+                    final Token after = paren == close && readByExists(reference) ? _input.LT(1) : null;
+                    notifyErrorListeners(after != null && after.getType() == RPAREN ? after : _input.get(paren),
+                        "unexpected ')'", new IdentifierReferenceFault(this, reference, true));
                     return;
                 }
             }
         }
+    }
+
+    /** Whether a reference is a source of a query an EXISTS reads, the innermost parentheses around it the query's. */
+    private boolean readByExists(final ParserRuleContext reference) {
+        if (!(reference.getParent() instanceof TableSourceContext)) {
+            return false;
+        }
+        int depth = 0;
+        for (int at = reference.getStart().getTokenIndex() - 1; at > 0; at--) {
+            final int type = _input.get(at).getType();
+            if (type == RPAREN) {
+                depth++;
+            } else if (type == LPAREN && depth-- == 0) {
+                for (int before = at - 1; before >= 0; before--) {
+                    if (_input.get(before).getChannel() == Token.DEFAULT_CHANNEL) {
+                        return _input.get(before).getType() == EXISTS;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -1313,6 +1371,13 @@ import java.util.List;
                 && (_input.LA(-2) != EQ || !ParameterValueWords.namesRoutineParameter(_input.LT(-3)))) {
             notifyErrorListeners(word, "unexpected '" + word.getText() + "'",
                 new RefusedWordFault(this, property, true));
+        }
+    }
+
+    /** Refuses, at the parenthesis, a list written for a value of a routine's property that takes none. */
+    private void refuseUnlessRepositoryPackages(final ParserRuleContext property, final Token list) {
+        if (!holdsPassedToken(property) && !ClauseWords.isWord(_input.LT(-3), "ARTIFACT_REPOSITORY_PACKAGES")) {
+            notifyErrorListeners(list, "unexpected '('", new RefusedWordFault(this, property, true));
         }
     }
 
@@ -1389,7 +1454,12 @@ import java.util.List;
      * nothing a class's instance or these kinds read here but a DATASET's VERSION, refused at what follows them, or at
      * the word itself for a CONNECTION and a SNAPSHOT; an APPLICATION PACKAGE written with IF EXISTS sets and unsets
      * its tags alone, any other property refused at its name, and reads no ADD and no DROP, refused at the word; a
-     * package's version named by a string is refused at the string.
+     * package's version named by a string is refused at the string. A property after a semantic view's tags gives the
+     * statement up at its SET.
+     *
+     * <p>What follows the refused word is read on in three places: a word after the value of a CONNECTION's or a
+     * SNAPSHOT's TAG is a property's name, whose missing '=' is refused too, and a word after a semantic view's ADD or
+     * DROP is refused with the end of input after it.
      */
     private void refuseUnmodelledAction(final ParserRuleContext action) {
         final UnmodelledCommentKindContext kind = ((AlterStatementContext) action.getParent()).unmodelledCommentKind();
@@ -1428,8 +1498,44 @@ import java.util.List;
         } else if (first == ADD || first == DROP) {
             at = snapshot || UnmodelledKindWords.is(model, "CONNECTION") ? _input.LT(1) : _input.LT(2);
         }
-        if (at != null) {
-            notifyErrorListeners(at, "unexpected '" + at.getText() + "'", new RefusedWordFault(this, action, true));
+        if (kind != null && kind.SEMANTIC() != null && first == SET && tags && propertyFollowsTag()) {
+            at = _input.LT(1);
+        }
+        if (at == null) {
+            return;
+        }
+        if (kind.SEMANTIC() != null && (first == ADD || first == DROP) && at.getType() == IDENTIFIER) {
+            refuseWordAndEnd(action, at);
+            return;
+        }
+        // SET TAG t = 'v' x: x is a property's name and wants its '='.
+        final boolean readOn = kind.DBT() == null && first == SET && tags && _input.LA(4) == EQ
+            && _input.LA(6) == IDENTIFIER && _input.LA(7) != EQ;
+        final Token wanted = readOn ? _input.LT(7) : null;
+        notifyErrorListeners(at, "unexpected '" + at.getText() + "'", new RefusedWordFault(this, action, !readOn));
+        if (readOn) {
+            notifyErrorListeners(wanted, "unexpected '" + (wanted.getType() == Token.EOF ? "<EOF>" : wanted.getText())
+                + "'", new RefusedWordFault(this, action, true));
+        }
+    }
+
+    /** Whether the SET TAG ahead names one tag by a plain name and a property's name and its '=' follow the value. */
+    private boolean propertyFollowsTag() {
+        return _input.LA(4) == EQ && _input.LA(6) != COMMA && _input.LA(6) != Token.EOF && _input.LA(7) == EQ;
+    }
+
+    /** Refuses a word where it stands, and the end of input too where the statement ends after it. */
+    private void refuseWordAndEnd(final ParserRuleContext node, final Token word) {
+        Token next = word;
+        for (int i = 1; next == word; i++) {
+            if (_input.LT(i).getTokenIndex() > word.getTokenIndex() || _input.LA(i) == Token.EOF) {
+                next = _input.LT(i);
+            }
+        }
+        final boolean ends = next.getType() == Token.EOF;
+        notifyErrorListeners(word, "unexpected '" + word.getText() + "'", new RefusedWordFault(this, node, !ends));
+        if (ends) {
+            notifyErrorListeners(next, "unexpected '<EOF>'", new RefusedWordFault(this, node, true));
         }
     }
 
@@ -1516,18 +1622,22 @@ import java.util.List;
         if (UnmodelledKindWords.is(word, "FAILOVER") || UnmodelledKindWords.is(word, "REPLICATION")) {
             final Token next = _input.LT(1);
             notifyErrorListeners(next, "unexpected '" + next.getText() + "'", new RefusedWordFault(this, kind, true));
-        } else {
+        } else if (word.getType() != QUOTED_IDENTIFIER || !"\"CONNECTION\"".equals(word.getText())) {
             refuseKindWord(kind, word, "CONNECTION");
         }
     }
 
     /**
-     * The word an ALTER names a connection by: any other word names a class whose ALTER takes none of a connection's
-     * actions, refused at the action that follows the name (live-verified).
+     * The word an ALTER names a connection or a listing by: any other word names a class whose ALTER takes none of
+     * their actions, refused at the action that follows the name (live-verified), as an action of the other kind is.
      */
-    private void refuseActionUnlessConnection(final ParserRuleContext kind, final Token word) {
-        if (!UnmodelledKindWords.is(word, "CONNECTION")) {
-            final Token next = _input.LT(1);
+    private void refuseActionOfOther(final ParserRuleContext kind, final Token word) {
+        final Token next = _input.LT(1);
+        final boolean connection = next.getType() == ENABLE || next.getType() == DISABLE || next.getType() == PRIMARY;
+        final boolean listing = next.getType() == AS || UnmodelledKindWords.is(next, "PUBLISH")
+            || UnmodelledKindWords.is(next, "UNPUBLISH") || UnmodelledKindWords.is(next, "REVIEW");
+        if (!(connection && UnmodelledKindWords.is(word, "CONNECTION")
+                || listing && UnmodelledKindWords.is(word, "LISTING"))) {
             notifyErrorListeners(next, "unexpected '" + next.getText() + "'", new RefusedWordFault(this, kind, true));
         }
     }
@@ -1708,6 +1818,47 @@ import java.util.List;
     }
 
     /**
+     * Refuses a DESCRIBE of WORKLOAD or ALIAS at the DESCRIBE itself: both are the account's own keywords, so neither
+     * reads as the plain word another kind is named by (live-verified).
+     */
+    private void refuseDescribedKeyword(final ParserRuleContext statement, final Token kind) {
+        if (UnmodelledKindWords.is(kind, "WORKLOAD") || UnmodelledKindWords.is(kind, "ALIAS")) {
+            final Token opener = statement.getStart();
+            notifyErrorListeners(opener, "unexpected '" + opener.getText() + "'",
+                new RefusedWordFault(this, statement, true));
+        }
+    }
+
+    /**
+     * Refuses the word after a key pair listing's FOR that is not USER, and the token after it as well, where the
+     * other user listings refuse the word alone (live-verified).
+     */
+    private void refuseKeyPairsWords(final ParserRuleContext listing) {
+        if (_input.LT(-1).getType() != FOR || _input.LA(1) == EOF || _input.LA(1) == SEMI) {
+            return;
+        }
+        for (int i = 1; i <= 2 && _input.LA(i) != EOF; i++) {
+            final Token word = _input.LT(i);
+            notifyErrorListeners(word, "unexpected '" + word.getText() + "'",
+                new RefusedWordFault(this, listing, i == 2 || _input.LA(2) == EOF));
+        }
+    }
+
+    /**
+     * Refuses the end of the statement where the reference naming a listing's user is still open there, IDENTIFIER(
+     * alone or with its string (live-verified): the word is no user's name of its own then.
+     */
+    private void refuseOpenReference(final ParserRuleContext scope) {
+        if (!"IDENTIFIER".equalsIgnoreCase(_input.LT(-1).getText()) || _input.LA(1) != LPAREN) {
+            return;
+        }
+        final int end = _input.LA(2) == STRING_LITERAL ? 3 : 2;
+        if (_input.LA(end) == EOF) {
+            notifyErrorListeners(_input.LT(end), "unexpected '<EOF>'", new RefusedWordFault(this, scope, true));
+        }
+    }
+
+    /**
      * Refuses ORDER BY ALL in a window's OVER or a WITHIN GROUP, at the ALL and alone: only a query's own ORDER BY
      * orders by every column it answers (live-verified).
      */
@@ -1805,10 +1956,42 @@ import java.util.List;
     private void refuseOpenedPolicyName(final Token open, final ParserRuleContext content, final ParserRuleContext name) {
         notifyErrorListeners(open, "unexpected '('", new IdentifierReferenceFault(this, name, false));
         if (content.getChildCount() > 0) {
-            final Token first = content.getStart();
+            final Token opened = content.getStart();
+            // The policy an ALTER adds is refused at the parenthesis of a call written there, not at its name:
+            // ADD ROW ACCESS POLICY IDENTIFIER(UPPER('p')) ON (a) at the '(' before 'p' (live-verified).
+            final boolean added = name.getParent() instanceof TableActionContext
+                || name.getParent() instanceof ViewActionContext;
+            final Token first = added && opensCall(opened) ? _input.get(opened.getTokenIndex() + 1) : opened;
             notifyErrorListeners(first, "unexpected '" + first.getText() + "'",
                 new IdentifierReferenceFault(this, name, false));
         }
+    }
+
+    /** Whether a token is a name written straight before a parenthesis. */
+    private boolean opensCall(final Token token) {
+        return token.getType() != STRING_LITERAL && token.getType() != LPAREN && token.getTokenIndex() + 1 < _input.size()
+            && _input.get(token.getTokenIndex() + 1).getType() == LPAREN;
+    }
+
+    /**
+     * Whether a COMMENT ON reads the word IDENTIFIER before an open reference as the object's own name and the
+     * parentheses as its signature: for a table, a user, an alert and a notebook, whose signature is refused at the
+     * value a type's parentheses hold (live-verified). An empty pair is judged where the statement runs, for a table
+     * and a warehouse.
+     */
+    private static boolean readsSignature(final ParserRuleContext reference, final boolean empty) {
+        final ParserRuleContext named = reference.getParent();
+        if (!(named instanceof ContainerNameContext) || !(named.getParent() instanceof CommentStatementContext)) {
+            return false;
+        }
+        final CommentStatementContext comment = (CommentStatementContext) named.getParent();
+        final boolean table = comment.TABLE() != null && comment.DYNAMIC() == null && comment.ICEBERG() == null
+            && comment.EXTERNAL() == null && comment.EVENT() == null;
+        if (empty) {
+            return table || comment.WAREHOUSE() != null;
+        }
+        return table || comment.USER() != null || comment.commentedKind() != null
+            && (comment.commentedKind().ALERT() != null || comment.commentedKind().NOTEBOOK() != null);
     }
 
     /**
@@ -2466,7 +2649,9 @@ createStatement
             // A secondary database, the replica of a primary another account holds: kept as a database that
             // remembers its primary, and never refreshed.
             | AS replicaWord=IDENTIFIER {refuseKindWord($ctx, $replicaWord, "REPLICA");} OF
-                replicaSource=qualifiedName)? databaseProperty* SEMI?
+                replicaSource=qualifiedName
+            // A database made from a share another account provides.
+            | FROM SHARE shareSource=qualifiedName)? databaseProperty* SEMI?
     // A SCHEMA takes MORE spellings than it supports, and the difference is the whole point: live
     // PARSES `CREATE TEMPORARY/TEMP/VOLATILE SCHEMA` and then refuses each with "Unsupported feature
     // '<WORD> SCHEMA'." — a message that can only exist if the word was read. LOCAL and GLOBAL are the
@@ -2522,7 +2707,7 @@ createStatement
     // A clone takes the source's definition and its current offset.
     | CREATE or_replace? STREAM if_not_exists? createdName CLONE sourceObjectName copyGrants? SEMI?
     // EXECUTE AS USER follows the options and the AFTER list and precedes WHEN (live-verified).
-    | CREATE or_replace? TASK if_not_exists? createdName tagList? taskContacts? warehouseClause? taskOptions? afterClause? commentClause? taskExecuteAs? (WHEN booleanExpr)? AS taskBody SEMI?
+    | CREATE or_replace? TASK if_not_exists? createdName tagList? attachedContacts? warehouseClause? taskOptions? afterClause? commentClause? taskExecuteAs? (WHEN booleanExpr)? AS taskBody SEMI?
     // A task, a stage or a file format cloned on its own (documented: CREATE <object> ... CLONE).
     | CREATE or_replace? TASK if_not_exists? createdName CLONE sourceObjectName SEMI?
     // CREATE OR ALTER makes the task, or changes it to what the statement writes; it takes no IF NOT EXISTS and no
@@ -2649,22 +2834,51 @@ integrationAction
 accountObjectStatement
     : CREATE or_replace? RESOURCE MONITOR if_not_exists? identifier WITH? resourceMonitorClause* SEMI?
     | ALTER RESOURCE MONITOR if_exists? identifier SET? resourceMonitorClause* SEMI?
-    | CREATE or_replace? SHARE if_not_exists? identifier commentClause? SEMI?
+    // SECURE_OBJECTS_ONLY says whether the share takes secure views and functions alone.
+    | CREATE (or_replace | or_alter)? SHARE if_not_exists? identifier
+        (secureWord=IDENTIFIER {refuseKindWord($ctx, $secureWord, "SECURE_OBJECTS_ONLY");} EQ booleanValue)?
+        commentClause? SEMI?
     | ALTER SHARE if_exists? identifier shareAction SEMI?
     | CREATE failoverWord=IDENTIFIER {refuseUnlessFailover($ctx, $failoverWord);} GROUP if_not_exists?
         identifier (AS replicaWord=IDENTIFIER {refuseKindWord($ctx, $replicaWord, "REPLICA");} OF qualifiedName
             | failoverGroupProperty*) SEMI?
     | ALTER failoverWord=IDENTIFIER {refuseUnlessFailover($ctx, $failoverWord);} GROUP if_exists? identifier
         failoverGroupAction SEMI?
-    // A connection, primary or the replica of another account's; its comment is set and unset by the ALTER the
-    // unmodelled kinds share (see unmodelledCommentKind).
-    | CREATE connectionWord=IDENTIFIER {refuseUnlessConnection($ctx, $connectionWord);} if_not_exists?
+    // The kind's word may be quoted (live-verified). A connection, primary or the replica of another account's; its
+    // comment is set and unset by the ALTER the unmodelled kinds share (see unmodelledCommentKind).
+    | CREATE connectionWord=(IDENTIFIER | QUOTED_IDENTIFIER) {refuseUnlessConnection($ctx, $connectionWord);} if_not_exists?
         identifier (AS replicaWord=IDENTIFIER {refuseKindWord($ctx, $replicaWord, "REPLICA");} OF qualifiedName)?
         commentClause? SEMI?
-    | ALTER connectionWord=IDENTIFIER if_exists? identifier {refuseActionUnlessConnection($ctx, $connectionWord);}
-        connectionAction SEMI?
+    // A listing is altered here too; its comment and its name are changed by that ALTER as well.
+    | ALTER actingWord=IDENTIFIER if_exists? identifier {refuseActionOfOther($ctx, $actingWord);}
+        (connectionAction | listingAction) SEMI?
+    // A listing of a share, or of an application package, described by a manifest in YAML.
+    | CREATE EXTERNAL listingWord=IDENTIFIER {refuseKindWord($ctx, $listingWord, "LISTING");} if_not_exists?
+        identifier listingContent? AS stringText listingProperty* SEMI?
     | CREATE or_replace? EXTERNAL TABLE if_not_exists? objectName
         (LPAREN (externalTableColumn (COMMA externalTableColumn)*)? RPAREN)? externalTableOption* SEMI?
+    ;
+
+// What a listing offers.
+listingContent
+    : (SHARE | APPLICATION PACKAGE) identifier
+    ;
+
+// What ALTER LISTING does besides its comment and its name: a new manifest, or one of three words.
+listingAction
+    : AS stringText listingProperty*
+    | IDENTIFIER
+    ;
+
+// PUBLISH and REVIEW say whether the listing is published and sent to review.
+listingProperty
+    : optionKey EQ booleanValue
+    | commentClause
+    ;
+
+// Which of a listing's revisions DESCRIBE LISTING reads: DRAFT or PUBLISHED.
+listingRevision
+    : revisionWord=IDENTIFIER {refuseKindWord($ctx, $revisionWord, "REVISION");} EQ identifier
     ;
 
 // A resource monitor's properties, each judged by name where the statement runs, and its triggers: the word TRIGGERS
@@ -2679,15 +2893,18 @@ resourceMonitorTrigger
     : ON INTEGER_LITERAL percentWord=IDENTIFIER DO (SUSPEND | actionWord=IDENTIFIER)
     ;
 
-// What ALTER SHARE changes: the accounts the share reaches, added, removed or set, and its comment.
+// What ALTER SHARE changes: the accounts the share reaches, added, removed or set, its comment and its tags. ACCOUNT
+// reads as ACCOUNTS does.
 shareAction
-    : (ADD | REMOVE) ACCOUNTS EQ qualifiedName (COMMA qualifiedName)* (optionKey EQ booleanValue)?
+    : (ADD | REMOVE) (ACCOUNTS | ACCOUNT) EQ qualifiedName (COMMA qualifiedName)* (optionKey EQ booleanValue)?
     | SET shareSetProperty+
     | UNSET COMMENT
+    | tagSet
+    | tagUnset
     ;
 
 shareSetProperty
-    : ACCOUNTS EQ qualifiedName (COMMA qualifiedName)*
+    : (ACCOUNTS | ACCOUNT) EQ qualifiedName (COMMA qualifiedName)*
     | commentClause
     ;
 
@@ -2718,6 +2935,9 @@ failoverGroupAction
     | UNSET optionKey (COMMA optionKey)*
     | ADD qualifiedName (COMMA qualifiedName)* TO optionKey (IGNORE EDITION CHECK)?
     | REMOVE qualifiedName (COMMA qualifiedName)* FROM optionKey
+    | moveWord=IDENTIFIER {refuseKindWord($ctx, $moveWord, "MOVE");} (DATABASES | SHARES)
+        qualifiedName (COMMA qualifiedName)* TO failoverWord=IDENTIFIER
+        {refuseKindWord($ctx, $failoverWord, "FAILOVER");} GROUP identifier
     | REFRESH
     | PRIMARY
     | SUSPEND
@@ -2926,6 +3146,16 @@ functionOption
     | routineTargetPath
     | routineArtifactRepository
     | routineArtifactRepositoryPackages
+    | routineUnknownOption
+    ;
+
+// A plain or a quoted word no option is named by, given a value: it parses, and is refused as no property of a
+// routine, in the word as written (live-verified). A word without a value stays the syntax error it is. A value a
+// list of packages takes too is read as one (see routineArtifactRepositoryPackages), so that a fault inside a list is
+// told at its own token.
+routineUnknownOption
+    : {ClauseWords.opensUnknownRoutineOption(_input.LT(1), _input.LT(2))}? identifier EQ
+      (MINUS (INTEGER_LITERAL | FLOAT_LITERAL) | booleanValue | CONTINUE | AUTO | DEFAULT | SESSION_VAR_REF)
     ;
 
 // The integrations are a parenthesized list of plain names. A value written any other way - no parentheses, a
@@ -2977,9 +3207,11 @@ routineArtifactRepository
     ;
 
 // ARTIFACT_REPOSITORY_PACKAGES is a plain word too. Its value is a parenthesized list of strings: a value without
-// the parentheses, and an item that is no string, parse and are refused as the property's value.
+// the parentheses, and an item that is no string, parse and are refused as the property's value. A word no option is
+// named by is read the same way, and refused as no property.
 routineArtifactRepositoryPackages
-    : {ClauseWords.isWord(_input.LT(1), "ARTIFACT_REPOSITORY_PACKAGES")}? identifier EQ
+    : {ClauseWords.isWord(_input.LT(1), "ARTIFACT_REPOSITORY_PACKAGES")
+        || ClauseWords.opensUnknownRoutineOption(_input.LT(1), _input.LT(2))}? identifier EQ
       (LPAREN (routinePackageItem (COMMA routinePackageItem)*)? RPAREN | routinePackageItem)
     ;
 
@@ -3046,8 +3278,8 @@ packagesClause
 databaseProperty
     : DATA_RETENTION_TIME_IN_DAYS EQ (MINUS? INTEGER_LITERAL | SESSION_VAR_REF)
     | commentClause
-    // A COMMENT of NULL sets none (live-verified).
-    | COMMENT EQ NULL
+    // A property of NULL is left unset, or is a value its property does not take (live-verified).
+    | (COMMENT | DATA_RETENTION_TIME_IN_DAYS | optionKey) EQ NULL
     | tagList
     | optionKey EQ copyOptionValue
     ;
@@ -3628,9 +3860,13 @@ unmodelledPropertyValue
     : stringText
     | NULL
     | MINUS? (INTEGER_LITERAL | FLOAT_LITERAL)
+    // A word is no number to negate, refused where it stands and at the end of input after it.
+    | MINUS negated=IDENTIFIER {refuseWordAndEnd($ctx, $negated);}
     | booleanValue
     | qualifiedName
     | SESSION_VAR_REF
+    // A bind variable, which the handler refuses as one not set.
+    | COLON identifier
     | LPAREN unmodelledPropertyValue (COMMA unmodelledPropertyValue)* RPAREN
     ;
 
@@ -3700,7 +3936,7 @@ grantStatement
     // A user is an object granted on by privileges of its own: MONITOR, IMPERSONATE, the policy applications and ALL
     // of them. Its ownership passes as a principal's does, by the alternative above (live-verified).
     | GRANT privilegeList ON grantedUser TO (USER | ROLE)? principalName withGrantOption? SEMI?
-    | GRANT privilegeList ON ALL bulkObjectType IN bulkScope TO ((USER | ROLE)? principalName | databaseRoleGrantee) currentGrants? withGrantOption? SEMI?  // GRANT privs ON ALL <types> IN <scope>
+    | GRANT privilegeList ON ALL bulkObjectType IN bulkScope TO ((USER | ROLE)? principalName | databaseRoleGrantee | SHARE principalName) currentGrants? withGrantOption? SEMI?  // GRANT privs ON ALL <types> IN <scope>
     | GRANT privilegeList ON FUTURE bulkObjectType IN bulkScope TO ((USER | ROLE)? principalName | databaseRoleGrantee) currentGrants? withGrantOption? SEMI?  // GRANT privs ON FUTURE <types> IN <scope>
     ;
 
@@ -3792,13 +4028,13 @@ revokeMode
     ;
 
 // GRANT and REVOKE of a database role: to and from an account role, another database role or a user. A REVOKE
-// takes one RESTRICT or CASCADE; a GRANT takes neither.
+// takes one RESTRICT or CASCADE; a GRANT takes neither. A share takes a database role too.
 grantDatabaseRoleStatement
-    : GRANT DATABASE ROLE referencedName TO ((USER | ROLE) principalName | databaseRoleGrantee) SEMI?
+    : GRANT DATABASE ROLE referencedName TO ((USER | ROLE | SHARE) principalName | databaseRoleGrantee) SEMI?
     ;
 
 revokeDatabaseRoleStatement
-    : REVOKE DATABASE ROLE referencedName FROM ((USER | ROLE) principalName | databaseRoleGrantee) revokeMode? SEMI?
+    : REVOKE DATABASE ROLE referencedName FROM ((USER | ROLE | SHARE) principalName | databaseRoleGrantee) revokeMode? SEMI?
     ;
 
 bulkObjectType
@@ -3815,6 +4051,7 @@ bulkObjectType
     | DYNAMIC TABLES
     | EVENT TABLES
     | EXTERNAL TABLES
+    | ICEBERG TABLES
     | MATERIALIZED VIEWS
     | FILE FORMATS
     | ALERTS
@@ -3874,11 +4111,11 @@ revokeStatement
     // syntax error ("unexpected 'FROM'"), `REVOKE CREATE DATABASE ON ACCOUNT FROM ROLE r` succeeds.
     | REVOKE grantOptionFor? globalPrivilegeList ON ACCOUNT FROM (USER | ROLE)? principalName revokeMode? SEMI?  // REVOKE global_privs ON ACCOUNT FROM ROLE role_name
     | REVOKE grantOptionFor? privilegeList ON ACCOUNT FROM (USER | ROLE)? principalName revokeMode? SEMI?  // REVOKE privs ON ACCOUNT FROM USER/ROLE target_name
-    | REVOKE grantOptionFor? privilegeList ON objectType? grantedObjectName (LPAREN identifierList? RPAREN)? FROM ((USER | ROLE)? principalName | databaseRoleGrantee) revokeMode? SEMI?  // REVOKE privs ON type name [(col1, col2)] FROM USER/ROLE target_name
+    | REVOKE grantOptionFor? privilegeList ON objectType? grantedObjectName (LPAREN identifierList? RPAREN)? FROM ((USER | ROLE)? principalName | databaseRoleGrantee | SHARE principalName) revokeMode? SEMI?  // REVOKE privs ON type name [(col1, col2)] FROM USER/ROLE target_name
     | REVOKE OWNERSHIP ON objectType grantedObjectName FROM (USER | ROLE)? principalName SEMI?  // REVOKE OWNERSHIP ON type name FROM USER/ROLE target_name
     | REVOKE OWNERSHIP ON ownedPrincipal FROM (USER | ROLE)? principalName SEMI?
     | REVOKE grantOptionFor? privilegeList ON grantedUser FROM (USER | ROLE)? principalName revokeMode? SEMI?
-    | REVOKE grantOptionFor? privilegeList ON ALL bulkObjectType IN bulkScope FROM ((USER | ROLE)? principalName | databaseRoleGrantee) revokeMode? SEMI?
+    | REVOKE grantOptionFor? privilegeList ON ALL bulkObjectType IN bulkScope FROM ((USER | ROLE)? principalName | databaseRoleGrantee | SHARE principalName) revokeMode? SEMI?
     | REVOKE grantOptionFor? privilegeList ON FUTURE bulkObjectType IN bulkScope FROM ((USER | ROLE)? principalName | databaseRoleGrantee) revokeMode? SEMI?
     ;
 
@@ -3927,6 +4164,8 @@ privilege
     : privilegeLead privilegeWord*
     // The word ATTACHED follows the token (see the lexer members).
     | MANAGE_ATTACHED IDENTIFIER TABLES
+    // What a share is granted on a database its secure views read beside its own (documented).
+    | referenceUsage=IDENTIFIER {refuseKindWord($ctx, $referenceUsage, "REFERENCE_USAGE");}
     ;
 
 // The word a privilege STARTS with is a closed set — live answers an unknown one with a syntax error on
@@ -3965,6 +4204,8 @@ objectType
     | MATERIALIZED VIEW
     | DYNAMIC TABLE
     | EVENT TABLE
+    | EXTERNAL TABLE
+    | ICEBERG TABLE
     // Live spells these kinds in words. The one-token spellings parse here only so that GRANT and REVOKE refuse them
     // in live's sentence (Object type or Class 'FILE_FORMAT' does not exist or not authorized.).
     | FILE_FORMAT
@@ -4251,8 +4492,9 @@ taskOptions
     : taskOption (COMMA? taskOption)*
     ;
 
-// A task's contacts, written after its tags and before every property.
-taskContacts
+// The contacts a CREATE attaches: a task's are written after its tags and before every property, a table's stand among
+// the options after its columns.
+attachedContacts
     : WITH? CONTACT LPAREN contactAssignment (COMMA contactAssignment)* RPAREN
     ;
 
@@ -4376,11 +4618,12 @@ copySource
 // Only the projection + stage source are modelled (no WHERE/JOIN/aggregates), matching Snowflake's COPY transform.
 // The stage may carry a staged-file query's arguments, judged as that query's are (live-verified).
 // The stage may take an alias, which qualifies its fields: SELECT t.$1 FROM @st t (documented).
+// It may be written in quotes, as a load's own source may: FROM '@"My stage"/sp ace/'.
 // A pipe for row streaming reads no stage: its projection is over the rows the streaming source delivers, FROM
 // TABLE(DATA_SOURCE(TYPE => 'STREAMING')) (documented). The source is told from a stage at its first token.
 copyTransformation
     : SELECT copyTransformItem (COMMA copyTransformItem)*
-        FROM (stageRef stageQueryParams? | streamingDataSource) (AS? identifier)?
+        FROM ((stageRef | STRING_LITERAL) stageQueryParams? | streamingDataSource) (AS? identifier)?
     ;
 
 // The function is named by a plain word and its arguments are read as any call's, so which function and which
@@ -4539,12 +4782,15 @@ stageProperties
 stageOption
     // A list of constants for a FILE_FORMAT names a format by the parser's word for it, which is no format; a list for
     // the COMMENT is a list of properties, held as the parser's word for it, or a list of constants the comment
-    // judges (live-verified).
-    : FILE_FORMAT EQ (STRING_LITERAL | parenOptionList | constantList | qualifiedName | SESSION_VAR_REF)
-    | ENCRYPTION EQ (booleanValue | parenOptionList | constantList)
+    // judges (live-verified). Every property reads NULL and a list of constants, which StageNullValues and the
+    // property's own handler judge.
+    : FILE_FORMAT EQ (STRING_LITERAL | parenOptionList | constantList | qualifiedName | SESSION_VAR_REF | NULL)
+    | ENCRYPTION EQ (booleanValue | parenOptionList | constantList | NULL)
     | COMMENT EQ (STRING_LITERAL | SESSION_VAR_REF | parenOptionList | constantList | NULL)
-    | COPY_OPTIONS EQ (stageCopyOptionList | copyOptionValue)
-    | identifier EQ (parenOptionList | copyOptionValue)   // CREDENTIALS=(...), TEMPORARY-stage props, ...
+    | COPY_OPTIONS EQ (stageCopyOptionList | copyOptionValue | NULL)
+    // CREDENTIALS=(...), TEMPORARY-stage props, ...
+    | identifier EQ (parenOptionList | constantList | copyOptionValue | NULL)
+    | URL EQ NULL
     ;
 
 // A stage's COPY_OPTIONS, of CREATE and ALTER STAGE, and a table's STAGE_COPY_OPTIONS. The list reads more than another
@@ -4852,6 +5098,9 @@ tableSetProperty
     | propertyName EQ (parenOptionList | copyOptionValue | MINUS? FLOAT_LITERAL)
     // A list of constants is read, and judged by the name it is given (see CreatedObjectProperties#judgeAlterList).
     | propertyName EQ constantList
+    // NULL is a table's to be given (live-verified: COMMENT = NULL), judged by the name once the table is looked up.
+    // A schema's or a database's SET keeps its syntax error, so the alternative stands in a table's ALTER alone.
+    | {ClauseWords.altersATable(_input)}? propertyName EQ NULL
     ;
 
 constantList
@@ -4946,10 +5195,11 @@ containerServicesStatement
 // BACKUP POLICY objects: a schema's schedules and expiration periods for backup sets, held as catalog metadata.
 // Nothing takes a backup. Properties are read as name = value pairs and judged by the handler.
 backupPolicyStatement
-    : CREATE or_replace? BACKUP POLICY if_not_exists? qualifiedName
+    : CREATE or_replace? BACKUP POLICY if_not_exists? qualifiedName tagList?
         (WITH RETENTION lockWord=IDENTIFIER {refuseKindWord($ctx, $lockWord, "LOCK");})?
         (kindProperty COMMA?)* SEMI?
     | ALTER BACKUP POLICY if_exists? qualifiedName RENAME TO qualifiedName SEMI?
+    | ALTER BACKUP POLICY if_exists? qualifiedName (tagSet | tagUnset) SEMI?
     | ALTER BACKUP POLICY if_exists? qualifiedName SET kindProperty (COMMA? kindProperty)* SEMI?
     | ALTER BACKUP POLICY if_exists? qualifiedName UNSET identifier (COMMA identifier)* SEMI?
     | DROP BACKUP POLICY if_exists? qualifiedName dropBehavior? SEMI?
@@ -5284,11 +5534,12 @@ stageAction
 // One property of ALTER STAGE … SET. A value of the wrong kind is refused by the handler, by the property's name.
 stageSetting
     : URL EQ (STRING_LITERAL | SESSION_VAR_REF)
-    | FILE_FORMAT EQ (STRING_LITERAL | parenOptionList | constantList | qualifiedName | SESSION_VAR_REF)
+    | FILE_FORMAT EQ (STRING_LITERAL | parenOptionList | constantList | qualifiedName | SESSION_VAR_REF | NULL)
     | COMMENT EQ (STRING_LITERAL | NULL | copyOptionValue | parenOptionList | constantList)
-    | ENCRYPTION EQ (parenOptionList | constantList)
-    | COPY_OPTIONS EQ (stageCopyOptionList | copyOptionValue)
-    | identifier EQ (parenOptionList | copyOptionValue)
+    | ENCRYPTION EQ (parenOptionList | constantList | NULL)
+    | COPY_OPTIONS EQ (stageCopyOptionList | copyOptionValue | NULL)
+    | identifier EQ (parenOptionList | constantList | copyOptionValue | NULL)
+    | URL EQ NULL
     ;
 
 // The '=' is the handler's to require: the parser would name the option's word, where the fault is what follows it.
@@ -5447,7 +5698,8 @@ routineAlterAction
     | UNSET SECURE
     | SET TAG qualifiedName EQ STRING_LITERAL (COMMA qualifiedName EQ STRING_LITERAL)*
     | UNSET TAG qualifiedName (COMMA qualifiedName)*
-    | SET routineSetProperty (COMMA? routineSetProperty)*
+    // The packages of a routine are not altered: read to be refused as an unsupported feature (live-verified).
+    | SET (packagesClause | routineSetProperty (COMMA? routineSetProperty)*)
     | UNSET routineUnsetProperty (COMMA routineUnsetProperty)*
     ;
 
@@ -5463,7 +5715,10 @@ routineSetProperty
     // name a word is refused where it stands (see refuseRoutineValueWord). PARAMETER_WORD is the reserved word a
     // parameter documents as a value, METRIC_LEVEL = ALL (see the lexer members).
     | identifier EQ (literal | valueName=identifier {refuseRoutineValueWord($ctx, $valueName.start);}
-        | valueWord=PARAMETER_WORD)
+        | valueWord=PARAMETER_WORD
+        // ARTIFACT_REPOSITORY_PACKAGES alone takes a list, and no routine's is altered.
+        | listStart=LPAREN {refuseUnlessRepositoryPackages($ctx, $listStart);}
+          (routinePackageItem (COMMA routinePackageItem)*)? RPAREN)
     ;
 
 routineUnsetProperty
@@ -5577,6 +5832,8 @@ accessControlStatement
     // lists by its name or by an IDENTIFIER() reference to it (live-verified).
     | SHOW GRANTS TO DATABASE ROLE referencedName showTail SEMI?
     | SHOW GRANTS OF DATABASE ROLE referencedName showTail SEMI?
+    // What a share holds, and the accounts that made a database from it (documented).
+    | SHOW GRANTS (TO | OF) SHARE principalName showTail SEMI?
     // The caller grants on an object, in the account, or to an executable owner (documented); without a target the
     // listing is refused (live-verified).
     | SHOW CALLER GRANTS
@@ -5594,7 +5851,7 @@ accessControlStatement
     // A qualified name is read so that it is refused in the account's own words; IDENTIFIER() names one too.
     | UNDROP ACCOUNT objectName SEMI?
     | CREATE MANAGED ACCOUNT identifier managedAccountProperty (COMMA managedAccountProperty)* SEMI?
-    | DROP MANAGED ACCOUNT identifier SEMI?
+    | DROP MANAGED ACCOUNT if_exists? identifier SEMI?
     ;
 
 // SET takes its assignments with or without a comma between them; UNSET's names need theirs.
@@ -6073,6 +6330,7 @@ tableTailOption
     | clusterByClause
     | tagList
     | rowAccessPolicyClause
+    | attachedContacts
     | WITH? aggregationPolicyClause
     | WITH? joinPolicyClause
     | WITH? PRIVACY POLICY qualifiedName ENTITY KEY LPAREN identifier RPAREN
@@ -6405,8 +6663,14 @@ tableReference
     // cannot decide).
     : LATERAL? tableSource {refuseLateralName($ctx);} (AS aliasName (LPAREN identifierList RPAREN)?
         | {bareAliasAllowed()}? nonJoinKeywordIdentifier (LPAREN identifierList RPAREN)?)?
-      (pivotClause pivotAlias? | unpivotClause pivotAlias? | matchRecognizeClause pivotAlias?)?
+      ((pivotClause | unpivotClause) pivotAlias? pivotStep* | matchRecognizeClause pivotAlias?)?
       sampleClause?
+    ;
+
+// PIVOTs and UNPIVOTs follow each other in any order, each over what the one before it made: FROM t PIVOT(…)
+// UNPIVOT(…), UNPIVOT(…) PIVOT(…), PIVOT(…) PIVOT(…) and UNPIVOT(…) UNPIVOT(…) (live-verified).
+pivotStep
+    : (pivotClause | unpivotClause) pivotAlias?
     ;
 
 // A pivot alias may carry an ANSI derived-column alias list that renames the pivoted result columns,
@@ -6437,6 +6701,7 @@ tableSource
     : TABLE LPAREN tableIdentifierCall RPAREN
     | TABLE LPAREN expression RPAREN {refuseUnreadableTableOperand($ctx);}   // Table function call or literal
     | DIRECTORY LPAREN stageRef RPAREN  // Directory table: file-level metadata of a stage
+    | semanticViewQuery
     | stageRef stageQueryParams?        // Query staged files: $1..$n fields + metadata$ columns
     // A quoted location: FROM '@st/path' reads the stage, and any other string is refused while
     // compiling ("invalid URL prefix found in: 'x'"). Two earlier attempts at this alternative made
@@ -6462,6 +6727,22 @@ tableSource
     | LPAREN tableReference joinClause* RPAREN
     | VALUES bareValueTupleList            // Inline values
     | tableFunctionExpr overClause? {refuseBareTableFunction($ctx);}   // LATERAL SPLIT_TO_TABLE(x, ',') — no TABLE() wrapper
+    ;
+
+// A query of a semantic view: its clauses in the order their columns are answered in, judged by the handler, and the
+// condition last. The lexer tells the opening word from the name SEMANTIC_VIEW, and the clauses' words are read by
+// their place, so none of them is a keyword.
+semanticViewQuery
+    : SEMANTIC_VIEW_OPEN LPAREN qualifiedName semanticQueryClause+ whereClause? RPAREN
+    ;
+
+semanticQueryClause
+    : {ClauseWords.opensSemanticClause(_input.LT(1))}? identifier semanticQueryItem (COMMA semanticQueryItem)*
+    ;
+
+semanticQueryItem
+    : identifier DOT STAR
+    | booleanExpr (AS aliasName | {!ClauseWords.opensSemanticClause(_input.LT(1))}? identifier)?
     ;
 
 // MATCH_RECOGNIZE ( … ) after a source and the alias it may take; the relation it answers takes an alias of its
@@ -6962,6 +7243,7 @@ showStatement
         | SEQUENCES
         | WAREHOUSES
         | MANAGED ACCOUNTS HISTORY?
+        | COMPUTE POOLS HISTORY?
         | CORTEX SEARCH SERVICES
         | STREAMLITS
         | STAGES
@@ -6981,7 +7263,7 @@ showStatement
         )
         (LIKE stringText)? (IN (ACCOUNT (objectName objectSignature? | openedValueReference)? | (DATABASE | SCHEMA | TABLE) (objectName objectSignature? | openedValueReference)? | objectName ({scopeNameTakesSignature()}? objectSignature | showInstanceName ({scopeObjectTakesSignature($ctx)}? objectSignature)?)? | openedValueReference))? showTail SEMI?
     // The same listings of the kinds that read no TERSE.
-    | SHOW (NOTEBOOKS | MODELS | COMPUTE POOLS) (LIKE stringText)? (IN (ACCOUNT (objectName objectSignature? | openedValueReference)? | (DATABASE | SCHEMA | TABLE) (objectName objectSignature? | openedValueReference)? | objectName ({scopeNameTakesSignature()}? objectSignature | showInstanceName ({scopeObjectTakesSignature($ctx)}? objectSignature)?)? | openedValueReference))? showTail SEMI?
+    | SHOW (NOTEBOOKS | MODELS) (LIKE stringText)? (IN (ACCOUNT (objectName objectSignature? | openedValueReference)? | (DATABASE | SCHEMA | TABLE) (objectName objectSignature? | openedValueReference)? | objectName ({scopeNameTakesSignature()}? objectSignature | showInstanceName ({scopeObjectTakesSignature($ctx)}? objectSignature)?)? | openedValueReference))? showTail SEMI?
     | SHOW TERSE? SCHEMAS HISTORY? (LIKE stringText)? (IN (ACCOUNT (objectName objectSignature? | openedValueReference)? | DATABASE (objectName objectSignature? | openedValueReference)? | (SCHEMA | TABLE) (objectName objectSignature? | openedValueReference)? | objectName ({scopeNameTakesSignature()}? objectSignature | showInstanceName ({scopeObjectTakesSignature($ctx)}? objectSignature)?)? | openedValueReference))? showTail SEMI?
     // The integration listing takes a LIKE and an account, named after IN ACCOUNT, and nothing else; TERSE is read
     // and changes nothing, the six columns answering. The external volume listing reads a scope, though only the
@@ -7029,7 +7311,7 @@ showStatement
         | ACCESS tokens=(IDENTIFIER | QUOTED_IDENTIFIER) {refuseKindWord($ctx, $tokens, "TOKENS");})
         userMethodsScope? SEMI?
     | SHOW TERSE? USER KEY pairs=(IDENTIFIER | QUOTED_IDENTIFIER) {refuseKindWord($ctx, $pairs, "PAIRS");}
-        userMethodsScope? SEMI?
+        (userMethodsScope {refuseKeyPairsWords($ctx);})? SEMI?
     // FAILOVER GROUPS, REPLICATION GROUPS and REPLICATION DATABASES: a LIKE, and an account for a scope, named after
     // ACCOUNT or alone. REPLICATION ACCOUNTS reads the LIKE and no scope. TERSE, the scope and the modifiers parse
     // for all four so that each is refused where the account refuses it (UnmodelledListings, ShowTailSyntax). The
@@ -7082,7 +7364,7 @@ delegatedAuthorizationScope
 // statement refuses (live-verified). FOR alone and FOR USER with no name parse so that the handler refuses each at
 // what follows it, where the account does.
 userMethodsScope
-    : FOR (USER objectName?)?
+    : FOR (USER (objectName {refuseOpenReference($ctx);})?)?
     ;
 
 // The primary a replication listing is narrowed to: a database's or a group's name, with its organization and account
@@ -7305,6 +7587,8 @@ describeStatement
     | (DESCRIBE | DESC) DYNAMIC TABLE (objectName | openedValueReference) objectSignature? describeProperty* SEMI?
     // A schema lists its tables and views and a database its schemas; both take a TYPE and ignore it.
     | (DESCRIBE | DESC) SCHEMA (objectName | openedValueReference) objectSignature? describeProperty* SEMI?
+    // A name after ROLE names a database role, ahead of a database called ROLE and a property without its value.
+    | (DESCRIBE | DESC) DATABASE ROLE objectName objectSignature? describeProperty* SEMI?
     | (DESCRIBE | DESC) DATABASE (objectName | openedValueReference) objectSignature? describeProperty* SEMI?
     // A stream, a task, a pipe and a sequence are named like a relation: bare, qualified or through IDENTIFIER()
     // (live-verified).
@@ -7356,8 +7640,9 @@ describeStatement
     | (DESCRIBE | DESC) STREAMLIT qualifiedName objectSignature? describeProperty* SEMI?
     // A plain word the account knows as a kind reads a signature and properties after its name, as the kinds
     // above do; after any other word the statement ends with the name (live-verified).
-    | (DESCRIBE | DESC) IDENTIFIER qualifiedName
+    | (DESCRIBE | DESC) IDENTIFIER {refuseDescribedKeyword($ctx, $ctx.IDENTIFIER().getSymbol());} qualifiedName
         ({UnmodelledKindWords.readsDescribeTail($ctx.IDENTIFIER())}? objectSignature? describeProperty*
+        | {UnmodelledKindWords.is($ctx.IDENTIFIER().getSymbol(), "LISTING")}? listingRevision
         | describeTypeProperty?) SEMI?
     ;
 
@@ -8056,6 +8341,9 @@ expression
     | expression BAR expression                                  # BarExpr
     | expression AMP expression                                  # AmpExpr
     | expression op=(STAR | SLASH | PERCENT) expression          # MultiplicativeExpr
+    // x DIV y is the call DIV(x, y): NULL where a side is NULL, and refused as an unsupported feature otherwise
+    // (live-verified). DIV stays a name everywhere: the operator stands between two values alone.
+    | expression DIV expression                                  # DivExpr
     // || shares the level of + and -, left-associative with them and below * / %: 1 + 2 || 'a' is (1 + 2) || 'a',
     // 'a' || 1 + 2 is ('a' || 1) + 2 and 'x' || 2 * 3 is 'x' || (2 * 3) (live-verified).
     | expression op=(PLUS | MINUS | PIPE_PIPE) expression        # AdditiveExpr
@@ -8072,14 +8360,17 @@ expression
     | expression NOT? BETWEEN expression AND expression          # BetweenExpr
     | expression NOT? IN LPAREN selectStatement RPAREN           # InSubqueryExpr
     | expression NOT? IN LPAREN expressionList RPAREN            # InListExpr
-    | LPAREN expressionList RPAREN NOT? IN LPAREN selectStatement RPAREN  # TupleInSubqueryExpr
-    | LPAREN expressionList RPAREN NOT? IN LPAREN tupleRow (COMMA tupleRow)* RPAREN  # TupleInListExpr
-    | LPAREN expressionList RPAREN NOT? IN LPAREN expressionList RPAREN   # TupleInFlatListExpr
+    // The row a membership tests holds two values at least. One value in parentheses is that value, and takes part
+    // in the operators written before it: 1 + (5) IN (6) tests the sum.
+    | LPAREN rowElements RPAREN NOT? IN LPAREN selectStatement RPAREN  # TupleInSubqueryExpr
+    | LPAREN rowElements RPAREN NOT? IN LPAREN tupleRow (COMMA tupleRow)* RPAREN  # TupleInListExpr
+    | LPAREN rowElements RPAREN NOT? IN LPAREN expressionList RPAREN   # TupleInFlatListExpr
     // Two ROW constructors compared: element by element, with SQL's three-valued logic, and
     // lexicographically for the ordering operators. It sits above the scalar comparison because both
     // sides are parenthesised lists, which a scalar comparison would read as two parenthesised
-    // expressions and then fail on the comma.
-    | LPAREN left=expressionList RPAREN op=(EQ | NEQ | LT | LTE | GT | GTE) LPAREN right=expressionList RPAREN  # RowComparisonExpr
+    // expressions and then fail on the comma. Each row holds two values at least: (a) > (b) + 1 compares
+    // two values, so the operators after either parenthesis belong to that value.
+    | LPAREN left=rowElements RPAREN op=(EQ | NEQ | LT | LTE | GT | GTE) LPAREN right=rowElements RPAREN  # RowComparisonExpr
     // A row constructor opposite a scalar parses, and is refused by TYPE while the statement compiles. The row
     // holds two elements at least, so a parenthesised scalar stays the ordinary comparison below.
     | LPAREN rowLeft+=expression (COMMA rowLeft+=expression)+ RPAREN op=(EQ | NEQ | LT | LTE | GT | GTE) scalarRight=expression  # RowScalarComparisonExpr
@@ -8204,6 +8495,11 @@ booleanExprList
 // One parenthesized row of a tuple-IN list: (a, b) IN ((1, 2), (3, 4)). The flat spelling
 // (a, b) IN (1, 2) parses via TupleInFlatListExpr but is a compile-time TYPE error (ROW vs
 // scalars), matching Snowflake.
+// The values of a ROW: two at least, since one value in parentheses is that value.
+rowElements
+    : expression (COMMA expression)+
+    ;
+
 tupleRow
     : LPAREN expressionList RPAREN
     ;
@@ -8412,6 +8708,7 @@ identifier
     | PRIOR         // Allow PRIOR as identifier (the CONNECT BY operator is anchored by a following name);
                     // live-verified: `CREATE TABLE kw (prior INT)` is accepted, unlike `connect`
     | CONNECT_BY_ROOT   // Allow CONNECT_BY_ROOT as identifier (the pseudo-column needs a following name)
+    | DIV           // Allow DIV as identifier (the operator needs a value on either side)
     | AFTER         // Allow AFTER as identifier
     | ALLOW_OVERLAPPING_EXECUTION
     | EXEMPT_OTHER_POLICIES
@@ -8861,6 +9158,7 @@ nonJoinKeywordIdentifier
     // ambiguous with the ASOF join it introduces).
     | PRIOR
     | CONNECT_BY_ROOT
+    | DIV
     | QUOTED_IDENTIFIER
     | POSITIONAL_PARAMETER
     | DATE
@@ -9171,6 +9469,7 @@ MATCH_CONDITION: M A T C H UNDERSCORE C O N D I T I O N;
 CONNECT: C O N N E C T;
 PRIOR: P R I O R;
 CONNECT_BY_ROOT: C O N N E C T UNDERSCORE B Y UNDERSCORE R O O T;
+DIV: D I V;
 RESUME: R E S U M E;
 RETRY: R E T R Y;
 ROOT: R O O T;
@@ -9653,6 +9952,9 @@ SYSTEM_FUNC: S Y S T E M '$' [A-Za-z_][A-Za-z0-9_]*;
 // Unquoted identifiers may contain '$' (but not as the first character), per Snowflake — e.g.
 // METADATA$ACTION, COL$1. Declared AFTER the SYSTEM$… / $-prefixed tokens so those specific tokens win the
 // equal-length tie-break (ANTLR picks the earliest rule when match lengths are equal).
+// A '#' or an '&' in the name of a stage is a character of the name: @st#x is the stage "ST#X" (live-verified).
+MARKED_STAGE_NAME: [a-zA-Z_] [a-zA-Z0-9_$]* ([#&] [a-zA-Z0-9_$]*)+
+    {StagePathTokens.namesStage(_input, _tokenStartCharIndex)}? -> type(IDENTIFIER);
 IDENTIFIER: [a-zA-Z_][a-zA-Z0-9_$]* | '`' BACKTICK_NAME_CHAR+ '`';
 // A name between backticks is a name of its own whose text keeps them, folded as any unquoted name is: SELECT `a` is
 // invalid identifier '"`A`"' and `x`.a reads the table aliased `x` (live-verified). It holds the printable ASCII

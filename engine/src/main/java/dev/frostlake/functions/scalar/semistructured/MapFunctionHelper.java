@@ -21,6 +21,7 @@ import dev.frostlake.types.MapType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.StructuredArrayType;
 import dev.frostlake.types.VariantType;
+import dev.frostlake.values.TextOrder;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -78,7 +79,7 @@ public final class MapFunctionHelper {
         while (names.hasNext()) {
             keys.add(names.next());
         }
-        Collections.sort(keys);
+        Collections.sort(keys, TextOrder.BY_CODE_POINT);
         return keys;
     }
 

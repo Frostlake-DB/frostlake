@@ -55,14 +55,9 @@ public class FailedCommitCleanUpTest {
     private static WalSink refusing() {
         return new WalSink() {
             @Override
-            public void appendTransaction(final List<String> statements, final List<Instant> instants,
-                                          final List<WalStatementContext> contexts) {
+            public AppendedRecord appendTransaction(final List<String> statements, final List<Instant> instants,
+                                                    final List<WalStatementContext> contexts) {
                 throw new RuntimeException("The log is full.");
-            }
-
-            @Override
-            public void appendedNotApplied() {
-                // Nothing was appended.
             }
         };
     }
@@ -104,16 +99,12 @@ public class FailedCommitCleanUpTest {
         final AtomicBoolean refused = new AtomicBoolean();
         return new WalSink() {
             @Override
-            public void appendTransaction(final List<String> statements, final List<Instant> instants,
-                                          final List<WalStatementContext> contexts) {
+            public AppendedRecord appendTransaction(final List<String> statements, final List<Instant> instants,
+                                                    final List<WalStatementContext> contexts) {
                 if (refused.compareAndSet(false, true)) {
                     throw new RuntimeException("The log is full.");
                 }
-            }
-
-            @Override
-            public void appendedNotApplied() {
-                // Nothing was appended.
+                return null;
             }
         };
     }

@@ -133,6 +133,13 @@ public class CreateNamespaceHandler implements CommandHandler {
                 new DatabaseReplicationHandler(catalog, queryExecutor).requirePrimary(
                     ParseTreeText.qualifiedNameParts(ctx.replicaSource));
             }
+            if (ctx.shareSource != null) {
+                if (!properties.tags().isEmpty()) {
+                    throw new RuntimeException("Unsupported feature 'TAG'.");
+                }
+                new SharedDatabases(catalog, queryExecutor).requireShare(
+                    ParseTreeText.qualifiedNameParts(ctx.shareSource));
+            }
             // The database is made and judged whole, a clone's rows read, before it takes its name: a refused
             // statement leaves no database behind, and the one it would replace as it was.
             final Database db;
@@ -170,6 +177,11 @@ public class CreateNamespaceHandler implements CommandHandler {
             if (ctx.replicaSource != null) {
                 // A secondary database remembers its primary, which ALTER DATABASE … REFRESH copies into it.
                 db.setReplicaOf(QualifiedName.join(ParseTreeText.qualifiedNameParts(ctx.replicaSource)));
+            }
+            if (ctx.shareSource != null) {
+                // It holds what the share does, which no engine here reads: no schema, PUBLIC neither (documented).
+                db.dropSchema("PUBLIC", true);
+                db.setSharedFrom(QualifiedName.join(ParseTreeText.qualifiedNameParts(ctx.shareSource)));
             }
             properties.applyParameters(db.getParameters());
             final Database replaced = ctx.or_replace() != null && catalog.hasDatabaseExact(dbName)

@@ -48,6 +48,7 @@ import dev.frostlake.functions.aggregate.AggregateNumerics;
 import dev.frostlake.functions.aggregate.ApproxPercentileAccumulator;
 import dev.frostlake.functions.aggregate.ApproximateAwareAccumulator;
 import dev.frostlake.functions.aggregate.CoercedNumericArgumentAccumulator;
+import dev.frostlake.functions.aggregate.ConstantArgumentTexts;
 import dev.frostlake.functions.aggregate.ConstantArgumentsAccumulator;
 import dev.frostlake.functions.aggregate.CorrAccumulator;
 import dev.frostlake.functions.aggregate.CovarAccumulator;
@@ -70,7 +71,6 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.KeyContexts;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DataType;
-import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
@@ -969,7 +969,7 @@ final class GroupByAggregateEvaluator {
      * @param rules  the collation they fold under
      * @return the folded values
      */
-    private static List<Object> collatedDistinctValues(final List<Object> values, final CollationSpec rules) {
+    static List<Object> collatedDistinctValues(final List<Object> values, final CollationSpec rules) {
         final Map<Object, Object> folded = new LinkedHashMap<>();
         for (final Object value : values) {
             if (value == null) {
@@ -999,7 +999,7 @@ final class GroupByAggregateEvaluator {
         if (rules != null && left instanceof String && right instanceof String) {
             return rules.compare((String) left, (String) right);
         }
-        return ValueComparisons.compareForExtreme(left, right);
+        return ValueComparisons.compareForRowExtreme(left, right);
     }
 
     /** A DISTINCT key under a collation: values equal by its rules share one key. */
@@ -1194,7 +1194,7 @@ final class GroupByAggregateEvaluator {
                         vals.set(i, computeGroupingMask(valueExpr, activeKeys));
                     }
                 }
-                combined.add(new Row(vals));
+                combined.add(QueryMemory.charge(new Row(vals), r));
             }
         }
         return combined;
@@ -1290,7 +1290,7 @@ final class GroupByAggregateEvaluator {
                     values.set(column.intValue(), null);
                 }
             }
-            blanked.add(new Row(values));
+            blanked.add(QueryMemory.chargeShared(new Row(values)));
         }
         return blanked;
     }
@@ -2057,8 +2057,10 @@ final class GroupByAggregateEvaluator {
     private long countDistinctTuples(final List<String> args, final List<Row> groupRows, final Table table,
                                      final Map<String, Table> aliasToTable, final List<Table> allTables) {
         final List<List<Object>> perArgValues = new ArrayList<>();
+        final List<CollationSpec> rules = new ArrayList<>();
         for (final String arg : args) {
             perArgValues.add(aggArgValues("COUNT", arg, groupRows, table, aliasToTable, allTables));
+            rules.add(argumentCollation(arg, table, aliasToTable, allTables));
         }
         final Set<List<Object>> seen = new HashSet<>();
         final int rowCount = perArgValues.isEmpty() ? 0 : perArgValues.get(0).size();
@@ -2071,10 +2073,10 @@ final class GroupByAggregateEvaluator {
                     anyNull = true;
                     break;
                 }
-                tuple.add(ValueComparisons.normalizeValueForDistinct(value));
+                tuple.add(distinctKeyUnder(rules.get(tuple.size()), value));
             }
             if (!anyNull) {
-                seen.add(tuple);
+                QueryMemory.addKey(seen, tuple, null);
             }
         }
         return seen.size();
@@ -2337,7 +2339,7 @@ final class GroupByAggregateEvaluator {
                     for (final Row r : groupRows) {
                         final Object v = planInput(plan, DeferredFault.read(r.getValue(plan.colIndex)));
                         if (v != null) {
-                            seen.add(ValueComparisons.normalizeValueForDistinct(v));
+                            QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v);
                         }
                     }
                     return (long) seen.size();
@@ -2355,7 +2357,8 @@ final class GroupByAggregateEvaluator {
                 final List<Object> values = new ArrayList<>();
                 for (final Row r : groupRows) {
                     final Object v = planInput(plan, DeferredFault.read(r.getValue(plan.colIndex)));
-                    if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                    if (v != null && (seen == null
+                            || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                         values.add(v);
                     }
                 }
@@ -2368,7 +2371,8 @@ final class GroupByAggregateEvaluator {
                 final List<Object> values = new ArrayList<>();
                 for (final Row r : groupRows) {
                     final Object v = planInput(plan, DeferredFault.read(r.getValue(plan.colIndex)));
-                    if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                    if (v != null && (seen == null
+                            || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                         values.add(v);
                     }
                 }
@@ -2386,7 +2390,7 @@ final class GroupByAggregateEvaluator {
                 Object min = null;
                 for (final Row r : groupRows) {
                     final Object v = DeferredFault.read(r.getValue(plan.colIndex));
-                    if (v != null && (min == null || ValueComparisons.compareForExtreme(v, min) < 0)) {
+                    if (v != null && (min == null || ValueComparisons.compareForRowExtreme(v, min) < 0)) {
                         min = v;
                     }
                 }
@@ -2396,7 +2400,7 @@ final class GroupByAggregateEvaluator {
                 Object max = null;
                 for (final Row r : groupRows) {
                     final Object v = DeferredFault.read(r.getValue(plan.colIndex));
-                    if (v != null && (max == null || ValueComparisons.compareForExtreme(v, max) > 0)) {
+                    if (v != null && (max == null || ValueComparisons.compareForRowExtreme(v, max) > 0)) {
                         max = v;
                     }
                 }
@@ -2433,6 +2437,22 @@ final class GroupByAggregateEvaluator {
     private Object evaluateSelectItem(final FrostlakeParser.ExpressionContext expr, final List<Row> groupRows, final Table table,
                                      final Map<String, Table> aliasToTable, final List<Table> allTables,
                                      final Map<String, Object> lateralAliases, final boolean itemCell) {
+        final MemoryMark mark = QueryMemory.beginGathering();
+        if (mark == null) {
+            return selectItemValue(expr, groupRows, table, aliasToTable, allTables, lateralAliases, itemCell);
+        }
+        // What its aggregates collect of the group is let go with their answers.
+        try {
+            return selectItemValue(expr, groupRows, table, aliasToTable, allTables, lateralAliases, itemCell);
+        } finally {
+            QueryMemory.backTo(mark);
+        }
+    }
+
+    private Object selectItemValue(final FrostlakeParser.ExpressionContext expr, final List<Row> groupRows,
+                                   final Table table, final Map<String, Table> aliasToTable,
+                                   final List<Table> allTables, final Map<String, Object> lateralAliases,
+                                   final boolean itemCell) {
         // A null value expression means a boolean (AND/OR/NOT) projection. This grouped-evaluation
         // path is column/aggregate-oriented and does not evaluate general expressions (the same
         // limitation applies to e.g. an arithmetic projection in a grouped query), so there is no
@@ -2530,7 +2550,7 @@ final class GroupByAggregateEvaluator {
                         final Set<Object> seen = new HashSet<>();
                         for (final Object v : vals) {
                             if (v != null) {
-                                seen.add(distinctKeyUnder(countRules, v));
+                                QueryMemory.addKey(seen, distinctKeyUnder(countRules, v), v);
                             }
                         }
                         return (long) seen.size();
@@ -2545,7 +2565,8 @@ final class GroupByAggregateEvaluator {
                     final Set<Object> seen = distinct ? new HashSet<>() : null;
                     final List<Object> values = new ArrayList<>();
                     for (final Object v : aggArgValues(funcName, arg0, aggregateInputRows, table, aliasToTable, allTables)) {
-                        if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                        if (v != null && (seen == null
+                                || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                             values.add(v);
                         }
                     }
@@ -2562,7 +2583,8 @@ final class GroupByAggregateEvaluator {
                     final Set<Object> seen = distinct ? new HashSet<>() : null;
                     final List<Object> values = new ArrayList<>();
                     for (final Object v : aggArgValues(funcName, arg0, aggregateInputRows, table, aliasToTable, allTables)) {
-                        if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                        if (v != null && (seen == null
+                                || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                             values.add(v);
                         }
                     }
@@ -3153,7 +3175,7 @@ final class GroupByAggregateEvaluator {
                 for (final List<Object> argumentValues : perArgument) {
                     tuple.add(row < argumentValues.size() ? argumentValues.get(row) : null);
                 }
-                if (seenTuples != null && !seenTuples.add(distinctKey(tuple))) {
+                if (seenTuples != null && !QueryMemory.addKey(seenTuples, distinctKey(tuple), null)) {
                     continue;
                 }
                 ((MultiArgumentAccumulator) acc).accumulate(tuple);
@@ -3170,14 +3192,14 @@ final class GroupByAggregateEvaluator {
                 : aggArgValues(funcName, args.get(0), aggRows, table, aliasToTable, allTables);
             for (final Object v : argumentValues) {
                 if (seen != null && argRules == null && v != null
-                        && !seen.add(ValueComparisons.normalizeValueForDistinct(v))) {
+                        && !QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v)) {
                     continue;
                 }
                 acc.accumulate(v);
             }
         } else if (hasTwoArgs && acc instanceof ApproxPercentileAccumulator) {
             // APPROX_PERCENTILE(<expr>, <percentile>): the 2nd argument is a constant percentile in [0, 1].
-            ((ApproxPercentileAccumulator) acc).setPercentile(DecimalText.parse(args.get(1).trim()).doubleValue());
+            ((ApproxPercentileAccumulator) acc).setPercentile(ConstantArgumentTexts.fraction(args.get(1)));
             for (final Object v : aggArgValues(funcName, args.get(0), aggRows, table, aliasToTable, allTables)) {
                 acc.accumulate(v);
             }
@@ -3193,7 +3215,8 @@ final class GroupByAggregateEvaluator {
             final List<Object> values = aggArgValues(funcName, args.get(0), aggRows, table, aliasToTable, allTables);
             final List<Object> keys = aggArgValues(funcName, args.get(1), aggRows, table, aliasToTable, allTables);
             for (int i = 0; i < values.size(); i++) {
-                if (seenPairs != null && !seenPairs.add(MaxByCountRule.distinctPair(values.get(i), keys.get(i)))) {
+                if (seenPairs != null
+                        && !QueryMemory.addKey(seenPairs, MaxByCountRule.distinctPair(values.get(i), keys.get(i)), null)) {
                     continue;
                 }
                 ((MaxByMinByAccumulator) acc).accumulate(values.get(i), keys.get(i));
@@ -3209,7 +3232,7 @@ final class GroupByAggregateEvaluator {
                 final List<Object> pair = new ArrayList<>(2);
                 pair.add(keys.get(i));
                 pair.add(values.get(i));
-                if (seenPairs != null && !seenPairs.add(distinctKey(pair))) {
+                if (seenPairs != null && !QueryMemory.addKey(seenPairs, distinctKey(pair), null)) {
                     continue;
                 }
                 ((ObjectAggAccumulator) acc).accumulate(keys.get(i), values.get(i));
@@ -3259,7 +3282,7 @@ final class GroupByAggregateEvaluator {
                 : aggArgValues(funcName, singleArg, aggRows, table, aliasToTable, allTables);
             for (final Object v : argumentValues) {
                 if (seen != null && argRules == null && v != null
-                        && !seen.add(ValueComparisons.normalizeValueForDistinct(v))) {
+                        && !QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v)) {
                     continue;
                 }
                 acc.accumulate(v);
@@ -3432,6 +3455,7 @@ final class GroupByAggregateEvaluator {
             facts.put(colKey, Integer.valueOf(colIndex));
         }
         if (colIndex >= 0) {
+            QueryMemory.gatherRows(groupRows.size());
             for (final Row r : groupRows) {
                 values.add(DeferredFault.read(r.getValue(colIndex)));
             }
@@ -3457,7 +3481,9 @@ final class GroupByAggregateEvaluator {
                     RowOrdinal.begin(RowOrdinal.scanPosition(groupRows.get(rowIndex), rowIndex));
                 try {
                     // A value that cannot be computed fails the query; it used to become a NULL input.
-                    values.add(ev.evaluate(parsed, groupRows.get(rowIndex)));
+                    final Object value = ev.evaluate(parsed, groupRows.get(rowIndex));
+                    values.add(value);
+                    QueryMemory.gather(value, groupRows.get(rowIndex));
                 } finally {
                     RowOrdinal.end(displacedOrdinal);
                 }

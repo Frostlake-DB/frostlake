@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Configuration manager for Frostlake SQL Engine
@@ -160,11 +162,27 @@ public class EngineConfig {
      * in a column (see {@link dev.frostlake.storage.SharedCells}). Answers are the same either way; off unless set.
      */
     public static final String PROP_STORAGE_SHARED_CELLS = "storage.sharedCells";
+    /**
+     * The directory a server or an engine keeps its data in: one setting for the write-ahead log, its checkpoints and
+     * the internal stages (see {@link dev.frostlake.persistence.DataDirectory}). None by default, and the data ends
+     * with the engine.
+     */
+    public static final String PROP_DATA_DIRECTORY = "data.directory";
+    /**
+     * Set by {@code jdbc:frostlake:file:<dir>?wal=false} beside {@link #PROP_DATA_DIRECTORY}: the directory is kept by
+     * snapshots alone, without a log.
+     */
+    public static final String PROP_DATA_DIRECTORY_SNAPSHOTS_ONLY = "data.directory.snapshotsOnly";
     public static final String PROP_PERSISTENCE_ENABLED = "persistence.enabled";
     public static final String PROP_PERSISTENCE_DIRECTORY = "persistence.directory";
     public static final String PROP_DURABILITY_WAL_ENABLED = "durability.walEnabled";
     public static final String PROP_DURABILITY_WAL_FILE = "durability.walFile";
     public static final String PROP_DURABILITY_CHECKPOINT_INTERVAL = "durability.checkpointInterval";
+    /**
+     * The value of {@link #PROP_DURABILITY_CHECKPOINT_INTERVAL} that has the engine decide when a checkpoint pays (see
+     * {@link dev.frostlake.persistence.CheckpointRule}), which a data directory starts with.
+     */
+    public static final String CHECKPOINT_AUTO = "auto";
     public static final String PROP_DURABILITY_WAL_REPLAY_STRICT = "durability.walReplayStrict";
     public static final String PROP_PERSISTENCE_AUTO_SAVE = "persistence.autoSave";
     public static final String PROP_PERSISTENCE_SAVE_INTERVAL_SECONDS = "persistence.saveIntervalSeconds";
@@ -180,6 +198,15 @@ public class EngineConfig {
      * limit. A statement that builds more is refused, and the sessions beside it go on.
      */
     public static final String PROP_QUERY_MEMORY_LIMIT_MB = "query.memory.limitMb";
+    /**
+     * Whether the statement that holds the most is stopped once the heap is nearly full, so that the sessions beside
+     * it go on; on unless set to {@code false}.
+     */
+    public static final String PROP_QUERY_MEMORY_GUARD = "query.memory.guard";
+    /** How many percent of the heap a full garbage collection may leave in use before a statement is stopped. */
+    public static final String PROP_QUERY_MEMORY_GUARD_PERCENT = "query.memory.guardPercent";
+    /** The default of {@link #PROP_QUERY_MEMORY_GUARD_PERCENT}. */
+    public static final int DEFAULT_QUERY_MEMORY_GUARD_PERCENT = 90;
     /**
      * Which correlated subqueries are answered: {@code restricted}, the default, refuses the shapes an account
      * refuses, and {@code any} computes a correlated subquery for each outer row whatever its shape. The setting
@@ -274,6 +301,8 @@ public class EngineConfig {
     private static final String WAL_FILE_NAME = "wal.log";
 
     private final Properties properties;
+    /** The properties something set: a file, a system property, the application. The others hold their defaults. */
+    private final Set<String> set = ConcurrentHashMap.newKeySet();
 
     public EngineConfig() {
         this.properties = new Properties();
@@ -281,10 +310,24 @@ public class EngineConfig {
         loadConfiguration();
     }
 
+    /**
+     * Configuration of a named file: the built-in defaults under the file's settings, and nothing discovered beside it.
+     *
+     * @param configFilePath the properties file
+     * @throws IllegalArgumentException when the file cannot be read: an engine that started on the defaults instead
+     *     would run without everything the file was to set
+     */
     public EngineConfig(final String configFilePath) {
         this.properties = new Properties();
         loadDefaults();
-        loadConfigurationFromFile(configFilePath);
+        try (InputStream is = new FileInputStream(configFilePath)) {
+            load(is);
+            logger.info("Loaded configuration from file: {}", configFilePath);
+        } catch (final IOException | IllegalArgumentException unreadable) {
+            final String reason = String.valueOf(unreadable.getMessage());
+            throw new IllegalArgumentException("configuration file cannot be read: "
+                + (reason.startsWith(configFilePath) ? reason : configFilePath + " (" + reason + ")"), unreadable);
+        }
     }
 
     /**
@@ -299,7 +342,7 @@ public class EngineConfig {
         loadDefaults();
         loadConfiguration();
         for (final String key : overrides.stringPropertyNames()) {
-            properties.setProperty(key, overrides.getProperty(key));
+            setProperty(key, overrides.getProperty(key));
         }
     }
 
@@ -366,7 +409,7 @@ public class EngineConfig {
         // Try to load from classpath first
         try (InputStream is = getClass().getClassLoader().getResourceAsStream(DEFAULT_CONFIG_FILE)) {
             if (is != null) {
-                properties.load(is);
+                load(is);
                 logger.info("Loaded configuration from classpath: {}", DEFAULT_CONFIG_FILE);
             }
         } catch (final IOException e) {
@@ -380,12 +423,24 @@ public class EngineConfig {
         }
 
         // Allow system properties to override
-        properties.putAll(System.getProperties());
+        for (final String key : System.getProperties().stringPropertyNames()) {
+            setProperty(key, System.getProperty(key));
+        }
     }
 
+    /** Reads a properties file over what is there. */
+    private void load(final InputStream file) throws IOException {
+        final Properties read = new Properties();
+        read.load(file);
+        for (final String key : read.stringPropertyNames()) {
+            setProperty(key, read.getProperty(key));
+        }
+    }
+
+    /** Reads a discovered file, which is optional: one that cannot be read is passed over with a warning. */
     private void loadConfigurationFromFile(final String filePath) {
         try (InputStream is = new FileInputStream(filePath)) {
-            properties.load(is);
+            load(is);
             logger.info("Loaded configuration from file: {}", filePath);
         } catch (final IOException e) {
             logger.warn("Could not load configuration from file {}: {}", filePath, e.getMessage());
@@ -681,6 +736,17 @@ public class EngineConfig {
         return Math.max(0, getIntProperty(PROP_QUERY_MEMORY_LIMIT_MB, 0));
     }
 
+    /** Whether the statement that holds the most is stopped once the heap is nearly full. */
+    public boolean isMemoryGuardEnabled() {
+        return getBooleanProperty(PROP_QUERY_MEMORY_GUARD, true);
+    }
+
+    /** How many percent of the heap may be in use before that, from 50 to 100. */
+    public int getMemoryGuardPercent() {
+        return Math.min(100, Math.max(50,
+            getIntProperty(PROP_QUERY_MEMORY_GUARD_PERCENT, DEFAULT_QUERY_MEMORY_GUARD_PERCENT)));
+    }
+
     /**
      * Whether a correlated subquery is refused for its shape, and a lateral subquery joined LEFT or FULL without ON
      * drops the rows it answers none for (see {@link #PROP_QUERY_CORRELATED_SUBQUERIES}).
@@ -784,6 +850,27 @@ public class EngineConfig {
         return Math.max(4, getIntProperty(PROP_TASKS_MAX_THREADS, DEFAULT_TASKS_MAX_THREADS));
     }
 
+    /**
+     * The directory the engine keeps its data in, where one setting asks for it.
+     *
+     * @return the directory as it was set, or null for none
+     */
+    public String getDataDirectory() {
+        final String configured = properties.getProperty(PROP_DATA_DIRECTORY);
+        return configured == null || configured.trim().isEmpty() ? null : configured.trim();
+    }
+
+    /**
+     * Whether something set a property - a file, a system property, the application - rather than leave it at its
+     * default.
+     *
+     * @param key the property
+     * @return true where it was set, to its default's value too
+     */
+    public boolean isSet(final String key) {
+        return set.contains(key);
+    }
+
     public String getPersistenceDirectory() {
         return getProperty(PROP_PERSISTENCE_DIRECTORY, DEFAULT_PERSISTENCE_DIRECTORY);
     }
@@ -824,10 +911,20 @@ public class EngineConfig {
      * When &gt; 0 and the WAL is enabled, the engine writes a checkpoint (a full state snapshot plus log
      * truncation) after this many committed transactions, bounding the log's growth and speeding recovery.
      * 0 (the default) disables automatic checkpointing — {@code DatabaseEngine.checkpoint()} can still be
-     * called explicitly. See docs/acid-snowflake-plan.md.
+     * called explicitly. {@code auto} is no count either: see {@link #isWalCheckpointAuto()}.
      */
     public int getWalCheckpointInterval() {
-        return getIntProperty(PROP_DURABILITY_CHECKPOINT_INTERVAL, 0);
+        return isWalCheckpointAuto() ? 0 : getIntProperty(PROP_DURABILITY_CHECKPOINT_INTERVAL, 0);
+    }
+
+    /**
+     * Whether the engine writes a checkpoint when one pays, by what the log holds against the size of the last
+     * checkpoint (see {@link dev.frostlake.persistence.CheckpointRule}), rather than after a number of transactions.
+     *
+     * @return true for {@code durability.checkpointInterval=auto}, which a data directory starts with
+     */
+    public boolean isWalCheckpointAuto() {
+        return CHECKPOINT_AUTO.equalsIgnoreCase(getProperty(PROP_DURABILITY_CHECKPOINT_INTERVAL, "").trim());
     }
 
     public boolean isAutoSaveEnabled() {
@@ -1024,6 +1121,7 @@ public class EngineConfig {
 
     public void setProperty(final String key, final String value) {
         properties.setProperty(key, value);
+        set.add(key);
     }
 
     public Properties getProperties() {

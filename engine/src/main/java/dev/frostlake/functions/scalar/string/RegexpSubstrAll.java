@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar.string;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.functions.SemiStructuredRejection;
 import dev.frostlake.functions.TextArgumentFunction;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
@@ -77,6 +78,7 @@ public class RegexpSubstrAll extends TextArgumentFunction {
                         array.addNull();
                     } else {
                         array.add(value);
+                        QueryMemory.building(value);
                     }
                 }
                 index++;

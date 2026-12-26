@@ -22,6 +22,7 @@ import dev.frostlake.executor.SessionOutputFormats;
 import dev.frostlake.executor.SessionTimestampMapping;
 import dev.frostlake.executor.SessionWeek;
 import dev.frostlake.executor.SessionZone;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.expressions.IntervalUnit;
 import dev.frostlake.executor.expressions.RawOverflowKind;
 import dev.frostlake.executor.expressions.RawRangeOverflow;
@@ -47,7 +48,9 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.temporal.IsoFields;
 import java.time.temporal.TemporalAccessor;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -493,8 +496,10 @@ public final class SharedFunctionHelpers {
         if (Double.isInfinite(d)) {
             return d > 0 ? "inf" : "-inf";
         }
+        // A subnormal's digits are those of its exact value, 4.940656458e-324, not its shortest text's (live-verified).
+        final Number shown = d != 0 && Math.abs(d) < Double.MIN_NORMAL ? new BigDecimal(d) : Double.valueOf(d);
         final String formatted =
-            String.format(Locale.ROOT, "%." + significantDigitsFor(decimalExponentOf(d)) + "g", d);
+            String.format(Locale.ROOT, "%." + significantDigitsFor(decimalExponentOf(d)) + "g", shown);
         final int expAt = formatted.indexOf('e');
         String mantissa = expAt < 0 ? formatted : formatted.substring(0, expAt);
         final String exponent = expAt < 0 ? "" : formatted.substring(expAt);
@@ -674,7 +679,8 @@ public final class SharedFunctionHelpers {
         }
         final VariantValue held = (VariantValue) v;
         if (held.node().isObject() || held.node().isArray()) {
-            throw new RuntimeException("Failed to cast variant value " + held.text() + " to " + target);
+            throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(held) + " to "
+                + target);
         }
     }
 
@@ -1680,4 +1686,23 @@ public final class SharedFunctionHelpers {
         return afterPlural != null ? afterPlural.name() : singular;
     }
 
+    /**
+     * The parts of a text between a delimiter's places, the empty ones at its end too. A text may have millions of
+     * them, so a statement canceled or stopped meanwhile ends there.
+     *
+     * @param text      the text
+     * @param delimiter the delimiter, not empty
+     * @return the parts, the text itself where the delimiter is not in it
+     */
+    public static List<String> splitAt(final String text, final String delimiter) {
+        final List<String> parts = new ArrayList<>();
+        int from = 0;
+        for (int at = text.indexOf(delimiter); at >= 0; at = text.indexOf(delimiter, from)) {
+            StatementCancellation.tick();
+            parts.add(text.substring(from, at));
+            from = at + delimiter.length();
+        }
+        parts.add(text.substring(from));
+        return parts;
+    }
 }

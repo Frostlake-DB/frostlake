@@ -57,6 +57,8 @@ public class Database extends SqlObject {
     private boolean readOnly = false;
     /** The primary a secondary database was declared a replica of, {@code ORG.ACCOUNT.DATABASE}; null otherwise. */
     private String replicaOf;
+    /** The share the database was made from, or null for a database of this account. */
+    private String sharedFrom;
     /**
      * The identities a secondary database's tables and tags took in this account, by the identities they have in
      * the primary's: what a refresh brings again is the object it was here.
@@ -408,6 +410,24 @@ public class Database extends SqlObject {
     public synchronized void setReplicaIdentities(final Map<String, String> identities) {
         this.replicaIdentities = identities == null ? new HashMap<String, String>()
             : new HashMap<String, String>(identities);
+    }
+
+    /** The share this database was made from, with its account, or null for a database that was not. */
+    public String getSharedFrom() {
+        return sharedFrom;
+    }
+
+    /** Makes the database one imported from that share of another account: read-only, like a secondary database. */
+    public void setSharedFrom(final String sharedFrom) {
+        this.sharedFrom = sharedFrom;
+        if (sharedFrom != null) {
+            secondaryDeclared = true;
+        }
+    }
+
+    /** Whether another account fills the database, a primary's or a share's, and nothing here writes it. */
+    public boolean isFilledElsewhere() {
+        return replicaOf != null || sharedFrom != null;
     }
 
     /** Makes the database a secondary of that primary. */

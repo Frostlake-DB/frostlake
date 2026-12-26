@@ -46,6 +46,9 @@ public final class VariantJsonFormat {
     /** JSON_INDENT for the calling thread, when a session has bound one. */
     private static final ThreadLocal<Integer> BOUND_INDENT = new ThreadLocal<>();
 
+    /** Whether this thread runs a statement, which reads a value's text compact (see {@link #beginConversions}). */
+    private static final ThreadLocal<Boolean> CONVERTING = new ThreadLocal<>();
+
     private VariantJsonFormat() {
     }
 
@@ -57,6 +60,31 @@ public final class VariantJsonFormat {
     /** Drop this thread's JSON_INDENT binding. Idempotent. */
     public static void clearSessionScope() {
         BOUND_INDENT.remove();
+    }
+
+    /**
+     * Marks that a statement runs on this thread: a value it turns into a text - {@code v || 'x'}, CONCAT, LPAD, a
+     * LISTAGG's - is compact whatever the session's JSON_INDENT, which lays out what a client is shown (live-verified).
+     *
+     * @return the mark displaced, for {@link #endConversions}
+     */
+    public static Boolean beginConversions() {
+        final Boolean displaced = CONVERTING.get();
+        CONVERTING.set(Boolean.TRUE);
+        return displaced;
+    }
+
+    /**
+     * Puts back the mark {@link #beginConversions} displaced.
+     *
+     * @param displaced what it answered
+     */
+    public static void endConversions(final Boolean displaced) {
+        if (displaced == null) {
+            CONVERTING.remove();
+        } else {
+            CONVERTING.set(displaced);
+        }
     }
 
     /** The width in force: the session's when one is bound, else Snowflake's default. */
@@ -73,7 +101,7 @@ public final class VariantJsonFormat {
      * @return whether its compact text goes unread
      */
     public static boolean laysOut(final JsonNode node) {
-        return indent() > 0 && node != null && (node.isArray() || node.isObject());
+        return CONVERTING.get() == null && indent() > 0 && node != null && (node.isArray() || node.isObject());
     }
 
     /**
@@ -82,7 +110,7 @@ public final class VariantJsonFormat {
      */
     public static String render(final JsonNode node, final String compactText) {
         final int indent = indent();
-        if (indent <= 0 || node == null || !(node.isArray() || node.isObject())) {
+        if (CONVERTING.get() != null || indent <= 0 || node == null || !(node.isArray() || node.isObject())) {
             return compactText;
         }
         final StringBuilder out = new StringBuilder();

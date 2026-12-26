@@ -29,6 +29,7 @@ import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.TagAssignment;
 import dev.frostlake.metastore.TagAssignments;
 import dev.frostlake.metastore.Taggable;
+import dev.frostlake.metastore.model.BackupPolicy;
 import dev.frostlake.metastore.model.ContainerService;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DatabaseRole;
@@ -124,7 +125,7 @@ public class TagReferencesFunction extends TableFunction {
 
     /** The schema objects a miss names by the full path, however the name was written. */
     private static final Set<String> FULL_PATH_DOMAINS = new HashSet<String>(Arrays.asList("STAGE", "PIPE",
-        "PASSWORD POLICY", "SESSION POLICY", "STORAGE LIFECYCLE POLICY", "SERVICE", "IMAGE REPOSITORY"));
+        "PASSWORD POLICY", "SESSION POLICY", "STORAGE LIFECYCLE POLICY", "SERVICE", "IMAGE REPOSITORY", "BACKUP POLICY"));
 
     /** The schema objects of the container services, whose rows spell the domain with an underscore (live-verified). */
     private static final Set<String> CONTAINER_DOMAINS = new HashSet<String>(Arrays.asList("SERVICE",
@@ -143,12 +144,15 @@ public class TagReferencesFunction extends TableFunction {
 
     /** The unmodelled domains a miss names by its full path. */
     private static final Set<String> UNMODELLED_SCHEMA_OBJECTS = new HashSet<String>(Arrays.asList("INSTANCE",
-        "BACKUP POLICY", "SNAPSHOT POLICY", "BACKUP SET", "SNAPSHOT SET", "CORTEX AGENT"));
+        "BACKUP SET", "SNAPSHOT SET", "CORTEX AGENT"));
 
     /** The objects of a schema this function looks up by kind. */
     private static final Set<String> LOOKED_UP_SCHEMA_OBJECTS = new HashSet<String>(Arrays.asList("ALERT", "STAGE",
         "STREAM", "TASK", "PIPE", "PASSWORD POLICY", "SESSION POLICY", "STORAGE LIFECYCLE POLICY", "SERVICE",
-        "IMAGE REPOSITORY"));
+        "IMAGE REPOSITORY", "BACKUP POLICY", "SNAPSHOT POLICY"));
+
+    /** The former name of a backup policy's domain. */
+    private static final String SNAPSHOT_POLICY = "SNAPSHOT POLICY";
 
     /** How many parts a role's name may have before the name itself is refused. */
     private static final int ROLE_QUALIFIER_LIMIT = 4;
@@ -239,6 +243,9 @@ public class TagReferencesFunction extends TableFunction {
         }
         if (object instanceof ContainerService) {
             return ((ContainerService) object).getOwner();
+        }
+        if (object instanceof BackupPolicy) {
+            return ((BackupPolicy) object).getOwner();
         }
         return object instanceof ImageRepository ? ((ImageRepository) object).getOwner() : null;
     }
@@ -490,7 +497,7 @@ public class TagReferencesFunction extends TableFunction {
         } else if ("DATABASE".equals(domain)) {
             addDatabaseTags(parts, objectName, rows);
         } else if (LOOKED_UP_SCHEMA_OBJECTS.contains(domain)) {
-            addSchemaObjectTags(domain, parts, objectName, rows);
+            addSchemaObjectTags(SNAPSHOT_POLICY.equals(domain) ? "BACKUP POLICY" : domain, parts, objectName, rows);
         } else if ("TAG".equals(domain)) {
             requireTag(parts, objectName);
         } else if (ACCOUNT_OBJECT_DOMAINS.contains(domain)) {
@@ -519,8 +526,6 @@ public class TagReferencesFunction extends TableFunction {
         nouns.put("REPLICATION GROUP", "Replication group");
         nouns.put("SNOWFLAKE INTELLIGENCE", "Snowflake Intelligence");
         nouns.put("INSTANCE", "Instance");
-        nouns.put("BACKUP POLICY", "Backup Policy");
-        nouns.put("SNAPSHOT POLICY", "Backup Policy");
         nouns.put("BACKUP SET", "Backup Set");
         nouns.put("SNAPSHOT SET", "Backup Set");
         nouns.put("CORTEX AGENT", "Agent");
@@ -652,6 +657,9 @@ public class TagReferencesFunction extends TableFunction {
 
     /** A domain as a refusal's first word spells it: Dynamic table, Password policy. */
     private static String nounOf(final String domain) {
+        if ("BACKUP POLICY".equals(domain)) {
+            return "Backup Policy";
+        }
         return domain.charAt(0) + domain.substring(1).toLowerCase(Locale.ROOT);
     }
 
@@ -957,6 +965,9 @@ public class TagReferencesFunction extends TableFunction {
             }
             if ("SERVICE".equals(domain)) {
                 return schema.getContainerObjects().getService(name);
+            }
+            if ("BACKUP POLICY".equals(domain)) {
+                return schema.getBackupAndBundleObjects().getBackupPolicy(name);
             }
             return schema.getContainerObjects().getImageRepository(name);
         } catch (final RuntimeException missing) {
